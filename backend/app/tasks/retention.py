@@ -87,6 +87,18 @@ _ODDS_EVIDENCE_COLS = (
     "projected_away_score",
 )
 
+#: #14164: a futures reading is the venue's whole quote, for the same reason. Two quotes can
+#: give the same chance (0.40/0.42 and 0.39/0.43), and the accuracy curve asks of an answer's
+#: OLD readings whether any had a bid, a last trade or a narrow spread. Merging on the chance
+#: alone deleted the reading that said yes.
+_FUTURES_READING_COLS = (
+    "probability",
+    "american_odds",
+    "yes_bid",
+    "yes_ask",
+    "last_price",
+)
+
 _TABLE_CONFIG = {
     "odds": {
         "table": "odds_snapshots",
@@ -113,6 +125,10 @@ _TABLE_CONFIG = {
         "sub_partition_col": "bookmaker",
         "value_col": "probability",
         "parent_table": "futures_odds_snapshots",
+        "run_cols": _FUTURES_READING_COLS,
+        # #14164: the venues' polls write one reading every hour or two, so a run of
+        # equal readings has at most one in an hour-long slice of the day walk.
+        "join_slices": True,
     },
 }
 
@@ -173,9 +189,9 @@ def _run_boundary_sql(
 ) -> tuple[str, str]:
     """The ``ordered`` CTE's comparison columns and the ``is_new_run`` expression.
 
-    A table with ``run_cols`` (odds, #11286) starts a new run at its first row
-    and wherever any listed column IS DISTINCT FROM the previous row's. Every
-    other table keeps the single-``value_col`` comparison unchanged.
+    A table with ``run_cols`` (odds, #11286; futures, #14164) starts a new run at
+    its first row and wherever any listed column IS DISTINCT FROM the previous
+    row's. Any other table keeps the single-``value_col`` comparison.
     """
     part_expr = ", ".join(partition_cols or (cfg["sub_partition_col"],))
     window = f"OVER (PARTITION BY {part_expr} ORDER BY captured_at, id)"
@@ -311,6 +327,43 @@ def _build_collapse_update_and_delete_sql(
     return update_sql, delete_sql
 
 
+def _carried_run_sql(cfg: dict) -> str:
+    """``members``: the window's rows, plus the reading a run came in with (#14164).
+
+    With ``join_slices`` a window whose first reading repeats the last one BEFORE it is the
+    same run going on: that earlier row joins the group, is its earliest reading and so its
+    keeper. Without it every window keeps a row of its own, and a value that stands still
+    for a week leaves one row per slice.
+    """
+    pcol, scol = cfg["partition_col"], cfg["sub_partition_col"]
+    row = f"id, {pcol}, {scol}, captured_at, valid_until, reading_count, run_group"
+    if not cfg.get("join_slices"):
+        return f"members AS (SELECT {row} FROM run_grouped)"
+    cols = cfg.get("run_cols") or (cfg["value_col"],)
+    same = " AND ".join(f"p.{c} IS NOT DISTINCT FROM f.{c}" for c in cols)
+    return f"""first_rows AS (
+            SELECT DISTINCT ON ({pcol}, {scol}) {pcol}, {scol}, run_group, {", ".join(cols)}
+            FROM run_grouped
+            ORDER BY {pcol}, {scol}, captured_at, id
+        ),
+        members AS (
+            SELECT {row} FROM run_grouped
+            UNION ALL
+            SELECT p.id, f.{pcol}, f.{scol}, p.captured_at, p.valid_until, p.reading_count,
+                   f.run_group
+            FROM first_rows f
+            CROSS JOIN LATERAL (
+                SELECT * FROM {cfg["table"]} t
+                WHERE t.{pcol} = f.{pcol}
+                  AND t.{scol} = f.{scol}
+                  AND t.captured_at < :win_start
+                ORDER BY t.captured_at DESC, t.id DESC
+                LIMIT 1
+            ) p
+            WHERE {same}
+        )"""
+
+
 def _build_window_collapse_sql(cfg: dict) -> str:
     """Single-scan atomic writable-CTE SQL collapsing one ``[win_start, win_end)`` window (#14164)."""
     tbl = cfg["table"]
@@ -346,6 +399,7 @@ def _build_window_collapse_sql(cfg: dict) -> str:
                 ) AS run_group
             FROM run_marked
         ),
+        {_carried_run_sql(cfg)},
         keepers AS (
             SELECT
                 {pcol} AS part_key,
@@ -354,7 +408,7 @@ def _build_window_collapse_sql(cfg: dict) -> str:
                 (ARRAY_AGG(id ORDER BY captured_at ASC, id ASC))[1] AS keeper_id,
                 MAX(COALESCE(valid_until, captured_at)) AS last_time,
                 SUM(COALESCE(reading_count, 1)) AS total_readings
-            FROM run_grouped
+            FROM members
             GROUP BY {pcol}, {scol}, run_group
             HAVING COUNT(*) > 1
         ),
@@ -367,13 +421,13 @@ def _build_window_collapse_sql(cfg: dict) -> str:
             RETURNING t.{pcol} AS part_id
         ),
         to_delete AS (
-            SELECT rg.id
-            FROM run_grouped rg
+            SELECT m.id
+            FROM members m
             JOIN keepers k
-              ON rg.{pcol} = k.part_key
-             AND rg.{scol} = k.sub_key
-             AND rg.run_group = k.run_group
-             AND rg.id <> k.keeper_id
+              ON m.{pcol} = k.part_key
+             AND m.{scol} = k.sub_key
+             AND m.run_group = k.run_group
+             AND m.id <> k.keeper_id
         ),
         deleted AS (
             DELETE FROM {tbl}

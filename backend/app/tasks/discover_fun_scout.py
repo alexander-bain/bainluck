@@ -356,6 +356,14 @@ def build_scout_nightly_artifact(
         "rejected_set_count": len(rejected_sets),
         "set_writing_parse_failed": bool(result.get("set_writing_parse_failed", False)),
         "set_writing_stop_reason": result.get("set_writing_stop_reason"),
+        "set_writing_raw_chars": result.get("set_writing_raw_chars"),
+        "set_writing_broken_sets": int(result.get("set_writing_broken_sets") or 0),
+        "set_writing_content_block_types": list(
+            result.get("set_writing_content_block_types") or []
+        ),
+        "set_writing_thinking_chars": result.get("set_writing_thinking_chars"),
+        "set_writing_input_tokens": result.get("set_writing_input_tokens"),
+        "set_writing_output_tokens": result.get("set_writing_output_tokens"),
         "max_new_sets_per_day": cap,
         "auto_promote_to_public": SCOUT_AUTO_PROMOTE_TO_PUBLIC,
         "public_promotion_gate": SCOUT_PUBLIC_PROMOTION_GATE,
@@ -451,16 +459,57 @@ def format_scout_nightly_comment_markdown(
         if artifact.get("validated_set_count") is not None
         else len(staged)
     )
-    if artifact.get("set_writing_parse_failed"):
-        sets_line = (
-            f"- **Sets:** answer unreadable (parse failed) · "
-            f"passed `{validated_count}` · refused `{rejected_count}` · staged `{len(staged)}`"
+    parse_failed = bool(artifact.get("set_writing_parse_failed"))
+    raw_chars = artifact.get("set_writing_raw_chars")
+    broken_sets = int(artifact.get("set_writing_broken_sets") or 0)
+    if parse_failed and proposed_count:
+        reply = (
+            f"answer partly unreadable · read `{proposed_count}` complete sets · "
+            f"skipped `{broken_sets}` broken"
         )
+    elif parse_failed and raw_chars is not None and int(raw_chars) == 0:
+        reply = "answer empty (no output text)"
+    elif parse_failed and broken_sets > 0:
+        reply = (
+            f"answer partly unreadable · read `0` complete sets · "
+            f"skipped `{broken_sets}` broken"
+        )
+    elif parse_failed:
+        reply = "answer unreadable (parse failed)"
     else:
-        sets_line = (
-            f"- **Sets:** proposed `{proposed_count}` · "
-            f"passed `{validated_count}` · refused `{rejected_count}` · staged `{len(staged)}`"
-        )
+        reply = f"proposed `{proposed_count}`"
+    sets_line = (
+        f"- **Sets:** {reply} · "
+        f"passed `{validated_count}` · refused `{rejected_count}` · staged `{len(staged)}`"
+    )
+    # #14644: why the reply ended, so an empty or partial night says what emptied it.
+    stop_reason = artifact.get("set_writing_stop_reason")
+    if stop_reason:
+        sets_line += f" · stop reason {_md_code_span(stop_reason)}"
+        if stop_reason == "max_tokens":
+            sets_line += " (cut off at the length limit)"
+    if (parse_failed or stop_reason == "max_tokens") and raw_chars is not None:
+        sets_line += f" · reply length `{int(raw_chars)}` characters"
+    if parse_failed or stop_reason == "max_tokens":
+        raw_block_types = artifact.get("set_writing_content_block_types") or []
+        safe_block_types = [
+            t
+            for t in raw_block_types
+            if isinstance(t, str) and re.fullmatch(r"[a-z_]{1,32}", t)
+        ][:8]
+        if safe_block_types:
+            sets_line += f" · blocks {_md_code_span(', '.join(safe_block_types))}"
+        thinking_chars = artifact.get("set_writing_thinking_chars")
+        if thinking_chars is not None and (
+            int(thinking_chars) > 0 or (raw_chars is not None and int(raw_chars) == 0)
+        ):
+            sets_line += f" · thinking length `{int(thinking_chars)}` characters"
+        in_tok = artifact.get("set_writing_input_tokens")
+        out_tok = artifact.get("set_writing_output_tokens")
+        if in_tok is not None or out_tok is not None:
+            in_label = str(int(in_tok)) if in_tok is not None else "?"
+            out_label = str(int(out_tok)) if out_tok is not None else "?"
+            sets_line += f" · tokens `{in_label}` in / `{out_label}` out"
     header_lines: list[str] = [
         f"## Nightly Fun Scout Report — {_md_code_span(run_date)}",
         "",

@@ -38,6 +38,10 @@ from typing import Any
 
 import httpx
 
+from app.utils.agent_origin import ORIGIN_HEADER
+from app.utils.search_box_rows import APP, BOXES, PHONE_WEB, WIDE_WEB, rows_by_box
+from app.utils.search_results_page import first_market, shows_anything
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -46,6 +50,11 @@ logger = logging.getLogger(__name__)
 FLOW_SENTINEL_API = os.environ.get("FLOW_SENTINEL_API", "https://api.bainluck.com")
 HTTP_TIMEOUT = 30.0
 SEARCH_CONCURRENCY = 4  # bounded fan-out so we don't hammer prod search
+
+#: Sent with every request of a run, so the site can tell this check from a person (#12031).
+#: The search route logs what PEOPLE search for and leaves out a caller that names itself.
+#: Without this, the run's own searches were written into that log every night as a reader's.
+ASKED_BY = {ORIGIN_HEADER: "flow-sentinel"}
 
 # chart_density: overall_below_bar_pct above this fails. The TRUE SLA target is
 # 0% (every user-visible chart >= 1pt/open-hour) and is tracked by #180; this
@@ -177,10 +186,194 @@ GOLD_SET_TOP1: tuple[tuple[str, str, str], ...] = (
     ("niners", "team", "49ers"),
 )
 
+# ---------------------------------------------------------------------------
+# THE FIRST ROW OF THE DROPDOWN (#1206): the family's own queries, approved by the owner
+# (scripts/evals/search_gold_probes.json). The two sets above ask the results page; the
+# dropdown is what a person sees while typing, and it is one ranked list. The app shows
+# the server's list as it comes; the phone website and the wide website reorder it, so
+# each of the three has a first row of its own (app/utils/search_box_rows.py).
+#   (query, marker): "<type>:<start of the row's own key>", or "says:<word|other form>"
+#   for a market, or a collection, whose title holds one of those words.
+# Only queries whose right first row is the same in every season. A market's number is
+# never a marker, because markets end.
+# ---------------------------------------------------------------------------
+GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
+    ("red sox", "team:boston-red-sox"),
+    ("pats", "team:new-england-patriots"),
+    ("patriots", "team:new-england-patriots"),
+    ("celtics", "team:boston-celtics"),
+    ("bruins", "team:boston-bruins"),
+    ("revs", "team:new-england-revolution"),
+    ("yankees", "team:new-york-yankees"),
+    ("niners", "team:san-francisco-49ers"),
+    ("the open", "event_concept:event:golf:the-open-championship"),
+    ("british open", "event_concept:event:golf:the-open-championship"),
+    ("the open championship winner", "event_concept:event:golf:the-open-championship"),
+    ("masters", "event_concept:event:golf:the-masters"),
+    ("world cup", "event_concept:event:soccer:world-cup"),
+    ("oscars", "event_concept:event:awards:oscars"),
+    ("grammys", "event_concept:event:awards:grammys"),
+    ("emmys", "event_concept:event:awards:emmys"),
+    ("golf", "hub:golf"),
+    ("super bowl", "says:super bowl"),
+    ("world series", "says:world series"),
+    ("2026 nba champion", "says:nba"),
+    ("election", "says:election|elections"),
+    ("president", "says:president|presidential"),
+    ("rate cut", "says:rate cut|rate cuts"),
+    ("fed", "says:fed"),
+    ("recession", "says:recession"),
+    ("inflation", "says:inflation"),
+    ("best picture", "says:best picture"),
+    ("openai", "says:openai"),
+    ("iphone", "says:iphone"),
+    ("spacex", "says:spacex"),
+    ("ipo", "says:ipo|ipos"),
+    ("apple", "says:apple"),
+    ("ai", "says:ai"),
+    ("wwe", "says:wwe"),
+)
+# ---------------------------------------------------------------------------
+# WHAT THE RESULTS PAGE SHOWS FOR THE WAY A FAMILY ASKS (#1206, #14073): a name with a
+# competition's nickname, the name alone, the nickname alone, and the same with a letter
+# missing. The sets above ask whether anything came back and which concept or team leads;
+# this one asks whether the page holds the market that was meant and, where the search
+# names one option of a long board, whether the card states that option's own number.
+#   (query, markers): every marker must hold.
+#     "market:<words>"  a market card whose title holds every word
+#     "first:<words>"   the title of the FIRST market card the page draws holds every word,
+#                       as whole words; "a b|c d" is met by either wording, and "=a b" only
+#                       by a title with no other word but a number (its year)
+#     "names:<text>"    ...and that card names this option: `matched_outcome`, or the
+#                       option the card leads with. Follows a "market:" marker.
+#     "team:<text>"     the first team card's name holds the text
+#     "concept:<key>"   the first concept's key starts with this
+#     "meant:<text>"    the page says it answered this spelling instead (`did_you_mean`)
+#     "shows"           the page shows something
+# Words that hold in every season. A market's number, its year and a team's record are
+# never a marker, because markets end.
+#
+# THE PAGE, NOT THE ANSWER (#16893). "first:" and "shows" are asked of what the website
+# draws (`app.utils.search_results_page`, which the website answers the same cases as):
+# the first row of the flat list is not the first card when it is a family's member or a
+# closed market, and a team with no page to link to is not drawn at all. A miss on
+# "first:" says which market the page opened with, so the ticket names what led.
+#
+# THE CHAMPION'S BOARD HAS TWO TITLES (#16893). Three Super Bowl searches missed
+# "first:nfl champion" the night that was filed, and the page had opened with the right
+# board: the title every venue's price is blended on is served as "NFL Super Bowl Winner"
+# (`futures_verified_title`), which holds no "champion". A venue's own copy reads "2027
+# NFL Champion", and it is what the page opens with while the reviewed board is not
+# current. Either title is the champion's board, so "first:" takes either. A title is
+# read by its whole words: "WNBA Champion" held "nba champion" letter for letter.
+# And these three are asked exactly ("="): "NFL: 2030 NFC Champion" holds "nfl" and
+# "champion" too, and a conference's board at the head of the page is not the title's.
+#
+# NAMED WITH NO PRICE IS NOT A MISS OF SEARCH (#16893). The night it was filed, "stanford march
+# madness" failed "names:stanford": the board was found and Stanford's line was on it, and
+# the venue had no price for Stanford that night. Search cannot state a number that does
+# not exist. The marker holds when the card names the option; a line with no price is
+# written in the evidence (`noted`) and files nothing.
+# ---------------------------------------------------------------------------
+GOLD_FAMILY: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("stanford march madness", ("market:college basketball champion", "names:stanford",)),
+    ("duke march madness", ("market:college basketball champion", "names:duke",)),
+    ("stanford final four", ("market:college basketball", "shows",)),
+    ("march madness", ("market:college basketball", "first:college basketball champion",)),
+    ("final four", ("market:final four",)),
+    ("rory mcilroy masters", ("market:masters", "names:mcilroy",)),
+    ("scottie scheffler masters", ("market:masters", "names:scheffler",)),
+    ("masters", ("concept:event:golf:",)),
+    ("rory mcilroy", ("market:mcilroy",)),
+    ("nba finals", ("market:nba", "first:nba champion",)),
+    ("nba champion", ("market:nba champion",)),
+    ("celtics nba finals", ("market:nba", "names:celtics",)),
+    ("lakers nba finals", ("market:nba", "names:lakers",)),
+    # A winner question opens with the board that says who wins (#14073), not with the
+    # ad, halftime and attendance markets that only hold the event's name. The bare name
+    # of a marquee championship asks for its winner too (ruled 2026-12-27).
+    ("super bowl", ("first:=nfl champion|=nfl super bowl winner",)),
+    # Its ad and halftime markets, which no venue titles the way a fan types them.
+    ("super bowl ads", ("shows",)),
+    ("super bowl commercials", ("shows",)),
+    ("super bowl halftime", ("market:halftime",)),
+    ("who will win the super bowl", ("first:=nfl champion|=nfl super bowl winner",)),
+    ("super bowl winner", ("first:=nfl champion|=nfl super bowl winner",)),
+    ("who will win march madness", ("first:college basketball champion",)),
+    ("world series winner", ("first:mlb champion",)),
+    ("chiefs super bowl", ("market:nfl champion", "names:kansas city",)),
+    ("patriots super bowl", ("market:nfl champion", "names:new england",)),
+    ("world series", ("market:world series", "first:mlb champion",)),
+    ("dodgers world series", ("market:world series champion", "names:dodgers",)),
+    ("yankees world series", ("market:world series champion", "names:yankees",)),
+    ("stanley cup", ("market:stanley cup",)),
+    ("oscars", ("concept:event:awards:oscars",)),
+    ("best picture", ("market:best picture",)),
+    ("grammys", ("concept:event:awards:grammys",)),
+    ("world cup", ("concept:event:soccer:world-cup",)),
+    ("lebron james", ("market:lebron james",)),
+    ("mahomes", ("market:mahomes",)),
+    ("wembanyama", ("market:wembanyama",)),
+    ("wembanyama mvp", ("market:mvp", "names:wembanyama",)),
+    ("nba mvp", ("market:mvp",)),
+    ("heisman", ("market:heisman",)),
+    ("college football playoff", ("market:college football",)),
+    ("premier league winner", ("market:premier league",)),
+    ("champions league winner", ("market:champions league",)),
+    ("arsenal premier league", ("market:premier league", "names:arsenal",)),
+    ("wimbledon", ("shows",)),
+    ("taylor swift", ("market:taylor swift",)),
+    ("fed rate cut", ("market:fed",)),
+    ("recession", ("market:recession",)),
+    ("inflation", ("market:inflation",)),
+    ("bitcoin", ("market:bitcoin",)),
+    ("next president", ("market:president",)),
+    ("openai", ("market:openai",)),
+    ("stanford", ("team:stanford", "shows",)),
+    ("duke", ("team:duke", "shows",)),
+    ("uconn", ("shows",)),
+    ("michigan", ("team:michigan", "shows",)),
+    # A letter missing, extra, wrong or swapped. "meant:" is the spelling the page says it
+    # answered; a search whose page is not empty needs no correction and has none.
+    ("stanfrd", ("meant:stanford", "shows",)),
+    ("march madnes", ("meant:march madness", "market:college basketball",)),
+    (
+        "stanfrd march madnes",
+        ("meant:stanford march madness", "market:college basketball champion", "names:stanford"),
+    ),
+    ("wembanyma", ("meant:wembanyama", "market:wembanyama",)),
+    ("mahommes", ("market:mahomes",)),
+    ("lebron jmes", ("meant:lebron james", "market:lebron james",)),
+    ("rory mcilory", ("meant:rory mcilroy", "market:mcilroy",)),
+    ("super bowel", ("meant:super bowl", "shows",)),
+    ("duke march madnes", ("meant:duke march madness", "market:college basketball",)),
+    ("oscrs", ("meant:oscars", "concept:event:awards:oscars",)),
+    ("gramys", ("shows",)),
+)
+_FAMILY_FLOW = "search_gold_family"
+# The results page may take longer than the dropdown, and no longer than this: with Search
+# silent the first few searches fail and the rest are not asked, so the checks after this
+# one keep their share of the job's 540 seconds.
+FAMILY_TIMEOUT_S = 15.0
+
+# The field that holds each kind of row's own key.
+_DROPDOWN_KEY_FIELD = {"team": "team_slug", "event_concept": "event_key", "hub": "competition"}
+_DROPDOWN_FLOW = "search_gold_dropdown"
+# Later than this is no answer: the reader has typed on, and when Search is silent the two
+# sets above already wait 270 of the job's 540 seconds. The other checks need the rest.
+DROPDOWN_TIMEOUT_S = 10.0
+_SEARCH_BOX_WORDS = {
+    APP: "in the app (the server's own list)",
+    PHONE_WEB: "on the phone website",
+    WIDE_WEB: "on the wide website",
+}
+
 # Flow → GitHub area label routing.
 _FLOW_AREA_LABELS = {
     "search_gold_set": "area:search",
     "search_gold_top1": "area:search",
+    "search_gold_dropdown": "area:search",
+    "search_gold_family": "area:search",
     "duplicate_events": "area:event-details",
     "event_completeness": "area:event-details",
     "resolved_state": "area:calibration",
@@ -203,6 +396,8 @@ _FLOW_AREA_LABELS = {
 _FLOW_TITLES = {
     "search_gold_set": "search misses gold-set entities",
     "search_gold_top1": "search returns wrong top-1 for gold-set family queries",
+    "search_gold_dropdown": "the search dropdown leads with the wrong row for family queries",
+    "search_gold_family": "the search page misses what a family-phrased search asks for",
     "duplicate_events": "duplicate unmerged events in results",
     "event_completeness": "live Tier-1 events missing game markets",
     "resolved_state": "settled/live event state incorrect",
@@ -292,10 +487,233 @@ def search_top1_matches(payload: dict, kind: str, marker: str) -> bool:
     return False
 
 
+def _family_market_cards(payload: dict) -> list[dict]:
+    """Every market card on a results page: the flat list, then each family's own cards."""
+    cards = [c for c in payload.get("futures") or [] if isinstance(c, dict)]
+    for family in payload.get("futures_families") or []:
+        if not isinstance(family, dict):
+            continue
+        headline = family.get("headline")
+        cards.extend(c for c in [headline, *(family.get("members") or [])] if isinstance(c, dict))
+    return cards
+
+
+def _family_card_names(card: dict, option: str) -> str | None:
+    """How this card names the option: "priced" (its own line with a number, or the option
+    the card leads with), "unpriced" (its own line, and no price to state), or None."""
+    top = card.get("top_outcomes") or []
+    first = top[0] if top and isinstance(top[0], dict) else {}
+    if option in str(first.get("name") or "").lower():
+        return "priced"
+    matched = card.get("matched_outcome")
+    if isinstance(matched, dict) and option in str(matched.get("name") or "").lower():
+        return "priced" if matched.get("probability") is not None else "unpriced"
+    return None
+
+
+_TITLE_WORD = re.compile(r"[^\W_]+")
+
+
+def _title_holds_a_wording(title: str, wordings: str) -> bool:
+    """One of the "|"-separated wordings has every word among the title's whole words.
+
+    A wording written "=a b" is met only by a title that says nothing more: every
+    word of the title that is not a number is one of the wording's. "NFL: 2030 NFC
+    Champion" holds "nfl champion" and is a conference's board, not the title's.
+    """
+    held = set(_TITLE_WORD.findall(title.lower()))
+    said = {word for word in held if not word.isdigit()}
+    for wording in wordings.split("|"):
+        words = set(wording.removeprefix("=").split())
+        if words and words <= held and (not wording.startswith("=") or said <= words):
+            return True
+    return False
+
+
+def _family_marker_reading(payload: Any, markers: tuple[str, ...]) -> tuple[list[str], list[str]]:
+    """(the markers this page does not meet, what is worth writing beside them). Pure."""
+    if not isinstance(payload, dict):
+        return list(markers), []
+    unmet: list[str] = []
+    noted: list[str] = []
+    found: list[dict] = []
+    for marker in markers:
+        kind, _, text = marker.partition(":")
+        text = text.strip().lower()
+        if kind == "market":
+            words = text.split()
+            found = [
+                card
+                for card in _family_market_cards(payload)
+                if words and all(w in str(card.get("name") or "").lower() for w in words)
+            ]
+            ok = bool(found)
+        elif kind == "first":
+            # The first market card the page draws, where a "market:" marker takes any card.
+            card = first_market(payload)
+            title = str(card.get("name") or "") if card else ""
+            ok = _title_holds_a_wording(title, text)
+            if not ok:
+                noted.append(
+                    f"{marker}: the page opens with {title!r}"
+                    if card
+                    else f"{marker}: the page draws no market"
+                )
+        elif kind == "names":
+            named = [_family_card_names(card, text) for card in found] if text else []
+            ok = any(named)
+            if ok and "priced" not in named:
+                noted.append(f"{marker}: named, with no price to state")
+        elif kind == "team":
+            teams = payload.get("teams") or []
+            first = teams[0] if teams and isinstance(teams[0], dict) else {}
+            ok = bool(text) and text in str(first.get("name") or "").lower()
+        elif kind == "concept":
+            concepts = payload.get("event_concepts") or []
+            first = concepts[0] if concepts and isinstance(concepts[0], dict) else {}
+            ok = bool(text) and str(first.get("key") or "").lower().startswith(text)
+        elif kind == "meant":
+            ok = str(payload.get("did_you_mean") or "").strip().lower() == text
+        elif kind == "shows":
+            ok = shows_anything(payload)
+        else:
+            ok = False  # a marker nobody can meet is a miss, never a silent pass
+        if not ok:
+            unmet.append(marker)
+    return unmet, noted
+
+
+def family_markers_unmet(payload: Any, markers: tuple[str, ...]) -> list[str]:
+    """The markers of one ``GOLD_FAMILY`` entry this page does not meet. Pure.
+
+    A "names:" marker is asked of the cards its "market:" marker found, so the option has
+    to be named on the market that was meant and not on some other card of the page.
+    "first:" and "shows" are asked of the page as the website draws it.
+    """
+    return _family_marker_reading(payload, markers)[0]
+
+
+def family_markers_noted(payload: Any, markers: tuple[str, ...]) -> list[str]:
+    """What the page's reading is worth writing down beside its misses. Pure.
+
+    The market the page opened with when a "first:" marker missed, and an option that is
+    named with no price to state (which is not a miss).
+    """
+    return _family_marker_reading(payload, markers)[1]
+
+
 def gold_top1_misses(results: list[dict]) -> list[dict]:
     """Top-1 entries whose expected leading surface is NOT top-1 — the fileable
     failures for the top-1 correctness flow."""
     return [r for r in results if not r["top1_ok"]]
+
+
+def dropdown_row_matches(row: dict | None, marker: str) -> bool:
+    """Is this row the one the marker names? See ``GOLD_DROPDOWN``. Pure.
+
+    A collection can stand in for a market when its name holds the word. It cannot stand
+    in for a team, a tournament, a ceremony or a sport: their own page has to be first.
+    """
+    if not row:
+        return False
+    kind, _, wanted = marker.partition(":")
+    if kind == "says":
+        # A whole word: "ai" is not in "Kaiserslautern", nor "ipo" in "Tripolis", nor
+        # "president" in "Uni-President Lions" (the misses #1206 recorded).
+        words = "|".join(re.escape(w) for w in wanted.split("|"))
+        text = str(row.get("text") or "")
+        return row.get("type") in ("futures", "hub") and bool(
+            re.search(rf"(?<![\w-])(?:{words})\b", text, re.IGNORECASE)
+        )
+    key = str(row.get(_DROPDOWN_KEY_FIELD.get(kind, "")) or "").lower()
+    return row.get("type") == kind and key.startswith(wanted)
+
+
+def judge_first_rows(
+    query: str, marker: str, answer: Any, remembered: dict | None
+) -> dict:
+    """What each search box leads with for one query, and whether it is the right row.
+
+    Per box: ``right`` is the last thing known. A box without an answer tonight keeps what
+    it had, so a request that fails can neither clear a wrong row nor forget a right one.
+    ``was_right`` says whether the row ever was right; ``None`` when that is not known,
+    because last night's evidence (``remembered``) could not be read.
+
+    An empty list is no answer to a "says" query: a venue lists nothing today, or the
+    server found nothing and did not say why. Neither shows that a wrong row is gone.
+    """
+    rows = rows_by_box(answer, query)
+    unknown = {
+        "first": None,
+        "right": None,
+        "was_right": None if remembered is None else False,
+    }
+    boxes = {}
+    for box in BOXES:
+        before = (remembered or {}).get((query, marker, box), unknown)
+        listed = rows[box]
+        if listed is None or (not listed and marker.startswith("says:")):
+            boxes[box] = {"answered": False, **before}
+            continue
+        first = listed[0] if listed else None
+        right = dropdown_row_matches(first, marker)
+        boxes[box] = {
+            "answered": True,
+            "first": first and f"{first.get('type')}: {str(first.get('text') or '')[:80]}",
+            "right": right,
+            "was_right": True if right else before["was_right"],
+        }
+    return {"query": query, "marker": marker, "boxes": boxes}
+
+
+def _is_lost(seen: dict) -> bool:
+    """This box led with the right row once, and on its last answer it did not."""
+    return seen["right"] is False and seen["was_right"] is True
+
+
+def dropdown_misses(rows: list[dict]) -> list[dict]:
+    """The fileable queries: a box answered tonight, and its right first row is gone.
+
+    A query that was never right is reported in the evidence, not filed: the list was
+    written without a reading of the live dropdown, so the first right answer is what
+    turns its alarm on.
+    """
+    return [
+        r for r in rows if any(s["answered"] and _is_lost(s) for s in r["boxes"].values())
+    ]
+
+
+def dropdown_unsettled(rows: list[dict]) -> list[str]:
+    """What tonight cannot settle, one line each. With any of these the check may not pass,
+    because a pass closes the ticket: a lost row that gave no answer, and a row that is not
+    right while nobody knows whether it ever was."""
+    lines = []
+    for r in rows:
+        for box, seen in r["boxes"].items():
+            if _is_lost(seen) and not seen["answered"]:
+                why = "no answer tonight, and wrong on the last one"
+            elif seen["was_right"] is None:
+                why = "not right tonight, and what it was before could not be read"
+            else:
+                continue
+            lines.append(f"'{r['query']}' {_SEARCH_BOX_WORDS[box]}: {why}")
+    return lines
+
+
+def _dropdown_detail(row: dict) -> str:
+    """One query's sentence in the ticket: what leads now, and in which search box."""
+    leads: dict[str, list[str]] = {}
+    for box, seen in row["boxes"].items():
+        if _is_lost(seen):
+            first = seen["first"] or "nothing"
+            if not seen["answered"]:
+                first += " (on its last answer; none tonight)"
+            leads.setdefault(first, []).append(_SEARCH_BOX_WORDS[box])
+    return (
+        f"typing '{row['query']}' now leads with "
+        + "; ".join(f"{first} {' and '.join(where)}" for first, where in leads.items())
+        + f"; expected {row['marker']}"
+    )
 
 
 def gold_set_regressions(results: list[dict]) -> list[dict]:
@@ -1114,6 +1532,28 @@ def severity_for_flow(flow_key: str, failed_count: int, checked: int) -> str:
     return "P2"
 
 
+def severity_for_result(flow_result: dict) -> str:
+    """The priority of one flow result, each count over the population it came from.
+
+    A flow may list requests that got NO answer apart from its failures
+    (``unanswered``, with ``attempted`` requests in all). Nothing was checked on
+    those, so they are not failures of what the flow measures, and the answered
+    pages are not the population they came from. ``search_gold_family`` first put
+    them among its failures and left them out of ``checked``: 38 right pages and
+    20 timeouts read as "20 failing, 38 checked", 20/38, and filed P1 with no page
+    wrong and a third of the requests unanswered. Two ratios, two populations:
+    failing pages over answered pages, unanswered requests over requests made.
+    P1 when either is half or more.
+    """
+    flow = flow_result["flow"]
+    severity = severity_for_flow(flow, len(flow_result["failures"]), flow_result["checked"])
+    unanswered = flow_result.get("unanswered") or []
+    if severity == "P2" and unanswered:
+        attempted = flow_result.get("attempted") or flow_result["checked"] + len(unanswered)
+        severity = severity_for_flow(flow, len(unanswered), attempted)
+    return severity
+
+
 # ---------------------------------------------------------------------------
 # Live flow runners (HTTP against production)
 # ---------------------------------------------------------------------------
@@ -1317,6 +1757,209 @@ async def _run_search_gold_top1(client: httpx.AsyncClient) -> dict:
             "misses": [r["query"] for r in misses],
             "per_entity": results,
         },
+    }
+
+
+async def _run_search_gold_family(client: httpx.AsyncClient) -> dict:
+    """#1206 / #14073: does the results page hold what each family-phrased search asks for?
+
+    One request a search, ``SEARCH_CONCURRENCY`` at a time, each given ``FAMILY_TIMEOUT_S``.
+    A search that could not be asked is not a miss. The first few are asked alone: when
+    none of them gets an answer the rest are not asked and the flow says it does not know
+    (Search being down is the gold set's ticket). Otherwise each one is listed as unasked.
+    """
+    import asyncio
+
+    sem = asyncio.Semaphore(SEARCH_CONCURRENCY)
+
+    async def _one(query: str, markers: tuple[str, ...]) -> dict:
+        async with sem:
+            try:
+                request = _get_json(client, "/api/events/search", {"q": query})
+                payload = await asyncio.wait_for(request, FAMILY_TIMEOUT_S)
+            except Exception as exc:
+                error = _redact(f"{type(exc).__name__}: {exc}")[:150]
+                return {"query": query, "markers": list(markers), "error": error}
+            unmet, noted = _family_marker_reading(payload, markers)
+            read = {"query": query, "markers": list(markers), "unmet": unmet, "ok": not unmet}
+            return {**read, "noted": noted} if noted else read
+
+    first, rest = GOLD_FAMILY[:SEARCH_CONCURRENCY], GOLD_FAMILY[SEARCH_CONCURRENCY:]
+    results = list(await asyncio.gather(*[_one(q, m) for q, m in first]))
+    if any("error" not in r for r in results):
+        results += await asyncio.gather(*[_one(q, m) for q, m in rest])
+    else:
+        not_asked = "not asked: the first searches got no answer"
+        results += [{"query": q, "markers": list(m), "error": not_asked} for q, m in rest]
+    asked = [r for r in results if "error" not in r]
+    unasked = [r for r in results if "error" in r]
+    misses = [r for r in asked if not r["ok"]]
+    evidence = {
+        "ok": len(asked) - len(misses),
+        "total": len(results),
+        "misses": [r["query"] for r in misses],
+        "unasked": [r["query"] for r in unasked],
+        "per_entity": results,
+    }
+    if results and not asked:
+        return {
+            "flow": _FAMILY_FLOW,
+            "checked": 0,
+            "passed": False,
+            "unknown": True,
+            "failures": [],
+            "evidence": evidence,
+        }
+    # Two counts over two populations (`severity_for_result`): a page that was
+    # answered and misses is a failure of Search; a request that got no answer is
+    # a failure of the transport, and nothing on it was checked.
+    return {
+        "flow": _FAMILY_FLOW,
+        "checked": len(asked),
+        "attempted": len(results),
+        "passed": not misses and not unasked,
+        "failures": [
+            {
+                "query": r["query"],
+                "detail": f"'{r['query']}' does not show: "
+                + "; ".join(r["unmet"])
+                + "".join(
+                    f" ({note})"
+                    for note in r.get("noted", [])
+                    if note.partition(": ")[0] in r["unmet"]
+                ),
+            }
+            for r in misses
+        ],
+        "unanswered": [
+            {
+                "query": r["query"],
+                "detail": f"no answer for this search, so nothing was checked: {r['error']}",
+            }
+            for r in unasked
+        ],
+        "evidence": evidence,
+    }
+
+
+async def _first_rows_remembered() -> dict[tuple[str, str, str], dict] | None:
+    """What each search box led with on its last answer: the last run's stored evidence.
+
+    ``None`` when that evidence cannot be read or is torn. A box that is missing from an
+    evidence that can be read is not known either: it may be the one that a ticket is open
+    for. Only a query that the list did not hold on that night, or a run without this
+    check at all (the night before its release), has no past.
+    """
+    from app.services.durable_snapshots import read_sentinel_evidence
+    from app.tasks.base import get_task_session
+
+    try:
+        async with get_task_session() as db:
+            last = await read_sentinel_evidence(
+                db,
+                identity="sentinel:flow",
+                redis_key="bainluck:flow_sentinel:last",
+            )
+    except Exception as exc:  # the memory is lost for tonight, the 34 answers are not
+        logger.warning("Flow sentinel: last run's evidence not read: %s", _redact(exc))
+        return None
+    flows = last.get("flows") if isinstance(last, dict) else None
+    if not isinstance(flows, list):
+        return None
+    mine = [f for f in flows if isinstance(f, dict) and f.get("flow") == _DROPDOWN_FLOW]
+    if not mine:
+        return None if "deadline" in str(last.get("errors")) else {}
+    evidence = mine[0].get("evidence")
+    rows = evidence.get("per_entity") if isinstance(evidence, dict) else None
+    if not isinstance(rows, list):
+        return None
+    stored = {
+        (row.get("query"), row.get("marker")): row.get("boxes")
+        for row in rows
+        if isinstance(row, dict)
+    }
+    every_query_is_there = len(stored) == evidence.get("total")
+    return {
+        (query, marker, box): _remembered_row(stored.get((query, marker)), box)
+        for query, marker in GOLD_DROPDOWN
+        if (query, marker) in stored or not every_query_is_there
+        for box in BOXES
+    }
+
+
+def _remembered_row(boxes: Any, box: str) -> dict:
+    """One box as the last run stored it, or "not known" when that is not whole."""
+    seen = boxes.get(box) if isinstance(boxes, dict) else None
+    if isinstance(seen, dict) and "right" in seen and "was_right" in seen:
+        # A row that is right has been right, and one that never answered has not.
+        whole = (seen["right"], seen["was_right"]) not in ((True, False), (None, True))
+        if whole:
+            return {key: seen.get(key) for key in ("first", "right", "was_right")}
+    return {"first": None, "right": None, "was_right": None}
+
+
+async def _run_search_gold_dropdown(client: httpx.AsyncClient) -> dict:
+    """#1206: does each search box still LEAD with the right row for the family's queries?"""
+    import asyncio
+
+    sem = asyncio.Semaphore(SEARCH_CONCURRENCY)
+
+    async def _ask(query: str) -> tuple[Any, str | None]:
+        async with sem:
+            try:
+                request = _get_json(client, "/api/events/typeahead", {"q": query})
+                return await asyncio.wait_for(request, DROPDOWN_TIMEOUT_S), None
+            except Exception as exc:
+                return None, _redact(f"{type(exc).__name__}: {exc}")[:150]
+
+    remembered = await _first_rows_remembered()
+    answers = await asyncio.gather(*[_ask(q) for q, _ in GOLD_DROPDOWN])
+    if remembered is None:  # once more, now that some time has passed
+        remembered = await _first_rows_remembered()
+    rows = []
+    for (query, marker), (answer, error) in zip(GOLD_DROPDOWN, answers):
+        row = judge_first_rows(query, marker, answer, remembered)
+        rows.append({**row, "error": error} if error else row)
+    answered = [r for r in rows if any(s["answered"] for s in r["boxes"].values())]
+    unsettled = dropdown_unsettled(rows)
+    misses = dropdown_misses(rows)
+    evidence = {
+        "right": {
+            box: sum(1 for r in rows if r["boxes"][box]["answered"] and r["boxes"][box]["right"])
+            for box in BOXES
+        },
+        "total": len(rows),
+        "no_answer": [r["query"] for r in rows if r not in answered],
+        "not_settled_tonight": unsettled,
+        "never_right_yet": [
+            f"'{r['query']}' {_SEARCH_BOX_WORDS[box]}: {seen['first'] or 'nothing'}"
+            for r in answered
+            for box, seen in r["boxes"].items()
+            if seen["answered"] and not seen["right"] and seen["was_right"] is False
+        ],
+        "per_entity": rows,
+    }
+    if not misses and (unsettled or not answered):
+        reason = (
+            f"{len(unsettled)} first rows could not be settled tonight"
+            if answered
+            else "the dropdown answered no query"
+        )
+        return {
+            **_unknown_flow(_DROPDOWN_FLOW, reason, **evidence),
+            "checked": len(answered),
+        }
+    return {
+        "flow": _DROPDOWN_FLOW,
+        "checked": len(answered),
+        "passed": not misses,
+        # A lost row without an answer tonight stays in the ticket beside tonight's.
+        "failures": [
+            {"query": r["query"], "detail": _dropdown_detail(r)}
+            for r in rows
+            if any(_is_lost(seen) for seen in r["boxes"].values())
+        ],
+        "evidence": evidence,
     }
 
 
@@ -1923,6 +2566,7 @@ async def _run_category_discover(client: httpx.AsyncClient) -> dict:
     failures = []
     checked = 0
     ladder_refused = 0
+    sample = {}
 
     # (a) Category pages non-empty.
     for path, empty_check in (
@@ -1946,12 +2590,19 @@ async def _run_category_discover(client: httpx.AsyncClient) -> dict:
                                {"limit": "50", "include_events": "false", "include_futures": "true"})
         all_feed_items = feed.get("items", [])
         items = [i for i in all_feed_items if i.get("type") == "futures"]
+        examined = min(len(items), FEED_QUALITY_TOP_N)
+        sample = {
+            "feed_items": len(all_feed_items),
+            "futures_examined": examined,
+            "futures_shortfall": FEED_QUALITY_TOP_N - examined,
+        }
         if not items:
             failures.append({"detail": "/api/feed first page returned zero futures items"})
         else:
             from app.utils.feed_quality_debug import build_feed_quality_debug
 
             debug = build_feed_quality_debug(items, ground_truth_items=[], top_n=FEED_QUALITY_TOP_N)
+            sample["unexplained_futures"] = examined - debug["summary"]["explanation_ok_count"]
             fq_fails = feed_quality_failures(debug["summary"])
             for f in fq_fails:
                 failures.append({"detail": f"feed {f['metric']}={f['value']} (target {f['target']})"})
@@ -1965,7 +2616,7 @@ async def _run_category_discover(client: httpx.AsyncClient) -> dict:
         "checked": checked,
         "passed": len(failures) == 0,
         "failures": failures,
-        "evidence": {"checks": checked, "ladder_refused": ladder_refused},
+        "evidence": {"checks": checked, "ladder_refused": ladder_refused, **sample},
     }
 
 
@@ -2593,6 +3244,15 @@ def coverage_phrase(flow_result: dict) -> str:
     cov = flow_result.get("coverage")
     n = len(flow_result.get("failures") or [])
     checked = flow_result.get("checked", 0)
+    unanswered = flow_result.get("unanswered") or []
+    if unanswered:
+        # #1206: requests that got no answer are stated beside the failures, each
+        # over its own population, never added to one and left out of the other.
+        attempted = flow_result.get("attempted") or checked + len(unanswered)
+        return (
+            f"{n} failing of {checked} answered; "
+            f"{len(unanswered)} of {attempted} requests got no answer"
+        )
     if not isinstance(cov, dict) or cov.get("mode") != "sampled":
         return f"{n} failing, {checked} checked"
     pop = cov.get("population")
@@ -2677,7 +3337,22 @@ def build_flow_redetect_comment(flow_result: dict) -> str:
         "first-file and does NOT reflect them):",
     ]
     parts += render_failure_lines(flow_result["failures"], cap=20)
+    parts += _unanswered_lines(flow_result, cap=20)
     return "\n".join(parts)
+
+
+def _unanswered_lines(flow_result: dict, cap: int = 40) -> list[str]:
+    """The requests a flow could not get an answer for, under their own heading."""
+    unanswered = flow_result.get("unanswered") or []
+    if not unanswered:
+        return []
+    attempted = flow_result.get("attempted") or flow_result.get("checked", 0) + len(unanswered)
+    return [
+        "",
+        f"**Requests with no answer: {len(unanswered)} of {attempted}** "
+        "(nothing was checked on these; they are not counted as failing):",
+        *render_failure_lines(unanswered, cap=cap),
+    ]
 
 
 def build_flow_issue_body(flow_result: dict, *, refreshed: bool = False) -> str:
@@ -2735,6 +3410,7 @@ def build_flow_issue_body(flow_result: dict, *, refreshed: bool = False) -> str:
         ]
     parts += ["", "### Failures"]
     parts += render_failure_lines(flow_result["failures"])
+    parts += _unanswered_lines(flow_result)
 
     ev = flow_result.get("evidence") or {}
     if ev:
@@ -2801,7 +3477,7 @@ def file_flow_issue(flow_result: dict, open_issues: list[dict] | None = None) ->
 
     flow = flow_result["flow"]
     fp = flow_fingerprint(flow)
-    severity = severity_for_flow(flow, len(flow_result["failures"]), flow_result["checked"])
+    severity = severity_for_result(flow_result)
     labels = [
         "alert-intake",
         "needs-agent",
@@ -2886,6 +3562,8 @@ async def _run_flow_sentinel(
     runners = (
         ("search_gold_set", lambda c: _run_search_gold_set(c, canary)),
         ("search_gold_top1", _run_search_gold_top1),
+        ("search_gold_dropdown", _run_search_gold_dropdown),
+        ("search_gold_family", _run_search_gold_family),
         ("duplicate_events", _run_duplicate_events),
         ("event_completeness", _run_event_completeness),
         ("sports_feed_events", _run_sports_feed_events),
@@ -2905,7 +3583,7 @@ async def _run_flow_sentinel(
     )
 
     async with httpx.AsyncClient(base_url=FLOW_SENTINEL_API, timeout=HTTP_TIMEOUT,
-                                 follow_redirects=True) as client:
+                                 follow_redirects=True, headers=ASKED_BY) as client:
         for name, runner in runners:
             # A runner may own MORE THAN ONE flow when the flows share one
             # expensive measurement (#1980: the score class and the linkage class

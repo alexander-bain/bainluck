@@ -3,6 +3,7 @@ import {
   MARQUEE_FINAL_MAX_AGE_HOURS,
   isStale,
 } from "@/lib/discover/feedFreshness";
+import { applyFinishedCardGuard } from "@/lib/sports/finishedCardGuard";
 import type { FeedItem } from "@/lib/types";
 
 // L2-214 Item 0/2 — the PRODUCTION client freshness gate the Discover page uses.
@@ -265,5 +266,41 @@ describe("discover client freshness — a kept marquee final gets fourteen hours
         }),
       ),
     ).toBe(false);
+  });
+});
+
+describe("discover client freshness — a started game is not upcoming (#14732)", () => {
+  const NOW = Date.parse("2020-06-10T18:00:00Z");
+  const MINUTE = 60 * 1000;
+
+  beforeEach(() => jest.useFakeTimers({ now: NOW }));
+  afterEach(() => jest.useRealTimers());
+
+  function startedAgo(minutes: number, extra: Record<string, unknown> = {}): FeedItem {
+    const item = event({ commence_time: new Date(NOW - minutes * MINUTE).toISOString() });
+    Object.assign(item.data, extra);
+    return item;
+  }
+
+  it("drops a scheduled game 2h01m after its start, keeps it at 1h59m", () => {
+    expect(isStale(startedAgo(121))).toBe(true);
+    expect(isStale(startedAgo(119))).toBe(false);
+    expect(isStale(startedAgo(120))).toBe(false);
+  });
+
+  it("gives a placeholder start 24 hours", () => {
+    expect(isStale(startedAgo(23 * 60 + 59, { start_is_tbd: true }))).toBe(false);
+    expect(isStale(startedAgo(24 * 60 + 1, { start_is_tbd: true }))).toBe(true);
+  });
+
+  it("leaves live and suspended games, and unreadable starts, alone", () => {
+    expect(isStale(startedAgo(600, { status: "live" }))).toBe(false);
+    expect(isStale(startedAgo(600, { status: "suspended" }))).toBe(false);
+    expect(isStale(startedAgo(600, { commence_time: "" }))).toBe(false);
+  });
+
+  it("does not take the game off /sports", () => {
+    const items = [startedAgo(600), startedAgo(-60)];
+    expect(applyFinishedCardGuard(items).items).toEqual(items);
   });
 });

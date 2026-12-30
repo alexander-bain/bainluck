@@ -14,10 +14,10 @@ import type { DebugItem, FeedDebugResponse } from "./types";
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 const LABELS = [
-  { key: "love", label: "Love", color: "bg-accent-live text-white", desc: "Should be higher" },
+  { key: "love", label: "Love", color: "bg-kit-accent text-kit-inverse", desc: "Should be higher" },
   { key: "fine", label: "Fine", color: "bg-surface-elevated text-text-primary", desc: "Acceptable" },
-  { key: "bad", label: "Bad", color: "bg-accent-warning text-white", desc: "Should be lower" },
-  { key: "kill", label: "Kill", color: "bg-accent-danger text-white", desc: "Never show" },
+  { key: "bad", label: "Bad", color: "bg-kit-warn text-kit-inverse", desc: "Should be lower" },
+  { key: "kill", label: "Kill", color: "bg-accent-danger text-kit-inverse", desc: "Never show" },
 ] as const;
 
 const REASON_TAGS = [
@@ -222,11 +222,8 @@ export default function ReviewTab() {
         include_futures: "true",
         event_pct: "0.15",
         debug: "true",
-        secret,
       });
-      const token = await getIdToken();
-      const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
-      const res = await fetch(`${API_URL}/api/feed?${params}`, { headers });
+      const res = await adminFetch(`/api/feed?${params}`, secret);
       if (!res.ok) throw new Error(`Feed error: ${res.status}`);
       const body = await res.json();
       return {

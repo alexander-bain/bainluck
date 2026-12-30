@@ -26,6 +26,10 @@ export function pairedMetricSetMarketIds(sets: readonly PairedMetricSet[]): numb
     if (!ps.stage_2_settled && typeof ps.stage_2_market?.id === 'number' && ps.stage_2_market.id > 0) {
       ids.add(ps.stage_2_market.id);
     }
+    // #13772: one column can hold two races (the Golden Globes' drama and comedy).
+    if (!ps.stage_1_settled) {
+      for (const link of ps.market_links ?? []) ids.add(link.id);
+    }
   }
   return [...ids];
 }

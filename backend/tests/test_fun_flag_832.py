@@ -329,6 +329,11 @@ async def test_fun_flagged_low_volume_market_enters_enrich_backlog_ahead_of_405_
             return []
 
         seen_market_names: list[str] = []
+        # The notes are merged in Postgres' own jsonb (#11727); this test is about which
+        # market is asked first, and SQLite cannot run that merge.
+        monkeypatch.setattr(
+            enrich_markets, "_metadata_with", lambda owned, without=None: owned
+        )
 
         def _fake_chat(_kind, _client, **kwargs):
             seen_market_names.append(kwargs["messages"][0]["content"])

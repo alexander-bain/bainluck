@@ -5639,7 +5639,7 @@ extension OddsChartView {
         var style = Date.FormatStyle.dateTime.hour().minute()
         style.timeZone = timeZone
         let formattedTime = endedAt.formatted(style).replacingOccurrences(of: "\u{202F}", with: " ")
-        return "\(base) · \(formattedTime)"
+        return "\(base) · \(formattedTime) \(clockZoneLabel(for: endedAt, in: timeZone))"
     }
 
     /// #11449 — A finished match whose settled outcome is a draw never stamps

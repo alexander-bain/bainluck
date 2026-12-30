@@ -10,6 +10,16 @@ RESULT_BUNDLE="$OUT/BainLuckTests.xcresult"
 mkdir -p "$OUT"
 rm -rf "$RESULT_BUNDLE"
 
+# The hosted job is cancelled at 90 minutes, and a cancelled job files no result.
+# This script ends itself at 82, which leaves time for the upload and the issue
+# (#14412). `SECONDS` counts from the start of this shell.
+BUDGET_SECONDS="${NIGHTLY_IPHONE_BUDGET_SECONDS:-4920}"
+step() {  # step <log> <command...>: run it inside what is left of the budget
+  local log="$1"; shift
+  python3 "$ROOT/tools/nightly_iphone_step.py" --log "$log" \
+    --seconds "$((BUDGET_SECONDS - SECONDS))" -- "$@"
+}
+
 if [[ -z "${DEVELOPER_DIR:-}" ]]; then
   if [[ -d /Applications/Xcode_27.2.app/Contents/Developer ]]; then
     export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
@@ -86,29 +96,42 @@ xcodebuild -resolvePackageDependencies \
   -derivedDataPath "$DERIVED" \
   > "$OUT/resolve.log" 2>&1
 
+COMMON=(
+  -project "$ROOT/ios/Bain Luck/Bain Luck.xcodeproj"
+  -scheme BainLuckTests
+  -configuration Debug
+  -destination "platform=iOS Simulator,id=$SIM_UDID"
+  -derivedDataPath "$DERIVED"
+  CODE_SIGNING_ALLOWED=NO
+  'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'
+)
+
+# Build once, then run every test from that build. A test that hangs costs one
+# minute: unit tests here take well under a second.
+: > "$OUT/tests.log"
+READY_AT=$SECONDS
 set +e
-xcodebuild test \
-  -project "$ROOT/ios/Bain Luck/Bain Luck.xcodeproj" \
-  -scheme BainLuckTests \
-  -configuration Debug \
-  -destination "platform=iOS Simulator,id=$SIM_UDID" \
-  -derivedDataPath "$DERIVED" \
-  -resultBundlePath "$RESULT_BUNDLE" \
-  -parallel-testing-enabled NO \
-  -jobs 2 \
-  -collect-test-diagnostics never \
-  -test-timeouts-enabled YES \
-  -maximum-test-execution-time-allowance 180 \
-  CODE_SIGNING_ALLOWED=NO \
-  'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' \
-  > "$OUT/tests.log" 2>&1
+step "$OUT/build.log" xcodebuild build-for-testing "${COMMON[@]}"
 TEST_EXIT=$?
+BUILT_AT=$SECONDS
+if [[ "$TEST_EXIT" -eq 0 ]]; then
+  step "$OUT/tests.log" xcodebuild test-without-building "${COMMON[@]}" \
+    -resultBundlePath "$RESULT_BUNDLE" \
+    -parallel-testing-enabled NO \
+    -collect-test-diagnostics never \
+    -test-timeouts-enabled YES \
+    -default-test-execution-time-allowance 60 \
+    -maximum-test-execution-time-allowance 60
+  TEST_EXIT=$?
+else
+  python3 "$ROOT/tools/nightly_iphone_step.py" --describe-build --log "$OUT/build.log"
+fi
 set -e
 
 printf '%s\n' "$TEST_EXIT" > "$OUT/test-exit.txt"
-if [[ "$TEST_EXIT" -ne 0 ]]; then
-  tail -100 "$OUT/tests.log" >&2 || true
-fi
+echo "Setup $((READY_AT / 60)) min, build $(((BUILT_AT - READY_AT) / 60)) min, tests $(((SECONDS - BUILT_AT) / 60)) min; exit code $TEST_EXIT (124: this script's own ${BUDGET_SECONDS} s limit)."
+# The job log is public: it names the failed tests. What each one said stays in tests.log.
+python3 "$ROOT/tools/nightly_iphone_step.py" --describe --log "$OUT/tests.log" | tee "$OUT/slowest-classes.txt"
 
 python3 "$ROOT/tools/watch_iphone_receipt.py" \
   --log "$OUT/tests.log" \

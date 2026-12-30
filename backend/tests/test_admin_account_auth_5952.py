@@ -27,8 +27,8 @@ from app.routes import admin_utils
 # placeholder failed that gate on #6024 and cost a sha; a joined list has no
 # high-entropy literal to score.
 ADMIN_TOKEN = "-".join(["machine", "token", "for", "lanes"])
-ALEX_UID = "firebase-alex"
-ALEX_EMAIL = "alex.bain@gmail.com"
+ALEX_UID = "firebase-casey"
+ALEX_EMAIL = "owner@example.com"
 # Alex's real production row, and the id that `DEFAULT_ADMIN_USER_IDS` already
 # carries in code — measured 2026-09-13 against production `users`. The ship
 # needed no new allowlist entry and no new config var, which is why this suite
@@ -336,7 +336,7 @@ async def test_account_admin_cannot_run_a_destructive_route(monkeypatch):
     monkeypatch.setenv("ADMIN_TOKEN_DESTRUCTIVE", "second-token")
     _verifies_as(monkeypatch, {"uid": ALEX_UID, "email": ALEX_EMAIL})
 
-    request = _request(token="alex-google-account-token")
+    request = _request(token="owner-google-account-token")
     request.headers[admin_utils.DESTRUCTIVE_TOKEN_HEADER] = "second-token"
     assert await admin_utils._stamp_account_admin(request, db=_DB(_alex_row()))
 
@@ -376,7 +376,7 @@ async def test_resolution_failure_never_raises_and_never_grants(monkeypatch):
     including the machine-token ones — into a 500 during an unrelated outage.
     """
     _verifies_as(monkeypatch, {"uid": ALEX_UID, "email": ALEX_EMAIL})
-    request = _request(token="alex-google-account-token")
+    request = _request(token="owner-google-account-token")
 
     assert await admin_utils._stamp_account_admin(request, db=_ExplodingDB()) is None
     with pytest.raises(HTTPException) as exc:

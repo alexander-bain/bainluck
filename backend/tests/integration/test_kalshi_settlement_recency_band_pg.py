@@ -2343,3 +2343,159 @@ async def test_the_tail_still_reaches_what_band_seven_refuses(pg_engine):
 
     for ticker in ("X7PURGED-26JUL10", "X7NODATE-26SEP02", "X7GUESS-26SEP02", "X7NEAR-26JUL20"):
         assert ticker in tail
+
+
+# ---------------------------------------------------------------------------
+# #4057 — events the venue never answers must not hold every place in the band
+# ---------------------------------------------------------------------------
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_the_second_half_hourly_run_reaches_results_behind_400_quiet_events(
+    pg_engine, monkeypatch
+):
+    """400 settled events Kalshi finished without a yes or no sit at the head of
+    the band, and 10 events with a real result settled just before them. The
+    first run spends all 400 places on the quiet ones. The second must reach the
+    10, and it must not have written anything on the 400."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    import app.tasks.backfill_winners as bw
+    from tests import _kalshi_service_fake as kalshi_service_fake
+
+    async with pg_engine.begin() as conn:
+        await conn.execute(text("DELETE FROM futures_outcomes"))
+        await conn.execute(text("DELETE FROM futures_markets"))
+        events = [
+            {"t": f"{prefix}-{i:03d}", "h": hours, "s": i}
+            for prefix, n, hours in (("QUIET", 400, 2), ("RESULT", 10, 30))
+            for i in range(1, n + 1)
+        ]
+        await conn.execute(
+            text(
+                "INSERT INTO futures_markets (source, external_id, name, category,"
+                " mutually_exclusive, status, settled_at, resolution_date)"
+                " VALUES ('kalshi', :t, 'Otters win', 'championship', true, 'resolved',"
+                " now() - make_interval(hours => :h, secs => :s),"
+                " now() - make_interval(hours => :h, secs => :s))"
+            ),
+            events,
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO futures_outcomes (market_id, external_id, name, is_winner)"
+                " VALUES ((SELECT id FROM futures_markets WHERE external_id = :t),"
+                " :t || '-YES', 'Otters', NULL)"
+            ),
+            events,
+        )
+
+    class _Venue:
+        def __init__(self):
+            self.asked = []
+
+        async def get_event(self, ticker):
+            self.asked.append(ticker)
+            result = "yes" if ticker.startswith("RESULT") else "scalar"
+            return {"markets": [
+                {"ticker": f"{ticker}-YES", "status": "finalized", "result": result}]}
+
+        async def close(self):
+            return None
+
+    store: dict[str, str] = {}
+
+    class _Redis:
+        get = staticmethod(store.get)
+
+        def setex(self, key, ttl, value):
+            store[key] = value
+
+        def delete(self, key):
+            store.pop(key, None)
+
+    maker = async_sessionmaker(pg_engine, expire_on_commit=False)
+    venue = _Venue()
+    monkeypatch.setattr(bw, "get_task_session", lambda *a, **k: maker())
+    monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda *a, **k: _Redis())
+    kalshi_service_fake.install(monkeypatch, venue)
+
+    first = await bw._backfill_kalshi_winners(limit=2000, fast_lane_only=True)
+    assert len(venue.asked) == first["fresh_selected"] == 400
+    assert not any(t.startswith("RESULT") for t in venue.asked)
+    assert (first["fresh_graded"], first["fresh_quiet"]) == (0, 400)
+
+    venue.asked.clear()
+    second = await bw._backfill_kalshi_winners(limit=2000, fast_lane_only=True)
+    assert sorted(venue.asked) == [f"RESULT-{i:03d}" for i in range(1, 11)]
+    assert (second["fresh_resting"], second["fresh_graded"]) == (400, 10)
+
+    async with pg_engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    "SELECT split_part(external_id, '-', 1) AS kind, is_winner,"
+                    " resolution_source, count(*) AS n FROM futures_outcomes"
+                    " GROUP BY 1, 2, 3 ORDER BY 1"
+                )
+            )
+        ).all()
+    assert [tuple(r) for r in rows] == [
+        ("QUIET", None, None, 400),
+        ("RESULT", True, "api_settlement", 10),
+    ]
+
+
+@needs_postgres
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+async def test_the_coverage_check_judges_two_weeks_and_a_void_is_an_answer(
+    pg_engine, source
+):
+    """The watchdog's own statement (#4057, #6564): a voided outcome, one that
+    settled today and one from last month do not fail it; one that settled three
+    days ago with no result does."""
+    from app.tasks.data_quality_watchdog import CHECKS, passes_threshold
+
+    check = next(c for c in CHECKS if c["name"] == f"{source}_winner_coverage")
+
+    async def _add(conn, key, days, n, won, mark):
+        market_id = (
+            await conn.execute(
+                text(
+                    "INSERT INTO futures_markets (source, external_id, name, category,"
+                    " mutually_exclusive, status, settled_at) VALUES (:s, :k, 'Otters win',"
+                    " 'championship', true, 'resolved', now() - make_interval(days => :d))"
+                    " RETURNING id"
+                ),
+                {"s": source, "k": key, "d": days},
+            )
+        ).scalar_one()
+        await conn.execute(
+            text(
+                "INSERT INTO futures_outcomes (market_id, external_id, name, is_winner,"
+                " resolution_source) VALUES (:m, :k, 'Otters', :w, :r)"
+            ),
+            [
+                {"m": market_id, "k": f"{key}{i}", "w": won, "r": mark}
+                for i in range(n)
+            ],
+        )
+
+    async def _value():
+        async with pg_engine.connect() as conn:
+            return (await conn.execute(text(check["query"]))).scalar()
+
+    async with pg_engine.begin() as conn:
+        await conn.execute(text("DELETE FROM futures_outcomes"))
+        await conn.execute(text("DELETE FROM futures_markets"))
+        await _add(conn, "GRADED", 3, 50, True, "api_settlement")
+        await _add(conn, "VOID", 3, 50, None, "ungradeable_result")
+        await _add(conn, "TODAY", 0, 50, None, None)
+        await _add(conn, "LASTMONTH", 40, 50, None, None)
+    assert passes_threshold(await _value(), check)
+    assert float(await _value()) == 100.0
+
+    async with pg_engine.begin() as conn:
+        await _add(conn, "MISSED", 3, 2, None, None)
+    assert not passes_threshold(await _value(), check)

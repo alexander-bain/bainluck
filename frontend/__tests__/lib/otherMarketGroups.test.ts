@@ -138,7 +138,7 @@ describe("buildMarketSection — grouping (gap K11)", () => {
   test("drops the redundant statistic from the row but KEEPS the threshold", () => {
     const section = buildMarketSection(rows);
     const homeRuns = section.categories[0].cards.find((c) => c.name === "Home Runs")!;
-    expect(homeRuns.outcomes.map((o) => o.label)).toContain("Aaron Judge O/U 0.5");
+    expect(homeRuns.outcomes.map((o) => o.label)).toContain("Aaron Judge: at least 1");
     // Acuña was withheld, so his label must be absent entirely.
     expect(homeRuns.outcomes.some((o) => o.label.startsWith("Ronald Acuña"))).toBe(false);
   });
@@ -481,7 +481,7 @@ describe("buildMarketSection — the live US Open wire", () => {
     // after the matchup.
     const section = buildMarketSection(USO_WIRE, { completedSets: 1 });
     expect(section.categories.map((c) => c.title)).not.toContain(PLAYER_PROPS_CATEGORY);
-    expect(labelsOf(section)).not.toContain("US Open WTA O/U 2.5");
+    expect(labelsOf(section)).not.toContain("US Open WTA: at least 3");
   });
 
   test("a set already played is marked decided; the set being played is not", () => {

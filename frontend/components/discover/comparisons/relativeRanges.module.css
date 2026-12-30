@@ -1,0 +1,29 @@
+.rangeSwitch {
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  margin-bottom: 14px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--kit-track);
+  color: var(--kit-primary);
+  font-size: 14px;
+  font-weight: 650;
+  text-align: center;
+}
+
+.rangeSwitch label { position: relative; cursor: pointer; }
+.rangeSwitch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+
+.rangeSwitch span {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 4px;
+  border-radius: 10px;
+}
+
+.rangeSwitch input:checked + span { background: var(--kit-accent); color: var(--kit-inverse); }
+.rangeSwitch input:focus-visible + span { outline: 2px solid var(--kit-accent); outline-offset: 2px; }
+@media (forced-colors: active) {
+  .rangeSwitch input:checked + span { border: 2px solid Highlight; }
+}

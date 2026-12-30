@@ -16,6 +16,7 @@ prices. Real `Event` objects, not MagicMock, because the fold keys on attributes
 MagicMock would answer with truthy auto-attributes.
 """
 
+from tests.events_search_patches import events_and_search_source
 import ast
 import pathlib
 from datetime import datetime, timedelta, timezone
@@ -121,10 +122,7 @@ class TestPromotionFollowsTheSurvivor:
 
 
 def _typeahead_ast():
-    source = pathlib.Path("app/routes/events.py")
-    if not source.exists():  # pytest may run from the repo root
-        source = pathlib.Path("backend/app/routes/events.py")
-    tree = ast.parse(source.read_text())
+    tree = ast.parse(events_and_search_source())
     for node in tree.body:
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "typeahead_search":
             return node

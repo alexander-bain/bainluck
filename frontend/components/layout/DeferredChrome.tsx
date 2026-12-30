@@ -34,6 +34,7 @@
  */
 
 import dynamic from "next/dynamic";
+import ErrorBoundary from "@/components/ErrorBoundary";
 
 const NavigationProgressImpl = dynamic(
   () => import("@/components/NavigationProgress"),
@@ -77,14 +78,47 @@ function MobileSearchBox() {
   );
 }
 
+/**
+ * #14960: what stands in for a search control whose file did not arrive, in the
+ * same box as its placeholder above. A plain `<a>`, not next/link: a page that
+ * lost one file may be older than the site now being served, and a full page
+ * load is the visit that puts that right.
+ */
+function SearchLink({ className }: { className: string }) {
+  return (
+    <a href="/search" className={`block w-full rounded-full py-1.5 text-sm text-text-muted ${className}`}>
+      Search
+    </a>
+  );
+}
+
+/**
+ * Each piece has its own boundary (#14960). A failed download is thrown while
+ * React draws the piece, and the only thing above these that caught it was the
+ * whole-page error screen: a lost progress bar took the page with it. The bar's
+ * fallback is an empty fragment, not `null`, because the shared boundary reads
+ * an empty `fallback` as "print the default message".
+ */
 export function DeferredNavigationProgress() {
-  return <NavigationProgressImpl />;
+  return (
+    <ErrorBoundary fallback={<></>}>
+      <NavigationProgressImpl />
+    </ErrorBoundary>
+  );
 }
 
 export function DeferredSearchBar({ compact }: { compact?: boolean }) {
-  return <SearchBarImpl compact={compact} />;
+  return (
+    <ErrorBoundary fallback={<SearchLink className="bg-surface-elevated border border-surface-border px-4" />}>
+      <SearchBarImpl compact={compact} />
+    </ErrorBoundary>
+  );
 }
 
 export function DeferredMobileSearchTrigger() {
-  return <MobileSearchTriggerImpl />;
+  return (
+    <ErrorBoundary fallback={<SearchLink className="bg-surface-elevated/80 px-3" />}>
+      <MobileSearchTriggerImpl />
+    </ErrorBoundary>
+  );
 }

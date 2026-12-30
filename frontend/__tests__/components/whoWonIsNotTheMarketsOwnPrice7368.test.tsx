@@ -177,7 +177,7 @@ describe("#7368 — the accuracy page's answer to 'how do we know who won?'", ()
     // Positive arms first: the section, the bullet, then what it must say.
     expect(text).toContain("How We Measure This");
     expect(text).toContain("How do we know who won?");
-    expect(text).toContain("the venue’s own settlement");
+    expect(text).toContain("each market’s own published settlement");
     expect(text).toContain("left out of the curve");
   });
 

@@ -88,20 +88,19 @@ async def test_ugr_union_cte_hoists_page_id_exclusion_outside_arms():
 
 
 @pytest.mark.asyncio
-async def test_folded_twins_batch_uses_single_pg_unnest_join_and_dedups_multitag_twins():
-    """On Postgres, >1 canonicals run 1 unnest+jsonb_build_array query and dedupe multi-tag twins."""
-    executed_sql: list[str] = []
+async def test_folded_twins_batch_is_one_pg_statement_with_its_ids_as_constants():
+    """On Postgres a page is one round trip, a hundred `@>` arms to a branch (#16611).
+
+    It was a join against `unnest(tags)` from Dec 14 to 23, 2026. The planner
+    guesses that a joined tag matches 1% of `events`, so it read the whole table in
+    some runs: up to 1,790 lookups a day were cancelled at their time limit.
+    """
+    executed = []
 
     async def _capture_execute(stmt, *args, **kwargs):
-        sql = str(
-            stmt.compile(
-                dialect=postgresql.dialect(),
-                compile_kwargs={"literal_binds": True},
-            )
-        )
-        executed_sql.append(sql)
+        executed.append(stmt.compile(dialect=postgresql.dialect()))
         twin_tags = ["provenance:duplicate-of:101", "provenance:duplicate-of:102"]
-        # Simulate the JOIN returning the same multi-tag twin row once per matching unnest tag.
+        # A twin tagged against two games of the page comes back once per branch.
         row = (
             501,
             "Cedar Hawks",
@@ -136,10 +135,14 @@ async def test_folded_twins_batch_uses_single_pg_unnest_join_and_dedups_multitag
     canonicals, folded = await pd_mod._folded_twins_batch(fake_db, events)
 
     assert len(canonicals) == 250
-    assert len(executed_sql) == 1
-    assert "unnest(" in executed_sql[0]
-    assert "jsonb_build_array" in executed_sql[0]
-    assert "events.event_tags @>" in executed_sql[0]
+    assert len(executed) == 1
+    sql = str(executed[0])
+    assert "unnest(" not in sql
+    assert "JOIN" not in sql.upper()
+    branches = sql.split("UNION ALL")
+    assert [branch.count("events.event_tags @>") for branch in branches] == [100, 100, 50]
+    asked = sorted(tag for tags in executed[0].params.values() for tag in tags)
+    assert asked == sorted(f"provenance:duplicate-of:{event.id}" for event in events)
     assert len(folded[101]) == 1
     assert len(folded[102]) == 1
     assert folded[101][0][0] == 501

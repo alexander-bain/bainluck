@@ -191,6 +191,40 @@ nonisolated struct ShowdownLinkSavedRound15350: Codable, Equatable, Identifiable
     var expiresAt: String
     var lastKnownSeatCount: Int
     var lastKnownSeatNames: [String]
+    /// True when `nickname` came from an untouched automatic signed-in default (never explicitly edited).
+    var nicknameWasAutomatic: Bool? = nil
+
+    init(
+        roundCode: String,
+        sharePath: String,
+        createKey: String,
+        seatToken: String,
+        hasSubmitted: Bool,
+        nickname: String,
+        cards: [ShowdownLinkPublicCard15350],
+        draftGuesses: [Int],
+        draftIndex: Int,
+        createdAt: String,
+        expiresAt: String,
+        lastKnownSeatCount: Int,
+        lastKnownSeatNames: [String],
+        nicknameWasAutomatic: Bool? = nil
+    ) {
+        self.roundCode = roundCode
+        self.sharePath = sharePath
+        self.createKey = createKey
+        self.seatToken = seatToken
+        self.hasSubmitted = hasSubmitted
+        self.nickname = nickname
+        self.cards = cards
+        self.draftGuesses = draftGuesses
+        self.draftIndex = draftIndex
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt
+        self.lastKnownSeatCount = lastKnownSeatCount
+        self.lastKnownSeatNames = lastKnownSeatNames
+        self.nicknameWasAutomatic = nicknameWasAutomatic
+    }
 }
 
 /// Typed failures for link-shared Showdown routes (`backend/app/routes/guess_showdown.py`).

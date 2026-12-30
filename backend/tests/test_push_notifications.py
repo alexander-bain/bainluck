@@ -170,8 +170,8 @@ class TestDailyChallengePush:
             mock_send.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_sends_to_anonymous_token(self):
-        """Anonymous tokens (no user) get daily challenge by default."""
+    async def test_skips_anonymous_token(self):
+        """A device with no account has not asked for it (172-A, 525; #14691)."""
         dt = _fake_device_token(user_id=None)
 
         mock_session = AsyncMock()
@@ -189,17 +189,18 @@ class TestDailyChallengePush:
             mock_ctx.return_value.__aexit__ = AsyncMock(return_value=False)
 
             result = await _send_daily_challenge_push()
-            assert result["sent"] == 1
-            mock_send.assert_called_once()
+            assert (result["sent"], result["skipped"]) == (0, 1)
+            mock_send.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_deactivates_invalid_token(self):
         """Invalid tokens are marked inactive."""
-        dt = _fake_device_token(user_id=None)
+        dt = _fake_device_token(user_id=1)
+        user = _fake_user(user_id=1, push_preferences={"daily_challenge": True})
 
         mock_session = AsyncMock()
         mock_result = MagicMock()
-        mock_result.all.return_value = [(dt, None)]
+        mock_result.all.return_value = [(dt, user)]
         mock_session.execute = AsyncMock(return_value=mock_result)
 
         with (
@@ -273,26 +274,3 @@ class TestPushNotificationTaskImport:
         schedule = celery_app.conf.beat_schedule
         assert "daily-challenge-push" not in schedule
         assert "big-move-alerts" not in schedule
-
-
-class TestPushPreferencesDefaults:
-    """Verify push preference defaults are opt-in (True)."""
-
-    def test_default_daily_challenge_true(self):
-        """Users without explicit prefs get daily challenge by default."""
-        user = _fake_user(push_preferences=None)
-        # No prefs set means default to True
-        prefs = user.push_preferences if isinstance(user.push_preferences, dict) else {}
-        assert prefs.get("daily_challenge", True) is True
-
-    def test_default_big_moves_true(self):
-        """Users without explicit prefs get big move alerts by default."""
-        user = _fake_user(push_preferences={})
-        prefs = user.push_preferences if isinstance(user.push_preferences, dict) else {}
-        assert prefs.get("big_moves", True) is True
-
-    def test_opted_out_returns_false(self):
-        """Users who explicitly opted out get False."""
-        user = _fake_user(push_preferences={"daily_challenge": False, "big_moves": False})
-        assert user.push_preferences["daily_challenge"] is False
-        assert user.push_preferences["big_moves"] is False

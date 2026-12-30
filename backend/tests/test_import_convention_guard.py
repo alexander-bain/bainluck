@@ -87,3 +87,13 @@ def test_guard_actually_detects_the_bad_pattern():
     assert not BAD_IMPORT_RE.search("from app.utils.sport_keys import SPORT_LEAGUE_MAP")
     assert not BAD_IMPORT_RE.search("from backend_helpers import thing")
     assert not BAD_IMPORT_RE.search("# from backend.scripts.evals.foo import bar\n")
+
+
+def test_the_guard_against_real_names_holds():
+    """Not about imports. This file runs in every pull request's short check (412: D); a guard
+    that only reads the other tests is not picked there for a new test, so it starts here."""
+    from tests.test_no_real_names_in_fixtures_14723 import (
+        test_no_test_gains_a_real_name,
+    )
+
+    test_no_test_gains_a_real_name()

@@ -21,6 +21,8 @@ assertions read the `SET LOCAL statement_timeout` the resolver issues.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 import inspect
 import re
 
@@ -154,9 +156,7 @@ class TestTheConstants:
         )
 
     def test_the_warm_bound_is_env_tunable(self):
-        assert 'os.getenv("TYPEAHEAD_WARM_OUTCOME_ARM_TIMEOUT_MS"' in inspect.getsource(
-            events_mod
-        )
+        assert 'os.getenv("TYPEAHEAD_WARM_OUTCOME_ARM_TIMEOUT_MS"' in events_and_search_source()
 
 
 class TestTheShedLineNamesTheBoundThatApplied:

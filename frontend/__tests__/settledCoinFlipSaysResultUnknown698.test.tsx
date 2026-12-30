@@ -192,7 +192,7 @@ describe.each<Mode>(["explicit", "absent"])("62134744 (%s contract)", (mode) => 
 
   it("the chart caption says Result unknown instead of a bare Settled.", () => {
     expect(testIdText(html(), "futures-settled-caption")).toBe(
-      "Result unknown; chart shows recorded prices.",
+      "Result unknown; chart shows recorded probabilities.",
     );
   });
 
@@ -299,7 +299,7 @@ describe("SYNTHETIC boards", () => {
     expect(testIdText(h, "hero-resolved-chip")).toBe("Resolved");
     expect(h).not.toContain(">Won<");
     expect(count(h, 'data-testid="outcome-result-unknown"')).toBe(2);
-    expect(testIdText(h, "futures-settled-caption")).toBe("Result unknown; chart shows recorded prices.");
+    expect(testIdText(h, "futures-settled-caption")).toBe("Result unknown; chart shows recorded probabilities.");
   });
 
   it("a mixed board keeps its definite row and says Some results unknown", () => {

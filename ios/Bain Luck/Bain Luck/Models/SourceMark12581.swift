@@ -10,7 +10,7 @@ import Foundation
 /// ```
 /// "source_mark": {
 ///   "state": "blend" | "single" | "settled" | "none",
-///   "sources": [{"key", "name", "probability", "observed_at", "count"?}],
+///   "sources": [{"key", "name", "probability", "observed_at", "recorded_at"?, "count"?}],
 ///   "settled": {"source", "result", "at"},
 ///   "method"?: "<short calculation name>"
 /// }
@@ -28,14 +28,25 @@ nonisolated struct SourceMark: Decodable, Equatable, Sendable {
         let probability: Double?
         /// When THIS source's price was observed (#12581), not when the row was polled.
         let observedAt: String?
+        /// When the server stored exactly this price (#13263), sent only when it does
+        /// not know when the price was observed. The sheet prints it "As of 5:48 AM".
+        var recordedAt: String? = nil
         /// Sportsbooks only: how many books the line stands for.
         var count: Int? = nil
 
-        init(key: String, name: String, probability: Double?, observedAt: String?, count: Int? = nil) {
+        init(
+            key: String,
+            name: String,
+            probability: Double?,
+            observedAt: String?,
+            recordedAt: String? = nil,
+            count: Int? = nil
+        ) {
             self.key = key
             self.name = name
             self.probability = probability
             self.observedAt = observedAt
+            self.recordedAt = recordedAt
             self.count = count
         }
 
@@ -54,6 +65,8 @@ nonisolated struct SourceMark: Decodable, Equatable, Sendable {
             self.probability = try c.decodeIfPresent(Double.self, forKey: DynamicKey("probability"))
             self.observedAt = (try? c.decodeIfPresent(String.self, forKey: DynamicKey("observedAt")))
                 ?? (try? c.decodeIfPresent(String.self, forKey: DynamicKey("observed_at")))
+            self.recordedAt = (try? c.decodeIfPresent(String.self, forKey: DynamicKey("recordedAt")))
+                ?? (try? c.decodeIfPresent(String.self, forKey: DynamicKey("recorded_at")))
             self.count = try c.decodeIfPresent(Int.self, forKey: DynamicKey("count"))
         }
     }

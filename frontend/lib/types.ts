@@ -13,6 +13,10 @@ import type { PregameProjection, PregameProjectionUnavailable } from "@/lib/fina
 // and the hub's result rows and an event page's settled hero are the SAME fact,
 // so they share the one type (#2443).
 import type { TournamentResult } from "@/lib/tournamentResults";
+import type {
+  GroundedCommentaryPayload,
+  StoryRankedModulesPayload,
+} from "@/lib/storyComposerModules";
 
 /**
  * The `events` table's state vocabulary — ONE definition, because three
@@ -144,6 +148,7 @@ export interface ESPNData {
 }
 
 export interface TeamData {
+  slug?: string | null;
   primary_color: string | null;    // Hex e.g. "#552583"
   secondary_color: string | null;
   logo_small: string | null;       // Small logo URL
@@ -471,6 +476,8 @@ export interface LeagueContextData {
 
 export interface EventDetailResponse extends Event {
   current_odds?: CurrentOdds;
+  story_ranked_modules?: StoryRankedModulesPayload | null;
+  story_commentary?: GroundedCommentaryPayload | null;
   /**
    * #8315 — the pre-game reading the game's CARD prints (Kalshi → Polymarket →
    * sportsbooks, resolved server-side by the same call `/api/feed` uses). Served
@@ -958,7 +965,8 @@ export interface LiveOddsResponse {
 // Futures/Outrights types
 /** #698 — `app/utils/settlement_display.py`; `basis` names stored evidence, never a venue conclusion. */
 export interface SettlementDisplay {
-  verdict: "won" | "lost" | "unknown";
+  /** `void` (#12656): the venue settled the whole market and named no winner. */
+  verdict: "won" | "lost" | "unknown" | "void";
   basis: string;
 }
 
@@ -1010,9 +1018,13 @@ export interface FuturesOutcome {
    * out, and stamps it `query_match: true` plus `matched_rank`: its place on the
    * whole board by price, not its row index. Absent on every other row and every
    * other payload.
+   *
+   * #14073 — a live price patch keeps `matched_rank` true, and sets it to null
+   * when the place can no longer be known (`matchedOutcomeRepriced`). Null means
+   * "print no place for this row", not "count the row's index".
    */
   query_match?: boolean;
-  matched_rank?: number;
+  matched_rank?: number | null;
   last_updated: string | null;
   /**
    * #9387/#10224 — `representation=verified_title` only. This outcome's actual
@@ -1030,6 +1042,23 @@ export interface FuturesOutcome {
 export interface RelatedGameListing {
   event_id: number;
   question_count: number;
+}
+
+/** #14073 — see `FuturesMarket.matched_outcome`. The server's contract is the
+ *  docstring of `backend/app/utils/search_matched_outcome.py`. */
+export interface SearchMatchedOutcome {
+  /** The option's id: the id of its row in `top_outcomes`. */
+  id: number;
+  name: string;
+  /** 0 to 1, the number that row printed when the answer was built. A
+   *  probability and nothing else: the field carries no betting price. A live
+   *  price patch keeps it equal to the row's (`matchedOutcomeRepriced`). */
+  probability: number | null;
+  /** Its place on the board by price; 1 is the leader. Null when not known,
+   *  which a live price patch on part of a board can make it. */
+  rank: number | null;
+  /** The registry's thing it was matched through, or null for a match by words. */
+  entity_id: number | null;
 }
 
 export interface FuturesMarket {
@@ -1055,6 +1084,36 @@ export interface FuturesMarket {
   commence_time: string | null;
   resolution_date: string | null;
   top_outcomes?: FuturesOutcome[];
+  /**
+   * #14073 — `/api/events/search` only: the option the search names on this
+   * market, when it is not the board's own leader. `stanford march madness`
+   * reaches a champion board of seventy schools; this is Stanford. Null or
+   * absent when the search names no option here, when that option already
+   * leads, on a threshold ladder, and when it has no price to print. When
+   * present, the same option is `top_outcomes[0]` (`query_match: true`) and the
+   * board's leader follows it. Read it through `lib/searchMatchedOutcome`.
+   */
+  matched_outcome?: SearchMatchedOutcome | null;
+  /**
+   * #14073 — never served; set on a Search card by `lib/searchFuturesStream`.
+   * The newest prices the live price book holds for options of this board that
+   * the card does NOT list (null = withheld), highest first. A live answer can
+   * carry an option the card never showed, and once it is priced above a listed
+   * row that row is one place lower on the board than the rows alone say: the
+   * named option's place (`matchedOutcomeRepriced`) and the card's row badges
+   * (`FuturesCard`) both count these. Absent when the book holds none.
+   */
+  live_unlisted_prices?: (number | null)[];
+  /**
+   * #14073 — never served; set beside `live_unlisted_prices`. True when the book
+   * knows an option of this board has a newer price than the one it last held
+   * and was not sent that price (a live answer prices only its top options, but
+   * dates every option). The option may be one the card does not list, or a row
+   * of the card, which stays drawn at the last price it was sent. Where it now
+   * stands is not known, so nothing on the card states a place while this is
+   * set: not the named option's line, not a row badge, not "<name> leads".
+   */
+  live_place_unknown?: boolean;
   outcomes?: FuturesOutcome[];
   outcome_count: number;
   bookmakers?: string[];
@@ -1346,6 +1405,10 @@ export interface FuturesMarketDetailResponse extends FuturesMarket {
   /** #14658: on a single-date container_member, its parent `field` ladder
    *  (same `group_id`). Absent when none or not a single-date member. */
   parent_ladder?: { id: number; name: string } | null;
+  /** #15292: another venue's open next-team board for the same player, which
+   *  Search folded under one row. `closes` is that board's own closing date.
+   *  Absent when there is none. */
+  related_board?: { id: number; closes: string | null };
   /** #9387/#10224 — the EFFECTIVE representation, present only when the caller
    *  opted in. Absent ⇒ source (old server, or a caller that did not ask). */
   representation?: FuturesRepresentation;
@@ -1602,6 +1665,75 @@ export interface SeriesContextData {
   markets_by_family: Record<string, SeriesMarket[]>;
 }
 
+export interface CrossEventRippleSource {
+  key?: string;
+  name?: string;
+  label?: string;
+}
+
+export interface CrossEventRippleMark {
+  state?: string;
+  label?: string | null;
+  sources?: Array<string | CrossEventRippleSource>;
+  reason?: string | null;
+  [key: string]: unknown;
+}
+
+export interface CrossEventRipple {
+  market_id: number | null;
+  outcome_id?: number | null;
+  side: "home" | "away";
+  team_name: string;
+  team_logo?: string | null;
+  edge_type: "same_division" | "playoff_spot" | "same_conference" | "title_path";
+  edge_label: string;
+  label: string;
+  market_name: string;
+  probability: number;
+  delta_1h: number;
+  delta_1h_points: number;
+  delta_window: "1h";
+  last_updated: string | null;
+  href: string | null;
+  source_mark?: CrossEventRippleMark | null;
+  phase: string;
+  attribution_note?: string;
+}
+
+export interface StoryModule {
+  kind:
+    | "cross_event_ripple"
+    | "live_swing"
+    | "threshold_sweat"
+    | "series_picture"
+    | "prop_spotlight"
+    | "final_recap";
+  title: string;
+  rank: number;
+  score: number;
+  item_count: number;
+  reason: string;
+}
+
+export interface RippleContext {
+  edge_types: string[];
+  shared_division: string | null;
+  shared_conference: string | null;
+  withheld_stale_count: number;
+  withheld_unmoved_count: number;
+  game_price_fresh: boolean;
+}
+
+export interface StoryComposition {
+  schema_version: number;
+  surface: string;
+  phase: "pre_event" | "in_play" | "intermission" | "delayed" | "settled";
+  modules: StoryModule[];
+  filtered_prop_count: number;
+  ripples: CrossEventRipple[];
+  ripple_context: RippleContext;
+}
+
 export interface RelatedFuturesResponse {
   event_id: number;
   home_team: string;
@@ -1615,6 +1747,7 @@ export interface RelatedFuturesResponse {
   event_status?: string;
   box_score?: Record<string, Record<string, number>> | null;
   league_context?: LeagueContextData | null;
+  story_composition?: StoryComposition | null;
 }
 
 // EI (Excitement Index) rankings types
@@ -1658,6 +1791,10 @@ export interface SearchTeam {
   logo: string | null;
   record: string | null;
   sport_key: string | null;
+  /** #14073: the plain name of a school's sport ("Football", "Men's Basketball",
+   *  "Women's Basketball"), served on a college football or basketball card only. Print
+   *  it as served; a card without it names its league as before. */
+  sport_label?: string | null;
   /** Server-owned whole-name, nickname or curated misspelling match. */
   query_names_team?: boolean;
 }
@@ -1710,6 +1847,27 @@ export interface SearchCardNumberMeta {
   pool_limit?: number;
 }
 
+/** #14073: the instant answer of a results page. The server's contract is the
+ *  docstring of `backend/app/utils/search_instant_answer.py`. Probabilities only. */
+export interface SearchInstantAnswerRow {
+  /** The card the number was read off: link to that market. */
+  market_id: number;
+  /** The option's row on that card. */
+  outcome_id: number;
+  /** That card's title. */
+  label: string;
+  /** 0 to 1. A fallback: print the card's own row for `outcome_id` when it is held. */
+  probability: number;
+}
+
+export interface SearchInstantAnswer {
+  /** The option the search names, as the cards print it. */
+  label: string;
+  entity_id: number | null;
+  /** 2 to 4, in the page's own order. */
+  rows: SearchInstantAnswerRow[];
+}
+
 export interface SearchResponse {
   game_set?: SearchGameSet;
   results: Event[];
@@ -1722,6 +1880,8 @@ export interface SearchResponse {
   sports: SearchSportFacet[];
   query: string;
   did_you_mean?: string;
+  /** #14073: absent when the search has none (a bare name, one board, a filter). */
+  instant_answer?: SearchInstantAnswer | null;
   number_search?: SearchNumberIntentMeta | null;
   /** #2239: the stages `/api/events/search` had to shed against its 20,000 ms
    *  deadline. ADDITIVE — absent means a complete answer. Present means the
@@ -1835,6 +1995,12 @@ export interface FeedEventData {
    * see `finishedEventMaxAgeHours` for why it must never read as the long one.
    */
   discover_marquee_final?: boolean | null;
+  /**
+   * #14727 (267: A) — `true` on a game from a league few people follow, stamped
+   * by `/api/feed?mode=sports` for the whole-list view only. Present-only: absent
+   * means "draw it like any game", which is what every other request serves.
+   */
+  sports_all_tucked?: boolean;
   status: EventStatus;
   home_score: number | null;
   away_score: number | null;
@@ -1982,6 +2148,8 @@ export interface FeedFuturesOutcome {
    * probability order. Optional only for a payload from a pre-#2088 backend.
    */
   rendered_percent?: number | null;
+  /** #11920 / #12581: the sources the server says this number came from. */
+  source_mark?: SourceMark;
 }
 
 export interface FeedFuturesData {
@@ -2420,6 +2588,7 @@ export interface FeedRoundupContract {
   machinery_card?: import("@/components/collections/MachinerySectionRenderer").MachineryCardContract | null;
   rows: FeedRoundupRow[];
   unpriced_outcomes?: import("@/lib/collections").MachineryOutcomeVisual[];
+  caption?: import("@/lib/discover/collectionExplanation").FeedCollectionExplanation | null;
 }
 
 // #9925: where a theme card's "View collection" goes. `name` is the
@@ -2566,6 +2735,21 @@ export interface FeedResponse {
   ranker_version?: string;
 }
 
+/**
+ * #14515 — one calendar day of games in the reader's own time zone, from
+ * `GET /api/feed/sports-day`. Read `truncated` before saying "that's all".
+ */
+export interface SportsDayResponse {
+  day: string;
+  day_kind: "past" | "today" | "future";
+  timezone: string;
+  total: number;
+  /** The server cut the day short: more games were played than it sent. */
+  truncated?: boolean;
+  /** Games only, biggest first. */
+  items: FeedItem[];
+}
+
 // Related events on futures detail pages
 export interface RelatedEventLinkedTeam {
   side: "home" | "away";
@@ -2686,6 +2870,39 @@ export interface SharedTeamFuturesResponse {
 // Golf types
 // ============================================================================
 
+export type GolfLiveState = "pre_tournament" | "in_play" | "delayed" | "settled";
+
+export interface GolfCutLine {
+  cut_line_score: number | null;
+  cut_line_display: string | null;
+  cut_line_status: "projected" | "final" | null;
+  players_making_cut: number | null;
+  players_missed_cut: number | null;
+}
+
+export interface GolfHeadshotMonogram {
+  initials: string;
+  label: string;
+  kind: "person";
+  bg_hex: string;
+  accent_hex: string;
+}
+
+export interface GolfFinishSourceMark {
+  state: string;
+  sources?: { key: string; name?: string; probability?: number | null; observed_at?: string | null }[];
+  reason?: string | null;
+}
+
+export interface GolfMover1h {
+  name: string;
+  probability: number;
+  win_prob: number;
+  movement_1h: number;
+  movement_1h_points: number;
+  source_mark?: GolfFinishSourceMark | null;
+}
+
 export interface GolfGolfer {
   name: string;
   probability: number;
@@ -2702,6 +2919,65 @@ export interface GolfGolfer {
   top_40_prob?: number | null;
   make_cut_prob?: number | null;
   round_leader_prob?: number | null;
+  // Live leaderboard fields (#16769)
+  position?: string | null;
+  total_score?: number | null;
+  total_score_display?: string | null;
+  today_score?: number | null;
+  today_score_display?: string | null;
+  thru?: string | null;
+  current_round?: number | null;
+  is_cut?: boolean | null;
+  win_prob?: number | null;
+  movement_1h?: number | null;
+  movement_1h_points?: number | null;
+  finish_probabilities?: {
+    win?: number | null;
+    top_5?: number | null;
+    top_10?: number | null;
+    top_20?: number | null;
+    make_cut?: number | null;
+  } | null;
+  finish_source_marks?: Record<string, GolfFinishSourceMark> | null;
+  headshot_url?: string | null;
+  headshot_presentation?: "portrait" | "monogram" | null;
+  headshot_monogram?: GolfHeadshotMonogram | null;
+  headshot_credit?: string | null;
+  // Pre-tournament expectation baseline & delta (#16771)
+  pre_tournament_win_prob?: number | null;
+  pre_tournament_rank?: number | null;
+  vs_expectation_pts?: number | null;
+}
+
+export interface GolfChampionOutperformer {
+  name: string;
+  position: string;
+  total_score_display?: string | null;
+  pre_tournament_win_prob: number;
+  pre_tournament_rank?: number | null;
+}
+
+export interface GolfChampionRecap {
+  champion: string;
+  pre_tournament_win_prob?: number | null;
+  pre_tournament_rank?: number | null;
+  lowest_in_play_win_prob?: number | null;
+  lowest_in_play_win_prob_raw?: number | null;
+  top_outperformers: GolfChampionOutperformer[];
+}
+
+export interface GolfRelatedFutureMarket {
+  market_id: number;
+  market_name: string;
+  source?: string;
+  sources?: { source: string; market_id: number; probability: number | null }[];
+  outcomes: {
+    name: string;
+    probability: number | null;
+    american_odds: number | null;
+    probability_change_24h: number | null;
+    is_winner?: boolean | null;
+  }[];
 }
 
 export interface GolfH2HMatchup {
@@ -2841,26 +3117,26 @@ export interface GolfTournamentDetailResponse {
     venue: string | null;
     location: string | null;
     schedule_status: string | null;
+    /** #9212 — see `FeedTournamentData.champion`. */
+    champion?: string | null;
     commence_time: string | null;
     resolution_date: string | null;
+    // Live leaderboard metadata (#16769)
+    live_state?: GolfLiveState | null;
+    current_round?: number | null;
+    cut_line?: GolfCutLine | null;
+    leaderboard_updated_at?: string | null;
+    play_status?: string | null;
+    delay_reason?: string | null;
+    champion_recap?: GolfChampionRecap | null;
   };
   golfers: GolfGolfer[];
   overflow_outcomes?: GolfOverflowOutcome[];
   markets: GolfMarketGroup[];
-  related_futures?: {
-    market_id: number;
-    market_name: string;
-    source?: string;
-    sources?: { source: string; market_id: number; probability: number | null }[];
-    outcomes: {
-      name: string;
-      probability: number | null;
-      american_odds: number | null;
-      probability_change_24h: number | null;
-    }[];
-  }[];
+  related_futures?: GolfRelatedFutureMarket[];
   evolution_market_id: number | null;
   biggest_movers: GolfMover[];
+  movers_1h?: GolfMover1h[];
   h2h_matchups?: GolfH2HMatchup[];
   // #951: per-round "Round N Top M Finishers" markets, grouped by round → tier.
   // L2-89: also carries "End of Round N Leader" fields (kind="leader"); `label`
@@ -2899,12 +3175,26 @@ export interface GolfLeaderboardPlayer {
   top_20_prob: number | null;
   make_cut_prob: number | null;
   current_round: number | null;
+  is_cut?: boolean | null;
+  finish_probabilities?: GolfGolfer["finish_probabilities"];
+  finish_source_marks?: GolfGolfer["finish_source_marks"];
+  headshot_url?: string | null;
+  headshot_presentation?: "portrait" | "monogram" | null;
+  headshot_monogram?: GolfHeadshotMonogram | null;
+  headshot_credit?: string | null;
+  movement_1h?: number | null;
+  movement_1h_points?: number | null;
 }
 
 export interface GolfLeaderboardResponse {
-  status: 'live' | 'no_event';
+  status: "live" | "completed" | "no_event";
+  live_state?: GolfLiveState | null;
   event_name: string | null;
   current_round: number | null;
+  cut_line?: GolfCutLine | null;
+  play_status?: string | null;
+  delay_reason?: string | null;
+  movers_1h?: GolfMover1h[];
   last_updated: string | null;
   tour: string;
   player_count: number;
@@ -3635,6 +3925,9 @@ export interface EventConceptResponse {
     slug: string;
     name: string | null;
     domain?: string | null;
+    // #12430: the edition this page IS ("The Oscars 2027"). Null on a standing page
+    // ("The Masters"), absent on an envelope cached before the field existed.
+    edition?: CompetitionEdition | null;
     next_edition?: CompetitionEdition | null;
     last_edition?: CompetitionEdition | null;
   } | null;

@@ -105,7 +105,7 @@ function QuestionGroupCard({
             )}
             {seenStamp && (
               <>
-                <dt>Price seen</dt>
+                <dt>Probability seen</dt>
                 <dd>{seenStamp}</dd>
               </>
             )}

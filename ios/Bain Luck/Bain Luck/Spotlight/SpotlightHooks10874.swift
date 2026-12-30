@@ -103,12 +103,13 @@ private struct SpotlightRoot10874: ViewModifier {
                 }
             }
             // Cold and warm launch alike: the exact canonical page through the
-            // same router as a Universal Link, queued like one.
+            // same router as a Universal Link, queued like one, and in front of
+            // whatever was left open like one (#12482).
             .onContinueUserActivity(CSSearchableItemActionType) { activity in
                 guard let url = SpotlightActivation10874.url(
                     activityType: activity.activityType, actionType: CSSearchableItemActionType,
                     identifier: activity.userInfo?[CSSearchableItemActivityIdentifier]) else { return }
-                _ = navigation.handleURL(url)
+                LinkInFront12482.closingWhatIsOpen { _ = navigation.handleURL(url) }
             }
         #else
         content

@@ -85,14 +85,17 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Iterable, Optional
 
-from app.services.espn_tennis import is_placeholder_pairing, pair_key
+from app.services.espn_tennis import DOUBLES_SLUGS, is_placeholder_pairing, pair_key
+from app.utils.authority_tennis_names import is_doubles_name
 from app.utils.espn_helpers import (
     clear_authority_not_started,
     play_evidence,
     stamp_authority_not_started,
 )
-from app.utils.player_names import names_agree, shares_substantial_token
+from app.utils.player_names import name_tokens, names_agree, shares_substantial_token
+from app.utils.proven_duplicates import read_orientation_agrees
 from app.utils.start_time_authority import provider_may_set_start
+from app.utils.player_names import orient_sides
 
 #: The pass that produced a link, in the order they are tried. Carried on the
 #: receipt so a widening can be measured against the population it widened —
@@ -183,6 +186,39 @@ def anchorable_competitions(
     ]
 
 
+def same_kind_competitions(
+    ours: list[str], competitions: Iterable[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The draws a row can belong to. Pure. #12450.
+
+    A row whose two names are both teams ("Baker/Dunn") reads only the doubles
+    draws, and every other row reads only the singles draws. ``Alan Baker / Carl
+    Dunn`` holds every word of ``Alan Baker``, so without this a doubles row
+    could take the singles match its first two players are also in.
+    """
+    doubles_row = len(ours) == 2 and all(is_doubles_name(name) for name in ours)
+    return [c for c in competitions if (c.get("draw") in DOUBLES_SLUGS) == doubles_row]
+
+
+def side_agrees(ours: str, theirs: str) -> bool:
+    """Is one side of a pairing the same player, or the same doubles team? (#12450)
+
+    A team is read player by player and each player is used once, in either
+    order, so ``Baker/Dunn`` is ``Alan Baker / Carl Dunn``. Read as one bag of
+    words, ``Martin/Thomas`` would agree with ``Thomas Martin / Andre Green``.
+    A team never agrees with one player, and a team with an unreadable half
+    agrees with nobody.
+    """
+    if not (is_doubles_name(ours) or is_doubles_name(theirs)):
+        return names_agree(ours, theirs)
+    team, other = str(ours).split("/"), str(theirs).split("/")
+    if len(team) != 2 or len(other) != 2 or not all(map(name_tokens, team + other)):
+        return False
+    return (names_agree(team[0], other[0]) and names_agree(team[1], other[1])) or (
+        names_agree(team[0], other[1]) and names_agree(team[1], other[0])
+    )
+
+
 def pairing_matches(ours: list[str], theirs: list[str]) -> bool:
     """Do these two pairings name the same two people? (pass 2)
 
@@ -199,8 +235,8 @@ def pairing_matches(ours: list[str], theirs: list[str]) -> bool:
         return False
     if not all(ours) or not all(theirs):
         return False
-    straight = names_agree(ours[0], theirs[0]) and names_agree(ours[1], theirs[1])
-    crossed = names_agree(ours[0], theirs[1]) and names_agree(ours[1], theirs[0])
+    straight = side_agrees(ours[0], theirs[0]) and side_agrees(ours[1], theirs[1])
+    crossed = side_agrees(ours[0], theirs[1]) and side_agrees(ours[1], theirs[0])
     return straight or crossed
 
 
@@ -226,10 +262,16 @@ def pairing_anchors(ours: list[str], theirs: list[str]) -> bool:
     was the agreeing one; it linked ``[Koevermans, Caty McNally]`` against
     ``[Catherine McNally, Koevermans]`` (strong name at index 0) and silently
     refused the same fixture written the other way round.
+
+    NEVER FOR DOUBLES (#12450).  A team is two surnames, so two teams that share
+    one are a team and another team with one of its players, which is a different
+    match.  Both teams have to agree outright, in :func:`pairing_matches`.
     """
     if len(ours) != 2 or len(theirs) != 2:
         return False
     if not all(ours) or not all(theirs):
+        return False
+    if any(is_doubles_name(name) for name in (*ours, *theirs)):
         return False
     for strong_ours, strong_theirs in ((0, 0), (0, 1), (1, 0), (1, 1)):
         weak_ours, weak_theirs = 1 - strong_ours, 1 - strong_theirs
@@ -255,7 +297,7 @@ def _absent_players(ours: list[str], competitions: list[dict[str, Any]]) -> list
         if not name:
             continue
         present = any(
-            any(names_agree(name, theirs) for theirs in competition["players"])
+            any(side_agrees(name, theirs) for theirs in competition["players"])
             for competition in competitions
         )
         if not present:
@@ -1240,46 +1282,6 @@ def result_refuted_by_format(competition: dict[str, Any]) -> bool:
     return int(winners[0].get("sets_won") or 0) < sets_to_win(competition)
 
 
-def orient_sides(
-    ours: list[str], sides: list[dict[str, Any]]
-) -> Optional[tuple[dict[str, Any], dict[str, Any]]]:
-    """Which ESPN side is OUR home, and which is our away? — or ``None``.
-
-    Returns ``(home_side, away_side)``.  ESPN publishes its own ``homeAway`` on
-    every competitor and it is deliberately NOT read: ours comes from the Odds
-    API and the two orderings are independent, so trusting ESPN's would silently
-    reverse a score on every fixture the two happen to disagree about.
-
-    THE TEST IS WHICH ORIENTATION FITS BETTER, NOT WHETHER BOTH NAMES MATCH.
-    Both matching is the ordinary case (112 of the 123 already-scored US Open
-    rows), but a real class resolves on ONE name and must not be thrown away:
-    ``Aleksandr``/``Alexander`` Shevchenko and ``Caty``/``Catherine`` McNally
-    defeat :func:`player_names.names_agree` outright, while their opponents
-    agree cleanly.  With two sides and one of them taken, the other is forced —
-    the same elimination that makes ``pairing_anchors`` (pass 3) sound, and it
-    is sound here for the same reason: the ANCHOR has already established that
-    this competition is this match.
-
-    ``None`` when the two orientations fit equally well — including the case
-    where nothing matches at all.  A tie is not a coin to flip: a reversed score
-    is worse than no score, because a blank is visibly missing and a reversed
-    one is confidently wrong.
-    """
-    if len(ours) != 2 or len(sides) != 2 or not all(ours):
-        return None
-    straight = sum(
-        1 for i in (0, 1) if names_agree(ours[i], sides[i].get("name") or "")
-    )
-    crossed = sum(
-        1 for i in (0, 1) if names_agree(ours[i], sides[1 - i].get("name") or "")
-    )
-    if straight > crossed:
-        return sides[0], sides[1]
-    if crossed > straight:
-        return sides[1], sides[0]
-    return None
-
-
 def authority_score(
     ours: list[str], competition: dict[str, Any]
 ) -> dict[str, Any]:
@@ -1440,6 +1442,11 @@ def authority_games_line(
     A set whose value did not parse is already dropped by
     :func:`espn_tennis.competition_sides`, which is exactly what makes the
     length test able to see it.
+
+    A doubles match that reaches a third set usually settles it with one
+    ten-point tie-break (#12450).  Those numbers are points, so the sets are
+    listed as the board prints them and no games TOTAL is claimed: both totals
+    are ``None``, which every reader already treats as "not recorded".
     """
     blank: dict[str, Any] = {"sets": [], "home_games": None, "away_games": None}
 
@@ -1463,10 +1470,11 @@ def authority_games_line(
     if not home_games:  # pragma: no cover — authority_score refuses `no-line`
         return {**blank, "reason": SCORE_NO_LINE}
 
+    counts_games = competition.get("draw") not in DOUBLES_SLUGS or len(home_games) < 3
     return {
         "sets": [[h, a] for h, a in zip(home_games, away_games)],
-        "home_games": sum(home_games),
-        "away_games": sum(away_games),
+        "home_games": sum(home_games) if counts_games else None,
+        "away_games": sum(away_games) if counts_games else None,
         "reason": None,
     }
 
@@ -1784,12 +1792,19 @@ def bucketless_competitions(
     The complement of :func:`anchorable_sport_keys`: a tournament is either
     anchored through its own bucket or through the generic buckets, never both,
     so the two passes cannot claim one competition from two sides.
+
+    A DOUBLES draw is bucketless in every tournament (#12450). The tournament
+    buckets come from the Odds API, which lists singles only, so both venues'
+    doubles rows sit in the generic buckets in a US Open week too. If a
+    tournament row ever does claim one, :func:`pick_contest_canonical` refuses
+    the contest, as it does for singles.
     """
     competitions = list(competitions)
     named = set(named_board_tournaments(sport_keys, competitions).values())
     return [
         c for c in competitions
-        if (token := _fold_token(c.get("event_name"))) and token not in named
+        if (token := _fold_token(c.get("event_name")))
+        and (token not in named or c.get("draw") in DOUBLES_SLUGS)
     ]
 
 
@@ -1898,6 +1913,26 @@ def pick_contest_canonical(
     if any(g.get("has_result") for g in ghosts):
         return None, [], CONTEST_SETTLED_GHOST
     return canonical["event_id"], [g["event_id"] for g in ghosts], None
+
+
+def kept_page_shows(canonical: Any, other: Any) -> bool:
+    """Would ``canonical``'s page still show ``other``'s chance once it is labelled? #12450.
+
+    A chance is stored for the side its own row lists first. When the two rows
+    list the sides in opposite order, or spell them too differently to tell, the
+    kept page leaves the labelled row's chance out and that venue is on no page at
+    all. Asked with the page's own rule, so the label and the page cannot disagree.
+    """
+    return read_orientation_agrees(
+        canonical.home_team_name,
+        canonical.away_team_name,
+        other.home_team_name,
+        other.away_team_name,
+        canonical_home_id=getattr(canonical, "home_team_id", None),
+        canonical_away_id=getattr(canonical, "away_team_id", None),
+        other_home_id=getattr(other, "home_team_id", None),
+        other_away_id=getattr(other, "away_team_id", None),
+    )
 
 
 def carried_start(

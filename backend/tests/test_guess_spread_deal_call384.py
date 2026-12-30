@@ -235,8 +235,8 @@ def test_select_round_cards_uses_spread_deal_and_emits_cluster() -> None:
         }
         for i in range(1, 21)
     ]
-    # Exclude 16 cards so only 4 are fresh (ids 1..4) and 16 are fallback.
-    dealt = _select_round_cards(bank, exclude_card_ids=set(range(5, 21)))
+    # 16 cards already seen, so only 4 are new (ids 1..4) and repeats fill in.
+    dealt = _select_round_cards(bank, histories=[list(range(5, 21))])
     assert len(dealt) == 10
     assert all(isinstance(c.get("cluster"), str) and c["cluster"] for c in dealt)
     assert {1, 2, 3, 4} <= {c["card_id"] for c in dealt}

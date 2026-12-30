@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { formatProbability } from "@/lib/api";
 import type { LeagueMarket } from "@/lib/api";
+import { leagueRowPercents } from "@/lib/leagueRowPercents";
 import { SettledMark, isSettledOutcome } from "@/components/SettledOutcomeMark";
 
 interface PropGroupCardProps {
@@ -26,6 +27,7 @@ const isSettled = isSettledOutcome;
 export default function PropGroupCard({ market }: PropGroupCardProps) {
   const outcomes = market.top_outcomes.slice(0, 6);
   if (outcomes.length === 0) return null;
+  const percents = leagueRowPercents(market.top_outcomes);
 
   const isThreshold = outcomes.every((o) =>
     /^\d|^over|^under|^yes|^no|^\+|^-/i.test(o.name.trim())
@@ -40,7 +42,7 @@ export default function PropGroupCard({ market }: PropGroupCardProps) {
 
         {isThreshold ? (
           <div className="space-y-1">
-            {outcomes.map((o) => (
+            {outcomes.map((o, i) => (
               <div key={o.id} className="flex items-center gap-2">
                 <span className="text-xs text-text-secondary truncate flex-1 min-w-0">{o.name}</span>
                 {/* #3868: the bar is a reading of a live book, so a settled row
@@ -58,7 +60,7 @@ export default function PropGroupCard({ market }: PropGroupCardProps) {
                   {isSettled(o) ? (
                     <SettledMark won={o.is_winner === true} />
                   ) : o.probability !== null ? (
-                    formatProbability(o.probability)
+                    formatProbability(o.probability, { rendered: percents[i] })
                   ) : (
                     "—"
                   )}
@@ -92,7 +94,7 @@ export default function PropGroupCard({ market }: PropGroupCardProps) {
                     <SettledMark won={o.is_winner === true} />
                   ) : (
                     <span className={`text-xs font-mono font-semibold ${i === 0 ? "text-text-primary" : "text-text-muted"}`}>
-                      {o.probability !== null ? formatProbability(o.probability) : "—"}
+                      {o.probability !== null ? formatProbability(o.probability, { rendered: percents[i] }) : "—"}
                     </span>
                   )}
                 </div>

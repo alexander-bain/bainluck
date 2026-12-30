@@ -122,6 +122,21 @@ Each finding is an issue with the atoms attached, routed to the containers/data 
 
 To add a kind: write its selector (which relations, which parameters), its card form, its container sections, its truth checks, and the test that proves a set is reproducible; register it in the folder; propose definitions through the proposer or by hand; earn the licence; serve. If adding a kind required a step not listed here, this document is stale — open a PR against it, not a workaround.
 
+## Mapping the relational combination engine onto the five primitives
+
+The [discovery and combinations program](../discovery-and-combinations-program.md) implements dynamic candidate generation on top of these same five primitives without introducing a separate ontology:
+
+| Component | Atoms | Relations | Sets | Standards / Presentations | Triggers |
+|---|---|---|---|---|---|
+| **Stage 0 anti-redundancy quotient** | Operates on `binary_market`, `field_market`, and `field_outcome_leg` atoms | Collapses `twin` (`twin_equivalence_id`), `implies / path / by-when` (`entailment_group_id`), and same-story echoes (`story_cluster_id`) | Guarantees every candidate set holds distinct, non-overlapping members | Enforces "never add overlapping chances" and blocks redundant mirrors before copy generation | Runs before every scheduled or batch proposer pass |
+| **`G1` — Same-test parallel family** | Comparable shapes (typically binaries or ladders) | `same measure` + `same window` + distinct `same subject` slots (`sibling`) | Dynamic parallel family selector over the open catalog | Ladder comparison, field-leader card, or compact parallel strip | Calendar or market availability |
+| **`G1b` — Cross-format parallel sibling** | Mixed atom kinds (`binary_market` paired with `field_outcome_leg`) | `same measure` + `same window` across distinct shapes | Cross-shape selector uniting a standalone line with a field leg | Two-row comparison with normalized probability formatting | Market availability or new field listing |
+| **`G2` — Shared-entity cross-domain bridge** | Any valid atoms across distinct life domains | `same subject` (canonicalized via `alias_subject_id`) across different `predicate_family` values | Entity-anchored cross-domain pair selector | Two-row comparison naming the verified shared person, team, or work | Calendar or Tier-2 factual-link verification |
+| **`G3` — Geographic anchor bridge** | Any valid atoms anchored to a place | Shared `geo_anchor` / `geo_state` across unrelated domains | Place-anchored pair selector | Two-row comparison surfacing local juxtaposition | Calendar or movement |
+| **`G4` — Salient-number / unit resonance** | Quantitative or threshold atoms | Matching `(salient_unit, salient_number)` across distinct subjects | Number-resonance selector | Two-row comparison highlighting the shared benchmark | Market availability or movement |
+| **`G5` — Yardstick probability coincidence** | Unrelated valid atoms | `yardstick` (similar probability within `horizon_bucket`) | Probability-coincidence pair selector | Two-row yardstick card; copy marks coincidence only (never implies a factual link) | Movement (probabilities converge) |
+| **`G6` — Stakes / tension contrast pair** | Ordinary or high-contrast atoms | Macro-narrative tension, opposing outcomes, or asymmetric stakes (non-redundant after Stage 0) | Synergy-scored pair selector preserving `ordinary_ingredients` | Two-row contrast card with copy-linted framing and intuition-inversion difficulty check | Movement, calendar, or scheduled proposer run |
+
 ## Open decisions as of Nov 6
 
 59 (the Nov 10 week-one type), 60 (definitions live in a folder — Alex: A), 61 (proposer spend) — on NOW #11852. Parts 2 (containers) and 3 (the primitives validated against code, the enumerated map, the sentinel, staging) are briefs on #12221; part 3 may propose corrections to this document, which Alex rules on.

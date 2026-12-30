@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
@@ -38,10 +39,16 @@ def test_cumulative_post_affix_preserves_units_and_avoids_cubic_backtracking():
         f"RepresentativeCandidateFirstnameLastname-{i} ChampionshipNominee"
         for i in range(200)
     ]
-    t0 = time.perf_counter()
-    for name in long_names:
-        assert parse_cumulative_leg(name, dates=True) is None
-    elapsed_ms = (time.perf_counter() - t0) * 1000
+    # The clock is on the regex alone. In a CI worker, one full garbage collection walks every
+    # earlier test's objects (`_thaw_gc_freeze`) and paused this loop for over 400 ms.
+    gc.disable()
+    try:
+        t0 = time.perf_counter()
+        for name in long_names:
+            assert parse_cumulative_leg(name, dates=True) is None
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+    finally:
+        gc.enable()
     assert elapsed_ms < 200.0, f"expected linear regex rejection, took {elapsed_ms:.1f} ms"
 
 

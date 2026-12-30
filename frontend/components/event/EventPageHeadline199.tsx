@@ -7,6 +7,7 @@ import {
 } from "@/components/event/TournamentExtensions";
 import { PinIcon } from "@/components/PinButton";
 import { FirstTapActionNote, useFirstTapNote } from "@/components/FirstTapActionNote";
+import { PriceAgeMark } from "@/components/event/PriceAgeMark";
 import SlashBreakableName from "@/components/SlashBreakableName";
 import TeamNameLink from "@/components/TeamNameLink";
 import {
@@ -226,6 +227,11 @@ export interface EventPageHeadline199Props {
   atlasMode?: boolean;
   onOpenAtlasDetails?: () => void;
   ekgControl?: React.ReactNode;
+  /**
+   * #9470 — when the chance of a game that has not started was last read. The
+   * page passes it for that state only; the age is drawn once it passes a day.
+   */
+  priceObservedAt?: string | null;
 }
 
 export default function EventPageHeadline199({
@@ -244,6 +250,7 @@ export default function EventPageHeadline199({
   atlasMode = false,
   onOpenAtlasDetails,
   ekgControl = null,
+  priceObservedAt = null,
 }: EventPageHeadline199Props) {
   const pinNote = useFirstTapNote("pin");
   // #12938 / #12994 parity: collapse suppressed empty columns (blank header and
@@ -664,7 +671,9 @@ export default function EventPageHeadline199({
                         <TeamNameLink
                           name={row.fullName}
                           sportKey={event.sport}
-                          className={`${isLoser ? "font-semibold" : "font-bold"} leading-tight truncate hover:underline`}
+                          teamSlug={row.role === "home" ? event.home_team_data?.slug : event.away_team_data?.slug}
+                          className={`${isLoser ? "font-semibold" : "font-bold"} leading-tight truncate`}
+                          linkClassName="hover:underline"
                         >
                           <span
                             data-headline-name=""
@@ -928,6 +937,23 @@ export default function EventPageHeadline199({
             );
           })}
         </div>
+        {/* #9470 — right under the chance it dates. On a wide screen the numbers sit
+            beside the names, so the row is as wide as the names and the columns
+            above it. `PriceAgeMark` draws nothing inside its day, and an empty row
+            takes no space. */}
+        {priceObservedAt && model.rows.some((r) => r.cells[r.cells.length - 1]) ? (
+          <div
+            className={`flex justify-end empty:hidden ${
+              !wideFeaturedCompact
+                ? ""
+                : colCount > 1
+                  ? "lg:w-[428px] xl:w-[518px] 2xl:w-[524px]"
+                  : "lg:w-[360px] xl:w-[438px] 2xl:w-[444px]"
+            }`}
+          >
+            <PriceAgeMark observedAt={priceObservedAt} cadence="scheduled" scope="card" />
+          </div>
+        ) : null}
         </>,
       )}
 

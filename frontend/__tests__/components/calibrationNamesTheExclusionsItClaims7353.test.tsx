@@ -241,7 +241,7 @@ describe("a payload with nothing to list renders no fold at all", () => {
     const stripped: Record<string, unknown> = {};
     for (const key of Object.keys(THE_NINE)) stripped[key] = undefined;
     const html = render(stripped);
-    expect(html).toContain("Prices nobody could have traded at (Kalshi)");
+    expect(html).toContain("Chances nobody could have acted on (Kalshi)");
     expect(html).toContain("s included?"); // "What’s included?" — a curly apostrophe
   });
 });

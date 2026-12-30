@@ -10,6 +10,7 @@
  * the newest `UPDATE_LIST_CAPACITY`. Not trades, and never a price's age.
  * Mirrors the app's `LiveUpdateStream`.
  */
+import { withReaderZone } from '@/lib/readerClock';
 
 export interface LiveUpdate {
   source: string;
@@ -91,14 +92,15 @@ export function venueName(source: string): string {
   return source.charAt(0).toUpperCase() + source.slice(1);
 }
 
-/** The receipt time to the hundredth of a second, in the reader's time zone: 2:57:03.42 PM. */
+/** The receipt time to the hundredth of a second, in the reader's time zone, named: 2:57:03.42 PM PT. */
 export function updateTimeText(at: number, timeZone?: string): string {
   const parts = new Intl.DateTimeFormat('en-US', {
     hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true, timeZone,
   }).formatToParts(new Date(at));
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
   const hundredths = String(Math.floor((((at % 1000) + 1000) % 1000) / 10)).padStart(2, '0');
-  return `${get('hour')}:${get('minute')}:${get('second')}.${hundredths} ${get('dayPeriod')}`;
+  return withReaderZone(
+    `${get('hour')}:${get('minute')}:${get('second')}.${hundredths} ${get('dayPeriod')}`, new Date(at), timeZone);
 }
 
 /** A venue's home-team probability as the row prints it: 81.0%. */

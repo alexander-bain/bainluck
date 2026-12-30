@@ -71,17 +71,17 @@ const HISTORY = {
 } as any;
 
 describe("#6694 opening-only hero", () => {
-  it("BEFORE: an opening served as `blend` is captioned as a live Bain Luck blend", () => {
+  it("BEFORE: an opening served as `blend` is captioned as a live Combined probability", () => {
     const before = resolveProbability(specimen("blend"), HISTORY, null, true, false);
 
     expect(before.homeProb).toBeCloseTo(OPENING, 6);
-    expect(before.probSourceLabel).toBe("Live · Bain Luck blend");
+    expect(before.probSourceLabel).toBe("Live · Combined probability");
   });
 
   it("AFTER: the same payload labelled `opening` is no longer called a blend", () => {
     const after = resolveProbability(specimen("opening"), HISTORY, null, true, false);
 
-    expect(after.probSourceLabel).not.toBe("Live · Bain Luck blend");
+    expect(after.probSourceLabel).not.toBe("Live · Combined probability");
     expect(after.probSourceLabel).not.toMatch(/blend/i);
   });
 
@@ -112,6 +112,6 @@ describe("#6694 opening-only hero", () => {
     const out = resolveProbability(real, HISTORY, null, true, false);
 
     expect(out.homeProb).toBeCloseTo(0.74, 6);
-    expect(out.probSourceLabel).toBe("Live · Bain Luck blend");
+    expect(out.probSourceLabel).toBe("Live · Combined probability");
   });
 });

@@ -15,7 +15,10 @@ OFF_TASKS = (
 def test_neither_old_push_job_is_on_the_beat_schedule():
     scheduled = {entry.get("task") for entry in celery_app.conf.beat_schedule.values()}
     for task in OFF_TASKS:
-        assert task not in scheduled, f"{task} is back on a timer; ruling 179-A switched it off"
+        assert task not in scheduled, (
+            f"{task} is back on a timer; ruling 179-A switched it off. The yeses stored "
+            "before #14691 were defaults, not answers: clear them before anything is sent"
+        )
     for name in ("daily-challenge-push", "big-move-alerts"):
         assert name not in celery_app.conf.beat_schedule
 

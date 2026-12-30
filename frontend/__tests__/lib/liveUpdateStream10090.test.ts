@@ -49,8 +49,8 @@ describe('#10090 the update list', () => {
   });
 
   test('each row names its venue and its time to the hundredth', () => {
-    expect(updateTimeText(T0, 'UTC')).toBe('10:57:03.42 PM');
-    expect(updateTimeText(Date.UTC(2026, 10, 1, 0, 0, 0, 59), 'UTC')).toBe('12:00:00.05 AM');
+    expect(updateTimeText(T0, 'UTC')).toBe('10:57:03.42 PM UTC');
+    expect(updateTimeText(Date.UTC(2026, 10, 1, 0, 0, 0, 59), 'UTC')).toBe('12:00:00.05 AM UTC');
     expect(venueName('kalshi')).toBe('Kalshi');
     expect(venueName('polymarket')).toBe('Polymarket');
   });

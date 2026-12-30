@@ -5,7 +5,9 @@
 import { renderedOutcomeRowPercents } from "./renderedPercent";
 import { isSettlementPoint, splitSettlementPoints } from "./chartSettlementPoints";
 import { espnTeamLogoByName } from "./images";
+import { withReaderZone } from "@/lib/readerClock";
 import type {
+  CompetitionEdition,
   EventConceptCompetitor,
   EventConceptChild,
   EventConceptResponse,
@@ -250,7 +252,8 @@ export function childLeader(
 const STAGE_SETTLED_FLOOR = 0.9;
 
 /** L2-175 Item 2b: the graded winner of a settled single-winner child (a completed
- *  Tour de France stage), or null when it is genuinely live/undecided. Prefers
+ *  Tour de France stage), or null when it is live/undecided or settled without a
+ *  grade. Prefers
  *  authoritative signals — the backend `graded_winner` (#249 Item 4c) or an outcome
  *  flagged `won` on a settled child — then falls back to the impossible-live tell
  *  above so a completed stage never renders two riders at 90%+ even before the
@@ -268,7 +271,9 @@ export function stageGradedWinner(
   const ranked = [...outs].sort((a, b) => (b.probability ?? -1) - (a.probability ?? -1));
   const top = ranked[0];
   const second = ranked[1];
-  if (child.settled === true) return top ? { name: top.name } : null;
+  // #11655: finished with no grade names nobody. Price order is not a result (a
+  // dead heat can leave every priced row at 0, and the first row is a loser).
+  if (child.settled === true) return null;
   // Impossible-live: two outcomes both at/above the extreme floor → stale/settled.
   if (
     top &&
@@ -484,11 +489,11 @@ export function matchupKickoffLabel(
   const dt = new Date(t);
   const days = Math.floor(diffMs / (24 * 3600 * 1000));
   if (days < 7) {
-    return dt.toLocaleDateString("en-US", {
+    return withReaderZone(dt.toLocaleDateString("en-US", {
       weekday: "short",
       hour: "numeric",
       minute: "2-digit",
-    });
+    }), dt);
   }
   return dt.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
@@ -928,6 +933,21 @@ export function daysUntil(startISO: string | null | undefined, now: Date): numbe
   const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const days = Math.round((start.getTime() - today) / 86_400_000);
   return days > 0 ? days : null;
+}
+
+/**
+ * The edition a concept header may borrow its date line from.
+ *
+ * #12430: "The Oscars 2027" serves no date of its own, and the next edition is a
+ * DIFFERENT year from the day after the ceremony: the header would have read
+ * "March 5, 2028" under that title. A dated page is one edition, the calendar says
+ * which, and that one wins. A standing page (the Ryder Cup) is no edition in
+ * particular and keeps the next one.
+ */
+export function headerEdition(
+  competition: EventConceptResponse["competition"],
+): CompetitionEdition | null {
+  return competition?.edition ?? competition?.next_edition ?? null;
 }
 
 /**

@@ -29,6 +29,7 @@ from app.utils.name_normalization import (
 from app.utils.prediction_market_matching import (
     _expand_team_search_terms,
     _fuzzy_team_match,
+    _names_both_sides,
     extract_matchup,
     match_teams_to_event,
 )
@@ -216,3 +217,29 @@ class TestNextSaturdaySlate:
         assert resolved is not None
         # "Washington St." is the YES team and it is the AWAY side here.
         assert resolved["yes_is_home"] is False
+
+
+class TestTheSchoolsNoRuleReaches:
+    """#2318: two spellings of one school that share no whole word but the place."""
+
+    @pytest.mark.parametrize("market_name, away, home", [
+        ("The Citadel vs Charlotte", "Citadel Bulldogs", "Charlotte 49ers"),
+        ("Houston Christian vs Rice", "Houston Baptist Huskies", "Rice Owls"),
+        ("Louisiana-Monroe vs Mississippi St.", "UL Monroe Warhawks", "Mississippi State Bulldogs"),
+    ])
+    def test_both_sides_of_the_card_find_their_teams(self, market_name, away, home):
+        """The link asks for BOTH sides; one of the two was refused before."""
+        matchup = extract_matchup(market_name)
+        assert _names_both_sides(matchup.team_a, matchup.team_b, home, away)
+        assert match_teams_to_event(matchup, home, away)["yes_is_home"] is False
+
+    @pytest.mark.parametrize("market_team, event_team", [
+        ("Louisiana-Monroe", "Louisiana Ragin' Cajuns"),
+        ("Louisiana-Monroe", "Louisiana Tech Bulldogs"),
+        ("Houston Christian", "Houston Cougars"),
+        ("Houston Christian", "Abilene Christian Wildcats"),
+        ("The Citadel", "The Citadel of Lakeview"),
+    ])
+    def test_only_the_one_school_is_named(self, market_team, event_team):
+        same = market_team == "The Citadel"  # a longer name still contains it, as before
+        assert _fuzzy_team_match(market_team, event_team) is same

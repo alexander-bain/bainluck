@@ -34,8 +34,15 @@ nonisolated struct ContainerHubService: ContainerHubLoading {
 
     init(client: APIClient = .shared) { self.client = client }
 
+    /// #15382: a shared address leaves out the stored name's internal start (`/containers/nfl-week` is
+    /// `machinery-nfl-week`), so a name the server does not know is asked for once more with it, as on the website.
     func load(slug: String) async throws -> ContainerHubResponse {
-        try await client.fetchContainerHub(slug: slug)
+        let storedStart = LiveCollectionSlugMatcher16165.machineryPrefix
+        do {
+            return try await client.fetchContainerHub(slug: slug)
+        } catch APIError.httpError(statusCode: 404, _) where !slug.hasPrefix(storedStart) {
+            return try await client.fetchContainerHub(slug: storedStart + slug)
+        }
     }
 
     func loadPage(slug: String, cursor: String, revision: Int, limit: Int) async throws -> ContainerHubResponse {

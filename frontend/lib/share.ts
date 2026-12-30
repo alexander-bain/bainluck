@@ -528,8 +528,10 @@ export function buildLadderShareText(
   leaderProbability: number,
   _rungCount: number,
   _kind: LadderKind,
+  /** #14071 — the whole percent the rung shows. Absent: the rung rounds its own, and so does this. */
+  rendered?: number | null,
 ): string {
-  const percent = formatOpenShareProbability(leaderProbability);
+  const percent = formatOpenShareProbability(leaderProbability, { rendered });
   if (!percent) {
     return SHARE_SENTENCE_TEMPLATES.marketFallback(marketName);
   }

@@ -955,6 +955,38 @@
     "GET https://api.bainluck.com/api/events/15299815 on 2026-11-07: HTTP 410, detail 'This fixture was removed from the schedule \u2014 it was either a duplicate of another game or a game that will not be played.' The pair's frozen candidate row for it reads 'CD Tenerife v CD Legan\u00e9s', soccer_other, external_id null, commence_time 2026-09-01 06:01:05+00:00 \u2014 the market's own Gamma startDate.",
     "#12144 body (2026-11-06 09:03Z) and every 'Still RED' comment through 2026-11-07 14:24Z: market 59977706 actual_event_id 15306137, expected_event_id 15299815, verdict regressed. Builder B (comment 2026-11-06 20:48Z): the move landed 2026-09-06 10:37 PM PT with durable phase15_revalidate / actor=matcher_pass / detail.cause=completed, and 15306137 also carries StatPal fixture 9547440 (a DB read; not on the public route)."
    ]
+  },
+  {
+   "market_id": 25926130,
+   "was": null,
+   "now": 14793386,
+   "on": "2026-12-23",
+   "by": "fable/13834",
+   "raised_by": "#13834 (a live game with no markets: every firing was a Hawai'i game)",
+   "artifact_note": "global 2+-token check; titles batch-read",
+   "cause": "ONE-SCHOOL-TWO-SPELLINGS-HID-THE-EVENT",
+   "why": "The artifact recorded `correct_event_id: null` for this `a-no-event` pair on 2026-09-02, but the game was on the board: event 14793386 is Hawaii Rainbow Warriors @ Stanford Cardinal, in this pair's own frozen candidate list. Kalshi titled the market \"Hawai'i\" and our football row prints \"Hawaii\". The two words share no token, so the matcher's two-team check and the artifact's '2+-token check' both read them as two schools. Null recorded our own spelling gap as an absence. #13834 reads the two spellings as one school, and the matcher now chooses this event.",
+   "evidence": [
+    "Re-runnable offline: in tests/fixtures/matching_golden_inputs.json, market 25926130 is Kalshi KXNCAAFGAME-26AUG29HAWSTAN (\"Hawai'i vs Stanford\"), whose ticker states the date and both schools. Its candidate event 14793386 is Hawaii Rainbow Warriors @ Stanford Cardinal, americanfootball_ncaaf, starting 2026-08-29 23:00Z, with a sportsbook schedule id. It is the only candidate that carries both schools.",
+    "The market's two sides are 'Hawai'i' and 'Stanford' and the event's are 'Hawaii Rainbow Warriors' and 'Stanford Cardinal', one on each side of the event, so this is a name identity and not a token overlap.",
+    "app/tasks/polymarket.py (the `sub_market_metadata` note) records what a reader saw on this very card that day: its blend \"carried Polymarket and nothing else\". The Kalshi market that belonged on it is this one."
+   ]
+  },
+  {
+   "market_id": 59172948,
+   "was": null,
+   "now": 14793426,
+   "on": "2026-12-23",
+   "by": "fable/13834",
+   "raised_by": "#13834 (a live game with no markets: every firing was a Hawai'i game)",
+   "artifact_note": "global 2+-token check; titles batch-read",
+   "cause": "ONE-SCHOOL-TWO-SPELLINGS-HID-THE-EVENT",
+   "why": "The artifact recorded `correct_event_id: null` for this `a-no-event` pair on 2026-09-02, but the game was on the board: event 14793426 is UNLV Rebels @ Hawaii Rainbow Warriors, in this pair's own frozen candidate list. Kalshi titled the market \"Hawai'i\" and our football row prints \"Hawaii\". The two words share no token, so the matcher's two-team check and the artifact's '2+-token check' both read them as two schools. Null recorded our own spelling gap as an absence. #13834 reads the two spellings as one school, and the matcher now chooses this event.",
+   "evidence": [
+    "Re-runnable offline: in tests/fixtures/matching_golden_inputs.json, market 59172948 is Kalshi KXNCAAFGAME-26SEP05UNLVHAW (\"UNLV vs Hawai'i\"), whose ticker states the date and both schools. Its candidate event 14793426 is UNLV Rebels @ Hawaii Rainbow Warriors, americanfootball_ncaaf, starting 2026-09-06 02:00Z (4 PM on Sep 5 in Honolulu), with a sportsbook schedule id. It is the only candidate that carries both schools.",
+    "The market's two sides are 'UNLV' and 'Hawai'i' and the event's are 'UNLV Rebels' and 'Hawaii Rainbow Warriors', one on each side of the event, so this is a name identity and not a token overlap.",
+    "The replay in tests/test_matching_golden_set_2706.py chooses event 14793426 at the pair's own decision clock, and chooses nothing when `_HAWAII_RE` in app/utils/prediction_market_matching.py is taken out."
+   ]
   }
  ]
 }

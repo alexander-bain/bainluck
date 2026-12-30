@@ -85,7 +85,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
-from sqlalchemy import and_, func, or_, select, text, update
+from sqlalchemy import and_, exists, func, or_, select, text, update
+from sqlalchemy.orm import aliased
 
 from app.utils.anchor_schedule import (
     AUTHORITY_MOVES_US,
@@ -429,6 +430,53 @@ async def _apply_move(session, decision, write_guard=None) -> bool:
         .values(**decision.write)
     )
     return bool(result.rowcount)
+
+
+#: How near ESPN's new start another row may stand and be read as a second row for
+#: that game: the registry's own same-fixture distance (#2263).
+TWIN_WINDOW = timedelta(minutes=30)
+
+
+def no_other_row_at_the_new_time(decision) -> Any:
+    """Write guard: no other row of ours holds these two teams at ESPN's time (#2978).
+
+    Two ways a right-looking move goes wrong, both seen on that ticket. The row wears
+    the id of ANOTHER game of the pair, which already has its own row there. Or a second
+    row for the same game stands there with the fresher price, and moving ours would fold
+    the two and show the older one (14969919: July's 50% over that day's 27%). Either
+    way nothing is written and the row stays on the report for a person.
+
+    Either order of the pair counts, by team and by name. Both team columns may be
+    empty, and then the names are all there is to see that a row holds the same two.
+    """
+    from app.models.models import Event
+
+    other = aliased(Event)
+    sides = (
+        (other.home_team_id, other.away_team_id, Event.home_team_id, Event.away_team_id),
+        (other.home_team_id, other.away_team_id, Event.away_team_id, Event.home_team_id),
+        (
+            other.home_team_name, other.away_team_name,
+            Event.home_team_name, Event.away_team_name,
+        ),
+        (
+            other.home_team_name, other.away_team_name,
+            Event.away_team_name, Event.home_team_name,
+        ),
+    )
+    return ~exists(
+        select(other.id)
+        .where(
+            other.id != Event.id,
+            other.sport_id == Event.sport_id,
+            other.status.in_(("scheduled", "live")),
+            other.commence_time.between(
+                decision.theirs - TWIN_WINDOW, decision.theirs + TWIN_WINDOW
+            ),
+            or_(*(and_(h == ours_h, a == ours_a) for h, a, ours_h, ours_a in sides)),
+        )
+        .correlate(Event)
+    )
 
 
 def _iso(value: Any) -> Optional[str]:
@@ -1057,7 +1105,7 @@ async def reconcile(
                 stale += 1
                 logger.warning(
                     "anchor-schedule: event %d NOT moved — its anchor or clock "
-                    "changed since the read (plan stale)",
+                    "changed since the read (plan stale), or a write guard refused it",
                     decision.event_id,
                 )
 

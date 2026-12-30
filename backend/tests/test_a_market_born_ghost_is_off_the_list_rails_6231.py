@@ -412,6 +412,33 @@ async def test_the_list_count_reports_what_was_actually_served():
 
 
 @pytest.mark.asyncio
+async def test_one_row_that_cannot_say_who_made_it_costs_only_itself():
+    """#14432 also drains a copy whose start ESPN rewrote, on its birth facts.
+
+    A verdict row without those facts is not that copy, so it stays. And it must
+    not take the page down with it: read as required, the missing fact raised, the
+    rail served the undrained page, and every ghost on it was back.
+    """
+    rewritten = _ghost()
+    rewritten.id = 15308952
+    rewritten.commence_time_source = "espn"
+    rewritten.event_tags = ["provenance:source:kalshi"]
+    no_birth_facts = _verdict_mapping(
+        rewritten.id, candidate=CANONICAL, sport_key=LA_LIGA.key, provenance="espn"
+    )
+    assert "born_from_market" not in no_birth_facts._mapping
+
+    payload = await _list_payload(
+        [_ghost(), rewritten, _canonical()],
+        verdict_rows=[*_resolves_ghost(), no_birth_facts],
+    )
+
+    served = _ids(payload)
+    assert GHOST not in served, f"one odd row put the ghost back, served ids {served}"
+    assert rewritten.id in served and CANONICAL in served, served
+
+
+@pytest.mark.asyncio
 async def test_a_row_the_verdict_refuses_is_still_served():
     """No verdict, no suppression — the refusal direction is the safe one.
 

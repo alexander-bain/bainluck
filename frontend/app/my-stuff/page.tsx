@@ -19,6 +19,7 @@ import FeedCard, { type FeedCardPinBinding } from "@/components/FeedCard";
 import { SkeletonGrid } from "@/components/SkeletonCard";
 import ErrorMessage from "@/components/ErrorMessage";
 import { getCategoryForLeague } from "@/lib/sportCategories";
+import ProbabilityRadarCard from "@/components/radar/ProbabilityRadarCard";
 import { usePinnedEvents, usePinnedFutures, usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import { PinnedReadFailureNotice } from "@/components/FailedReadNotice";
 import type { Event, FuturesMarketDetailResponse } from "@/lib/types";
@@ -61,7 +62,7 @@ export default function MyStuffPage() {
   useScrollDepth({ pageType: 'my_stuff' });
   useEngagementTime({ pageType: 'my_stuff' });
 
-  const { user, isAuthenticated, isLoading: authLoading, signInWithGoogle, signInWithApple } = useAuthContext();
+  const { user, isAuthenticated, isLoading: authLoading, signInWithGoogle, signInWithApple, getToken } = useAuthContext();
 
   // The stable resolved principal for this viewer (L2-217 Item 1 / C88). Null
   // while auth restore is in flight, when nobody is signed in, and in the
@@ -95,7 +96,13 @@ export default function MyStuffPage() {
   // futures, expansion, pinned recovery) can survive from the previous account
   // even for one frame. Same-principal renders reuse the identical key, so
   // ordinary revalidation and SWR reuse are unchanged.
-  return <MyTeamsFeed key={principal} principal={principal} />;
+  return (
+    <div className="space-y-5">
+      {/* #16662: the same key, so an account switch remounts the radar too. */}
+      <ProbabilityRadarCard key={`radar:${principal}`} account={{ uid: principal, getToken }} />
+      <MyTeamsFeed key={principal} principal={principal} />
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------------------

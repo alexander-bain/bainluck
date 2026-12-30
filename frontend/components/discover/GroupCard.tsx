@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { trackEvent } from "@/lib/analytics";
+import { resolveBundleBanner } from "@/lib/discover/discoverEntityVisual";
 import { getDiscoverItemAnalytics, recordDiscoverInteraction, sendDiscoverInteraction } from "@/lib/discoverInteractions";
 import type { FeedItem, FeedFuturesData } from "@/lib/types";
 import { BundleActionBar } from "./BundleActionBar";
@@ -29,6 +30,8 @@ interface GroupCardProps {
   positionIndex?: number;
   setId?: string | null;
   onDismiss?: () => void;
+  /** Draw every member at once (#13551: the kit card's "All N markets"). */
+  startOpen?: boolean;
 }
 
 /**
@@ -55,8 +58,8 @@ interface GroupCardProps {
  * cards side by side in one scroll are one card family (notice 35), and these
  * two differed in seat count, label, colour and border at once.
  */
-export function GroupCard({ items, title, sharedQuestion, imageUrl, imagePresentation, positionIndex, setId, onDismiss }: GroupCardProps) {
-  const [expanded, setExpanded] = useState(false);
+export function GroupCard({ items, title, sharedQuestion, imageUrl, imagePresentation, positionIndex, setId, onDismiss, startOpen = false }: GroupCardProps) {
+  const [expanded, setExpanded] = useState(startOpen);
   const primary = items[0];
   const peek = items.slice(0, bundleSeatCount(items.length));
   // Every row this card draws is a `FuturesCompactRow` in BOTH states — unlike
@@ -71,9 +74,7 @@ export function GroupCard({ items, title, sharedQuestion, imageUrl, imagePresent
   const displayedQuestion = scoreComparison ? "Rotten Tomatoes score forecasts" : sharedQuestion;
   const primaryFutures = primary.type === "futures" ? (primary.data as FeedFuturesData) : null;
   const cat = primaryFutures?.llm_sport_category ?? null;
-  const resolvedImageUrl = imageUrl ?? primaryFutures?.image_url ?? null;
-  const resolvedImagePresentation =
-    imagePresentation ?? primaryFutures?.image_presentation ?? null;
+  const banner = resolveBundleBanner(title, sharedQuestion, imageUrl, imagePresentation, primaryFutures);
   const analytics = getDiscoverItemAnalytics(primary);
 
   const setExpandedWithTracking = (next: boolean) => {
@@ -97,8 +98,8 @@ export function GroupCard({ items, title, sharedQuestion, imageUrl, imagePresent
         sharedQuestion={displayedQuestion}
         fallbackCount={`${items.length} markets`}
         category={cat}
-        imageUrl={resolvedImageUrl}
-        imagePresentation={resolvedImagePresentation}
+        imageUrl={banner.imageUrl}
+        imagePresentation={banner.imagePresentation}
         expanded={expanded}
         canExpand={canExpand}
         onToggle={() => setExpandedWithTracking(!expanded)}

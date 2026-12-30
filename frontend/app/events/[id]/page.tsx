@@ -24,6 +24,7 @@ import { matrixForStat, type DuringPlayerProps } from "@/lib/duringPlayerPropsMa
 import { withoutEventOwnMoneyline } from "@/lib/eventOwnMoneyline";
 import {
   eventPageProjectedPair,
+  eventPageProjectedValue,
   projectedPairConflictsWithChance,
 } from "@/lib/projectedFinalPair";
 import { finalForecastComparison, finalScorePeriod } from "@/lib/finalForecastComparison";
@@ -103,6 +104,8 @@ const ScoreDifferentialChart = preloadableDynamic(() => import("@/components/Sco
 const ProjectedFinalPointsModule = preloadableDynamic(() => import("@/components/event/ProjectedFinalPointsModule"), { loading: ChartSkeleton });
 const BookmakerTable = preloadableDynamic(() => import("@/components/BookmakerTable"));
 const RelatedFutures = preloadableDynamic(() => import("@/components/RelatedFutures"));
+const StoryModuleStack = preloadableDynamic(() => import("@/components/events/StoryModuleStack"));
+const CrossEventRippleStrip = preloadableDynamic(() => import("@/components/events/CrossEventRippleStrip"));
 const GamePlayCard = preloadableDynamic(() => import("@/components/GamePlayCard"), { loading: GamePlayCardPlaceholder });
 const SeriesProbability = preloadableDynamic(() => import("@/components/SeriesProbability"));
 const DuringPlayerPropsMatrix = preloadableDynamic(() => import("@/components/DuringPlayerPropsMatrix"), { loading: ChartSkeleton });
@@ -112,6 +115,7 @@ const PlayerPropsDashboard = preloadableDynamic(() => import("@/components/Playe
 import PropDivergenceRail from "@/components/PropDivergenceRail";
 import OriginBackControl from "@/components/OriginBackControl";
 import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
+import { relatedFuturesSwrOptions } from "@/lib/relatedFuturesRefresh";
 import { gameOrigin } from "@/lib/futuresReturnOrigin";
 const SpecialEventMarkets = preloadableDynamic(() => import("@/components/SpecialEventMarkets"));
 const MarketBrowser = preloadableDynamic(() => import("@/components/event/MarketBrowser"));
@@ -255,6 +259,7 @@ import {
 import { createFoldedRefetchScheduler, takeFreshRead } from "@/lib/foldedRefetchScheduler";
 import { chartRevisionRefreshKey } from "@/lib/chartRevisionRefresh";
 import { checkAndRecordFunnelReturn, recordFunnelStep } from "@/lib/funnelCount";
+import { readerStamp } from "@/lib/readerClock";
 import {
   SPORT_KEY_TO_LEAGUE_PATH,
   hasAnyWinProbData,
@@ -1643,11 +1648,21 @@ export default function EventPage({ params }: EventPageProps) {
 
   // #14341: warm RelatedFutures and all lazy section chunks at page boot so
   // sections below the hero paint together once their chunks and game markets arrive.
-  useSWR<RelatedFuturesResponse>(
+  const { data: relatedFuturesData, mutate: mutateRelatedFutures } = useSWR<RelatedFuturesResponse>(
     Number.isSafeInteger(eventId) && eventId > 0 ? ["related-futures", eventId] : null,
     () => fetchRelatedFutures(eventId),
-    { revalidateOnFocus: false, dedupingInterval: 300000 }
+    relatedFuturesSwrOptions(event?.status)
   );
+  const prevRelatedFuturesStatusRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const nextStatus = event?.status;
+    if (!nextStatus) return;
+    const prevStatus = prevRelatedFuturesStatusRef.current;
+    prevRelatedFuturesStatusRef.current = nextStatus;
+    if (prevStatus !== undefined && prevStatus !== nextStatus) {
+      void mutateRelatedFutures();
+    }
+  }, [event?.status, mutateRelatedFutures]);
   const hasPreloadableChunks =
     typeof window !== "undefined" &&
     BELOW_HERO_DYNAMIC_COMPONENTS.some((cmp) => {
@@ -2049,9 +2064,7 @@ export default function EventPage({ params }: EventPageProps) {
     <span className="text-[11px] text-text-muted">
       Last point ·{" "}
       <time dateTime={sharedChartDomain.end}>
-        {new Date(sharedChartDomain.end).toLocaleString("en-US", {
-          month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-        })}
+        {readerStamp(new Date(sharedChartDomain.end))}
       </time>
     </span>
   ) : null;
@@ -2190,8 +2203,8 @@ export default function EventPage({ params }: EventPageProps) {
     projectedFinalPair == null ||
     !projectedPairConflictsWithChance(
       {
-        home: Math.round(projectedFinalPair.home_score),
-        away: Math.round(projectedFinalPair.away_score),
+        home: eventPageProjectedValue(projectedFinalPair.home_score, event?.sport),
+        away: eventPageProjectedValue(projectedFinalPair.away_score, event?.sport),
       },
       heroChanceForProjection,
       event?.sport,
@@ -2252,11 +2265,11 @@ export default function EventPage({ params }: EventPageProps) {
     projectedPairIsReachableFromTheScore &&
     projectedFinalPair.home_score > 0 &&
     projectedFinalPair.away_score > 0
-      ? Math.round(projectedFinalPair.home_score)
+      ? eventPageProjectedValue(projectedFinalPair.home_score, event.sport)
       : null;
   const heroProjectedAway =
     heroProjectedHome != null && projectedFinalPair
-      ? Math.round(projectedFinalPair.away_score)
+      ? eventPageProjectedValue(projectedFinalPair.away_score, event?.sport)
       : null;
   const heroProjectedFinal = useMemo(
     () =>
@@ -3433,6 +3446,16 @@ export default function EventPage({ params }: EventPageProps) {
         stoppageLabel={stoppageLabel}
         atlasMode={atlasOptIn}
         onOpenAtlasDetails={() => setAtlasHeadlineSheetOpen(true)}
+        // #9470 — nothing else on the page dates the chance of a game that has not
+        // started. An opening line already says what it is, and this clock is the
+        // blended number's: it does not date soccer chances read off the win market.
+        priceObservedAt={
+          headlineModel.phase === "before" &&
+          probSourceLabel !== "Opening line" &&
+          !headlineModel.chancesFromWinMarket
+            ? acceptedPriceClock
+            : null
+        }
         ekgControl={
           ekgShowing ? (
             <div className="flex justify-center" data-testid="ekg-row">
@@ -3477,8 +3500,8 @@ export default function EventPage({ params }: EventPageProps) {
           resolutionDate={event.commence_time}
           source={
             isFinished
-              ? settledPregame?.label ?? probSourceLabel ?? "Bain Luck blend"
-              : probSourceLabel || "Bain Luck blend"
+              ? settledPregame?.label ?? probSourceLabel ?? "Combined probability"
+              : probSourceLabel || "Combined probability"
           }
           sourceCount={1}
         />
@@ -3759,6 +3782,16 @@ export default function EventPage({ params }: EventPageProps) {
       <div className="empty:hidden max-lg:order-2 space-y-3 min-w-0" data-testid="event-featured-projection">
       {belowHeroReady ? (
       <>
+      {!venueVoided && (event.story_ranked_modules || event.story_commentary) && (
+        <SectionErrorBoundary label="Below the chart" resetKey={event.id}>
+          <StoryModuleStack
+            rankedModules={event.story_ranked_modules}
+            commentary={event.story_commentary}
+            headlineProbability={event.hero_probability}
+            headlineLabel={event.home_team}
+          />
+        </SectionErrorBoundary>
+      )}
       {/* #10539: projected final points replaces the Score Differential card when — and only when —
           the page's one decision admits it. Every refusal keeps the differential, and a projection
           that fails to load or draw hands its place back to the differential rather than leaving
@@ -3843,7 +3876,7 @@ export default function EventPage({ params }: EventPageProps) {
           is untouched — this is the table finding its way out of the container,
           not the container coming back. */}
       {suppressWinProbabilityCard && hasBookmakerOdds && (
-        <SectionErrorBoundary label="The sportsbook prices" resetKey={event}>
+        <SectionErrorBoundary label="The sportsbook probabilities" resetKey={event}>
           <div
             className="bg-surface-card rounded-card shadow-card overflow-hidden"
             data-testid="sportsbook-prices-card"
@@ -3852,6 +3885,13 @@ export default function EventPage({ params }: EventPageProps) {
           </div>
         </SectionErrorBoundary>
       )}
+
+      {/* #16814: 1-hop cross-event playoff/division/conference ripples beneath the hero chart */}
+      <div className="empty:hidden">
+        <SectionErrorBoundary label="Season ripples" resetKey={eventId}>
+          <CrossEventRippleStrip composition={relatedFuturesData?.story_composition} />
+        </SectionErrorBoundary>
+      </div>
 
       {/* Source Comparison removed — not useful, sources already visible in OddsChart */}
       </div>
@@ -4267,6 +4307,7 @@ export default function EventPage({ params }: EventPageProps) {
         homeRecord={event.home_team_data?.record}
         awayRecord={event.away_team_data?.record}
         hasGameMarkets={!!gameMarkets && (gameMarkets.totals.length > 0 || gameMarkets.player_props.length > 0 || (gameMarkets.team_totals?.length ?? 0) > 0)}
+        gameMarketsPending={!gameMarketsReady}
         // #8596: markets Additional Markets already draws, so Bigger Picture's
         // game props don't print the same question a second time.
         drawnGameMarketIds={specialMarketsDrawnIds(gameMarkets, {

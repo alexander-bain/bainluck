@@ -5,10 +5,11 @@ import subprocess
 import time
 import uuid
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.routes.admin_utils import _check_admin_secret
 from app.services import get_db
 from app.services.odds_api import OddsAPIService
 
@@ -360,14 +361,16 @@ async def readiness_check(db: AsyncSession = Depends(get_db)):
 
 @router.get("/health/api-test")
 async def test_odds_api(
+    request: Request,
     sport: str = Query("basketball_nba", description="Sport key to test"),
 ):
     """
-    Test endpoint to check raw Odds API response.
+    Test endpoint to check raw Odds API response. Requires admin auth (burns quota).
 
     Shows what markets are actually being returned from the API.
     Useful for diagnosing why spread/totals data might be missing.
     """
+    _check_admin_secret(request=request)
     try:
         service = OddsAPIService()
         events = await service.get_odds(sport)
@@ -417,5 +420,5 @@ async def test_odds_api(
     except Exception as e:
         return {
             "status": "error",
-            "error": str(e),
+            "error": _error_label(e),
         }

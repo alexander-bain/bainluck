@@ -53,6 +53,7 @@ This file covers the part a server cannot see, because it is not in the SQL:
 
 from __future__ import annotations
 
+import json
 import pytest
 
 import app.tasks.backfill_winners as bw
@@ -337,7 +338,9 @@ async def test_the_fast_lane_never_touches_the_tail_cursor(monkeypatch):
         fast_lane_only=True,
     )
     assert rc.deleted == []
-    assert rc.setex_calls == []
+    # Its own short memory (#4057) is the only key it saves; no band's cursor.
+    assert {key for key, _ttl, _value in rc.setex_calls} <= {bw._FRESH_RESTING_KEY}
+    assert rc.store["bainluck:kalshi_winner_backfill_cursor"] == "ZZZ"
 
 
 @pytest.mark.asyncio
@@ -759,3 +762,88 @@ async def test_band_four_is_deduped_against_the_bands_above_it(monkeypatch):
         "the dedup must not rewrite the band's own receipt — selection and "
         "querying are different counts"
     )
+
+
+# ---------------------------------------------------------------------------
+# #4057 — an event read to no effect rests, so the ones behind it are read
+# ---------------------------------------------------------------------------
+
+def _resting(rc) -> dict:
+    return json.loads(rc.store.get(bw._FRESH_RESTING_KEY, "{}"))
+
+
+def _event(status, result, ticker="E"):
+    return {"markets": [{"ticker": f"{ticker}-1", "status": status, "result": result}]}
+
+
+@pytest.mark.asyncio
+async def test_only_an_event_read_to_no_effect_rests(monkeypatch):
+    stats, rc, _venue, _, _ld = await _drive(
+        monkeypatch,
+        fresh=["GRADED", "SCALAR", "PLAYING", "GONE", "JUST_ENDED"],
+        tail=["TAIL"],
+        fast_lane_only=True,
+        answers={
+            "GRADED": _event("finalized", "yes", "GRADED"),
+            "SCALAR": _event("finalized", "scalar", "SCALAR"),
+            "PLAYING": _event("active", "", "PLAYING"),
+            "JUST_ENDED": _event("closed", "", "JUST_ENDED"),
+        },
+    )
+    held = _resting(rc)
+    # Trading is over and the result is due: asked again on the very next run.
+    assert "JUST_ENDED" not in held
+    assert set(held) == {"SCALAR", "PLAYING", "GONE"}
+    assert stats["fresh_quiet"] == 3
+    # One the venue has finished rests for hours; one still going misses one run.
+    assert held["SCALAR"] - held["PLAYING"] == pytest.approx(
+        bw._FRESH_REST_FINAL_S - bw._FRESH_REST_OPEN_S, abs=5
+    )
+    assert bw._FRESH_REST_OPEN_S < 3600 < bw._FRESH_REST_FINAL_S
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_does_not_rest(monkeypatch):
+    class _Down(_FakeKalshi):
+        async def get_event(self, ticker):
+            raise ConnectionError("no answer")
+
+    monkeypatch.setattr(
+        "tests.test_kalshi_settlement_recency_band_4057._FakeKalshi", _Down
+    )
+    stats, rc, _venue, _, _ld = await _drive(
+        monkeypatch, fresh=["LATER"], tail=[], fast_lane_only=True
+    )
+    assert stats["api_errors"] == 1 and _resting(rc) == {}
+
+
+@pytest.mark.asyncio
+async def test_the_six_hourly_pass_rests_nothing(monkeypatch):
+    stats, rc, _venue, _, _ld = await _drive(monkeypatch, fresh=["GONE"], tail=["TAIL"])
+    assert _resting(rc) == {} and stats["fresh_quiet"] == 0
+
+
+@pytest.mark.parametrize(
+    "states, rest",
+    [
+        (["finalized", "determined"], bw._FRESH_REST_FINAL_S),
+        ([], bw._FRESH_REST_FINAL_S),  # the venue lists none of its markets
+        (["closed"], None),
+        (["finalized", "closed"], None),
+        (["active", "closed"], None),
+        (["finalized", "active"], bw._FRESH_REST_OPEN_S),
+        ([None], bw._FRESH_REST_OPEN_S),  # unreadable is not final
+    ],
+)
+def test_an_event_waiting_for_its_result_never_rests(states, rest):
+    assert bw._fresh_rest_seconds([{"status": s} for s in states]) == rest
+
+
+def test_the_memory_forgets_on_time_and_never_stops_the_grader():
+    rc = _FakeRedis()
+    bw._save_resting_events(rc, {"OLD": 90.0, "HELD": 500.0}, {"NEW": 60}, now=100.0)
+    assert bw._load_resting_events(rc, now=100.0) == {"HELD": 500.0, "NEW": 160.0}
+    assert bw._load_resting_events(rc, now=161.0) == {"HELD": 500.0}
+    rc.store[bw._FRESH_RESTING_KEY] = "not json"
+    assert bw._load_resting_events(rc, now=0.0) == {}
+    assert bw._load_resting_events(None, now=0.0) == {}

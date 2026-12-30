@@ -690,7 +690,7 @@ struct PoliticsView: View {
         HStack(spacing: 6) {
             Image(systemName: "info.circle")
                 .font(.system(size: 10))
-            Text("Prediction-market probabilities, blended into one number. Not political advice.")
+            Text("Prediction-market probabilities, combined into one number. Not political advice.")
         }
         .font(.caption2)
         .foregroundStyle(DS.textMuted)

@@ -60,9 +60,9 @@ const MUTANTS = [
     name: "F — the two tenses collapse into one (the settled rendering lies)",
     file: LIB,
     from:
-      'export const INDEPENDENT_OUTCOMES_NOTE_SETTLED =\n  "Several of these could happen — each was priced on its own, so they don\'t add up to 100%.";',
+      'export const INDEPENDENT_OUTCOMES_NOTE_SETTLED =\n  "Several of these could happen — each carried its own chance, so they don\'t add up to 100%.";',
     to:
-      'export const INDEPENDENT_OUTCOMES_NOTE_SETTLED =\n  "Several of these can happen — each is priced on its own, so they don\'t add up to 100%.";',
+      'export const INDEPENDENT_OUTCOMES_NOTE_SETTLED =\n  "Several of these can happen — each carries its own chance, so they don\'t add up to 100%.";',
   },
   {
     name: "G — the settled branch never fires (isResolved hard-wired false)",

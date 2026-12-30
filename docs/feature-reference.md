@@ -320,10 +320,7 @@ curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" "https://api.bainluck.com/a
 **Debug endpoints:**
 ```bash
 # See futures count by source (odds_api vs kalshi vs polymarket)
-curl "https://api.bainluck.com/api/futures/debug/sources"
-
-# See sport linking for futures
-curl "https://api.bainluck.com/api/futures/debug/sport-mapping"
+curl -H "Authorization: Bearer $ADMIN_TOKEN" "https://api.bainluck.com/api/futures/debug/sources"
 ```
 
 ### Pinned Events & Futures
@@ -847,7 +844,7 @@ The Discover feed is a social prediction-market feed across sports, politics, ge
 
 **Observability and admin tools:**
 - `backend/scripts/audit_feed_quality.py` measures precision/variety and prints top-card reasons plus missing ground-truth buckets.
-- `/api/feed?debug=true&secret=...` returns debug summary, per-card quality metadata, and stage timings.
+- `/api/feed?debug=true`, with the admin token in the `Authorization` header, returns debug summary, per-card quality metadata, and stage timings.
 - `/api/admin/discover-quality/trace/{market_id}` explains base eligibility, candidate pool membership, scoring, rank phases, caps, and suggested fixes for one market.
 - `/admin/discover-quality` combines quality metrics, timing, hook coverage, missing-ground-truth traces, engagement metrics, and ranking opportunities.
 - `/api/admin/discover-engagement` summarizes first-party web/native impressions/actions by surface/category/item type and returns promote/investigate/downrank opportunity signals.
@@ -892,7 +889,7 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" "https://api.bainluck.com/api/admin
 curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" "https://api.bainluck.com/api/admin/team-identity/backfill"
 
 # Search mappings across all sources
-curl "https://api.bainluck.com/api/admin/team-identity/search?q=celtics&secret=any"
+curl -H "Authorization: Bearer $ADMIN_TOKEN" "https://api.bainluck.com/api/admin/team-identity/search?q=celtics"
 
 # View all mappings for a specific team
 curl -H "Authorization: Bearer $ADMIN_TOKEN" "https://api.bainluck.com/api/admin/team-identity/team/123"

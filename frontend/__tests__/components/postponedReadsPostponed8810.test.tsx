@@ -116,7 +116,8 @@ describe("the hero slot prints no price on a stopped match", () => {
     expect(html).toContain('data-probability=""');
     expect(html).not.toContain(">22<");
     expect(html).not.toContain("%");
-    expect(html).not.toContain("No price");
+    expect(html).not.toContain("No recent probability");
+    expect(html).not.toContain("No probability yet");
   });
 
   it("CONTROL: the same reading without `stopped` still prints 22%", () => {

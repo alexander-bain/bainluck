@@ -120,7 +120,7 @@ async def test_size_pairs_resumes_skipping_graded_ids_from_header(wired):
         id=1,
         slate_id="size-pairs-v1",
         surface=admin.SURFACE_SIZE_PAIRS,
-        grader="Alex",
+        grader="Casey",
         expert=True,
         position=1,
         item_key="size-pair:sp-001",
@@ -128,7 +128,7 @@ async def test_size_pairs_resumes_skipping_graded_ids_from_header(wired):
         graded_at=datetime.now(timezone.utc),
     )
     out = await admin.get_size_pairs(
-        _request(grader="Alex"),
+        _request(grader="Casey"),
         slate="size-pairs-v1",
         secret=None,
         db=FakeDB(rows=[prior]),
@@ -145,7 +145,7 @@ async def test_post_size_pair_pick_stores_lossless_meaning_and_rejects_repeat(wi
         admin.SizePairPickIn(
             slate_id="size-pairs-v1",
             pair_id="sp-001",
-            grader="Alex",
+            grader="Casey",
             choice=choice,
         ),
         _request(),
@@ -166,7 +166,7 @@ async def test_post_size_pair_pick_stores_lossless_meaning_and_rejects_repeat(wi
             admin.SizePairPickIn(
                 slate_id="size-pairs-v1",
                 pair_id="sp-001",
-                grader="Alex",
+                grader="Casey",
                 choice="same",
             ),
             _request(),
@@ -184,7 +184,7 @@ async def test_undo_last_size_pair_pick_soft_retracts_only_latest_and_allows_rep
         id=1,
         slate_id="size-pairs-v1",
         surface=admin.SURFACE_SIZE_PAIRS,
-        grader="Alex",
+        grader="Casey",
         expert=True,
         position=1,
         item_key="size-pair:sp-001",
@@ -195,7 +195,7 @@ async def test_undo_last_size_pair_pick_soft_retracts_only_latest_and_allows_rep
         id=2,
         slate_id="size-pairs-v1",
         surface=admin.SURFACE_SIZE_PAIRS,
-        grader="Alex",
+        grader="Casey",
         expert=True,
         position=2,
         item_key="size-pair:sp-002",
@@ -206,7 +206,7 @@ async def test_undo_last_size_pair_pick_soft_retracts_only_latest_and_allows_rep
 
     with pytest.raises(HTTPException) as exc:
         await admin.undo_last_size_pair_pick(
-            admin.SizePairUndoIn(slate_id="size-pairs-v1", pair_id="sp-001", grader="Alex"),
+            admin.SizePairUndoIn(slate_id="size-pairs-v1", pair_id="sp-001", grader="Casey"),
             _request(),
             secret=None,
             db=db,
@@ -214,7 +214,7 @@ async def test_undo_last_size_pair_pick_soft_retracts_only_latest_and_allows_rep
     assert exc.value.status_code == 409
 
     res = await admin.undo_last_size_pair_pick(
-        admin.SizePairUndoIn(slate_id="size-pairs-v1", pair_id="sp-002", grader="Alex"),
+        admin.SizePairUndoIn(slate_id="size-pairs-v1", pair_id="sp-002", grader="Casey"),
         _request(),
         secret=None,
         db=db,
@@ -223,13 +223,13 @@ async def test_undo_last_size_pair_pick_soft_retracts_only_latest_and_allows_rep
     assert r2.surface == admin.SURFACE_SIZE_PAIRS_UNDONE
 
     deck_after = await admin.get_size_pairs(
-        _request(grader="Alex"), slate="size-pairs-v1", secret=None, db=db
+        _request(grader="Casey"), slate="size-pairs-v1", secret=None, db=db
     )
     assert deck_after["graded_ids"] == ["sp-001"]
     assert deck_after["last_graded_id"] == "sp-001"
 
     repick = await admin.post_size_pair_pick(
-        admin.SizePairPickIn(slate_id="size-pairs-v1", pair_id="sp-002", grader="Alex", choice="same"),
+        admin.SizePairPickIn(slate_id="size-pairs-v1", pair_id="sp-002", grader="Casey", choice="same"),
         _request(),
         secret=None,
         db=db,
@@ -245,7 +245,7 @@ async def test_get_size_pair_picks_same_tolerance_disagreements_and_grader_filte
         id=1,
         slate_id="size-pairs-v1",
         surface=admin.SURFACE_SIZE_PAIRS,
-        grader="Alex",
+        grader="Casey",
         expert=True,
         position=1,
         item_key="size-pair:sp-001",
@@ -256,7 +256,7 @@ async def test_get_size_pair_picks_same_tolerance_disagreements_and_grader_filte
         id=2,
         slate_id="size-pairs-v1",
         surface=admin.SURFACE_SIZE_PAIRS,
-        grader="Alex",
+        grader="Casey",
         expert=True,
         position=2,
         item_key="size-pair:sp-002",
@@ -267,7 +267,7 @@ async def test_get_size_pair_picks_same_tolerance_disagreements_and_grader_filte
         id=3,
         slate_id="size-pairs-v1",
         surface=admin.SURFACE_SIZE_PAIRS,
-        grader="Alex",
+        grader="Casey",
         expert=True,
         position=3,
         item_key="size-pair:sp-003",
@@ -288,7 +288,7 @@ async def test_get_size_pair_picks_same_tolerance_disagreements_and_grader_filte
     out = await admin.get_size_pair_picks(
         _request(),
         slate_id="size-pairs-v1",
-        grader="alex",
+        grader="casey",
         days=30,
         secret=None,
         db=FakeDB(rows=[r1, r2, r3, other]),
@@ -298,7 +298,7 @@ async def test_get_size_pair_picks_same_tolerance_disagreements_and_grader_filte
     assert out["summary"]["disagree_count"] == 1
     assert out["summary"]["same_count"] == 2
     assert out["summary"]["passes"] is False
-    assert out["summary"]["by_grader"]["Alex"]["same_count"] == 2
+    assert out["summary"]["by_grader"]["Casey"]["same_count"] == 2
     assert len(out["disagreements"]) == 1
     d = out["disagreements"][0]
     assert d["pair_id"] == "sp-003"
@@ -461,7 +461,7 @@ async def test_get_size_pair_picks_exact_pass_threshold_90_passes_and_89_fails_1
                     id=idx + 1,
                     slate_id="size-pairs-v1",
                     surface=admin.SURFACE_SIZE_PAIRS,
-                    grader="Alex",
+                    grader="Casey",
                     expert=True,
                     position=int(p["index"]),
                     item_key=f"size-pair:{p['id']}",
@@ -474,7 +474,7 @@ async def test_get_size_pair_picks_exact_pass_threshold_90_passes_and_89_fails_1
     pass_out = await admin.get_size_pair_picks(
         _request(),
         slate_id="size-pairs-v1",
-        grader="Alex",
+        grader="Casey",
         days=30,
         secret=None,
         db=FakeDB(rows=_rows_with_agrees(90)),
@@ -483,12 +483,12 @@ async def test_get_size_pair_picks_exact_pass_threshold_90_passes_and_89_fails_1
     assert pass_out["summary"]["graded_count"] == 100
     assert pass_out["summary"]["agree_count"] == 90
     assert pass_out["summary"]["passes"] is True
-    assert pass_out["summary"]["by_grader"]["Alex"]["passes"] is True
+    assert pass_out["summary"]["by_grader"]["Casey"]["passes"] is True
 
     fail_out = await admin.get_size_pair_picks(
         _request(),
         slate_id="size-pairs-v1",
-        grader="Alex",
+        grader="Casey",
         days=30,
         secret=None,
         db=FakeDB(rows=_rows_with_agrees(89)),
@@ -496,4 +496,4 @@ async def test_get_size_pair_picks_exact_pass_threshold_90_passes_and_89_fails_1
     assert fail_out["summary"]["graded_count"] == 100
     assert fail_out["summary"]["agree_count"] == 89
     assert fail_out["summary"]["passes"] is False
-    assert fail_out["summary"]["by_grader"]["Alex"]["passes"] is False
+    assert fail_out["summary"]["by_grader"]["Casey"]["passes"] is False

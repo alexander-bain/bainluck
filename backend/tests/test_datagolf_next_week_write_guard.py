@@ -308,13 +308,14 @@ def test_pre_tournament_refuses_past_end_even_when_info_absent_and_cross_season_
     assert outcomes[(10, "dg_28237")].current_probability == 1.0
     assert [o for o in session.added if isinstance(o, FuturesOddsSnapshot)] == []
 
-    # Case 2: Cross-season reuse of same event_id (365 days later) refuses mutating 2026 row
+    # Case 2: Cross-season reuse of same event_id (a year later) never mutates the 2026
+    # row. #13985: the new edition used to get no markets at all; it gets its own five.
     markets2, outcomes2, snapshots2 = _seed_tour_markets(
         "pga",
         "14",
         "Masters Tournament 2026",
-        commence_time=now - timedelta(days=365),
-        resolution_date=now - timedelta(days=362),
+        commence_time=now - timedelta(days=370),
+        resolution_date=now - timedelta(days=367),
     )
     stats2, session2 = _run_markets(
         monkeypatch,
@@ -325,9 +326,15 @@ def test_pre_tournament_refuses_past_end_even_when_info_absent_and_cross_season_
         outcomes=outcomes2,
         snapshots=snapshots2,
     )
-    assert stats2.get("past_end_market_writes_refused") == len(datagolf.MARKET_TYPES)
     assert markets2[masters_ext].name == "Masters Tournament 2026 - Winner"
-    assert [o for o in session2.added if isinstance(o, FuturesOddsSnapshot)] == []
+    assert outcomes2[(10, "dg_28237")].current_probability == 1.0
+    assert outcomes2[(10, "dg_28237")].last_updated == OLD
+    assert stats2.get("past_end_market_writes_refused") is None
+    created = {o.external_id: o.id for o in session2.added if isinstance(o, FuturesMarket)}
+    assert len(created) == len(datagolf.MARKET_TYPES)
+    assert not created.keys() & markets2.keys()
+    legs = [o for o in session2.added if isinstance(o, FuturesOutcome)]
+    assert {leg.market_id for leg in legs} <= set(created.values())
 
 
 def test_pre_tournament_rejects_placeholder_tbd_event_id(monkeypatch):

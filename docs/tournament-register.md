@@ -187,6 +187,12 @@ proposes a new version or files an issue.
    (monotonic version, same scope, `supersedes_version` link, latch respected), publish only if it
    validates. `file_issue` → one deduped P2 with a drift fingerprint and three concrete options.
    `clean` → record the check and change nothing.
+7. **Go quiet when it is over, not blind** (#12429). From three days after the tournament's last
+   day in `majors_calendar.yaml`, a market that settled **with** a result is the ordinary end: it
+   closes an alarm left from the last days and is not reported again. Everything step 3 leaves to
+   a human still opens or keeps the alarm. It names each market that settled with no result, it is
+   said once rather than every night, and it closes only when those markets have a result (in our
+   data, or as `settled` with a `terminal_result` in a reviewed register version).
 
 **Not yet wired to Celery beat.** The task is registered on the day the register writer ships, so
 this queue leaves `beat_schedule_change: false` and does not touch the

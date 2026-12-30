@@ -148,7 +148,7 @@ async def _shared_redis():
     if not withheld_trades_cache_shared_enabled():
         return None
     try:
-        from app.utils.redis_client import get_shared_async_redis
+        from app.utils.request_cache import get_shared_async_redis
 
         return await get_shared_async_redis()
     except Exception:

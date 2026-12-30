@@ -46,6 +46,7 @@ anchored to LOS ANGELES DODGERS, which is #7188's team-identity poison and is
 refused here rather than papered over.
 """
 
+from tests.events_search_patches import events_and_search_source
 import ast
 import pathlib
 
@@ -295,9 +296,7 @@ class TestTheTwoLanesCannotDrift:
     """
 
     def _lane_callers(self, name):
-        source = (
-            pathlib.Path(__file__).resolve().parents[1] / "app" / "routes" / "events.py"
-        ).read_text()
+        source = events_and_search_source()
         tree = ast.parse(source)
         out = []
         for node in ast.walk(tree):

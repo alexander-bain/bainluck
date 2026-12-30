@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -196,7 +197,52 @@ def _photograph(conn) -> dict:
 
 
 @pytest.fixture(scope="module")
-def round_trip(scratch_db: str) -> dict:
+def deadlocked_deploy(scratch_db: str) -> subprocess.CompletedProcess:
+    """The deploy of 2026-09-03 again, on the way up the chain (#2782).
+
+    ``link_loss_receipts`` changes the receipts and then asks for ``futures_markets``. A
+    transaction like the matcher's holds ``futures_markets`` and reads the receipts after
+    it. Its own deadlock clock is set far off, so Postgres ends the migration, as it did.
+    """
+    _require_alembic(scratch_db, "upgrade", "match_receipts")
+    matcher, watcher = psycopg2.connect(scratch_db), psycopg2.connect(scratch_db)
+    watcher.set_isolation_level(ISOLATION_LEVEL_AUTOCOMMIT)
+    deploy = None
+    try:
+        with matcher.cursor() as held, watcher.cursor() as look:
+            held.execute("SET deadlock_timeout = '60s'")
+            held.execute("SELECT count(*) FROM futures_markets")
+            deploy = subprocess.Popen(
+                ["python", "-m", "alembic", "upgrade", "link_loss_receipts"],
+                cwd=BACKEND_DIR,
+                env=dict(os.environ, DATABASE_URL=scratch_db),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline and deploy.poll() is None:
+                look.execute(
+                    "SELECT 1 FROM pg_locks WHERE granted AND mode = 'AccessExclusiveLock' "
+                    "AND relation = 'market_match_receipts'::regclass"
+                )
+                if look.fetchone():
+                    break
+                time.sleep(0.01)
+            # Waits until Postgres has ended the migration's first attempt.
+            held.execute("SELECT count(*) FROM market_match_receipts")
+            matcher.commit()
+        out, err = deploy.communicate(timeout=300)
+        return subprocess.CompletedProcess(deploy.args, deploy.returncode, out, err)
+    finally:
+        if deploy is not None and deploy.poll() is None:
+            deploy.kill()
+        matcher.close()
+        watcher.close()
+
+
+@pytest.fixture(scope="module")
+def round_trip(scratch_db: str, deadlocked_deploy) -> dict:
     """Migrate to the parent, photograph, migrate up. Yields both photographs.
 
     Module-scoped because the full chain is ~112 migrations and running it once
@@ -228,6 +274,13 @@ def pg(round_trip: dict):
     finally:
         conn.rollback()
         conn.close()
+
+
+def test_a_deploy_that_deadlocks_with_the_matcher_still_lands(deadlocked_deploy):
+    """#2782: the second attempt goes through once the matcher has moved on."""
+    log = deadlocked_deploy.stderr
+    assert "ended by a deadlock" in log, f"no deadlock happened:\n{log[-1500:]}"
+    assert deadlocked_deploy.returncode == 0, log[-3000:]
 
 
 # ---------------------------------------------------------------------------

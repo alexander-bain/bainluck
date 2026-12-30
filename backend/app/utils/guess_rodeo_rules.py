@@ -234,7 +234,54 @@ _VENUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 # Mirrors the prose/trading/jargon/price-format bans in frontend/lib/copyBans.ts.
+# The writer and Rodeo share betting vocabulary. Rodeo's other copy rules
+# (including its narrow exceptions for ordinary books) stay specific to Rodeo.
+_DASH_VARIANTS = "‐‑‒–—−"
+_HYPHEN = f"[-{_DASH_VARIANTS}]"
+_NORMALIZE_DASHES = str.maketrans(dict.fromkeys(_DASH_VARIANTS, "-"))
+
+_BETTING_COPY_PATTERNS = (
+    (
+        "copy-price-family",
+        re.compile(
+            rf"\b(?:(?:un|mis|over|under|re){_HYPHEN}?)?pric(?:e[sd]?|ing)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "copy-sportsbook",
+        re.compile(rf"\bsports(?:\s+|{_HYPHEN})?books?\b", re.IGNORECASE),
+    ),
+    ("copy-bookmaker", re.compile(r"\b(?:bookmakers?|bookies?)\b", re.IGNORECASE)),
+    (
+        "copy-moneyline",
+        re.compile(rf"\bmoney(?:\s+|{_HYPHEN})?lines?\b", re.IGNORECASE),
+    ),
+    (
+        "copy-over-under",
+        re.compile(rf"\bover\s*(?:/|{_HYPHEN})\s*under\b|\bo/u\b", re.IGNORECASE),
+    ),
+    ("copy-parlay", re.compile(r"\bparlays?\b", re.IGNORECASE)),
+    (
+        "copy-market",
+        re.compile(r"\b(?:betting|prediction|futures)\s+markets?\b", re.IGNORECASE),
+    ),
+    (
+        "copy-odds",
+        re.compile(
+            r"\b(?:american\s+odds|implied\s+probabilit(?:y|ies)|vig)\b", re.IGNORECASE
+        ),
+    ),
+)
+_MARKET_LANGUAGE_PATTERNS = _VENUE_PATTERNS + _BETTING_COPY_PATTERNS
+
+
+def has_banned_market_language(text: str) -> bool:
+    return any(pattern.search(text) for _, pattern in _MARKET_LANGUAGE_PATTERNS)
+
+
 _COPY_BAN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    *_BETTING_COPY_PATTERNS,
     ("copy-gone-dark", re.compile(r"\b(gone|goes|went)\s+dark\b", re.I)),
     ("copy-rotated-out", re.compile(r"\brotated\s+out\b", re.I)),
     ("copy-rotation", re.compile(r"\brotation\b", re.I)),
@@ -244,8 +291,6 @@ _COPY_BAN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("copy-census", re.compile(r"\bcensus(?:ed)?\b", re.I)),
     ("copy-blend", re.compile(r"\bblend(?:ed|s)?\b", re.I)),
     ("copy-stale", re.compile(r"\bstale\b", re.I)),
-    ("copy-price-family", re.compile(r"\b(?:un)?pric(?:e|es|ed|ing)\b", re.I)),
-    ("copy-sportsbook", re.compile(r"\bsportsbooks?\b", re.I)),
     (
         "copy-books",
         re.compile(
@@ -255,7 +300,6 @@ _COPY_BAN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             re.I,
         ),
     ),
-    ("copy-bookmaker", re.compile(r"\bbookmakers?\b", re.I)),
     ("copy-check-back", re.compile(r"\bcheck\s+back\b", re.I)),
     ("copy-coming-soon", re.compile(r"\bcoming\s+soon\b", re.I)),
     ("copy-are-coming", re.compile(r"\b(?:are|is)\s+coming\b", re.I)),
@@ -288,8 +332,6 @@ _COPY_BAN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     ("copy-handicap-notation", re.compile(r"\b[A-Z]{2,4}\s[+\u2212-]\d+(?:\.\d+)?\b")),
-    ("copy-over-under", re.compile(r"\bover\s*[/-]\s*under\b|\bo/u\b", re.I)),
-    ("copy-moneyline", re.compile(r"\bmoney\s?line\b", re.I)),
 )
 
 
@@ -349,7 +391,14 @@ def rodeo_topic(profile: Any) -> Optional[str]:
 
 _CONTEXT_LEAN_RE = re.compile(
     r"\b(?:"
-    r"favor(?:ite|ites|ed)|"
+    r"favou?r(?:ites?|ed)|"
+    r"odds[\s-]on|shoo[\s-]?in|sure\s+thing|safe\s+bet|"
+    r"too\s+close\s+to\s+call|even[\s-](?:odds|money)|"
+    r"(?:all\s+but|almost|nearly|virtually)\s+certain|"
+    r"(?:slim|outside|remote|strong)\s+chance|(?:little|no)\s+chance\s+(?:of|that)|"
+    r"underdogs?|(?:projected|poised)\s+to\s+(?:win|advance|lose|take\s+the\s+lead)|"
+    r"(?:widely|heavily)\s+(?:tipped|backed)\s+to|"
+    r"odds\s+(?:are\s+)?in\s+(?:[\w’'-]+\s+){1,4}favou?r|"
     r"front[\s-]?runners?|"
     r"unlikely|"
     r"likely|"
@@ -360,7 +409,9 @@ _CONTEXT_LEAN_RE = re.compile(
     r"long[\s-]?shots?|"
     r"(?:few|most)\s+think|"
     r"most\s+expect|"
+    r"the\s+crowd|"
     r"a\s+lock|"
+    r"a\s+done\s+deal|"
     r"toss[-\s]?up|"
     r"coin\s+(?:flip|toss)"
     r")\b|"
@@ -372,11 +423,19 @@ _CONTEXT_LEAN_RE = re.compile(
 # while sparing unrelated historical percentages such as a team's win record.
 _CONTEXT_PROBABILITY_NUMBER_RE = re.compile(
     r"(?:"
-    r"\b\d+(?:\.\d+)?\s*(?:cents?|¢)\b|"
+    r"\b\d+(?:\.\d+)?\s*(?:cents?\b|¢)|"
     r"\b\d+(?:\.\d+)?\s*(?:%|percent)\s+(?:chance|odds|probabilit(?:y|ies)|likely|unlikely|favorite|shot|to\s+win)\b|"
-    r"\b(?:chance|odds|probabilit(?:y|ies)|priced?|trading|trades|implied|markets?|traders?|bettors?|forecasters?)\b[^.]{0,35}?\b\d+(?:\.\d+)?\s*(?:%|percent|cents?|¢)\b|"
+    r"\b(?:chance|odds|probabilit(?:y|ies)|priced?|implied|"
+    r"(?:trading|trades)\s+(?:at|near|around|above|below|over|under)|"
+    r"(?:markets?|traders?|bettors?|forecasters?)\s+(?:(?:now|still|currently)\s+)?"
+    r"(?:puts?|rates?|gives?|says?|sees?|has|have|makes?|shows?|sits?|stands?|"
+    r"peg(?:s|ged|ging)?|plac(?:e[sd]?|ing)|predict(?:s|ed|ing)?|"
+    r"imply|implies|at|is|are|estimates?|consensus))"
+    r"\b[^.]{0,35}?\b\d+(?:\.\d+)?\s*(?:%|percent\b)|"
     r"\b(?:chance|odds|probabilit(?:y|ies))\s+(?:are|is|sit(?:s)?|stand(?:s)?|run(?:s)?)\s+(?:around\s+|near\s+|about\s+|over\s+|under\s+|above\s+|below\s+|at\s+)?\d+(?:\.\d+)?\b|"
-    r"\b\d+\s+in\s+\d+\s+(?:chance|odds|to\s+win)\b"
+    r"\b(?:\d+|one|two|three|four|five|six|seven|eight|nine)[\s-]+(?:in|to)[\s-]+"
+    r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand)"
+    r"\s+(?:chance|odds|to\s+win)\b"
     r")",
     re.IGNORECASE,
 )
@@ -384,7 +443,7 @@ _CONTEXT_PROBABILITY_NUMBER_RE = re.compile(
 
 def has_context_lean_language(text: Any) -> bool:
     """Return True when a card hint line gives away the answer or names the market number (#14989, Call 311)."""
-    raw = str(text or "")
+    raw = str(text or "").translate(_NORMALIZE_DASHES)
     return bool(_CONTEXT_LEAN_RE.search(raw) or _CONTEXT_PROBABILITY_NUMBER_RE.search(raw))
 
 
@@ -494,6 +553,9 @@ _HANDED_DISALLOWED_SOURCE_TOKENS: frozenset[str] = frozenset(
     {"memory", "prior", "prior_knowledge", "background", "general_knowledge", "assumed", "none", "unknown"}
 )
 
+_NCAA_LEAGUES = frozenset(
+    {"ncaab", "ncaaf", "ncaam", "ncaamb", "ncaaw", "wncaa", "wncaab", "wncaaf"}
+)
 _SPORTS_CATEGORY_TOKENS = (
     "nhl",
     "hockey",
@@ -518,7 +580,9 @@ _EXEMPT_SPORTS_MASCOT_RE = re.compile(
 )
 _RODEO_DISALLOWED_ELECTION_RE = re.compile(
     r"(?:"
-    r"\b(?:elections?|primaries|caucus(?:es)?|referendum|ballot|runoff|electoral\s+(?:college|votes?))\b|"
+    r"\b(?:(?:re-?)?elections?|re-?elect(?:ed|ing)?|primaries|caucus(?:es)?|"
+    r"referend(?:ums?|a)|ballot|runoffs?|electoral\s+(?:college|votes?))\b|"
+    r"\b(?:mail(?:-in)?|postal|absentee|provisional)\s+ballots\b|"
     r"\b(?:democratic|republican|gop|party|presidential|senate|gubernatorial|mayoral|parliamentary)\s+"
     r"(?:nominee|nomination|nominations|primary|candidate|race|ticket)\b|"
     r"\bwin(?:s|ning)?\s+(?:the\s+)?(?:20\d{2}\s+)?(?:democratic|republican|gop|presidential|party)\b|"
@@ -536,7 +600,7 @@ _RODEO_AMBIGUOUS_OFFICEHOLDER_RE = re.compile(
 _RODEO_DISALLOWED_WAR_RE = re.compile(
     r"(?:"
     r"(?<!star\s)(?<!tug\s)(?<!tug\sof\s)\b(?:war|wars|warfare)\b|"
-    r"\b(?:ceasefire|cease-fire|airstrikes?|air\s+strikes?|missile\s+strikes?|"
+    r"\b(?:cease(?:\s+|-)?fires?|air(?:\s+|-)?strikes?|missile(?:\s+|-)strikes?|"
     r"military\s+(?:action|strikes?|operations?|offensive)|armed\s+conflict|"
     r"invasion|invad(?:e|es|ed|ing)|bombing|bombardment|deploy\s+troops)\b|"
     r"\b(?:military|drone|missile|cyber|nuclear|armed|terror|terrorist)\s+attacks?\b|"
@@ -547,7 +611,8 @@ _RODEO_DISALLOWED_WAR_RE = re.compile(
 )
 _RODEO_DISALLOWED_DEATH_DISASTER_RE = re.compile(
     r"(?:"
-    r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat(?:e|ed|es|ion))\b|"
+    r"\b(?:deaths?|die|dies|died|pass(?:es|ed)?\s+away|assassinat(?:e|ed|es|ions?)|"
+    r"fatalit(?:y|ies)|(?:civilian|military)\s+casualt(?:y|ies))\b|"
     r"\b(?:earthquake|earthquakes|wildfire|wildfires|pandemic|tsunami|famine|(?:natural|nuclear)\s+disaster)\b|"
     r"\bhurricane\s+[a-z]+\b|"
     r"(?<!carolina\s)(?<!miami\s)\bhurricanes?\b"
@@ -556,30 +621,45 @@ _RODEO_DISALLOWED_DEATH_DISASTER_RE = re.compile(
 )
 
 
+_CRIMINAL_PROCEEDINGS_RE = re.compile(
+    r"\b(?:criminal\s+(?:charges?|trials?|prosecutions?)|felony\s+(?:charges?|trials?|counts?)|"
+    r"plead(?:s|ed|ing)?\s+(?:not\s+)?guilty|indictments?)\b",
+    re.IGNORECASE,
+)
+
+
+def has_disallowed_event_subject(text: str, *, sports_category: bool) -> bool:
+    """Check explicit event language independently of each game's category rules."""
+    text = text.translate(_NORMALIZE_DASHES)
+    if (
+        _RODEO_DISALLOWED_ELECTION_RE.search(text)
+        or _RODEO_DISALLOWED_WAR_RE.search(text)
+        or _CRIMINAL_PROCEEDINGS_RE.search(text)
+    ):
+        return True
+    # A mascot excuses just that word, never a second hit in the same card.
+    if sports_category:
+        text = re.sub(r"\bhurricanes?\b", "team", text, flags=re.IGNORECASE)
+    return bool(_RODEO_DISALLOWED_DEATH_DISASTER_RE.search(text))
+
+
+def subject_category_tokens(category: str) -> set[str]:
+    """Fold college league codes into NCAA without matching sports inside esports."""
+    tokens = re.findall(r"[a-z]+", str(category or "").casefold())
+    return {"ncaa" if token in _NCAA_LEAGUES else token for token in tokens}
+
+
 def is_disallowed_rodeo_subject(*texts: str, category: str = "") -> bool:
-    """Return True when a Rodeo candidate is about an election, war/attack/ceasefire, death, or disaster."""
+    """Screen Rodeo source text while allowing sports team names."""
     combined = " ".join(str(t or "").strip() for t in texts if str(t or "").strip())
-    cat_low = str(category or "").casefold()
     if not combined:
         return False
-    is_sports_category = any(tok in cat_low for tok in _SPORTS_CATEGORY_TOKENS)
+    categories = subject_category_tokens(category)
+    is_sports_category = any(tok in _SPORTS_CATEGORY_TOKENS for tok in categories)
     scrubbed = _EXEMPT_SPORTS_MASCOT_RE.sub(" ", combined)
-    if _RODEO_DISALLOWED_ELECTION_RE.search(scrubbed):
-        return True
     if not is_sports_category and _RODEO_AMBIGUOUS_OFFICEHOLDER_RE.search(scrubbed):
         return True
-    if _RODEO_DISALLOWED_WAR_RE.search(scrubbed):
-        return True
-    if _RODEO_DISALLOWED_DEATH_DISASTER_RE.search(scrubbed):
-        if re.search(r"\bhurricanes?\b", scrubbed, re.I) and not re.search(
-            r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat|earthquake|wildfire|pandemic|tsunami|famine|disaster)\b",
-            scrubbed,
-            re.I,
-        ):
-            if is_sports_category:
-                return False
-        return True
-    return False
+    return has_disallowed_event_subject(scrubbed, sports_category=is_sports_category)
 
 
 def rodeo_sub_label_faults(sub: Any) -> list[str]:

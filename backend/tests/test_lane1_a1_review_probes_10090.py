@@ -97,10 +97,12 @@ def test_r2_the_refreshers_kalshi_read_has_exactly_the_four_terms_the_aux_rule_i
     body = inspect.getsource(lbr.LiveBlendRefresher._read_groups)
     block = body[body.index("outcome_join = and_("):body.index('elif self.source == "polymarket"')]
     terms = re.sub(r"\s+", "", block[block.index("or_(") + 4:block.rindex("),\n            )")])
+    # #2460 widened the fourth term by one shared set (cricket and darts match
+    # winners), in the same commit that taught `feeds_win_prob_blend` to admit it.
     assert terms == (
         'FuturesMarket.external_id.is_(None),FuturesMarket.external_id=="",'
         'prefix.endswith("game"),prefix.in_(sorted(COMBAT_FIGHT_WINNER_PREFIXES'
-        '|TENNIS_MATCH_WINNER_PREFIXES)),'
+        '|TENNIS_MATCH_WINNER_PREFIXES|OTHER_MATCH_WINNER_PREFIXES)),'
     ), "a new Kalshi read term must also change feeds_win_prob_blend (A1)"
 
 

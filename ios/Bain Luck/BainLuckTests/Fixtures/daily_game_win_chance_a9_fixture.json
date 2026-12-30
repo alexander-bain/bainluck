@@ -24,9 +24,9 @@
       ],
       "expectedPlayerPoints": 10,
       "expectedPureLuckPoints": 10,
-      "expectedPlayerWinChance": 0.5096666666666667,
-      "expectedPureLuckWinChance": 0.49033333333333334,
-      "expectedLabel": "51% chance to win"
+      "expectedPlayerWinChance": 0.8316666666666667,
+      "expectedPureLuckWinChance": 0.16833333333333333,
+      "expectedLabel": "83% chance to win"
     },
     {
       "name": "strong_after_5",
@@ -51,9 +51,9 @@
       ],
       "expectedPlayerPoints": 50,
       "expectedPureLuckPoints": 20,
-      "expectedPlayerWinChance": 0.8366666666666667,
-      "expectedPureLuckWinChance": 0.16333333333333333,
-      "expectedLabel": "84% chance to win"
+      "expectedPlayerWinChance": 0.9583333333333334,
+      "expectedPureLuckWinChance": 0.041666666666666664,
+      "expectedLabel": "96% chance to win"
     },
     {
       "name": "strong_after_10",
@@ -159,9 +159,9 @@
       ],
       "expectedPlayerPoints": 0,
       "expectedPureLuckPoints": 10,
-      "expectedPlayerWinChance": 0.371,
-      "expectedPureLuckWinChance": 0.629,
-      "expectedLabel": "37% chance to win"
+      "expectedPlayerWinChance": 0.643,
+      "expectedPureLuckWinChance": 0.357,
+      "expectedLabel": "64% chance to win"
     },
     {
       "name": "weak_after_5",
@@ -186,9 +186,9 @@
       ],
       "expectedPlayerPoints": 0,
       "expectedPureLuckPoints": 20,
-      "expectedPlayerWinChance": 0.27666666666666667,
-      "expectedPureLuckWinChance": 0.7233333333333334,
-      "expectedLabel": "28% chance to win"
+      "expectedPlayerWinChance": 0.5306666666666666,
+      "expectedPureLuckWinChance": 0.4693333333333333,
+      "expectedLabel": "53% chance to win"
     },
     {
       "name": "weak_after_10",
@@ -213,9 +213,9 @@
       ],
       "expectedPlayerPoints": 0,
       "expectedPureLuckPoints": 35,
-      "expectedPlayerWinChance": 0.063,
-      "expectedPureLuckWinChance": 0.937,
-      "expectedLabel": "6% chance to win"
+      "expectedPlayerWinChance": 0.09266666666666666,
+      "expectedPureLuckWinChance": 0.9073333333333333,
+      "expectedLabel": "9% chance to win"
     },
     {
       "name": "weak_after_14",
@@ -294,9 +294,9 @@
       ],
       "expectedPlayerPoints": 10,
       "expectedPureLuckPoints": 10,
-      "expectedPlayerWinChance": 0.5096666666666667,
-      "expectedPureLuckWinChance": 0.49033333333333334,
-      "expectedLabel": "51% chance to win"
+      "expectedPlayerWinChance": 0.8316666666666667,
+      "expectedPureLuckWinChance": 0.16833333333333333,
+      "expectedLabel": "83% chance to win"
     },
     {
       "name": "mixed_after_3",
@@ -321,9 +321,9 @@
       ],
       "expectedPlayerPoints": 10,
       "expectedPureLuckPoints": 20,
-      "expectedPlayerWinChance": 0.37233333333333335,
-      "expectedPureLuckWinChance": 0.6276666666666667,
-      "expectedLabel": "37% chance to win"
+      "expectedPlayerWinChance": 0.6426666666666667,
+      "expectedPureLuckWinChance": 0.35733333333333334,
+      "expectedLabel": "64% chance to win"
     },
     {
       "name": "mixed_after_7",
@@ -348,9 +348,9 @@
       ],
       "expectedPlayerPoints": 35,
       "expectedPureLuckPoints": 20,
-      "expectedPlayerWinChance": 0.7106666666666667,
-      "expectedPureLuckWinChance": 0.28933333333333333,
-      "expectedLabel": "71% chance to win"
+      "expectedPlayerWinChance": 0.925,
+      "expectedPureLuckWinChance": 0.075,
+      "expectedLabel": "93% chance to win"
     },
     {
       "name": "mixed_after_12",
@@ -375,9 +375,9 @@
       ],
       "expectedPlayerPoints": 71,
       "expectedPureLuckPoints": 35,
-      "expectedPlayerWinChance": 0.9853333333333333,
-      "expectedPureLuckWinChance": 0.014666666666666666,
-      "expectedLabel": "99% chance to win"
+      "expectedPlayerWinChance": 0.9996666666666667,
+      "expectedPureLuckWinChance": 0.0003333333333333333,
+      "expectedLabel": "99%+ chance to win"
     },
     {
       "name": "mixed_after_14",
@@ -456,9 +456,9 @@
       ],
       "expectedPlayerPoints": 10,
       "expectedPureLuckPoints": 0,
-      "expectedPlayerWinChance": 0.627,
-      "expectedPureLuckWinChance": 0.373,
-      "expectedLabel": "63% chance to win"
+      "expectedPlayerWinChance": 0.8983333333333333,
+      "expectedPureLuckWinChance": 0.10166666666666667,
+      "expectedLabel": "90% chance to win"
     },
     {
       "name": "fallback_no_cointaps_after_5",
@@ -483,9 +483,9 @@
       ],
       "expectedPlayerPoints": 20,
       "expectedPureLuckPoints": 20,
-      "expectedPlayerWinChance": 0.49666666666666665,
-      "expectedPureLuckWinChance": 0.5033333333333333,
-      "expectedLabel": "50% chance to win"
+      "expectedPlayerWinChance": 0.7823333333333333,
+      "expectedPureLuckWinChance": 0.21766666666666667,
+      "expectedLabel": "78% chance to win"
     },
     {
       "name": "fallback_no_cointaps_after_12",

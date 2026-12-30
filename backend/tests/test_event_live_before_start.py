@@ -127,7 +127,7 @@ class TestThePredicateHasConsumers:
     dropped in a refactor restores the exact silence this repairs.
     """
 
-    PUBLIC_SURFACES = ("app/routes/events.py", "app/routes/teams.py")
+    PUBLIC_SURFACES = ("app/routes/events.py", "app/routes/search.py", "app/routes/teams.py")
 
     def test_the_public_event_serializers_route_through_it(self):
         import pathlib

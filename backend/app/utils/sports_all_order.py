@@ -59,7 +59,7 @@ GAME_NIGHT_SHELF_COUNT = QUIET_SHELF_LEAD_CAP
 #: at least 4 seats inside the first 20 for the next upcoming games by start time.
 QUIET_RECENT_FINALS_LEAD_CAP = 8
 
-_LIVE_STATUSES = frozenset({"live", "in_progress"})
+SPORTS_ALL_LIVE_STATUSES = frozenset({"live", "in_progress"})
 _UPCOMING_STATUSES = frozenset({"scheduled", "upcoming", "pregame"})
 _FINISHED_STATUSES = frozenset({"completed", "closed", "final"})
 _PT_TZ = ZoneInfo("America/Los_Angeles")
@@ -411,7 +411,7 @@ def order_sports_all_feed(
         tagged = _with_tucked_marker(item, tucked=not is_major)
         status = str(data.get("status") or "").strip().lower()
 
-        if status in _LIVE_STATUSES:
+        if status in SPORTS_ALL_LIVE_STATUSES:
             (live_major if is_major else live_minor).append((idx, tagged))
         elif status in _UPCOMING_STATUSES:
             ct = _parse_commence_time(data.get("commence_time"))

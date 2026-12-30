@@ -17,10 +17,10 @@ import Foundation
 /// ## The contract, and the fallback for an older server
 ///
 /// A resolved Polymarket detail payload serves `settlement_display` on every
-/// row. When present it is the answer: `won` / `lost` are results, and every
-/// other verdict — `unknown`, a word this build does not know, a missing or
-/// malformed value — is unknown. So a new server word can only make the row say
-/// LESS.
+/// row. When present it is the answer: `won` / `lost` are results, `void` says
+/// the venue called the market off (#12656), and every other verdict —
+/// `unknown`, a word this build does not know, a missing or malformed value — is
+/// unknown. So a new server word can only make the row say LESS.
 ///
 /// When ABSENT on a market the server would have targeted, the app is reading
 /// an older server, and the same rule runs here on the SERVED values,
@@ -39,11 +39,16 @@ nonisolated enum SettledResultDisplay698 {
     /// The markets whose detail rows the server targets.
     static let targetedSources: Set<String> = ["polymarket"]
 
+    /// #12656: what a voided market says, on the hero and on its rows. The last
+    /// price decided nothing, so no number stands beside it.
+    static let voidedWords = "Voided · neither side won"
+
     /// The row's effective settled result.
     enum Certainty: Equatable, Sendable {
         case won
         case lost
         case unknown
+        case voided
     }
 
     static func isTargeted(marketSource: String?, marketStatus: String?) -> Bool {
@@ -63,6 +68,7 @@ nonisolated enum SettledResultDisplay698 {
             switch served.verdict {
             case "won": return .won
             case "lost": return .lost
+            case "void": return .voided
             default: return .unknown
             }
         }
@@ -85,8 +91,8 @@ nonisolated enum SettledResultDisplay698 {
         return .unknown
     }
 
-    /// Whole-board certainty for the hero: `.all` when every row's result is
-    /// unknown, `.some` when at least one is, nil otherwise. A field whose every
+    /// Whole-board certainty for the hero: `.all` when no row has a result to
+    /// print, `.some` when at least one has none, nil otherwise. A field whose every
     /// row definitely lost is NOT unknown — an independent field can settle
     /// with no affirmative winner.
     enum Board: Equatable, Sendable {
@@ -96,25 +102,32 @@ nonisolated enum SettledResultDisplay698 {
 
     static func board(_ market: FuturesMarketDetail) -> Board? {
         guard !market.outcomes.isEmpty else { return nil }
-        let unknown = market.outcomes.filter {
-            certainty($0, marketSource: market.source, marketStatus: market.status) == .unknown
-        }.count
+        let unknown = market.outcomes.filter { isUnknown($0, in: market) }.count
         if unknown == 0 { return nil }
         return unknown == market.outcomes.count ? .all : .some
     }
 
-    /// Is this row's result unknown on this market?
+    /// Has this row no Won or Lost to print on this market? True for an unknown
+    /// result and for a voided one; `isVoided` tells the two apart.
     static func isUnknown(_ outcome: FuturesOutcome, in market: FuturesMarketDetail) -> Bool {
-        certainty(outcome, marketSource: market.source, marketStatus: market.status) == .unknown
+        switch certainty(outcome, marketSource: market.source, marketStatus: market.status) {
+        case .unknown, .voided: return true
+        case .won, .lost, nil: return false
+        }
     }
 
-    /// May the hero crown this outcome with a Winner badge? An unknown row
-    /// never is, whatever its `is_winner` says (a midrange `true` is not a
+    /// Did the venue call this market off (#12656)?
+    static func isVoided(_ outcome: FuturesOutcome, in market: FuturesMarketDetail) -> Bool {
+        certainty(outcome, marketSource: market.source, marketStatus: market.status) == .voided
+    }
+
+    /// May the hero crown this outcome with a Winner badge? An unknown or voided
+    /// row never is, whatever its `is_winner` says (a midrange `true` is not a
     /// champion). Untargeted markets keep `is_winner == true`.
     static func heroWearsWinnerBadge(_ outcome: FuturesOutcome, in market: FuturesMarketDetail) -> Bool {
         switch certainty(outcome, marketSource: market.source, marketStatus: market.status) {
         case .won: return true
-        case .lost, .unknown: return false
+        case .lost, .unknown, .voided: return false
         case nil: return outcome.isWinner == true
         }
     }

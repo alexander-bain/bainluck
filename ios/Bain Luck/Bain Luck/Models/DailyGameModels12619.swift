@@ -8,6 +8,7 @@ nonisolated struct DailyGameEdition12619: Decodable, Sendable {
     let todayDay: String?
     let isToday: Bool?
     let editionCode: String
+    let packVersion: String?
     let frozenAt: String?
     let returnForecastPercent: Int?
     let betCheckYesPct: Int?
@@ -18,6 +19,7 @@ nonisolated struct DailyGameEdition12619: Decodable, Sendable {
         case todayDay = "today_day"
         case isToday = "is_today"
         case editionCode = "edition_code"
+        case packVersion = "pack_version"
         case frozenAt = "frozen_at"
         case returnForecastPercent = "return_forecast_percent"
         case betCheckYesPct = "bet_check_yes_pct"
@@ -32,12 +34,14 @@ nonisolated struct DailyGameEdition12619: Decodable, Sendable {
         frozenAt: String?,
         returnForecastPercent: Int? = nil,
         betCheckYesPct: Int? = nil,
-        pack: DailyGamePack12619
+        pack: DailyGamePack12619,
+        packVersion: String? = nil
     ) {
         self.day = day
         self.todayDay = todayDay
         self.isToday = isToday
         self.editionCode = editionCode
+        self.packVersion = packVersion
         self.frozenAt = frozenAt
         self.returnForecastPercent = returnForecastPercent
         self.betCheckYesPct = betCheckYesPct

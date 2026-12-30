@@ -88,7 +88,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Iterable, Optional, Protocol, Sequence
+from typing import Any, Iterable, Mapping, Optional, Protocol, Sequence
 
 
 class _HasWindow(Protocol):
@@ -422,6 +422,19 @@ def derive_venue_void(
     if graded:
         return VenueVoid(False, settlement.legs_total, len(graded), "graded")
     return VenueVoid(True, settlement.legs_total, 0, "voided_ungraded")
+
+
+def venue_backstop(leg: Mapping[str, Any]) -> Any:
+    """One venue leg's raw legal backstop, under whichever name the venue sends.
+
+    #12540. Kalshi stopped sending ``expiration_time``: read live on 2026-12-23,
+    0 of 1,731 open legs carried it and every one carried
+    ``latest_expiration_time``, the same instant (CAL-P061, module docstring).
+    Read as absent, the pad gate in :func:`derive_resolution_window` can never
+    fire, and every championship future goes back to its last legal day: the
+    Super Bowl, NBA, NHL and MLB titles of 2027 all to 2029.
+    """
+    return leg.get("expiration_time") or leg.get("latest_expiration_time")
 
 
 def _max_or_none(values: Iterable[Optional[datetime]]) -> Optional[datetime]:

@@ -94,6 +94,8 @@ import re
 import unicodedata
 from typing import Optional
 
+from app.utils.event_merge_invariant import fold_participant_name
+
 logger = logging.getLogger(__name__)
 
 CROSS_CLUB = "cross_club"
@@ -234,6 +236,25 @@ def event_team_names_equivalent(name_a: Optional[str], name_b: Optional[str]) ->
     return has_affix_a != has_affix_b
 
 
+def club_own_spelling(said: Optional[str], team) -> Optional[str]:
+    """The club's own spelling, when a feed wrote the same name with other dots or spaces.
+
+    #7021. StatPal writes "St.Louis Cardinals". A game it creates, or whose names it
+    takes over from the Odds API, printed that on every card and in search, one line
+    under a card that says "St. Louis Cardinals". The club was found; only the spelling
+    on the row was the feed's.
+
+    ``fold_participant_name`` is the merge rail's rule for it: dots, hyphens, spaces and
+    capitals are not a participant, words, digits and accents are. So this never turns
+    one club into another, and "Montreal" stays "Montreal". ``None``: nothing to change.
+    """
+    own = getattr(team, "name", None)
+    if not said or not own or said == own:
+        return None
+    folded = fold_participant_name(said)
+    return own if folded and folded == fold_participant_name(own) else None
+
+
 def binding_defect(
     row_name: Optional[str],
     bound_name: Optional[str],
@@ -294,6 +315,14 @@ def accept_team_binding(
     surface the count the same way the repair rail surfaces its census.
     """
     if not team:
+        return False
+
+    from app.utils.tennis_player_identity import is_tennis_player_slug
+
+    # Every caller found this row by a name, and two players can share one (#11556).
+    # The tennis pass ties a player by ESPN's athlete id. The row itself is right, so
+    # this is not counted as a refusal.
+    if is_tennis_player_slug(getattr(team, "slug", None)):
         return False
 
     defect = binding_defect(

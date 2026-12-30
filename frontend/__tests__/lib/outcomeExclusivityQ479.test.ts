@@ -66,7 +66,7 @@ describe("both renderings are enumerated, because the copy changes with state", 
       INDEPENDENT_OUTCOMES_NOTE_SETTLED
     );
     expect(INDEPENDENT_OUTCOMES_NOTE_SETTLED).toContain("could happen");
-    expect(INDEPENDENT_OUTCOMES_NOTE_SETTLED).not.toContain("is priced");
+    expect(INDEPENDENT_OUTCOMES_NOTE_SETTLED).not.toContain("carries its own");
   });
 
   test("the two are actually different strings", () => {

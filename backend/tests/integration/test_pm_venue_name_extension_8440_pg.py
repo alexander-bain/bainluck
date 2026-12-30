@@ -286,3 +286,566 @@ async def test_wbb_orientation_uses_the_schedule_row(pg):
     await _event(pg, 2, home, away, sport=wbb.id, at=tip)
 
     assert await _lookup_existing_wbb_orientation(pg, away, home, tip) == (home, away)
+
+
+# ─── #16284 (Call 508): trailing St. / St reaches Polymarket State ──────────
+#
+# All team names below are invented. Reuses this file's real-Postgres schema,
+# fixed September 2026 timestamps (GAME / LISTED / NOW), and `_find_matching_event`.
+
+WNCAAB_16284 = 24
+
+
+async def _seed_wncaab_16284(pg):
+    await pg.execute(
+        text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'basketball_wncaab', 'basketball_wncaab', true)"),
+        {"i": WNCAAB_16284},
+    )
+    await pg.commit()
+
+
+class TestTrailingStAbbreviationLinks16284:
+    async def test_trailing_st_dot_matches_state_with_mascot(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 1, "Cedar Valley", "Alder St.", sport=WNCAAB_16284)
+        picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball"))
+        assert picked is not None
+        assert picked["event_id"] == 1
+        assert picked["yes_is_home"] is True
+
+    async def test_trailing_st_without_period_matches_state(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 2, "Cedar Valley", "Alder St", sport=WNCAAB_16284)
+        picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball"))
+        assert picked is not None
+        assert picked["event_id"] == 2
+        assert picked["yes_is_home"] is True
+
+    async def test_both_sides_abbreviated_still_links(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 3, "Cedar Valley", "Alder St.", sport=WNCAAB_16284)
+        picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder St. Wolves (W)", category="basketball"))
+        assert picked is not None
+        assert picked["event_id"] == 3
+
+    async def test_reversed_sides_link_with_false_yes_is_home(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 4, "Alder St.", "Cedar Valley", sport=WNCAAB_16284)
+        picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball"))
+        assert picked is not None
+        assert picked["event_id"] == 4
+        assert picked["yes_is_home"] is False
+
+    async def test_extension_pass_is_what_links_it(self, pg, monkeypatch):
+        import app.tasks.prediction_market_matching as pmm
+
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 5, "Cedar Valley", "Alder St.", sport=WNCAAB_16284)
+
+        async def _nothing(*_a, **_k):
+            return []
+
+        monkeypatch.setattr(pmm, "_venue_name_extension_candidates", _nothing)
+        assert await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) is None
+
+
+class TestTrailingStAbbreviationSafetyControls16284:
+    async def test_leading_and_internal_st_dot_never_rewrite_to_state(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 10, "St. Jude", "Cedar Valley", sport=WNCAAB_16284)
+        await _event(pg, 11, "Mount St. Clair", "Cedar Valley", sport=WNCAAB_16284)
+        assert await _extension_ids(pg, _market("State Jude Saints vs. Cedar Valley Hawks (W)", category="basketball")) == []
+        assert await _extension_ids(pg, _market("Mount State Clair Owls vs. Cedar Valley Hawks (W)", category="basketball")) == []
+        assert await _find(pg, _market("State Jude Saints vs. Cedar Valley Hawks (W)", category="basketball")) is None
+        assert await _find(pg, _market("Mount State Clair Owls vs. Cedar Valley Hawks (W)", category="basketball")) is None
+
+    async def test_similar_different_teams_stay_unlinked(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 20, "Cedar Valley", "Alder St.", sport=WNCAAB_16284)
+        assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder Wolves (W)", category="basketball")) == []
+        assert await _find(pg, _market("Cedar Valley Hawks vs. Alder Wolves (W)", category="basketball")) is None
+        assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder College Bears (W)", category="basketball")) == []
+        assert await _find(pg, _market("Cedar Valley Hawks vs. Alder College Bears (W)", category="basketball")) is None
+
+    async def test_wrong_date_outside_window_stays_unlinked(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 30, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME + timedelta(hours=3, minutes=1))
+        await _event(pg, 31, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME - timedelta(days=1))
+        assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) == []
+        assert await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) is None
+
+    async def test_ambiguous_multiple_matches_stay_unlinked(self, pg):
+        # Two identical-timestamp equally-scoring rows in Pass 1b must refuse
+        # to guess and must not fall through to Pass 2 (#16284).
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 40, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        await _event(pg, 41, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) == [40, 41]
+        assert await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) is None
+
+    async def test_unequal_timestamps_pick_closer_row_not_tie(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 42, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME + timedelta(hours=1))
+        await _event(pg, 43, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball"))
+        assert picked is not None
+        assert picked["event_id"] == 43
+
+    async def test_sportsbook_and_idless_twin_prefers_sportsbook_not_tie(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 44, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        await _event(pg, 45, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME, ext=None)
+        picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball"))
+        assert picked is not None
+        assert picked["event_id"] == 44
+
+    async def test_wrong_sport_is_refused_by_scoring(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 50, "Cedar Valley", "Alder St.", sport=LIIGA)
+        # Explicit (W) division filters non-wncaab rows out before scoring (#16284).
+        assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) == []
+        assert await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) is None
+
+    async def test_non_state_extension_with_st_dot_prefix_only_one_side_stays_unlinked(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 60, "Birch", "Alder St.", sport=WNCAAB_16284)
+        assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) == []
+        assert await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) is None
+
+
+NCAAB_16284 = 23
+
+
+async def _seed_both_college_hoops_16284(pg):
+    await pg.execute(
+        text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'basketball_ncaab', 'basketball_ncaab', true)"),
+        {"i": NCAAB_16284},
+    )
+    await pg.execute(
+        text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'basketball_wncaab', 'basketball_wncaab', true)"),
+        {"i": WNCAAB_16284},
+    )
+    await pg.commit()
+
+
+def _college_market(name, *, slug=None, venue_start=GAME):
+    meta = {"polymarket_event_id": "1069485", "venue_game_start": venue_start.isoformat()}
+    if slug is not None:
+        meta["polymarket_event_slug"] = slug
+    return SimpleNamespace(
+        id=62084794, source="polymarket", external_id="1069485", name=name,
+        commence_time=LISTED, llm_sport_category="basketball", market_metadata=meta,
+    )
+
+
+class TestDivisionAndTruncationGuards16284:
+    @pytest.mark.parametrize("name,slug", [
+        ("Cedar Valley Hawks vs. Alder State Wolves (W)", None),
+        ("Cedar Valley Hawks vs. Alder State Wolves", "cwbb-ced-ald-2026-09-24"),
+        ("Cedar Valley Hawks vs. Alder State Wolves (W)", "cwbb-ced-ald-2026-09-24"),
+    ])
+    async def test_womens_market_refuses_mens_row_only(self, pg, name, slug):
+        await _seed_both_college_hoops_16284(pg)
+        await _event(pg, 70, "Cedar Valley", "Alder St.", sport=NCAAB_16284, at=GAME)
+        mkt = _college_market(name, slug=slug)
+        assert await _extension_ids(pg, mkt) == []
+        assert await _find(pg, mkt) is None
+
+    @pytest.mark.parametrize("insert_order", ["wrong_first", "correct_first"])
+    @pytest.mark.parametrize("name,slug", [
+        ("Cedar Valley Hawks vs. Alder State Wolves (W)", None),
+        ("Cedar Valley Hawks vs. Alder State Wolves (W)", "cwbb-ced-ald-2026-09-24"),
+    ])
+    async def test_womens_market_picks_womens_row_400s_later_in_both_orders(self, pg, insert_order, name, slug):
+        await _seed_both_college_hoops_16284(pg)
+        if insert_order == "wrong_first":
+            await _event(pg, 71, "Cedar Valley", "Alder St.", sport=NCAAB_16284, at=GAME)
+            await _event(pg, 72, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME + timedelta(seconds=400))
+        else:
+            await _event(pg, 72, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME + timedelta(seconds=400))
+            await _event(pg, 71, "Cedar Valley", "Alder St.", sport=NCAAB_16284, at=GAME)
+        picked = await _find(pg, _college_market(name, slug=slug))
+        assert picked is not None
+        assert picked["event_id"] == 72
+
+    async def test_mens_cbb_slug_refuses_womens_row_only(self, pg):
+        await _seed_both_college_hoops_16284(pg)
+        await _event(pg, 73, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        mkt = _college_market("Cedar Valley Hawks vs. Alder State Wolves", slug="cbb-ced-ald-2026-09-24")
+        assert await _extension_ids(pg, mkt) == []
+        assert await _find(pg, mkt) is None
+
+    @pytest.mark.parametrize("insert_order", ["wrong_first", "correct_first"])
+    async def test_mens_cbb_slug_picks_mens_row_400s_later_in_both_orders(self, pg, insert_order):
+        await _seed_both_college_hoops_16284(pg)
+        if insert_order == "wrong_first":
+            await _event(pg, 74, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+            await _event(pg, 75, "Cedar Valley", "Alder St.", sport=NCAAB_16284, at=GAME + timedelta(seconds=400))
+        else:
+            await _event(pg, 75, "Cedar Valley", "Alder St.", sport=NCAAB_16284, at=GAME + timedelta(seconds=400))
+            await _event(pg, 74, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        picked = await _find(
+            pg, _college_market("Cedar Valley Hawks vs. Alder State Wolves", slug="cbb-ced-ald-2026-09-24"),
+        )
+        assert picked is not None
+        assert picked["event_id"] == 75
+
+    @pytest.mark.parametrize("earlier_count", [18, 19])
+    async def test_tie_at_game_time_refused_with_18_or_19_earlier_rows(self, pg, earlier_count):
+        await _seed_wncaab_16284(pg)
+        base_earlier = GAME - timedelta(hours=1)
+        for i in range(earlier_count):
+            await _event(
+                pg, 100 + i, "Cedar Valley", "Alder St.", sport=WNCAAB_16284,
+                at=base_earlier + timedelta(seconds=i),
+            )
+        await _event(pg, 200, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        await _event(pg, 201, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        mkt = _college_market("Cedar Valley Hawks vs. Alder State Wolves (W)", slug="cwbb-ced-ald-2026-09-24")
+        assert await _find(pg, mkt) is None
+
+    async def test_19_earlier_rows_plus_single_valid_winner_still_links(self, pg):
+        await _seed_wncaab_16284(pg)
+        base_earlier = GAME - timedelta(hours=1)
+        for i in range(19):
+            await _event(
+                pg, 300 + i, "Cedar Valley", "Alder St.", sport=WNCAAB_16284,
+                at=base_earlier + timedelta(seconds=i),
+            )
+        await _event(pg, 399, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        mkt = _college_market("Cedar Valley Hawks vs. Alder State Wolves (W)", slug="cwbb-ced-ald-2026-09-24")
+        picked = await _find(pg, mkt)
+        assert picked is not None
+        assert picked["event_id"] == 399
+
+    @pytest.mark.parametrize("insert_order", ["pro_first", "college_first"])
+    @pytest.mark.parametrize("swapped", [False, True])
+    async def test_wnba_slug_with_w_marker_prefers_wnba_over_college_row(self, pg, insert_order, swapped):
+        wnba_id, wncaab_id = 26, WNCAAB_16284
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'basketball_wnba', 'basketball_wnba', true)"),
+            {"i": wnba_id},
+        )
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'basketball_wncaab', 'basketball_wncaab', true)"),
+            {"i": wncaab_id},
+        )
+        await pg.commit()
+        h, a = ("Birch", "Maple") if not swapped else ("Maple", "Birch")
+        if insert_order == "pro_first":
+            await _event(pg, 400, h, a, sport=wnba_id, at=GAME)
+            await _event(pg, 401, h, a, sport=wncaab_id, at=GAME + timedelta(seconds=400))
+        else:
+            await _event(pg, 401, h, a, sport=wncaab_id, at=GAME + timedelta(seconds=400))
+            await _event(pg, 400, h, a, sport=wnba_id, at=GAME)
+        mkt = _college_market("Maple Comets vs. Birch Sparks (W)", slug="wnba-map-bir-2026-09-24")
+        picked = await _find(pg, mkt)
+        assert picked is not None
+        assert picked["event_id"] == 400
+
+    @pytest.mark.parametrize("sport_key,slug,category,title", [
+        ("basketball_wnba", "wnba-map-bir-2026-09-24", "basketball", "Maple Comets vs. Birch Sparks (W)"),
+        ("soccer_usa_nwsl", "nwsl-map-bir-2026-09-24", "soccer", "Maple FC vs. Birch FC (W)"),
+        ("soccer_usa_nwsl", None, "soccer", "Maple FC vs. Birch FC (W)"),
+    ])
+    async def test_pro_womens_leagues_with_w_marker_keep_own_row(self, pg, sport_key, slug, category, title):
+        pro_id = 27
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, :k, :k, true)"),
+            {"i": pro_id, "k": sport_key},
+        )
+        await pg.commit()
+        await _event(pg, 410, "Maple", "Birch", sport=pro_id, at=GAME)
+        meta = {"polymarket_event_id": "1069485", "venue_game_start": GAME.isoformat()}
+        if slug is not None:
+            meta["polymarket_event_slug"] = slug
+        mkt = SimpleNamespace(
+            id=62084795, source="polymarket", external_id="1069485", name=title,
+            commence_time=LISTED, llm_sport_category=category, market_metadata=meta,
+        )
+        picked = await _find(pg, mkt)
+        assert picked is not None
+        assert picked["event_id"] == 410
+
+    @pytest.mark.parametrize("abbrev", ["St.", "St"])
+    async def test_uwcl_refuses_mens_champs_league_abbreviated_row_only(self, pg, abbrev):
+        uwcl_id, ucl_id = 28, 29
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_uefa_champs_league_women', 'uwcl', true)"),
+            {"i": uwcl_id},
+        )
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_uefa_champs_league', 'ucl', true)"),
+            {"i": ucl_id},
+        )
+        await pg.commit()
+        await _event(pg, 420, f"Maple {abbrev}", "Birch", sport=ucl_id, at=GAME)
+        mkt = SimpleNamespace(
+            id=62084796, source="polymarket", external_id="1069486",
+            name="Maple State Lions vs. Birch Wolves (W)",
+            commence_time=LISTED, llm_sport_category="soccer",
+            market_metadata={
+                "polymarket_event_id": "1069486",
+                "polymarket_event_slug": "uwcl-map-bir-2026-09-24",
+                "venue_game_start": GAME.isoformat(),
+            },
+        )
+        assert await _extension_ids(pg, mkt) == []
+        assert await _find(pg, mkt) is None
+
+    @pytest.mark.parametrize("insert_order", ["wrong_first", "correct_first"])
+    @pytest.mark.parametrize("swapped", [False, True])
+    @pytest.mark.parametrize("abbrev", ["St.", "St"])
+    async def test_uwcl_picks_womens_state_row_over_mens_abbreviated_row(
+        self, pg, insert_order, swapped, abbrev
+    ):
+        uwcl_id, ucl_id = 28, 29
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_uefa_champs_league_women', 'uwcl', true)"),
+            {"i": uwcl_id},
+        )
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_uefa_champs_league', 'ucl', true)"),
+            {"i": ucl_id},
+        )
+        await pg.commit()
+        wh, wa = ("Maple State", "Birch") if not swapped else ("Birch", "Maple State")
+        mh, ma = (f"Maple {abbrev}", "Birch") if not swapped else ("Birch", f"Maple {abbrev}")
+        if insert_order == "wrong_first":
+            await _event(pg, 421, mh, ma, sport=ucl_id, at=GAME)
+            await _event(pg, 422, wh, wa, sport=uwcl_id, at=GAME + timedelta(seconds=400))
+        else:
+            await _event(pg, 422, wh, wa, sport=uwcl_id, at=GAME + timedelta(seconds=400))
+            await _event(pg, 421, mh, ma, sport=ucl_id, at=GAME)
+        mkt = SimpleNamespace(
+            id=62084797, source="polymarket", external_id="1069487",
+            name="Maple State Lions vs. Birch Wolves (W)",
+            commence_time=LISTED, llm_sport_category="soccer",
+            market_metadata={
+                "polymarket_event_id": "1069487",
+                "polymarket_event_slug": "uwcl-map-bir-2026-09-24",
+                "venue_game_start": GAME.isoformat(),
+            },
+        )
+        picked = await _find(pg, mkt)
+        assert picked is not None
+        assert picked["event_id"] == 422
+
+    @pytest.mark.parametrize("abbrev", ["St.", "St"])
+    async def test_wnba_refuses_college_abbreviated_row_only(self, pg, abbrev):
+        wnba_id, wncaab_id = 26, WNCAAB_16284
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'basketball_wnba', 'wnba', true)"),
+            {"i": wnba_id},
+        )
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'basketball_wncaab', 'wncaab', true)"),
+            {"i": wncaab_id},
+        )
+        await pg.commit()
+        await _event(pg, 430, f"Maple {abbrev}", "Birch", sport=wncaab_id, at=GAME)
+        mkt = _college_market("Maple State Comets vs. Birch Sparks (W)", slug="wnba-map-bir-2026-09-24")
+        assert await _extension_ids(pg, mkt) == []
+        assert await _find(pg, mkt) is None
+
+    @pytest.mark.parametrize("insert_order", ["wrong_first", "correct_first"])
+    @pytest.mark.parametrize("swapped", [False, True])
+    @pytest.mark.parametrize("abbrev", ["St.", "St"])
+    async def test_wnba_picks_wnba_state_row_over_college_abbreviated_row(
+        self, pg, insert_order, swapped, abbrev
+    ):
+        wnba_id, wncaab_id = 26, WNCAAB_16284
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'basketball_wnba', 'wnba', true)"),
+            {"i": wnba_id},
+        )
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'basketball_wncaab', 'wncaab', true)"),
+            {"i": wncaab_id},
+        )
+        await pg.commit()
+        wh, wa = ("Maple State", "Birch") if not swapped else ("Birch", "Maple State")
+        ch, ca = (f"Maple {abbrev}", "Birch") if not swapped else ("Birch", f"Maple {abbrev}")
+        if insert_order == "wrong_first":
+            await _event(pg, 431, ch, ca, sport=wncaab_id, at=GAME)
+            await _event(pg, 432, wh, wa, sport=wnba_id, at=GAME + timedelta(seconds=400))
+        else:
+            await _event(pg, 432, wh, wa, sport=wnba_id, at=GAME + timedelta(seconds=400))
+            await _event(pg, 431, ch, ca, sport=wncaab_id, at=GAME)
+        mkt = _college_market("Maple State Comets vs. Birch Sparks (W)", slug="wnba-map-bir-2026-09-24")
+        picked = await _find(pg, mkt)
+        assert picked is not None
+        assert picked["event_id"] == 432
+
+    async def test_ucl_slug_refuses_womens_champs_league_abbreviated_row_via_venue_refusal(self, pg):
+        uwcl_id = 28
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_uefa_champs_league_women', 'uwcl', true)"),
+            {"i": uwcl_id},
+        )
+        await pg.commit()
+        await _event(pg, 440, "Maple St.", "Birch", sport=uwcl_id, at=GAME)
+        mkt = SimpleNamespace(
+            id=62084798, source="polymarket", external_id="1069488",
+            name="Maple State Lions vs. Birch Wolves",
+            commence_time=LISTED, llm_sport_category="soccer",
+            market_metadata={
+                "polymarket_event_id": "1069488",
+                "polymarket_event_slug": "ucl-map-bir-2026-09-24",
+                "venue_game_start": GAME.isoformat(),
+            },
+        )
+        assert await _find(pg, mkt) is None
+
+    @pytest.mark.parametrize("abbrev", ["St.", "St"])
+    async def test_nwsl_slug_refuses_mls_only_abbreviated_row(self, pg, abbrev):
+        mls_id = 29
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_usa_mls', 'mls', true)"),
+            {"i": mls_id},
+        )
+        await pg.commit()
+        await _event(pg, 450, f"Maple {abbrev}", "Birch", sport=mls_id, at=GAME)
+        mkt = SimpleNamespace(
+            id=62084799, source="polymarket", external_id="1069489",
+            name="Maple State Lions vs. Birch Wolves (W)",
+            commence_time=LISTED, llm_sport_category="soccer",
+            market_metadata={
+                "polymarket_event_id": "1069489",
+                "polymarket_event_slug": "nwsl-map-bir-2026-09-24",
+                "venue_game_start": GAME.isoformat(),
+            },
+        )
+        assert await _find(pg, mkt) is None
+
+    @pytest.mark.parametrize("insert_order", ["wrong_first", "correct_first"])
+    @pytest.mark.parametrize("swapped", [False, True])
+    @pytest.mark.parametrize("mls_abbrev", ["St.", "St"])
+    @pytest.mark.parametrize("nwsl_form", ["Maple State", "Maple St.", "Maple St"])
+    async def test_nwsl_slug_picks_nwsl_row_over_closer_mls_abbreviated_row(
+        self, pg, insert_order, swapped, mls_abbrev, nwsl_form
+    ):
+        mls_id, nwsl_id = 29, 30
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_usa_mls', 'mls', true)"),
+            {"i": mls_id},
+        )
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_usa_nwsl', 'nwsl', true)"),
+            {"i": nwsl_id},
+        )
+        await pg.commit()
+        mh, ma = (f"Maple {mls_abbrev}", "Birch") if not swapped else ("Birch", f"Maple {mls_abbrev}")
+        nh, na = (nwsl_form, "Birch") if not swapped else ("Birch", nwsl_form)
+        if insert_order == "wrong_first":
+            await _event(pg, 451, mh, ma, sport=mls_id, at=GAME)
+            await _event(pg, 452, nh, na, sport=nwsl_id, at=GAME + timedelta(seconds=400))
+        else:
+            await _event(pg, 452, nh, na, sport=nwsl_id, at=GAME + timedelta(seconds=400))
+            await _event(pg, 451, mh, ma, sport=mls_id, at=GAME)
+        mkt = SimpleNamespace(
+            id=62084800, source="polymarket", external_id="1069490",
+            name="Maple State Lions vs. Birch Wolves (W)",
+            commence_time=LISTED, llm_sport_category="soccer",
+            market_metadata={
+                "polymarket_event_id": "1069490",
+                "polymarket_event_slug": "nwsl-map-bir-2026-09-24",
+                "venue_game_start": GAME.isoformat(),
+            },
+        )
+        picked = await _find(pg, mkt)
+        assert picked is not None
+        assert picked["event_id"] == 452
+
+    @pytest.mark.parametrize("nwsl_form", ["Maple State", "Maple St.", "Maple St"])
+    async def test_nwsl_slug_still_matches_valid_nwsl_alone(self, pg, nwsl_form):
+        nwsl_id = 30
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_usa_nwsl', 'nwsl', true)"),
+            {"i": nwsl_id},
+        )
+        await pg.commit()
+        await _event(pg, 453, nwsl_form, "Birch", sport=nwsl_id, at=GAME)
+        mkt = SimpleNamespace(
+            id=62084801, source="polymarket", external_id="1069491",
+            name="Maple State Lions vs. Birch Wolves (W)",
+            commence_time=LISTED, llm_sport_category="soccer",
+            market_metadata={
+                "polymarket_event_id": "1069491",
+                "polymarket_event_slug": "nwsl-map-bir-2026-09-24",
+                "venue_game_start": GAME.isoformat(),
+            },
+        )
+        picked = await _find(pg, mkt)
+        assert picked is not None
+        assert picked["event_id"] == 453
+
+    @pytest.mark.parametrize(
+        "comp_sport_key",
+        ["soccer_italy_serie_a_women", "soccer_fifa_world_cup_women"],
+    )
+    @pytest.mark.parametrize("abbrev", ["St.", "St"])
+    async def test_nwsl_slug_refuses_unlisted_conflicting_league_alone(
+        self, pg, comp_sport_key, abbrev
+    ):
+        comp_id = 31
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, :k, :k, true)"),
+            {"i": comp_id, "k": comp_sport_key},
+        )
+        await pg.commit()
+        await _event(pg, 460, f"Maple {abbrev}", "Birch", sport=comp_id, at=GAME)
+        mkt = SimpleNamespace(
+            id=62084802, source="polymarket", external_id="1069492",
+            name="Maple State Lions vs. Birch Wolves (W)",
+            commence_time=LISTED, llm_sport_category="soccer",
+            market_metadata={
+                "polymarket_event_id": "1069492",
+                "polymarket_event_slug": "nwsl-map-bir-2026-09-24",
+                "venue_game_start": GAME.isoformat(),
+            },
+        )
+        assert await _find(pg, mkt) is None
+
+    @pytest.mark.parametrize(
+        "comp_sport_key",
+        ["soccer_italy_serie_a_women", "soccer_fifa_world_cup_women"],
+    )
+    @pytest.mark.parametrize("insert_order", ["wrong_first", "correct_first"])
+    @pytest.mark.parametrize("swapped", [False, True])
+    @pytest.mark.parametrize("comp_abbrev", ["St.", "St"])
+    @pytest.mark.parametrize("nwsl_form", ["Maple State", "Maple St.", "Maple St"])
+    async def test_nwsl_slug_picks_nwsl_over_closer_unlisted_conflicting_league(
+        self, pg, comp_sport_key, insert_order, swapped, comp_abbrev, nwsl_form
+    ):
+        comp_id, nwsl_id = 31, 30
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, :k, :k, true)"),
+            {"i": comp_id, "k": comp_sport_key},
+        )
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_usa_nwsl', 'nwsl', true)"),
+            {"i": nwsl_id},
+        )
+        await pg.commit()
+        ch, ca = (f"Maple {comp_abbrev}", "Birch") if not swapped else ("Birch", f"Maple {comp_abbrev}")
+        nh, na = (nwsl_form, "Birch") if not swapped else ("Birch", nwsl_form)
+        if insert_order == "wrong_first":
+            await _event(pg, 461, ch, ca, sport=comp_id, at=GAME)
+            await _event(pg, 462, nh, na, sport=nwsl_id, at=GAME + timedelta(seconds=400))
+        else:
+            await _event(pg, 462, nh, na, sport=nwsl_id, at=GAME + timedelta(seconds=400))
+            await _event(pg, 461, ch, ca, sport=comp_id, at=GAME)
+        mkt = SimpleNamespace(
+            id=62084803, source="polymarket", external_id="1069493",
+            name="Maple State Lions vs. Birch Wolves (W)",
+            commence_time=LISTED, llm_sport_category="soccer",
+            market_metadata={
+                "polymarket_event_id": "1069493",
+                "polymarket_event_slug": "nwsl-map-bir-2026-09-24",
+                "venue_game_start": GAME.isoformat(),
+            },
+        )
+        picked = await _find(pg, mkt)
+        assert picked is not None
+        assert picked["event_id"] == 462

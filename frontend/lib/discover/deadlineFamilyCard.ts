@@ -1,4 +1,5 @@
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { withReaderZone } from "@/lib/readerClock";
 import type {
   FeedDeadlineFamilyContract,
   FeedDeadlineMemberContract,
@@ -242,7 +243,7 @@ export function formatDeadlineMovementTimeframe(
     const hour12 = basisLocal.hour % 12 || 12;
     const amPm = basisLocal.hour < 12 ? "AM" : "PM";
     const minuteStr = String(basisLocal.minute).padStart(2, "0");
-    const timeLabel = `${hour12}:${minuteStr} ${amPm}`;
+    const timeLabel = withReaderZone(`${hour12}:${minuteStr} ${amPm}`, new Date(basisMs), effectiveTz);
     return {
       valid: true,
       calendarDayDiff: 0,

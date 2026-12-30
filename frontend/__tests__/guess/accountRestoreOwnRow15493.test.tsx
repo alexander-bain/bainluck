@@ -50,8 +50,9 @@ jest.mock("@/lib/firebase", () => ({
 }));
 
 import ChanceGame from "@/app/guess/ChanceGame";
-import { fullGuess } from "@/lib/guess/engine";
+import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
+import { saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -302,6 +303,24 @@ describe("#15493 — signed-in Daily restored from account treats own board row 
     }));
 
     window.localStorage.setItem("bainluck_previouslySignedIn", "true");
+    saveGame({
+      packId: DAY_TEST.id,
+      groupCode: "grpother2",
+      joinedGroups: ["grpother2"],
+      groupEntries: {
+        grpother2: {
+          entryId: 9505,
+          entryKey: "key-9505",
+          nickname: null,
+          ownerUid: "mara-uid",
+        },
+      },
+      phase: "results",
+      index: DAY_TEST.cards.length - 1,
+      turn: 0,
+      here: [{ ...emptyEntry(DAY_TEST, "You", "here"), guesses: maraGuesses, times: [8, 9, 10], entryId: 9505 }],
+      link: [],
+    });
     window.history.replaceState(null, "", "/guess?group=grpother2&n=Mara");
 
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {

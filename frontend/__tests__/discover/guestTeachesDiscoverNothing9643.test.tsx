@@ -453,6 +453,9 @@ describe("every writer call site sits under the page that registers the gate", (
       "components/discover/DeadlineFamilyCard.tsx",
       "components/discover/GroupCard.tsx",
       "components/discover/ThemeBundleCard.tsx",
+      // #13551 — the owner's kit look of a grouped card. It is drawn only by
+      // KitPreviewSlot, in the place of the card DiscoverCard would draw.
+      "components/discover/kit/KitPreviewCard.tsx",
       "components/discover/roundup/RoundupCard.tsx",
     ]);
   });

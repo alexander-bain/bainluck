@@ -5,7 +5,7 @@ Futures/outrights polling task (The Odds API).
 import asyncio
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import func
@@ -1464,6 +1464,11 @@ async def _fix_outcome_names_impl():
     return stats
 
 
+#: How long after its date a Kalshi market with no options waits for the venue's
+#: own word before it is withdrawn (#13916). 12573341 was settled in two days.
+NO_OPTIONS_GRACE_DAYS = 7
+
+
 async def _mark_resolved_impl(now: Optional[datetime] = None):
     """Resolve from venue winner evidence, or the legacy non-Kalshi date rule.
 
@@ -1497,6 +1502,12 @@ async def _mark_resolved_impl(now: Optional[datetime] = None):
     25 stored rungs graded YES while Kalshi lists 6 more still trading — our
     legs can be a subset of the venue's, so only exclusivity makes one winner
     final. The #8586 event-graph screen applies to this statement too.
+
+    #13916 — A KALSHI MARKET WITH NO OPTIONS IS WITHDRAWN ONCE ITS DATE HAS GONE.
+    #11947 leaves a Kalshi row open past its date so that the price and settlement
+    tasks still reach its legs. A row with no legs gives them nothing to reach.
+    The third statement calls it ``withdrawn`` ("no longer offered"), a week after
+    its date so the venue's own word comes first. It names no result.
     """
     import json as _json
 
@@ -1504,6 +1515,7 @@ async def _mark_resolved_impl(now: Optional[datetime] = None):
     from sqlalchemy.dialects.postgresql import JSONB
 
     from app.models import Event, FuturesMarket, FuturesOutcome
+    from app.utils.odds_api_retirement import WITHDRAWN_STATUS
     from app.utils.resolved_write_gate import (
         PROOF_WINNER,
         REASON_RESOLUTION_DATE_ELAPSED,
@@ -1521,6 +1533,8 @@ async def _mark_resolved_impl(now: Optional[datetime] = None):
         # #8615: resolved on a venue-graded winner (see docstring). Kept out of
         # `marked_resolved` so the date population above still reads alone.
         "marked_resolved_venue_winner": 0,
+        # #13916: Kalshi rows with no options, withdrawn after their date.
+        "marked_withdrawn_no_options": 0,
         "errors": [],
     }
 
@@ -1595,6 +1609,24 @@ async def _mark_resolved_impl(now: Optional[datetime] = None):
             )
             await session.commit()
             stats["marked_resolved_venue_winner"] = won.rowcount
+
+            # #13916: no options, and its date is gone (docstring).
+            emptied = await session.execute(
+                update(FuturesMarket)
+                .where(
+                    FuturesMarket.status == "open",
+                    FuturesMarket.source == "kalshi",
+                    FuturesMarket.resolution_date
+                    < now - timedelta(days=NO_OPTIONS_GRACE_DAYS),
+                    ~exists().where(FuturesOutcome.market_id == FuturesMarket.id),
+                    ~exists().where(
+                        Event.id == FuturesMarket.event_id, _in_play_or_ahead
+                    ),
+                )
+                .values(status=WITHDRAWN_STATUS)
+            )
+            await session.commit()
+            stats["marked_withdrawn_no_options"] = emptied.rowcount
     except Exception as e:
         stats["errors"].append(f"Error: {str(e)}")
 
@@ -1608,6 +1640,11 @@ async def _mark_resolved_impl(now: Optional[datetime] = None):
         "mark_resolved_futures: marked %d one-winner markets as resolved on a "
         "venue-graded winner (#8615)",
         stats["marked_resolved_venue_winner"],
+    )
+    logger.info(
+        "mark_resolved_futures: withdrew %d markets with no options and a past "
+        "date (#13916)",
+        stats["marked_withdrawn_no_options"],
     )
     return stats
 

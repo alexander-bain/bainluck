@@ -18,6 +18,7 @@
 import React from "react";
 
 import type { FinalForecastComparison } from "@/lib/finalForecastComparison";
+import { readerStamp, withReaderZone } from "@/lib/readerClock";
 
 const DATE_TIME: Intl.DateTimeFormatOptions = {
   month: "short",
@@ -31,14 +32,14 @@ function sameLocalDay(a: Date, b: Date): boolean {
   return a.toDateString() === b.toDateString();
 }
 
-/** "Oct 18, 9:29 – 9:59 AM"-style range; the date repeats only when the day changes. */
+/** "Oct 18, 9:29 AM – 9:59 AM PT"-style range; the date repeats only when the day changes. */
 export function recordedRange(earliestIso: string, latestIso: string): string {
   const earliest = new Date(earliestIso);
   const latest = new Date(latestIso);
-  const first = earliest.toLocaleString(undefined, DATE_TIME);
-  if (earliest.getTime() === latest.getTime()) return first;
-  const second = latest.toLocaleString(undefined, sameLocalDay(earliest, latest) ? TIME : DATE_TIME);
-  return `${first} – ${second}`;
+  if (earliest.getTime() === latest.getTime()) return readerStamp(earliest);
+  const first = earliest.toLocaleString("en-US", DATE_TIME);
+  const second = latest.toLocaleString("en-US", sameLocalDay(earliest, latest) ? TIME : DATE_TIME);
+  return withReaderZone(`${first} – ${second}`, latest);
 }
 
 export default function FinalForecastDetails({
@@ -80,7 +81,7 @@ export default function FinalForecastDetails({
         </div>
         <div>
           <dt className="inline">Scheduled start </dt>
-          <dd className="inline">{new Date(boundaryAt).toLocaleString(undefined, DATE_TIME)}</dd>
+          <dd className="inline">{readerStamp(new Date(boundaryAt))}</dd>
         </div>
       </dl>
     </details>

@@ -138,7 +138,10 @@ CLOSED_PERMISSION_LEVELS: frozenset[str] = frozenset(
 CLOSED_GROUPING_STAGES: frozenset[str] = frozenset({"public", "preview"})
 
 #: Closed list of visual looks for computed groupings (Alex 1:18 PM PT / #13097).
-CLOSED_GROUPING_LOOKS: frozenset[str] = frozenset({"bars", "map", "faces"})
+#: ``one_in_n`` prints "1 in 8" beside each percent, for sets of long chances; it passed
+#: the owner's blind sort on Nov 28 (#13551, 363: A). A card whose rows do not all fit it
+#: is drawn with bars.
+CLOSED_GROUPING_LOOKS: frozenset[str] = frozenset({"bars", "map", "faces", "one_in_n"})
 
 #: Rule keys that select members by query/pattern/window (Decide 73-A).
 SELECTOR_RULE_KEYS: tuple[str, ...] = (
@@ -840,6 +843,14 @@ def compose_roundup_container(
         if isinstance(members, RoundupMembers) and members.caption is not None
         else producer.caption
     )
+    if raw_caption is None:
+        from app.utils.collection_explanation_cache import (
+            discover_collection_explanations_enabled,
+            read_collection_explanation_cached_nowait,
+        )
+
+        if discover_collection_explanations_enabled():
+            raw_caption = read_collection_explanation_cached_nowait(producer.slug)
     verified_caption: Optional[dict[str, Any]] = None
     if raw_caption is not None:
         from app.utils.grouping_captions import compose_container_caption
@@ -1095,6 +1106,14 @@ def compose_roundup_feed_item(
     raw_caption = (
         members.caption if members.caption is not None else producer.caption
     )
+    if raw_caption is None:
+        from app.utils.collection_explanation_cache import (
+            discover_collection_explanations_enabled,
+            read_collection_explanation_cached_nowait,
+        )
+
+        if discover_collection_explanations_enabled():
+            raw_caption = read_collection_explanation_cached_nowait(producer.slug)
     if raw_caption is not None:
         from app.utils.grouping_captions import compose_container_caption
 
@@ -1107,6 +1126,16 @@ def compose_roundup_feed_item(
         )
         if verified_caption is not None:
             roundup_contract["caption"] = verified_caption
+            from app.utils.collection_explanation_cache import (
+                discover_collection_explanations_enabled,
+            )
+
+            if discover_collection_explanations_enabled() and isinstance(
+                roundup_contract.get("machinery_card"), dict
+            ):
+                roundup_contract["machinery_card"]["caption"] = copy.deepcopy(
+                    verified_caption
+                )
     return {
         "type": "bundle",
         "score": base_score,
@@ -1128,7 +1157,31 @@ def compose_roundup_feed_item(
     }
 
 
+def _collection_explanations_on() -> bool:
+    from app.utils.collection_explanation_cache import (
+        discover_collection_explanations_enabled,
+    )
+
+    return discover_collection_explanations_enabled()
+
+
+def _roundup_cache_scope_key(slug: str, db_key: Any) -> tuple[Any, ...]:
+    if _collection_explanations_on():
+        return (slug, db_key, "ce1")
+    return (slug, db_key)
+
+
+def _roundup_local_cache_key(slug: str, db: Any) -> tuple[Any, ...]:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    return _roundup_cache_scope_key(
+        slug, "live" if isinstance(db, AsyncSession) else id(db)
+    )
+
+
 def _redis_cache_key(slug: str) -> str:
+    if _collection_explanations_on():
+        return f"container_read:v1:{slug}:ce1"
     return f"container_read:v1:{slug}"
 
 
@@ -1685,6 +1738,8 @@ def _encode_roundup_cache_entry(
         payload["settled_retired"] = True
         if long_skip:
             payload["long_skip"] = True
+    if _collection_explanations_on():
+        payload["collection_explanations_enabled"] = True
     return json.dumps(
         payload,
         separators=(",", ":"),
@@ -2144,10 +2199,7 @@ async def _cache_roundup_timeout_refusal(
     )
     if is_fixture_seq or no_cache or not container_read_cache_enabled():
         return
-    cache_key = (
-        producer.slug,
-        "live" if isinstance(db, AsyncSession) else id(db),
-    )
+    cache_key = _roundup_local_cache_key(producer.slug, db)
     effective_ts = time.time() if ts is None else float(ts)
     _roundup_timeout_cooldown_local[cache_key] = effective_ts
     prev = _roundup_local_cache.get(cache_key)
@@ -2315,10 +2367,7 @@ async def _load_last_good_roundup_copy(
     if is_fixture_seq or no_cache or not container_read_cache_enabled():
         return None
 
-    cache_key = (
-        producer.slug,
-        "live" if isinstance(db, AsyncSession) else id(db),
-    )
+    cache_key = _roundup_local_cache_key(producer.slug, db)
     # Candidate tuple: (built_at, feed_item, container_payload, stored_stale_ttl,
     #                   from_shared, clean_empty, clean_empty_reason, nothing_to_show, nts_reason,
     #                   settled_retired, settled_long_skip)
@@ -2430,7 +2479,12 @@ async def _load_last_good_roundup_copy(
                     if isinstance(raw_val, (bytes, bytearray))
                     else raw_val
                 )
-                if isinstance(raw, dict) and isinstance(raw.get("built_at"), (int, float)):
+                if (
+                    isinstance(raw, dict)
+                    and isinstance(raw.get("built_at"), (int, float))
+                    and bool(raw.get("collection_explanations_enabled"))
+                    == _collection_explanations_on()
+                ):
                     raw_stale_ttl = raw.get("stale_ttl_s")
                     raw_ttl = raw.get("ttl_s")
                     is_sr = raw.get("settled_retired") is True
@@ -2777,10 +2831,7 @@ async def evaluate_roundup_producer(
         rule_cfg.get("cache") == "none" or rule_cfg.get("producer") == "yardstick_pair"
     )
     use_cache = not is_fixture_seq and not no_cache and container_read_cache_enabled()
-    cache_key = (
-        producer.slug,
-        "live" if isinstance(db, AsyncSession) else id(db),
-    )
+    cache_key = _roundup_local_cache_key(producer.slug, db)
 
     if not force_refresh and not is_fixture_seq and isinstance(db, AsyncSession):
         settled_anchor_ts = _roundup_settled_anchor_retired_local.get(cache_key)
@@ -2903,8 +2954,11 @@ async def evaluate_roundup_producer(
                         if isinstance(raw, dict)
                         else ROUNDUP_CACHE_TTL_S
                     )
-                    if isinstance(raw, dict) and isinstance(
-                        raw.get("built_at"), (int, float)
+                    if (
+                        isinstance(raw, dict)
+                        and isinstance(raw.get("built_at"), (int, float))
+                        and bool(raw.get("collection_explanations_enabled"))
+                        == _collection_explanations_on()
                     ):
                         built_at = float(raw["built_at"])
                         fi = raw.get("feed_item")
@@ -3090,6 +3144,15 @@ async def evaluate_roundup_producer(
 
         if not isinstance(outcome, RoundupMembers):
             outcome = RoundupMembers(outcome)
+
+        if outcome.caption is None and producer.caption is None:
+            from app.utils.collection_explanation_cache import (
+                discover_collection_explanations_enabled,
+                schedule_collection_explanation_prefetch,
+            )
+
+            if discover_collection_explanations_enabled():
+                schedule_collection_explanation_prefetch(producer.slug)
 
         container_payload = compose_roundup_container(producer, outcome)
         feed_item = compose_roundup_feed_item(producer, outcome)
@@ -3617,7 +3680,9 @@ async def select_more_sets(
             -zlib.crc32(f"{current_slug}:{p.slug}".encode("utf-8")),
         ),
     ):
-        cached = _roundup_local_cache.get((producer.slug, cache_db_key))
+        cached = _roundup_local_cache.get(
+            _roundup_cache_scope_key(producer.slug, cache_db_key)
+        )
         if cached is not None:
             local_ttl = _roundup_cache_ttl_seconds(producer.slug, cached[2])
             if (ts - cached[0]) < local_ttl:
@@ -3876,7 +3941,7 @@ async def filter_available_read_time_roundups(
             rule_cfg = producer.rule if isinstance(producer.rule, Mapping) else {}
             if rule_cfg.get("cache") == "none" or rule_cfg.get("producer") == "yardstick_pair":
                 continue
-            cached = _roundup_local_cache.get((slug, "live"))
+            cached = _roundup_local_cache.get(_roundup_cache_scope_key(slug, "live"))
             if cached is not None:
                 local_ttl = _roundup_cache_ttl_seconds(slug, cached[2])
                 if (ts_now - cached[0]) < local_ttl and (cached[1] is not None or cached[2] is not None):
@@ -4690,6 +4755,15 @@ def _is_grouped_feed_card(item: Any) -> bool:
     return _is_roundup_bundle_card(item)
 
 
+#: The website files a concept card (a fight night, a race weekend) under its
+#: sport: ``conceptDomainToCategory`` in frontend/lib/discoverInteractions.ts.
+_CLIENT_CONCEPT_DOMAIN_CATEGORY: dict[str, str] = {
+    "ufc": "mma",
+    "f1": "motorsports",
+    "cycling": "cycling",
+}
+
+
 def _client_sport_category(item: Any) -> str:
     if type(item) is not dict and not isinstance(item, Mapping):
         return "other"
@@ -4707,6 +4781,9 @@ def _client_sport_category(item: Any) -> str:
         if (type(members) is list or isinstance(members, Sequence)) and members:
             return _client_sport_category(members[0])
         return "other"
+    if item_type == "concept":
+        domain = str(data.get("domain") or "").lower()
+        return _CLIENT_CONCEPT_DOMAIN_CATEGORY.get(domain, domain) or "sports"
     return "golf"
 
 
@@ -4785,32 +4862,61 @@ def _client_space_by_sport(
     return [entry[2] for entry in _space_sport_tags(tagged)]
 
 
+def _feed_card_tag(item: Mapping[str, Any]) -> tuple[str, bool, tuple[bool, bool, bool]]:
+    """``(category, is sport, (grouped, round-up, collection))`` for one feed card."""
+    cat = _client_sport_category(item)
+    return (
+        cat,
+        cat in _CLIENT_SPORT_CATEGORIES,
+        (
+            _is_grouped_feed_card(item),
+            _is_roundup_bundle_card(item),
+            isinstance(item, Mapping) and item.get("type") == "collection",
+        ),
+    )
+
+
+def _page_order(
+    tagged: Sequence[tuple[str, bool, tuple[bool, bool, bool]]],
+) -> list[int]:
+    """Indexes of ``tagged`` in the order the website shows them (#12562).
+
+    The page lifts collection cards out, spaces the rest twice, and puts each
+    collection back directly before the card it was served in front of
+    (``splitCollections`` / ``spaceBySport`` / ``placeCollections``). Both sides
+    are held to ``contracts/discover_spacing.json``.
+    """
+    ordinary = [(cat, sport, i) for i, (cat, sport, kind) in enumerate(tagged) if not kind[2]]
+    spaced = [i for _, _, i in _space_sport_tags(_space_sport_tags(ordinary))]
+    if len(ordinary) == len(tagged):
+        return spaced
+    led_by: dict[Optional[int], list[int]] = {}
+    follower: Optional[int] = None
+    for i in range(len(tagged) - 1, -1, -1):
+        if tagged[i][2][2]:
+            led_by.setdefault(follower, []).insert(0, i)
+        else:
+            follower = i
+    shown: list[int] = []
+    for i in spaced:
+        shown.extend(led_by.get(i, ()))
+        shown.append(i)
+    return [*shown, *led_by.get(None, ())]
+
+
 def _spaced_tags_have_adjacent_roundup(
-    tagged: Sequence[tuple[str, bool, tuple[bool, bool]]],
+    tagged: Sequence[tuple[str, bool, tuple[bool, bool, bool]]],
 ) -> bool:
-    spaced = _space_sport_tags(_space_sport_tags(tagged))
-    for i in range(len(spaced) - 1):
-        a_grp, a_rnd = spaced[i][2]
-        b_grp, b_rnd = spaced[i + 1][2]
-        if a_grp and b_grp and (a_rnd or b_rnd):
-            return True
-    return False
+    shown = [tagged[i][2] for i in _page_order(tagged)]
+    return any(
+        a[0] and b[0] and (a[1] or b[1]) for a, b in zip(shown, shown[1:])
+    )
 
 
 def _spaced_has_adjacent_roundup(
     items: Sequence[Mapping[str, Any]],
 ) -> bool:
-    tagged = []
-    for it in items:
-        cat = _client_sport_category(it)
-        tagged.append(
-            (
-                cat,
-                cat in _CLIENT_SPORT_CATEGORIES,
-                (_is_grouped_feed_card(it), _is_roundup_bundle_card(it)),
-            )
-        )
-    return _spaced_tags_have_adjacent_roundup(tagged)
+    return _spaced_tags_have_adjacent_roundup([_feed_card_tag(it) for it in items])
 
 
 def _find_non_adjacent_roundup_seat(
@@ -4821,7 +4927,14 @@ def _find_non_adjacent_roundup_seat(
     candidate_item: Optional[Mapping[str, Any]] = None,
     page_window: int = 20,
 ) -> Optional[int]:
-    """Find the earliest insertion index ``pos >= max(floor_idx, start_idx)`` where neither neighbour is a grouped card (Decision 123-A)."""
+    """Find the earliest insertion index ``pos >= max(floor_idx, start_idx)`` where neither neighbour is a grouped card (Decision 123-A).
+
+    A page holds more cards as a reader scrolls, and Discover orders the whole list
+    again each time, so a seat has to keep the cards apart on the page it lands on and
+    on the next two as well (#12562). If no seat within two pages does that, the first
+    one that holds on its own page is taken, and failing that the first one without a
+    grouped neighbour.
+    """
     start_pos = max(int(floor_idx), int(start_idx))
     n = len(items)
     if start_pos > n:
@@ -4837,41 +4950,31 @@ def _find_non_adjacent_roundup_seat(
             pos += 1
         return None
 
-    item_tags: list[tuple[str, bool, tuple[bool, bool]]] = []
-    for it in items:
-        cat = _client_sport_category(it)
-        item_tags.append(
-            (
-                cat,
-                cat in _CLIENT_SPORT_CATEGORIES,
-                (_is_grouped_feed_card(it), _is_roundup_bundle_card(it)),
-            )
-        )
-    cand_cat = _client_sport_category(candidate_item)
-    cand_tag = (
-        cand_cat,
-        cand_cat in _CLIENT_SPORT_CATEGORIES,
-        (
-            _is_grouped_feed_card(candidate_item),
-            _is_roundup_bundle_card(candidate_item),
-        ),
-    )
+    item_tags = [_feed_card_tag(it) for it in items]
+    cand_tag = _feed_card_tag(candidate_item)
+    page = max(1, int(page_window))
 
     first_raw_non_adjacent: Optional[int] = None
-    pos = start_pos
-    win_floor = int(page_window)
-    while pos <= n:
+    first_on_its_page: Optional[int] = None
+    for pos in range(start_pos, n + 1):
+        if first_on_its_page is not None and pos > first_on_its_page + 2 * page:
+            break
         prev_is_grouped = pos > 0 and item_tags[pos - 1][2][0]
         next_is_grouped = pos < n and item_tags[pos][2][0]
-        if not prev_is_grouped and not next_is_grouped:
-            if first_raw_non_adjacent is None:
-                first_raw_non_adjacent = pos
-            win_end = max(win_floor, pos + 2)
-            window_tags = item_tags[:pos] + [cand_tag] + item_tags[pos : win_end - 1]
-            if not _spaced_tags_have_adjacent_roundup(window_tags):
-                return pos
-        pos += 1
-    return first_raw_non_adjacent
+        if prev_is_grouped or next_is_grouped:
+            continue
+        if first_raw_non_adjacent is None:
+            first_raw_non_adjacent = pos
+        deck = [*item_tags[:pos], cand_tag, *item_tags[pos:]]
+        shown = (pos // page + 1) * page
+        if _spaced_tags_have_adjacent_roundup(deck[:shown]):
+            continue
+        if first_on_its_page is None:
+            first_on_its_page = pos
+        later = [end for end in (shown + page, shown + 2 * page) if end - page < len(deck)]
+        if not any(_spaced_tags_have_adjacent_roundup(deck[:end]) for end in later):
+            return pos
+    return first_on_its_page if first_on_its_page is not None else first_raw_non_adjacent
 
 
 def _roundup_item_slug(item: Mapping[str, Any]) -> str:
@@ -5922,7 +6025,8 @@ async def add_roundup_feed_items(
             and not is_time_boxed
             and public_shared_ok
             and pref_val is not None
-            and (producer.slug, "live") not in _roundup_local_cache
+            and _roundup_cache_scope_key(producer.slug, "live")
+            not in _roundup_local_cache
         )
         try:
             eval_coro = evaluate_roundup_producer(

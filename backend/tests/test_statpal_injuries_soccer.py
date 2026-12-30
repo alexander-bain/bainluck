@@ -34,6 +34,7 @@ THE FIXTURES. `statpal_soccer_injuries_20260906_fullcensus.json` is the whole
 a 3-league slice chosen to cover every collapse shape and backs the SHAPE. One
 fixture is never asked to back both.
 """
+from tests.events_search_patches import events_and_search_source
 import asyncio
 import json
 import logging
@@ -728,7 +729,7 @@ class TestASuccessfulSnapshotReplacesTheOldOne:
 
         from app.routes import events as events_route
 
-        source = inspect.getsource(events_route)
+        source = events_and_search_source()
         assert '(event.win_probability_sources or {}).get("statpal_injuries", [])' in source
 
     def test_two_successful_cycles_remove_a_recovered_player(self, monkeypatch, census):

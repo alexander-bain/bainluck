@@ -89,6 +89,8 @@ a wrong one.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -332,7 +334,7 @@ def test_the_unconverted_call_sites_cannot_reach_this_arm():
 
     from app.routes import events as events_module
 
-    src = inspect.getsource(events_module)
+    src = events_and_search_source()
     for call, guard in (
         ("grade = _settled_grade_fields(market, outcome)", "if not event_is_finished:"),
         (

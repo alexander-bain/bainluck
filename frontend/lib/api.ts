@@ -8,6 +8,7 @@ import type { TournamentPayload } from "@/lib/tournament";
 import type { ClosedPeriodRow } from "@/lib/marketMapUtils";
 import type { HistoryRangeRequest } from "@/lib/historyRange";
 import type { GameNuggetItem, KindCountEntry } from "@/lib/ranking/gameNuggetsSession";
+import { withReaderZone } from "@/lib/readerClock";
 import type {
   SettledBatchResult,
   SourceMark,
@@ -28,6 +29,7 @@ import type {
   RelatedFuturesResponse,
   RelatedEventsResponse,
   FeedResponse,
+  SportsDayResponse,
   TeamSearchResult,
   UserPreferencesResponse,
   OnboardingSubmission,
@@ -686,6 +688,8 @@ export interface TypeaheadOutcome {
   name: string;
   probability: number | null;
   movement: number | null;
+  // #14707: the whole percent the server decided for this row, when it did.
+  rendered_percent?: number | null;
 }
 
 export interface TypeaheadResponse {
@@ -879,6 +883,11 @@ export interface TeamPageResponse {
   futures: TeamFutureItem[];
   championship_path: ChampionshipPathEntry[];
   championship_path_market_ids?: number[];
+  // #13604: sent only when the futures read did not finish. Absent means the
+  // `futures` list is the whole answer.
+  futures_unavailable?: boolean;
+  futures_partial?: boolean;
+  futures_omitted_count?: number;
 }
 
 export interface TeamChampionshipPathResponse {
@@ -1063,13 +1072,13 @@ export function getBestProbability(event: {
  */
 export function formatGameTime(isoString: string): string {
   const date = new Date(isoString);
-  return date.toLocaleString("en-US", {
+  return withReaderZone(date.toLocaleString("en-US", {
     weekday: "short",
     month: "short",
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
-  });
+  }), date);
 }
 
 /**
@@ -1830,6 +1839,22 @@ export async function fetchFeed(
   return page;
 }
 
+/**
+ * #14515 — every game of one calendar day, for the Sports page's row of days.
+ * `day` is a date in the reader's own time zone, so the zone goes with it: the
+ * browser's name for it, or its offset when the browser gives no name.
+ */
+export async function fetchSportsDay(day: string): Promise<SportsDayResponse> {
+  const params = new URLSearchParams({ day });
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (zone) params.set("tz", zone);
+  else params.set("tz_offset_minutes", String(-new Date().getTimezoneOffset()));
+  const page = await apiFetch<SportsDayResponse>(`/api/feed/sports-day?${params}`);
+  // An unreadable answer is a failed read, never a day without games.
+  if (!Array.isArray(page?.items)) throw new Error("The list of games came back unreadable");
+  return normalizeFeedNumbers(page);
+}
+
 // ============================================================================
 // Tag Counts API (for category pages)
 // ============================================================================
@@ -1978,9 +2003,30 @@ let _inFlightPreferences: {
 } | null = null;
 
 /**
+ * Settles when no save of the levels is on its way any more; one that never comes back counts for
+ * ten seconds (#16633). A save sends the whole list. So a read must not overtake it, or that page's
+ * next save would put the old list back, and a quick save must not overtake a slow one before it.
+ */
+let _levelsLanded: Promise<unknown> = Promise.resolve();
+const LEVELS_WAIT_MS = 10_000;
+
+/** Resolves when `work` has ended, well or badly, or after `ms`. */
+function settled(work: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const limit = setTimeout(resolve, ms);
+    const done = () => {
+      clearTimeout(limit);
+      resolve();
+    };
+    work.then(done, done);
+  });
+}
+
+/**
  * Fetch the current user's preferences and team favorites
  */
 export async function fetchUserPreferences(): Promise<UserPreferencesResponse> {
+  await _levelsLanded;
   const token = await getAuthTokenWithTimeout();
 
   // Reuse an in-flight request only for the SAME auth identity.
@@ -2082,9 +2128,28 @@ export async function removeFavorite(
 export async function updateSportAffinities(
   affinities: Record<string, number>
 ): Promise<void> {
-  await apiMutate("/api/me/preferences/sport-affinities", "PUT", {
-    sport_affinities: affinities,
-  });
+  const earlier = _levelsLanded;
+  const getToken = _getAuthToken;
+  const inTurn = async () => {
+    // The account of the tap: when its turn comes, another one may have signed in (#1496).
+    const token = getToken ? await getToken() : null;
+    if (getToken && !token) throw new Error("Authentication required");
+    await earlier;
+    await apiMutate(
+      "/api/me/preferences/sport-affinities",
+      "PUT",
+      { sport_affinities: affinities },
+      token,
+    );
+  };
+  const save = inTurn();
+  _levelsLanded = earlier
+    .then(() => settled(save, LEVELS_WAIT_MS))
+    .then(() => {
+      // A read that began before this save can still bring the old list. Nobody may join it now.
+      _inFlightPreferences = null;
+    });
+  await save;
 }
 
 // ============================================================================
@@ -2675,6 +2740,9 @@ export interface PoliticsCandidate {
   kalshi: number | null;
   poly: number | null;
   merged: number;
+  // The whole percent to print for `merged`, when the server shared the field out
+  // to 100. Absent when it did not.
+  rendered_percent?: number | null;
   change_7d: number | null;
   history: { t: string; p: number }[];
 }
@@ -2683,6 +2751,8 @@ export interface PoliticsThemePresidential {
   count: number;
   headline_q: string | null;
   candidates: PoliticsCandidate[];
+  /** Priced candidates beyond the ones in `candidates`. Absent on an older payload. */
+  more_count?: number;
   has_dual_source: boolean;
   kalshi_market_id: number | null;
   poly_market_id: number | null;
@@ -3282,6 +3352,28 @@ export interface CalibrationExamplesResponse {
   sampling?: CalibrationExamplesSampling | null;
 }
 
+/**
+ * #11527: how long the Accuracy page's drill-in waits for its examples, and
+ * that it asks once.
+ *
+ * On `apiFetch`'s defaults (20 s an attempt, two retries, 1 s and 2 s between
+ * them) a request that never answered left "Loading examples…" on screen for
+ * 63 s before the panel's error line appeared. This one read gets its own
+ * budget; the defaults stay as they are for every other caller.
+ *
+ * One attempt, not two shorter ones. The route has a slow path of its own — a
+ * seed scan capped at 5 s before it falls back (`_EXAMPLES_SETTLED_SEED_CAP_S`,
+ * `backend/app/routes/calibration.py`) — and a retry would cut that off partway
+ * and start it again from nothing. The reader began this read with a tap and
+ * the error line says "Try again", so their next tap is the retry. It also
+ * means a 429 is not waited out here: it shows the error line at once.
+ *
+ * 12 s leaves room for the 2.5 s auth-token wait ahead of the fetch, so the
+ * error line is up inside 15 s either way.
+ */
+export const CALIBRATION_EXAMPLES_TIMEOUT_MS = 12_000;
+export const CALIBRATION_EXAMPLES_MAX_RETRIES = 0;
+
 export async function fetchCalibrationExamples(
   source: string,
   bucketIdx: number,
@@ -3292,7 +3384,10 @@ export async function fetchCalibrationExamples(
     bucket: String(bucketIdx),
     well_traded: wellTraded ? "1" : "0",
   });
-  return apiFetch<CalibrationExamplesResponse>(`/api/calibration/examples?${params.toString()}`);
+  return apiFetch<CalibrationExamplesResponse>(`/api/calibration/examples?${params.toString()}`, {
+    timeoutMs: CALIBRATION_EXAMPLES_TIMEOUT_MS,
+    maxRetries: CALIBRATION_EXAMPLES_MAX_RETRIES,
+  });
 }
 
 export interface SourceCoverageSport {

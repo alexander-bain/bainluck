@@ -20,12 +20,17 @@ let payload: PoliticsData;
 let root: Root;
 let host: HTMLDivElement;
 
-function renderPage() {
+// #11949: a phone opens on the redesign, and the map is in both designs.
+const DESIGNS = [["older page", false], ["phone redesign", true]] as const;
+
+function renderPage(phone: boolean) {
+  window.matchMedia = (() => ({ matches: phone })) as unknown as typeof window.matchMedia;
   act(() => root.render(<PoliticsPage />));
+  expect(host.querySelector('[data-testid="politics-atlas-view"]') !== null).toBe(phone);
 }
 
 function stateButton(label: string): HTMLButtonElement {
-  const button = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  const button = Array.from(host.querySelectorAll("button")).find((b) => b.getAttribute("aria-label") === label);
   if (!button) throw new Error(`Missing state button ${label}`);
   return button;
 }
@@ -62,8 +67,8 @@ afterEach(() => {
   host.remove();
 });
 
-test("one-state copy and a touch selection reveal the state's served probability", () => {
-  renderPage();
+test.each(DESIGNS)("%s: one-state copy and a touch selection reveal the state's served probability", (_design, phone) => {
+  renderPage(phone);
   expect(host.textContent).toContain("1 state with Senate race data · Select a state for detail");
   expect(host.textContent).not.toContain("Hover for detail");
   act(() => stateButton("AK, 97% Democratic probability").click());
@@ -71,17 +76,18 @@ test("one-state copy and a touch selection reveal the state's served probability
   expect(stateButton("ME, no race data").disabled).toBe(true);
 });
 
-test("keyboard focus reveals detail and multiple states use plural copy", () => {
-  payload.themes.congressional!.senate_map = { AK: 97.4, ME: 62 };
-  renderPage();
+test.each(DESIGNS)("%s: keyboard focus reveals detail and multiple states use plural copy", (_design, phone) => {
+  payload.themes.congressional!.senate_map = { AK: 97.4, ME: 62, NH: 99.6 };
+  renderPage(phone);
   act(() => stateButton("ME, 62% Democratic probability").focus());
   expect(host.textContent).toContain("ME — Dem prob 62%");
-  expect(host.textContent).toContain("2 states with Senate race data · Select a state for detail");
+  expect(host.textContent).toContain("3 states with Senate race data · Select a state for detail");
+  stateButton("NH, >99% Democratic probability"); // a near-certain race is not a certain one
 });
 
-test("a retired map renders no empty grid", () => {
+test.each(DESIGNS)("%s: a retired map renders no empty grid", (_design, phone) => {
   payload.themes.congressional!.senate_map = null;
-  renderPage();
+  renderPage(phone);
   expect(host.textContent).not.toContain("Senate races by state");
   expect(host.querySelector("button[aria-label*='no race data']")).toBeNull();
 });

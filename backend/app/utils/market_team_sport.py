@@ -110,6 +110,10 @@ _SERIES_LEAGUE_SUPPLEMENT: dict[str, str] = {
     # clubs: 0 of 20 legs linked on 2026-10-01, and 17 clubs could not reach the
     # board from search.
     "kxpremierleague": "soccer_epl",
+    # #11538: Kalshi's men's college hockey title board. Unmapped, it named no
+    # league, so the category-wide hockey match put "Colorado College" on the
+    # Avalanche and three Minnesota schools on the Wild.
+    "kxncaah": "icehockey_ncaa",
 }
 
 # Every open NFL series the ticker maps did not carry on 2026-09-30 (#9761). With

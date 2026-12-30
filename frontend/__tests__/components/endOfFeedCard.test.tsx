@@ -22,20 +22,28 @@ import EndOfFeedCard, { END_OF_FEED_CATEGORIES } from "../../components/discover
 const noop = () => {};
 
 describe("EndOfFeedCard (L2-109 Item 1)", () => {
-  test("shows the caught-up headline and market count when items were explored", () => {
+  test("shows the caught-up headline and card count when items were explored", () => {
     const html = renderToStaticMarkup(<EndOfFeedCard count={137} onRefresh={noop} />);
     expect(html).toContain("all caught up");
-    expect(html).toContain("137 markets explored");
+    // #14732: the number counts cards (a set of several markets is one card), so
+    // it may not call them markets.
+    expect(html).toContain("137 cards explored");
+    expect(html).not.toContain("markets explored");
     // UX-P220, ruling 142: was "check back soon" — a promise of a refill nobody
     // had committed to, and the debt list said so while this row held it in
     // place. The sub-line now states what the feed holds.
     expect(html).toContain("that is every market in your feed right now");
   });
 
+  test("one card is one card", () => {
+    const html = renderToStaticMarkup(<EndOfFeedCard count={1} onRefresh={noop} />);
+    expect(html).toContain("1 card explored");
+  });
+
   test("omits the count phrasing in the empty (zero-item) state", () => {
     const html = renderToStaticMarkup(<EndOfFeedCard count={0} onRefresh={noop} />);
     expect(html).toContain("all caught up");
-    expect(html).not.toContain("markets explored");
+    expect(html).not.toContain("explored");
     // CERT-558 P3: with no count prefix this arm used to open lowercase, so it
     // is its own sentence now and this row is capital-sensitive on purpose.
     expect(html).toContain("That is every market in your feed right now");

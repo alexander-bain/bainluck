@@ -222,8 +222,10 @@ def test_alembic_single_head_and_revision_length() -> None:
     backend_dir = pathlib.Path(__file__).resolve().parents[1]
     script_dir = ScriptDirectory.from_config(Config(str(backend_dir / "alembic.ini")))
     heads = script_dir.get_heads()
-    assert heads == ["ranking_grades_card_833b"]
+    assert len(heads) == 1
     assert len(heads[0]) <= 32
+    history_revs = {rev.revision for rev in script_dir.walk_revisions(base="base", head=heads[0])}
+    assert "ranking_grades_card_833b" in history_revs
 
 
 @pytest.mark.asyncio

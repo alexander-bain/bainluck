@@ -1,5 +1,7 @@
 """Preparation and upload cannot reset the 90m gate or consume an hour silently."""
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -81,6 +83,64 @@ class StageTests(unittest.TestCase):
         )
         self.assertIn("if: always()", matrix)
         self.assertIn("timeout-minutes: 105", matrix)
+
+
+class VisibleReasonTests(unittest.TestCase):
+    """#13575: a red Watch job said "exit code 1" and kept the reason in a package."""
+
+    CASE = "Test Case '-[SampleUITests.CornerTests testCornerOpensTheGame]'"
+    CHECK = (
+        "/work/CornerTests.swift:88: error: -[SampleUITests.CornerTests "
+        "testCornerOpensTheGame] : XCTAssertTrue failed - the corner never drew"
+    )
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def stage_log(self, code, *lines):
+        """One real stage whose gate writes ``lines`` to tests.log and exits ``code``."""
+        gate = (
+            "import sys; from pathlib import Path\n"
+            "Path(sys.argv[1]).write_text(sys.argv[2])\n"
+            "print('gate said this last'); sys.exit(int(sys.argv[3]))"
+        )
+        command = [sys.executable, "-c", gate, str(self.root / "tests.log"), "\n".join(lines), str(code)]
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(stage.run(self.root, "products", command), code)
+        return said.getvalue()
+
+    def test_a_failing_stage_names_its_failed_test_and_keeps_the_rest_in_the_package(self):
+        said = self.stage_log(
+            1, self.CASE + " started.", self.CHECK, self.CASE + " failed (12.345 seconds).", self.CHECK
+        )
+        self.assertEqual(
+            said.splitlines()[:2],
+            ["stage-products: exit code 1, 1 failed test(s)", "  failed  CornerTests.testCornerOpensTheGame"],
+        )
+        # The job log is public: no path, no target, no check's text, no gate log.
+        for kept_back in ("/work", ".swift", "SampleUITests", "XCTAssert", "never drew", "gate said", str(self.root)):
+            self.assertNotIn(kept_back, said)
+        self.assertIn(self.CHECK, (self.root / "tests.log").read_text())
+        self.assertEqual(json.loads((self.root / "receipt.json").read_text())["exit_code"], 1)
+
+    def test_a_long_failure_is_bounded(self):
+        cases = [f"Test Case 'CornerTests.test{i}()' failed (0.1 seconds)." for i in range(200)]
+        said = self.stage_log(1, *cases)
+        self.assertIn("200 failed test(s)", said)
+        self.assertIn("  failed  CornerTests.test39\n  and 160 more\n", said)
+        self.assertNotIn("test40", said)
+
+    def test_a_passing_stage_prints_nothing(self):
+        self.assertEqual(self.stage_log(0, self.CASE + " passed (1.0 seconds)."), "")
+
+    def test_a_stage_that_never_ran_says_why(self):
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(stage.run(self.root, "execute", [sys.executable, "-c", ""]), 1)
+        self.assertEqual(said.getvalue(), "stage-execute did not run: FileNotFoundError\n")
 
 
 class ExecutionGuardTests(unittest.TestCase):

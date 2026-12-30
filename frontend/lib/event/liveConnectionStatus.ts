@@ -40,6 +40,7 @@
 import type { LiveStreamStatus } from '@/hooks/useLiveEventStream';
 import { ATLAS_STATE_COPY } from '@/components/atlas/atlasStateCopy';
 import { parseFoldRevision, type FoldRevision } from '@/lib/foldRevision';
+import { withReaderZone } from '@/lib/readerClock';
 
 /** How long a receipt ("Updated", "No change", "Updates resumed") is shown. */
 export const CONNECTION_FEEDBACK_MS = 3_000;
@@ -413,13 +414,13 @@ export function confirmationOfDisplayed(
 export function formatObservationClock(iso: string | null | undefined, milliseconds = false): string | null {
   const t = parseClock(iso);
   if (t === null) return null;
-  return new Intl.DateTimeFormat('en-US', {
+  const at = new Date(t);
+  return withReaderZone(new Intl.DateTimeFormat('en-US', {
     month: 'short',
     day: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
     second: '2-digit',
     ...(milliseconds ? { fractionalSecondDigits: 3 as const } : {}),
-    timeZoneName: 'short',
-  }).format(new Date(t));
+  }).format(at), at);
 }

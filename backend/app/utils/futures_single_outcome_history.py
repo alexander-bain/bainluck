@@ -27,6 +27,9 @@ from app.utils.futures_chart_budget import CURRENT_CHART_DEADLINE, run_bounded_d
 _SINGLE_OUTCOME_DENSE_THRESHOLD = 360
 _SINGLE_OUTCOME_TARGET_BUCKETS = 120
 _FOLDED_STEP_CAP_SECONDS = 14400
+#: The fold leaves rows younger than this alone (``tasks/retention.py``: 48 hours, 24 in the
+#: turbo pass), so no span it makes ends within the last day.
+_FOLD_MIN_AGE = timedelta(hours=24)
 
 
 @dataclass(slots=True)
@@ -97,6 +100,60 @@ _MAX_FIELD_TS_SQL = text(
     WHERE outcome_id = ANY(:all_oids)
       AND captured_at >= :cutoff
       AND captured_at <= :upper_bound
+    """
+)
+
+# The same question, asked of the newest row of each (outcome, source) stream only: one
+# lookup per stream, where the statement above reads every row of every answer (#14466:
+# 3.4 s of the 3.5 s a reader waits before the chart gives up and shows seven days instead
+# of six months). The walk over the sources and the doubled ``bookmaker`` bounds are
+# ``_STRADDLING_FOLDED_LOOSE_SCAN_SQL``'s, for its reasons. Ask through ``_newest_reading``,
+# which knows when the newest rows are not the last word.
+_NEWEST_ROWS_TS_SQL = text(
+    """
+    WITH RECURSIVE pairs AS (
+        SELECT o.outcome_id,
+               (SELECT s.bookmaker
+                  FROM futures_odds_snapshots s
+                 WHERE s.outcome_id = o.outcome_id
+                 ORDER BY s.bookmaker
+                 LIMIT 1) AS bookmaker
+          FROM unnest(CAST(:all_oids AS integer[])) AS o(outcome_id)
+        UNION ALL
+        SELECT p.outcome_id,
+               (SELECT s.bookmaker
+                  FROM futures_odds_snapshots s
+                 WHERE s.outcome_id = p.outcome_id
+                   AND s.bookmaker > p.bookmaker
+                 ORDER BY s.bookmaker
+                 LIMIT 1)
+          FROM pairs p
+         WHERE p.bookmaker IS NOT NULL
+    )
+    SELECT max(
+        GREATEST(
+            s.captured_at,
+            CASE
+                WHEN COALESCE(s.reading_count, 1) > 1 AND s.valid_until IS NOT NULL
+                THEN LEAST(s.valid_until, :upper_bound)
+                ELSE s.captured_at
+            END
+        )
+    )
+    FROM pairs p
+    CROSS JOIN LATERAL (
+        SELECT captured_at, valid_until, reading_count
+        FROM futures_odds_snapshots
+        WHERE outcome_id = p.outcome_id
+          AND bookmaker = p.bookmaker
+          AND bookmaker >= p.bookmaker
+          AND bookmaker <= p.bookmaker
+          AND captured_at >= :cutoff
+          AND captured_at <= :upper_bound
+        ORDER BY captured_at DESC
+        LIMIT 1
+    ) s
+    WHERE p.bookmaker IS NOT NULL
     """
 )
 
@@ -526,6 +583,29 @@ async def _exec_straddling(
     )
 
 
+async def _newest_reading(
+    db: AsyncSession,
+    deadline: float | None,
+    *,
+    all_outcome_ids: list[int],
+    cutoff: datetime,
+    upper_bound: datetime,
+) -> datetime | None:
+    """When was any answer of this market last observed? What ``_MAX_FIELD_TS_SQL`` finds.
+
+    The newest rows can miss one thing: an older row that was confirmed past them. The fold
+    turns a run of equal readings into one row with a span, and a backfill that runs later
+    puts its candles inside that span. Such a span ends a day ago or earlier
+    (``_FOLD_MIN_AGE``), so the newest rows are the last word for a market seen since then.
+    For any other market every row is asked.
+    """
+    params = {"all_oids": all_outcome_ids, "cutoff": cutoff, "upper_bound": upper_bound}
+    newest = (await _exec(db, deadline, _NEWEST_ROWS_TS_SQL, params)).scalar_one_or_none()
+    if newest is None or newest >= datetime.now(timezone.utc) - _FOLD_MIN_AGE:
+        return newest
+    return (await _exec(db, deadline, _MAX_FIELD_TS_SQL, params)).scalar_one_or_none()
+
+
 async def fetch_single_outcome_window_snapshots(
     db: AsyncSession,
     *,
@@ -600,13 +680,13 @@ async def fetch_single_outcome_window_snapshots(
     if mutually_exclusive is False:
         t_max = perf_counter()
         try:
-            max_field_res = await _exec(
+            max_field_ts = await _newest_reading(
                 db,
                 deadline,
-                _MAX_FIELD_TS_SQL,
-                {"all_oids": all_outcome_ids, "cutoff": cutoff, "upper_bound": upper_bound},
+                all_outcome_ids=all_outcome_ids,
+                cutoff=cutoff,
+                upper_bound=upper_bound,
             )
-            max_field_ts = max_field_res.scalar_one_or_none()
         finally:
             if timings is not None:
                 timings["max_field_ts_ms"] = round((perf_counter() - t_max) * 1000)
@@ -716,13 +796,13 @@ async def fetch_single_outcome_window_snapshots(
     if not is_dense:
         t_max = perf_counter()
         try:
-            max_field_res = await _exec(
+            max_field_ts = await _newest_reading(
                 db,
                 deadline,
-                _MAX_FIELD_TS_SQL,
-                {"all_oids": all_outcome_ids, "cutoff": cutoff, "upper_bound": upper_bound},
+                all_outcome_ids=all_outcome_ids,
+                cutoff=cutoff,
+                upper_bound=upper_bound,
             )
-            max_field_ts = max_field_res.scalar_one_or_none()
         finally:
             if timings is not None:
                 timings["max_field_ts_ms"] = round((perf_counter() - t_max) * 1000)

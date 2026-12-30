@@ -1,5 +1,4 @@
-import { getIdToken } from "@/lib/firebase";
-import { adminFetch, adminFetchJSON, AdminApiError } from "@/lib/adminFetch";
+import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import type {
   FeedDebugResponse,
   HookCoverage,
@@ -18,8 +17,6 @@ import type {
   DiscoverEngagementReviewItem,
 } from "./types";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
 export async function fetchDiscoverDebug(secret: string): Promise<FeedDebugResponse> {
   const params = new URLSearchParams({
     limit: "50",
@@ -28,15 +25,10 @@ export async function fetchDiscoverDebug(secret: string): Promise<FeedDebugRespo
     event_pct: "0.15",
     debug: "true",
     debug_ground_truth: "false",
-    secret,
   });
-  const token = await getIdToken();
-  const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
-  const res = await fetch(`${API_URL}/api/feed?${params}`, { headers });
-  // #6024: typed so the page can tell "this credential was refused" from
-  // "the feed is broken" — it drew both as Critical.
-  if (!res.ok) throw new AdminApiError(res.status, `Feed debug API error`);
-  return res.json();
+  // #6024: its error is typed, so the page can tell "this credential was
+  // refused" from "the feed is broken" — it drew both as Critical.
+  return adminFetchJSON<FeedDebugResponse>(`/api/feed?${params}`, secret);
 }
 
 export async function fetchHookCoverage(secret: string): Promise<HookCoverage> {

@@ -122,6 +122,11 @@ const MIN_RESERVED_TAIL = 4;
  *  not matched. */
 const BARE_NUMBER = /^[-+]?\d+(?:\.\d+)?(?:\s|$)/;
 
+/** #14642: "at least 12 rebounds" and "more than 7 runs" are one claim. Two lines of one
+ *  player share its first words too, and a cut inside it reads `… : at` over
+ *  `least 12 rebounds`. The claim stays whole. */
+const HALF_A_CLAIM = /^(?:least|than)\s+\d/i;
+
 /** Split point at or before `at`, snapped back to a word boundary so a reserved
  *  tail never starts mid-word (`s Winner` instead of `9th Inning Winner`), and
  *  then back another word if what survives is too short to read or opens on a
@@ -132,7 +137,8 @@ function snapToBoundary(s: string, at: number): number {
     const sp = s.lastIndexOf(" ", from);
     if (sp <= 0) return 0;
     const cut = sp + 1;
-    if (s.length - cut >= MIN_RESERVED_TAIL && !BARE_NUMBER.test(s.slice(cut))) {
+    const tail = s.slice(cut);
+    if (tail.length >= MIN_RESERVED_TAIL && !BARE_NUMBER.test(tail) && !HALF_A_CLAIM.test(tail)) {
       return cut;
     }
     from = sp - 1; // strictly before this space, or the search never advances

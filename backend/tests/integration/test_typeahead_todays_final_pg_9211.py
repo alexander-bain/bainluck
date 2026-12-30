@@ -8,9 +8,9 @@ and the or-LAST arm is short-circuited whenever a next fixture exists.
 
 THE TARGET: the next game, then today's final directly behind it (D107: "next
 before last"). #10581 falls back to one latest result outside the recent window.
-#10186 opened the
-window at the earlier of Eastern midnight and now - 18 h, so last night's game
-is offered the morning after.
+#11654 opens the
+window at midnight of the previous Eastern day, so yesterday's game is offered
+today.
 THE STRAWMAN disables the complete final selector: the dropdown reproduces the
 production list exactly (no final), so the target case testifies.
 THE CONTROL has no final in the supported lookback: suggestions are identical with and
@@ -128,10 +128,9 @@ async def _seed(session):
         _game(nfl, "Kansas City Chiefs", "Las Vegas Raiders", now + timedelta(days=5), "scheduled"),
         _game(nfl, "Kansas City Chiefs", "Miami Dolphins", earlier_today, "completed",
               home_score=10, away_score=24),
-        # #10186: "yesterday" means BEFORE THE WINDOW, which since #10186 opens at
-        # the earlier of Eastern midnight and now - 18 h. Seeded from the route's
-        # own window start so it stays outside at any hour; `day_start - 3 h`
-        # (9 PM ET) was inside the window until 3 PM ET (gotcha #44).
+        # An older final means BEFORE THE WINDOW (#11654: yesterday is inside it).
+        # Seeded from the route's own window start so it stays outside at any
+        # hour (gotcha #44).
         _game(nfl, "Denver Broncos", "Kansas City Chiefs", window_start - timedelta(hours=3),
               "completed", home_score=20, away_score=17),
         _game(rugby, "Exeter Chiefs", "Bath", now + timedelta(days=2), "scheduled"),

@@ -825,7 +825,7 @@ export default function TournamentProps({
           data-testid="props-combined"
           data-combined={curated.combined}
         >
-          {curated.combined + 1} of the questions above ask the same thing, so they share
+          {curated.combined + 1} of the markets above ask the same thing, so they share
           one card.
         </p>
       )}

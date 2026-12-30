@@ -58,6 +58,8 @@ SUITES = [
     ROOT / "tests" / "test_market_born_duplicate_reads_as_canonical_q050.py",
     ROOT / "tests" / "test_a_market_born_refinement_is_still_market_born_6262.py",
     ROOT / "tests" / "test_market_born_duplicate_cross_sport_witness_6262.py",
+    # #14432 pins the ESPN-start exception in its own file, for the same reason.
+    ROOT / "tests" / "test_second_copy_of_a_game_is_left_alone_14432.py",
 ]
 
 #: (id, description, old, new, target). `old` must appear EXACTLY once in
@@ -68,15 +70,22 @@ MUTANTS: list[tuple[str, str, str, str, pathlib.Path]] = [
     (
         "M1",
         "a row a real schedule named is drained anyway (game anchor ignored)",
+        # RE-TARGETED for #14432 (M1, M2, M13): refusal 2 moved into
+        # `_start_came_from_a_market`, one place for the gate and the verdict.
+        # Same mutants, same intent, on the new lines.
         """            verdict["game_anchors"]
-            or verdict["provenance"] not in MARKET_BORN_COMMENCE_SOURCES""",
-        """            verdict["provenance"] not in MARKET_BORN_COMMENCE_SOURCES""",
+            or not _start_came_from_a_market(""",
+        """            not _start_came_from_a_market(""",
         CHANNEL,
     ),
     (
         "M2",
         "an odds_api fixture that merely ACQUIRED a market anchor is drained",
-        """        or verdict["provenance"] not in MARKET_BORN_COMMENCE_SOURCES
+        """            or not _start_came_from_a_market(
+                verdict["provenance"],
+                born_from_market=bool(verdict.get("born_from_market")),
+                has_schedule_id=bool(verdict.get("has_schedule_id", True)),
+            )
 """,
         "",
         CHANNEL,
@@ -208,6 +217,35 @@ MUTANTS: list[tuple[str, str, str, str, pathlib.Path]] = [
         if canonical_family not in witnesses:""",
         CHANNEL,
     ),
+    # ── #14432: the one ESPN start that still counts, from every side ────
+    (
+        "M24",
+        "the birth tag is not asked for, so ANY row holding ESPN's start and no "
+        "schedule id is drained, whoever made it",
+        """        and born_from_market
+""",
+        "",
+        CHANNEL,
+    ),
+    (
+        "M25",
+        "a row ESPN, The Odds API or StatPal named by id is drained because a "
+        "market made it first",
+        """        and not has_schedule_id
+""",
+        "",
+        CHANNEL,
+    ),
+    (
+        "M26",
+        "#14432's reader half reverted — a copy whose start ESPN rewrote goes "
+        "back to being a dead end while the real game has the score",
+        """        commence_time_source == _ESPN_COMMENCE_SOURCE
+""",
+        """        commence_time_source in ()
+""",
+        CHANNEL,
+    ),
     # ── the SQL itself ───────────────────────────────────────────────────
     (
         "M11",
@@ -231,7 +269,13 @@ MUTANTS: list[tuple[str, str, str, str, pathlib.Path]] = [
         "M13",
         "the gate refuses everything, so the verdict never runs and the ship "
         "silently does nothing",
-        """    return commence_time_source in MARKET_BORN_COMMENCE_SOURCES""",
+        """    return _start_came_from_a_market(
+        commence_time_source,
+        born_from_market=any(tag in _MARKET_BIRTH_TAGS for tag in event_tags or ()),
+        has_schedule_id=any(
+            i is not None for i in (espn_id, external_id, statpal_fixture_id)
+        ),
+    )""",
         """    return False""",
         CHANNEL,
     ),

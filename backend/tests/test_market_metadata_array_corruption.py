@@ -13,9 +13,18 @@ concat, and the reader must tolerate/recover a malformed array.
 """
 
 import inspect
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy.dialects import postgresql
 
 from app.tasks.backfill_market_shapes import _backfill_market_shapes
-from app.tasks.enrich_markets import enrich_market_hooks
+from app.tasks.enrich_markets import _metadata_dict, _metadata_with
+from tests.test_enrich_market_hooks_requires_evidence_5461 import (
+    _OUTCOMES,
+    _FakeMarket,
+    _run_task,
+)
 
 
 def test_shape_writer_guards_against_non_object_metadata():
@@ -34,15 +43,27 @@ def test_shape_writer_guards_against_non_object_metadata():
     )
 
 
-def test_hook_reader_recovers_from_array_metadata():
-    """Hook generation must not `dict()` raw metadata that could be an array."""
-    src = inspect.getsource(enrich_market_hooks)
-    assert "next_metadata = dict(market.market_metadata or {})" not in src, (
-        "raw dict(market_metadata) crashes on the array-corruption rows "
-        "(#219E / BAINLUCK-SZ)"
+@pytest.mark.asyncio
+async def test_a_market_with_array_metadata_still_gets_its_hook(monkeypatch):
+    """The row that killed hook generation (#219E / BAINLUCK-SZ), through the real job."""
+    kickoff = datetime.now(timezone.utc) + timedelta(days=2)
+    market = _FakeMarket(
+        id=2, name="Gulls vs Owls", resolution_date=kickoff, event_id=7,
+        market_metadata=[None, {"shape": {"kind": "binary"}}],
     )
-    # the defensive normalization must handle dict / list / other
-    assert "isinstance(_md, dict)" in src and "isinstance(_md, list)" in src, (
-        "hook generation must normalize array/malformed market_metadata instead "
-        "of calling dict() on it (#219E / BAINLUCK-SZ)"
+
+    stats, session, _client = await _run_task(
+        monkeypatch, market, _OUTCOMES, event_row=(kickoff, "Owls", "Gulls")
     )
+
+    assert (stats["generated"], stats["errors"]) == (1, 0)
+    assert session.updates[0]["hook_description"] == "A sentence."
+
+
+def test_the_merge_keeps_the_object_inside_an_array():
+    """What the row keeps is decided in SQL; ``test_one_bad_market_does_not_end_the_run_11727``
+    says which shapes, and the same rule in Python is the reader's."""
+    assert _metadata_dict([None, {"shape": {"kind": "binary"}}]) == {"shape": {"kind": "binary"}}
+    assert _metadata_dict([None, 3]) == _metadata_dict(None) == _metadata_dict("x") == {}
+    sql = str(_metadata_with({"own": 1}).compile(dialect=postgresql.dialect()))
+    assert "jsonb_path_query_first(futures_markets.market_metadata" in sql

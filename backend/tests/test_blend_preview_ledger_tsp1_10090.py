@@ -1330,7 +1330,8 @@ class TestLifecycleCaller:
             return 0
         monkeypatch.setattr(refresher, '_preview_admission_read', ticket)
         market = dict(id=1, source='kalshi', external_id='KXNBAGAME-X', event_id=EV,
-                      name='Winner', status='open', market_metadata={})
+                      name='Winner', status='open', market_metadata={},
+                      llm_sport_category='basketball')
         event = dict(id=EV, sport_key=None, home_team_name='A', away_team_name='B', status='live',
                      completed_at=None, commence_time=NOW, win_probability_sources=BASE10['kalshi'],
                      espn_win_prob_home=None, opening_home_probability=None)

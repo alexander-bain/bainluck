@@ -63,7 +63,7 @@ struct DiscoverPullRefreshNotice: Equatable {
 
     /// Whether the notice clears itself.
     ///
-    /// Success decays — "Checked just now" must not still be on screen ten
+    /// Success decays — "Up to date" must not still be on screen ten
     /// minutes later, the same bounded life `.refreshed` has at the footer.
     /// Failure does NOT: it is the reader's only notice and it carries the
     /// retry, so it stays until another refresh replaces it.
@@ -104,7 +104,7 @@ struct DiscoverPullRefreshNotice: Equatable {
                 systemImage: "checkmark.circle.fill",
                 offersRetry: false,
                 decays: true,
-                accessibilityLabel: "Feed refreshed. Checked just now."
+                accessibilityLabel: "Feed refreshed. Up to date."
             )
         case .failed:
             return DiscoverPullRefreshNotice(

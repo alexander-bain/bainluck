@@ -1,0 +1,131 @@
+// One question sent to a friend with the sender's own pick (#15273).
+//
+// Most often it is card 1, the day's lead question, so the friend answers it as the first card of
+// the real game and carries on from there. From an ad visitor's five-card score it can be any of the
+// five (`card`), and the friend answers that one before the game (`FriendCard.tsx`). The link says
+// which day it was, which card, and which answer the sender tapped (`ask`), and nothing else about
+// them: no name, no score, none of their other answers.
+
+import { buildOutgoingShareUrl } from "../share";
+import { guessLabel, isTap, isValidGuess } from "./engine";
+import type { GamePack, PackCard } from "./types";
+
+/** Goes on the link, so friends who arrive from it are counted on a row of their own. */
+export const ONE_QUESTION_TAG = "one_question";
+/**
+ * One of the five from an ad visitor's score screen, the most surprising unless they pick another.
+ * While that screen offered only card 1 its links said `five_card_question`.
+ */
+export const FIVE_CARD_SURPRISE_TAG = "five_card_surprise";
+/** The same, for a friend who opened an earlier day's question and went on to today's game. */
+export const ONE_QUESTION_NEXT_TAG = "one_question_next";
+
+/** The same, for a friend who had already answered that question here before they opened the link. */
+export const ONE_QUESTION_BACK_TAG = "one_question_back";
+
+/** The same, for someone sent the question by a friend who had been sent it too. */
+export const ONE_QUESTION_PASSED_ON_TAG = "one_question_passed_on";
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The words with an end to them, unless they have one already. */
+function finished(words: string, end = "."): string {
+  const text = words.trim();
+  return /[?.!]$/.test(text) ? text : `${text}${end}`;
+}
+
+/** The question in words that make sense in a text message, with no number that gives it away. */
+export function questionInWords(card: PackCard): string {
+  const prompt = card.prompt.trim();
+  switch (card.kind) {
+    case "versus": {
+      // A pair's own short line is written to be read: "The 49ers win the Super Bowl, or the U.S.
+      // confirms aliens exist". Without one, the two buttons' short names stand in.
+      const pair = card.short.includes(", or ") ? card.short : card.options.map((option) => option.short).join(", or ");
+      return `${finished(prompt, "?")} ${finished(pair)}`;
+    }
+    case "side":
+      return `${prompt.replace(/[?:.]+$/, "")}: above or below a 50% chance?`;
+    case "four":
+      return `${prompt.replace(/[?:.]+$/, "")}: what's the chance?`;
+    default:
+      return finished(prompt);
+  }
+}
+
+/**
+ * A pick the way a person would say it, with its full stop. The two things on a pair are named in
+ * headline words ("U.S. confirms aliens"), so they are quoted.
+ */
+export function pickInWords(card: PackCard, pick: number): string {
+  const label = guessLabel(card, pick);
+  if (card.kind === "versus") return `“${finished(label)}”`;
+  return finished(card.kind === "side" ? label.toLowerCase() : label);
+}
+
+/** What the player sends. It holds their pick and never says whether it was right. */
+export function questionShareText(card: PackCard, pick: number): string {
+  return `${questionInWords(card)} I said ${pickInWords(card, pick)} What do you think?`;
+}
+
+/**
+ * Where a friend goes on to when the question they were sent was from an earlier day. It carries
+ * the tags of any link we hand out, and stays on the site they are already on.
+ */
+export function todaysGameAfterQuestion(): string {
+  const { pathname, search } = new URL(
+    buildOutgoingShareUrl({
+      path: "/guess",
+      surface: "game",
+      contentType: "game",
+      itemId: "today",
+      params: { from: "start", c: "invite", utm_content: ONE_QUESTION_NEXT_TAG },
+    }),
+  );
+  return `${pathname}${search}`;
+}
+
+/** `ask` as a link carries it: one small whole number, or null for anything else. */
+export function readAsk(raw: string | null | undefined): number | null {
+  return typeof raw === "string" && /^\d$/.test(raw) ? Number(raw) : null;
+}
+
+/** `card` as a link carries it: 1 to 5. A link without one sends card 1. Null for anything else. */
+export function readCardNumber(raw: string | null | undefined): number | null {
+  if (raw === null || raw === undefined || raw === "") return 1;
+  return /^[1-5]$/.test(raw) ? Number(raw) : null;
+}
+
+/** One card of a day's fifteen, by its place from 0, and the answer tapped on it. */
+export interface FriendQuestion {
+  index: number;
+  pick: number;
+}
+
+/**
+ * The card and answer a friend sent, or null when this link did not send one. A link is data from
+ * a stranger, so the pick has to be a real answer to that card of that day.
+ */
+export function friendQuestionFrom(params: URLSearchParams, pack: GamePack): FriendQuestion | null {
+  if (!ISO_DAY.test(params.get("day") ?? "") || params.get("day") !== pack.id) return null;
+  const number = readCardNumber(params.get("card"));
+  if (number === null) return null;
+  const card = pack.cards?.[number - 1];
+  const pick = readAsk(params.get("ask"));
+  return card && isTap(card) && isValidGuess(card, pick) ? { index: number - 1, pick } : null;
+}
+
+/** The link's own tags, moved to the row for friends who had already answered. */
+export function alreadyAnsweredSearch(search: string): string {
+  const params = new URLSearchParams(search);
+  params.set("utm_content", ONE_QUESTION_BACK_TAG);
+  return `?${params}`;
+}
+
+/** How the two answers compare, once the friend has given theirs. */
+export function comparePicks(mine: number, theirs: number, right: number): string {
+  if (mine === theirs) return mine === right ? "You and your friend both got it." : "You and your friend both missed it.";
+  if (mine === right) return "You got it. Your friend didn't.";
+  if (theirs === right) return "Your friend got this one.";
+  return "Neither of you got it.";
+}

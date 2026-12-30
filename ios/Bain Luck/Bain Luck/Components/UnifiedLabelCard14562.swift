@@ -7,7 +7,29 @@ struct UnifiedLabelCard14562: View {
     let prompt: String
     let card: UnifiedCardPayload14562
 
+    private enum Face { case game, discover, review }
+
+    /// Which face a saved card gets (#16316), by the same rule as the website: a Game card is
+    /// played, a Discover card looks like one, and every other task keeps the review layout.
+    private var face: Face {
+        guard kind == "keep_fix_drop" || kind == "assigned_card" else { return .review }
+        if Self.isGameCardLabelFace(prompt: prompt, source: card.source, category: card.category) { return .game }
+        let source = card.source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return source == "discover" ? .discover : .review
+    }
+
     var body: some View {
+        switch face {
+        case .game:
+            PlayableGameLabelCard16316(prompt: prompt, card: card)
+        case .discover:
+            DiscoverLabelCard16316(prompt: prompt, card: card)
+        case .review:
+            reviewBody
+        }
+    }
+
+    private var reviewBody: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(prompt)
                 .font(.headline)

@@ -765,9 +765,13 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
         isPhone: Bool,
         colorScheme: ColorScheme,
         authManager: AuthManager? = nil,
+        navigationCoordinator: NavigationCoordinator? = nil,
+        pinManager: PinManager? = nil,
         cardTitles: [String],
-        extraTicks: Int = 0
-    ) async -> (image: UIImage, titleFrames: [String: CGRect]) {
+        extraTicks: Int = 0,
+        renderScale: CGFloat = 1.5,
+        accurateOCR: Bool = true
+    ) async -> (image: UIImage, titleFrames: [String: CGRect], ocrLines: [String]) {
         let uiStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
         let uiSizeClass: UIUserInterfaceSizeClass = detailSizeClass == .compact ? .compact : .regular
         let detailW = sidebarWidth > 0 ? max(1, outerSize.width - sidebarWidth - 1) : outerSize.width
@@ -784,8 +788,8 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
             .environment(\.dynamicTypeSize, .large)
             .environment(\.horizontalSizeClass, detailSizeClass)
             .environment(\.discoverLayoutIsPhone13914, isPhone)
-            .environmentObject(NavigationCoordinator())
-            .environmentObject(PinManager(allowLegacyGuestPins: false))
+            .environmentObject(navigationCoordinator ?? NavigationCoordinator())
+            .environmentObject(pinManager ?? PinManager(allowLegacyGuestPins: false))
             .environmentObject(resolvedAuth)
             .frame(width: detailW, height: outerSize.height, alignment: .topLeading)
 
@@ -830,54 +834,61 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
             window.rootViewController = nil
         }
 
-        for _ in 0..<(10 + extraTicks) {
+        for _ in 0..<(2 + extraTicks) {
             container.view.setNeedsLayout()
             container.view.layoutIfNeeded()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.015))
         }
 
         let fmt = UIGraphicsImageRendererFormat()
-        fmt.scale = 1.5
+        fmt.scale = renderScale
         fmt.opaque = true
         let image = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
             _ = window.drawHierarchy(in: bounds, afterScreenUpdates: true)
         }
 
         var titleFrames: [String: CGRect] = [:]
+        var ocrLines: [String] = []
         if let cg = image.cgImage {
-            let req = VNRecognizeTextRequest()
-            req.recognitionLevel = .accurate
-            req.usesLanguageCorrection = false
-            let handler = VNImageRequestHandler(cgImage: cg, options: [:])
-            try? handler.perform([req])
-            for obs in (req.results ?? []) {
-                guard let text = obs.topCandidates(1).first?.string else { continue }
-                let bb = obs.boundingBox
-                let rect = CGRect(
-                    x: bb.minX * outerSize.width,
-                    y: (1.0 - bb.maxY) * outerSize.height,
-                    width: bb.width * outerSize.width,
-                    height: bb.height * outerSize.height
-                )
-                for token in cardTitles where text.localizedCaseInsensitiveContains(token) && titleFrames[token] == nil {
-                    titleFrames[token] = rect
+            func performOCR(level: VNRequestTextRecognitionLevel) -> (frames: [String: CGRect], lines: [String]) {
+                var f: [String: CGRect] = [:]
+                var ls: [String] = []
+                let req = VNRecognizeTextRequest()
+                req.recognitionLevel = level
+                req.recognitionLanguages = ["en-US"]
+                req.usesLanguageCorrection = false
+                let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+                try? handler.perform([req])
+                for obs in (req.results ?? []) {
+                    guard let text = obs.topCandidates(1).first?.string else { continue }
+                    ls.append(text)
+                    let bb = obs.boundingBox
+                    let rect = CGRect(
+                        x: bb.minX * outerSize.width,
+                        y: (1.0 - bb.maxY) * outerSize.height,
+                        width: bb.width * outerSize.width,
+                        height: bb.height * outerSize.height
+                    )
+                    for token in cardTitles where text.localizedCaseInsensitiveContains(token) && f[token] == nil {
+                        f[token] = rect
+                    }
                 }
+                return (f, ls)
+            }
+            let first = performOCR(level: accurateOCR ? .accurate : .fast)
+            if !accurateOCR && cardTitles.contains(where: { first.frames[$0] == nil }) {
+                let fallback = performOCR(level: .accurate)
+                titleFrames = fallback.frames
+                ocrLines = fallback.lines
+            } else {
+                titleFrames = first.frames
+                ocrLines = first.lines
             }
         }
-        return (image, titleFrames)
+        return (image, titleFrames, ocrLines)
     }
 
-    private func assertNoTruncatedOCR(in image: UIImage, label: String, requiredTokens: [String]) throws {
-        guard let cg = image.cgImage else {
-            XCTFail("Missing CGImage for \(label)")
-            return
-        }
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        let handler = VNImageRequestHandler(cgImage: cg, options: [:])
-        try handler.perform([req])
-        let lines = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    private func assertNoTruncatedOCR(lines: [String], label: String, requiredTokens: [String]) {
         let full = lines.joined(separator: " | ")
         for token in requiredTokens {
             XCTAssertTrue(
@@ -921,6 +932,13 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
             try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
         }
 
+        let sharedAuth = AuthManager(restoreOnInit: false)
+        sharedAuth.user = nil
+        sharedAuth.isLoading = false
+        let sharedNav = NavigationCoordinator()
+        let sharedPins = PinManager(allowLegacyGuestPins: false)
+        let activeScale: CGFloat = dirURL == nil ? 1.0 : 1.5
+
         func makeDiscoverPlace() async -> MacReadingPlace<DiscoverViewModel> {
             let vm = DiscoverViewModel(
                 client: StubDiscoverProvider13914(response: feedResp),
@@ -951,13 +969,18 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
                 colorScheme: scheme,
                 horizontalSizeClass: .compact
             )
-            let (beforeImg, beforeFrames) = await renderAndMeasure(
+            let (beforeImg, beforeFrames, _) = await renderAndMeasure(
                 beforeView,
                 outerSize: size,
                 detailSizeClass: .compact,
                 isPhone: false,
                 colorScheme: scheme,
-                cardTitles: Array(titles.prefix(4))
+                authManager: sharedAuth,
+                navigationCoordinator: sharedNav,
+                pinManager: sharedPins,
+                cardTitles: Array(titles.prefix(4)),
+                renderScale: activeScale,
+                accurateOCR: false
             )
             try savePNG(beforeImg, name: "before_ipad_2_3_split_639_\(schemeName)")
 
@@ -968,13 +991,17 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
             XCTAssertGreaterThan(b1.minY, b0.maxY, "BEFORE iPad 2/3 split stacks in 1 column")
 
             let place = await makeDiscoverPlace()
-            let (afterImg, afterFrames) = await renderAndMeasure(
+            let (afterImg, afterFrames, afterLines) = await renderAndMeasure(
                 DiscoverView(macPlace: place, machineryPreviewLoader: EmptyMachineryLoader13914()),
                 outerSize: size,
                 detailSizeClass: .compact,
                 isPhone: false,
                 colorScheme: scheme,
-                cardTitles: Array(titles.prefix(4))
+                authManager: sharedAuth,
+                navigationCoordinator: sharedNav,
+                pinManager: sharedPins,
+                cardTitles: Array(titles.prefix(4)),
+                renderScale: activeScale
             )
             try savePNG(afterImg, name: "after_ipad_2_3_split_639_\(schemeName)")
 
@@ -987,8 +1014,8 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
             XCTAssertGreaterThan(a1.minX - a0.minX, 240, "AFTER iPad 2/3 split \(schemeName) uses 2 columns")
             XCTAssertGreaterThan(a3.minX - a2.minX, 240, "AFTER iPad 2/3 split row 2 uses 2 columns")
             XCTAssertLessThanOrEqual(max(a1.maxX, a3.maxX), size.width - 14)
-            try assertNoTruncatedOCR(
-                in: afterImg,
+            assertNoTruncatedOCR(
+                lines: afterLines,
                 label: "after_ipad_2_3_split_639_\(schemeName)",
                 requiredTokens: ["Discover", "year-end?", "Chiefs", "Riemann", "76%", "59%"]
             )
@@ -1006,13 +1033,18 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
                 colorScheme: .light,
                 horizontalSizeClass: .compact
             )
-            let (beforeImg, beforeFrames) = await renderAndMeasure(
+            let (beforeImg, beforeFrames, _) = await renderAndMeasure(
                 beforeHalf,
                 outerSize: size,
                 detailSizeClass: .compact,
                 isPhone: false,
                 colorScheme: .light,
-                cardTitles: Array(titles.prefix(4))
+                authManager: sharedAuth,
+                navigationCoordinator: sharedNav,
+                pinManager: sharedPins,
+                cardTitles: Array(titles.prefix(4)),
+                renderScale: activeScale,
+                accurateOCR: false
             )
             try savePNG(beforeImg, name: "before_ipad_1_2_split_507_light")
             let bh0 = try XCTUnwrap(beforeFrames[titles[0]])
@@ -1022,13 +1054,17 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
             XCTAssertGreaterThan(bh1.minY, bh0.maxY, "BEFORE iPad 1/2 split is 1 column")
 
             let place = await makeDiscoverPlace()
-            let (afterImg, afterFrames) = await renderAndMeasure(
+            let (afterImg, afterFrames, afterLines) = await renderAndMeasure(
                 DiscoverView(macPlace: place, machineryPreviewLoader: EmptyMachineryLoader13914()),
                 outerSize: size,
                 detailSizeClass: .compact,
                 isPhone: false,
                 colorScheme: .light,
-                cardTitles: Array(titles.prefix(4))
+                authManager: sharedAuth,
+                navigationCoordinator: sharedNav,
+                pinManager: sharedPins,
+                cardTitles: Array(titles.prefix(4)),
+                renderScale: activeScale
             )
             try savePNG(afterImg, name: "after_ipad_1_2_split_507_light")
 
@@ -1039,8 +1075,8 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
             XCTAssertGreaterThan(h1.minX - h0.minX, 180, "507 pt 1/2 split must render 2 columns")
             XCTAssertGreaterThan(h3.minX - h2.minX, 180, "507 pt 1/2 split row 2 must render 2 columns")
             XCTAssertLessThanOrEqual(max(h1.maxX, h3.maxX), size.width - 14)
-            try assertNoTruncatedOCR(
-                in: afterImg,
+            assertNoTruncatedOCR(
+                lines: afterLines,
                 label: "after_ipad_1_2_split_507_light",
                 requiredTokens: ["Discover", "year-end?", "Chiefs", "Riemann", "76%", "59%"]
             )
@@ -1060,14 +1096,19 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
                 colorScheme: scheme,
                 horizontalSizeClass: .regular
             )
-            let (beforeImg, beforeFrames) = await renderAndMeasure(
+            let (beforeImg, beforeFrames, _) = await renderAndMeasure(
                 beforeDetail,
                 sidebarWidth: sidebarW,
                 outerSize: size,
                 detailSizeClass: .regular,
                 isPhone: false,
                 colorScheme: scheme,
-                cardTitles: Array(titles.prefix(4))
+                authManager: sharedAuth,
+                navigationCoordinator: sharedNav,
+                pinManager: sharedPins,
+                cardTitles: Array(titles.prefix(4)),
+                renderScale: activeScale,
+                accurateOCR: false
             )
             try savePNG(beforeImg, name: "before_ipad_sidebar_834_\(schemeName)")
             let b0 = try XCTUnwrap(beforeFrames[titles[0]])
@@ -1077,14 +1118,18 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
             XCTAssertGreaterThan(b1.minY, b0.maxY, "BEFORE 834 w/ 320 sidebar stacks in 1 column")
 
             let place = await makeDiscoverPlace()
-            let (afterImg, afterFrames) = await renderAndMeasure(
+            let (afterImg, afterFrames, afterLines) = await renderAndMeasure(
                 DiscoverView(macPlace: place, machineryPreviewLoader: EmptyMachineryLoader13914()),
                 sidebarWidth: sidebarW,
                 outerSize: size,
                 detailSizeClass: .regular,
                 isPhone: false,
                 colorScheme: scheme,
-                cardTitles: Array(titles.prefix(4))
+                authManager: sharedAuth,
+                navigationCoordinator: sharedNav,
+                pinManager: sharedPins,
+                cardTitles: Array(titles.prefix(4)),
+                renderScale: activeScale
             )
             try savePNG(afterImg, name: "after_ipad_sidebar_834_\(schemeName)")
 
@@ -1096,8 +1141,8 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
             XCTAssertGreaterThan(a1.minX, detailMidX)
             XCTAssertGreaterThan(a1.minX - a0.minX, 180, "AFTER 834 w/ 320 sidebar \(schemeName) is 2 columns")
             XCTAssertGreaterThan(a3.minX - a2.minX, 180, "AFTER 834 w/ 320 sidebar row 2 is 2 columns")
-            try assertNoTruncatedOCR(
-                in: afterImg,
+            assertNoTruncatedOCR(
+                lines: afterLines,
                 label: "after_ipad_sidebar_834_\(schemeName)",
                 requiredTokens: ["Discover", "year-end?", "Chiefs", "Riemann", "76%", "59%"]
             )
@@ -1140,14 +1185,18 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
                 colorScheme: .light,
                 horizontalSizeClass: .regular
             )
-            let (beforeImg, beforeFrames) = await renderAndMeasure(
+            let (beforeImg, beforeFrames, _) = await renderAndMeasure(
                 beforeMachinery,
                 outerSize: size,
                 detailSizeClass: .regular,
                 isPhone: false,
                 colorScheme: .light,
                 authManager: ownerAuth,
-                cardTitles: machineryTokens
+                navigationCoordinator: sharedNav,
+                pinManager: sharedPins,
+                cardTitles: machineryTokens,
+                renderScale: activeScale,
+                accurateOCR: false
             )
             try savePNG(beforeImg, name: "before_ipad_1032_machinery_light")
             let bm0 = try XCTUnwrap(beforeFrames["January FOMC"])
@@ -1156,7 +1205,7 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
             XCTAssertGreaterThan(bm1.minY, bm0.maxY)
 
             let place = await makeDiscoverPlace()
-            let (afterImg, afterFrames) = await renderAndMeasure(
+            let (afterImg, afterFrames, afterLines) = await renderAndMeasure(
                 DiscoverView(
                     macPlace: place,
                     machineryPreviewLoader: StubMachineryLoader13914(entries: machineryEntries),
@@ -1167,8 +1216,11 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
                 isPhone: false,
                 colorScheme: .light,
                 authManager: ownerAuth,
+                navigationCoordinator: sharedNav,
+                pinManager: sharedPins,
                 cardTitles: machineryTokens,
-                extraTicks: 8
+                extraTicks: 4,
+                renderScale: activeScale
             )
             try savePNG(afterImg, name: "after_ipad_1032_machinery_light")
             let am0 = try XCTUnwrap(afterFrames["January FOMC"])
@@ -1179,8 +1231,8 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
             XCTAssertGreaterThan(am1.minX, size.width * 0.5)
             XCTAssertGreaterThan(am1.minX - am0.minX, 320, "AFTER machinery preview renders 2 columns at 1032 pt")
             XCTAssertGreaterThan(ar1.minX - ar0.minX, 320, "AFTER regular feed keeps 2 columns below machinery preview")
-            try assertNoTruncatedOCR(
-                in: afterImg,
+            assertNoTruncatedOCR(
+                lines: afterLines,
                 label: "after_ipad_1032_machinery_light",
                 requiredTokens: ["Discover", "January FOMC", "Best Frontier", "year-end?", "Chiefs"]
             )
@@ -1199,26 +1251,35 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
                 colorScheme: scheme,
                 horizontalSizeClass: .regular
             )
-            let (beforeImg, beforeFrames) = await renderAndMeasure(
+            let (beforeImg, beforeFrames, _) = await renderAndMeasure(
                 beforeLandscape,
                 sidebarWidth: sidebarW,
                 outerSize: size,
                 detailSizeClass: .regular,
                 isPhone: false,
                 colorScheme: scheme,
-                cardTitles: Array(titles.prefix(4))
+                authManager: sharedAuth,
+                navigationCoordinator: sharedNav,
+                pinManager: sharedPins,
+                cardTitles: Array(titles.prefix(4)),
+                renderScale: activeScale,
+                accurateOCR: false
             )
             try savePNG(beforeImg, name: "before_ipad_landscape_1376_\(schemeName)")
 
             let place = await makeDiscoverPlace()
-            let (afterImg, afterFrames) = await renderAndMeasure(
+            let (afterImg, afterFrames, afterLines) = await renderAndMeasure(
                 DiscoverView(macPlace: place, machineryPreviewLoader: EmptyMachineryLoader13914()),
                 sidebarWidth: sidebarW,
                 outerSize: size,
                 detailSizeClass: .regular,
                 isPhone: false,
                 colorScheme: scheme,
-                cardTitles: Array(titles.prefix(4))
+                authManager: sharedAuth,
+                navigationCoordinator: sharedNav,
+                pinManager: sharedPins,
+                cardTitles: Array(titles.prefix(4)),
+                renderScale: activeScale
             )
             try savePNG(afterImg, name: "after_ipad_landscape_1376_\(schemeName)")
 
@@ -1242,24 +1303,33 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
                 colorScheme: scheme,
                 horizontalSizeClass: .compact
             )
-            let (beforeImg, beforeFrames) = await renderAndMeasure(
+            let (beforeImg, beforeFrames, _) = await renderAndMeasure(
                 beforePhone,
                 outerSize: size,
                 detailSizeClass: .compact,
                 isPhone: true,
                 colorScheme: scheme,
-                cardTitles: Array(titles.prefix(2))
+                authManager: sharedAuth,
+                navigationCoordinator: sharedNav,
+                pinManager: sharedPins,
+                cardTitles: Array(titles.prefix(2)),
+                renderScale: activeScale,
+                accurateOCR: false
             )
             try savePNG(beforeImg, name: "before_iphone_390_\(schemeName)")
 
             let place = await makeDiscoverPlace()
-            let (afterImg, afterFrames) = await renderAndMeasure(
+            let (afterImg, afterFrames, _) = await renderAndMeasure(
                 DiscoverView(macPlace: place, machineryPreviewLoader: EmptyMachineryLoader13914()),
                 outerSize: size,
                 detailSizeClass: .compact,
                 isPhone: true,
                 colorScheme: scheme,
-                cardTitles: Array(titles.prefix(2))
+                authManager: sharedAuth,
+                navigationCoordinator: sharedNav,
+                pinManager: sharedPins,
+                cardTitles: Array(titles.prefix(2)),
+                renderScale: activeScale
             )
             try savePNG(afterImg, name: "after_iphone_390_\(schemeName)")
 

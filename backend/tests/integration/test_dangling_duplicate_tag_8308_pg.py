@@ -180,3 +180,80 @@ class TestTheRepair:
             await m.run(pg, apply=True, restore=False)
         await pg.rollback()
         assert await _tags(pg) == seeded
+
+
+# --- #15307: an old link finds the game a merge moved it to ---------------------------
+
+
+@pytest.fixture
+async def record(pg):
+    """The narrow half of ``market_link_changes`` the lookup reads."""
+    await pg.execute(
+        text(
+            f"CREATE TABLE {_SCHEMA}.market_link_changes (id bigserial PRIMARY KEY, "
+            "market_id bigint NOT NULL, source varchar(50) NOT NULL, "
+            "phase varchar(32) NOT NULL, outcome varchar(32) NOT NULL, "
+            "actor varchar(24) NOT NULL, previous_event_id int NOT NULL, "
+            "new_event_id int, changed_at timestamptz NOT NULL)"
+        )
+    )
+
+    async def add(previous, new, *, outcome="superseded_by_twin_merge", market=1):
+        await pg.execute(
+            text(
+                "INSERT INTO market_link_changes (market_id, source, phase, outcome, "
+                "actor, previous_event_id, new_event_id, changed_at) VALUES "
+                "(:m, 'kalshi', 'twin_merge', :o, 'twin_cleanup', :p, :n, now())"
+            ),
+            {"m": market, "o": outcome, "p": previous, "n": new},
+        )
+
+    return add
+
+
+async def _moved(s, event_id):
+    from app.utils.moved_games import moved_game_id
+
+    return await moved_game_id(s, event_id)
+
+
+class TestAnOldLinkFindsTheMergedGame:
+    async def test_a_game_that_is_here_or_that_nobody_moved_goes_nowhere(self, pg, record):
+        await _seed(pg, {1: ["league:mlb"], 2: ["league:mlb"]})
+        await record(2, 1)
+        assert await _moved(pg, 2) is None, "the game is still here under its own id"
+        assert await _moved(pg, 777) is None, "an id nothing names"
+
+    async def test_the_moved_markets_name_the_survivor_of_an_earlier_merge(self, pg, record):
+        await _seed(pg, {1: ["league:mlb"], 5: ["league:mlb"]})
+        await record(2, 1)
+        await record(2, 1, market=2)
+        await record(4, 2)
+        assert await _moved(pg, 2) == 1
+        assert await _moved(pg, 4) == 1, "the record is followed through a row that is gone"
+
+    async def test_a_relink_or_two_answers_is_no_record(self, pg, record):
+        await _seed(pg, {1: ["x"], 5: ["x"]})
+        await record(2, 1, outcome="linked")
+        await record(3, None, outcome="unlinked")
+        await record(4, 1)
+        await record(4, 5, market=2)
+        assert [await _moved(pg, i) for i in (2, 3, 4)] == [None, None, None]
+
+    async def test_the_link_the_issue_was_opened_for(self, pg, record):
+        old, game = 15316409, 15318575
+        assert await _moved(pg, old) is None, "never to a game that is not there"
+        await _seed(pg, {game: ["league:mlb"], 1: ["league:mlb"]})
+        assert await _moved(pg, old) == game
+        await record(old, 1)  # what a merge wrote down comes first
+        assert await _moved(pg, old) == 1
+
+    async def test_a_record_that_leads_nowhere_ends(self, pg, record):
+        await _seed(pg, {1: ["x"]})
+        await pg.execute(text("UPDATE events SET status = 'voided' WHERE id = 1"))
+        await record(2, 1)  # the survivor was taken off the schedule
+        await record(3, 4)
+        await record(4, 3)  # a circle
+        for n in range(10, 20):
+            await record(n, n + 1)  # longer than any real chain
+        assert [await _moved(pg, i) for i in (2, 3, 10)] == [None, None, None]

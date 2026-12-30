@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -169,15 +170,18 @@ def log_memory(task: str, start_mb: float | None) -> None:
         pass
 
 
-def mark_memory(stats: dict, phase: str) -> None:
+def mark_memory(stats: dict, phase: str, *, started: float | None = None) -> None:
     """#12042: record ``[rss_mb, peak_mb]`` after ``phase`` in ``stats['memory_mb']``.
 
     The matcher reaches ~1 GB in one pass (1,021 / 1,008 / 1,022 MB peaks on
     Nov 9) and nothing said which phase grows it. Peak is the process
     high-water mark, so the first phase whose peak jumps is the one to shrink.
     Rides the task result, so the worker's "succeeded" line carries it.
-    Never raises.
+    With ``started`` (the pass's own ``time.monotonic()``), ``stats['phase_ended_s']``
+    says how many seconds into the pass the phase ended (#14183). Never raises.
     """
+    if started is not None:
+        stats.setdefault("phase_ended_s", {})[phase] = round(time.monotonic() - started)
     try:
         rss, peak = rss_mb(), peak_rss_mb()
         stats.setdefault("memory_mb", {})[phase] = [

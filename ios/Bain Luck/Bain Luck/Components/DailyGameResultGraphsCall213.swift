@@ -133,6 +133,62 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
         options: [.caseInsensitive]
     )
 
+    private static func isGeneratedPlayerName(_ name: String) -> Bool {
+        let fullRange = NSRange(name.startIndex..<name.endIndex, in: name)
+        return generatedPlayerNameRegex.firstMatch(in: name, options: [], range: fullRange) != nil
+    }
+
+    /// Resolves the self line label for both result graphs (`Call 548`, Report `352`).
+    /// When local name state is empty (`""` or `"You"`), uses only a verified visible self row
+    /// from the loaded active group board matching `selfGroupEntryId`, while preserving explicit
+    /// stand-in (`Player XXXX`), blocked, blank, and `"You"` fallbacks.
+    static func resolvedSelfDisplayName548(
+        playerName: String,
+        groupBoardStatus: DailyGameResultGraphsGroupState15797,
+        groupEntries: [DailyGameGroupBoardEntry12619],
+        selfGroupEntryId: Int?,
+        blockedNicknames: Set<String>
+    ) -> String {
+        let blockedKeys = Set(
+            blockedNicknames
+                .map { DailyGameBoardBlockedNamesStore15642.normalizedKey(for: $0) }
+                .filter { !$0.isEmpty }
+        )
+        let trimmedName = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty && isGeneratedPlayerName(trimmedName) {
+            return "You"
+        }
+        if !trimmedName.isEmpty && trimmedName.caseInsensitiveCompare("you") != .orderedSame {
+            let cleanedLocal = DailyGameChallengeLink639A.cleanNickname(trimmedName) ?? trimmedName
+            let rawLocalKey = DailyGameBoardBlockedNamesStore15642.normalizedKey(for: trimmedName)
+            let cleanLocalKey = DailyGameBoardBlockedNamesStore15642.normalizedKey(for: cleanedLocal)
+            if blockedKeys.contains(rawLocalKey) || blockedKeys.contains(cleanLocalKey) {
+                return "You"
+            }
+            return cleanedLocal
+        }
+        guard groupBoardStatus == .loaded,
+              let selfId = selfGroupEntryId,
+              selfId > 0,
+              let selfRow = groupEntries.first(where: { $0.entryId == selfId }) else {
+            return "You"
+        }
+        let rawNick = selfRow.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanNick = DailyGameChallengeLink639A.cleanNickname(rawNick) ?? rawNick
+        guard !cleanNick.isEmpty,
+              cleanNick.caseInsensitiveCompare("you") != .orderedSame,
+              !isGeneratedPlayerName(cleanNick),
+              !isGeneratedPlayerName(rawNick) else {
+            return "You"
+        }
+        let rawBlockedKey = DailyGameBoardBlockedNamesStore15642.normalizedKey(for: rawNick)
+        let cleanBlockedKey = DailyGameBoardBlockedNamesStore15642.normalizedKey(for: cleanNick)
+        if blockedKeys.contains(rawBlockedKey) || blockedKeys.contains(cleanBlockedKey) {
+            return "You"
+        }
+        return cleanNick
+    }
+
     static func build(
         pack: DailyGamePack12619,
         playerAnswers: [Int?],
@@ -145,16 +201,14 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
         groupBoardStatus: DailyGameResultGraphsGroupState15797 = .noGroup
     ) -> DailyGameResultGraphsModelCall213 {
         let trimmedName = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isSelfGenerated = {
-            let fullRange = NSRange(trimmedName.startIndex..<trimmedName.endIndex, in: trimmedName)
-            return Self.generatedPlayerNameRegex.firstMatch(in: trimmedName, options: [], range: fullRange) != nil
-        }()
-        let resolvedName: String = {
-            if trimmedName.isEmpty || isSelfGenerated {
-                return "You"
-            }
-            return DailyGameChallengeLink639A.cleanNickname(trimmedName) ?? trimmedName
-        }()
+        let isSelfGenerated = !trimmedName.isEmpty && Self.isGeneratedPlayerName(trimmedName)
+        let resolvedName = resolvedSelfDisplayName548(
+            playerName: playerName,
+            groupBoardStatus: groupBoardStatus,
+            groupEntries: groupEntries,
+            selfGroupEntryId: selfGroupEntryId,
+            blockedNicknames: blockedNicknames
+        )
         let total = pack.cards.count
         let resolvedDone = max(0, min(completedCount ?? total, total))
 

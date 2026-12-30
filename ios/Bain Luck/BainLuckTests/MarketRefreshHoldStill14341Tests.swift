@@ -1,9 +1,29 @@
 import SwiftUI
+import UIKit
 import XCTest
 @testable import Bain_Luck
 
 @MainActor
 final class MarketRefreshHoldStill14341Tests: XCTestCase {
+
+    // SwiftUI builds its accessibility tree only while a reader such as VoiceOver, or automation, is
+    // on. The switch belongs to the whole simulator and stays as the class before this one left it.
+    override class func setUp() {
+        super.setUp()
+        setAutomation(true)
+    }
+
+    override class func tearDown() {
+        setAutomation(false)
+        super.tearDown()
+    }
+
+    private static func setAutomation(_ enabled: Bool) {
+        guard let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let symbol = dlsym(lib, "_AXSSetAutomationEnabled") else { return }
+        typealias SetEnabled = @convention(c) (Int32) -> Void
+        unsafeBitCast(symbol, to: SetEnabled.self)(enabled ? 1 : 0)
+    }
 
     private final class StubStreamHandle14341: LiveStreamHandle {
         private var handlers: [String: [@MainActor (String) -> Void]] = [:]
@@ -403,11 +423,6 @@ final class MarketRefreshHoldStill14341Tests: XCTestCase {
         host.view.frame = window.frame
         window.rootViewController = host
         window.makeKeyAndVisible()
-        for _ in 0..<5 {
-            host.view.setNeedsLayout()
-            host.view.layoutIfNeeded()
-            try await Task.sleep(nanoseconds: 30_000_000)
-        }
         defer {
             client.release()
             window.isHidden = true
@@ -436,9 +451,17 @@ final class MarketRefreshHoldStill14341Tests: XCTestCase {
             return out
         }
 
-        let labels = collectLabels(host.view)
+        // The market's answer is still out, so the page stays on its loading state while we look.
+        var labels: [String] = []
+        let saysLoading = await waitUntil12982({
+            labels = collectLabels(host.view)
+            return labels.contains { $0.contains("loading") }
+        }, each: {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+        })
         XCTAssertTrue(
-            labels.contains { $0.contains("loading") },
+            saysLoading,
             "Loading state must expose explicit Loading label instead of bare 4-item navbar skeleton, got: \(labels)"
         )
     }

@@ -870,3 +870,50 @@ async def test_all_mounted_game_chance_surfaces_match_event_detail_on_postgres(
         )
         assert b["bookmaker_count"] == details[eid]["current_odds"]["bookmaker_count"]
         assert _source_map(b["home_source_mark"]) == _source_map(details[eid]["source_mark"])
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_grouped_container_event_cards_match_event_detail_on_postgres(
+    parity_client, pg_engine
+):
+    """#13611: a card in a grouped Discover container prints what its own page prints."""
+    from app.utils.container_machinery import _load_snapshot_from_db
+
+    async def _cards(*sport_keys: str) -> dict[int, dict]:
+        definition = {
+            "rule": {
+                "sections": [
+                    {"atom_query": {"kind": "events", "sport_key": key}} for key in sport_keys
+                ]
+            }
+        }
+        async with AsyncSession(pg_engine, expire_on_commit=False) as session:
+            snapshot = await _load_snapshot_from_db(
+                session, definition, dt.datetime.now(dt.timezone.utc)
+            )
+        return {card["id"]: card for card in snapshot["events"]}
+
+    cards = await _cards(
+        "soccer_england_league1", "soccer_england_league2", "soccer_epl", "basketball_euroleague"
+    )
+    for eid in (CANON_BLACKPOOL, CANON_ASVEL, CANON_PV, CANON_LIVE):
+        page = await parity_client.get(f"/api/events/{eid}", params={"fresh": "true"})
+        assert page.status_code == 200, page.text
+        detail = page.json()
+        assert detail["current_odds"]["bookmaker_count"] >= 3, "the page has no books to match"
+        card = cards[eid]
+        _assert_card_matches_detail(card, detail, surface="grouped container")
+        for side in ("home", "away"):
+            key = f"{side}_rendered_percent"
+            assert card["current_odds"][key] == detail["current_odds"][key], (eid, key)
+            assert card["member_page_numbers"][f"{side}_pct"] == detail["current_odds"][key]
+        assert _source_map(card["away_source_mark"]) == _source_map(detail["away_source_mark"])
+        assert card["has_sportsbook"] is True
+
+    # Both rows of one game in one container are one card, never two with two numbers.
+    pair = await _cards("basketball_euroleague", "basketball_other")
+    shown = [eid for eid in (CANON_ASVEL, TWIN_ASVEL) if eid in pair]
+    assert len(shown) == 1, shown
+    assert pair[shown[0]]["hero_probability"] == cards[CANON_ASVEL]["hero_probability"]
+

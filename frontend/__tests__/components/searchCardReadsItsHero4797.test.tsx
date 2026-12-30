@@ -162,12 +162,12 @@ afterAll(() => {
 });
 
 describe("#4797 — a served blend reaches the card", () => {
-  test("ARM 1: the live specimen prints its 23% instead of 'No price yet'", () => {
+  test("ARM 1: the live specimen prints its 23% instead of 'No probability yet'", () => {
     // THE BUG, in the row that is still on production nine days after the
     // diagnosis. `hero_probability_away` is null here, which is exactly the
     // shape a fixture copied from the issue's original pair would not have.
     const html = card(specimen());
-    expect(html).not.toContain("No price yet");
+    expect(html).not.toContain("No probability yet");
     expect(printedPercents(html)).toContain(23);
     // The bar comes back with the number. `role="meter"` carries no `%`, so
     // `printedPercents` cannot see it and it needs saying separately — and it is
@@ -230,7 +230,7 @@ describe("#4797 — the fallback is a last rung, not an override", () => {
     expect(printedPercents(html)).not.toContain(11);
   });
 
-  test("ARM 6 (CONTROL): no odds AND no hero still says 'No price yet'", () => {
+  test("ARM 6 (CONTROL): no odds AND no hero still says 'No probability yet'", () => {
     // #2882's sentence must survive. A fix that deleted `noReading` rather than
     // feeding it passes ARM 1 and fails here.
     const html = card(specimen({
@@ -239,7 +239,7 @@ describe("#4797 — the fallback is a last rung, not an override", () => {
       hero_probability_source: undefined,
       win_probability_sources: undefined,
     } as unknown as Partial<Event>));
-    expect(html).toContain("No price yet");
+    expect(html).toContain("No probability yet");
     expect(printedPercents(html)).toEqual([]);
   });
 
@@ -255,7 +255,7 @@ describe("#4797 — the fallback is a last rung, not an override", () => {
       hero_probability: 0.5,
       hero_probability_away: 0.5,
     } as unknown as Partial<Event>));
-    expect(html).toContain("No price yet");
+    expect(html).toContain("No probability yet");
     expect(printedPercents(html)).toEqual([]);
   });
 });
@@ -287,7 +287,7 @@ describe("#4797 — a finished card never takes a hero into its prior's slots", 
       hero_probability_source: "final_unresolved",
     } as unknown as Partial<Event>));
     expect(printedPercents(html)).toEqual([]);
-    expect(html).not.toContain("No price yet");
+    expect(html).not.toContain("No probability yet");
     // And no bar. A filled meter built from a settled/last-captured hero is the
     // same claim in pixels, and it survives an assertion that only reads text.
     expect(html).not.toContain('role="meter"');
@@ -329,7 +329,7 @@ describe("#4797 — a finished card never takes a hero into its prior's slots", 
       commence_time: IN_THE_PAST,
     } as unknown as Partial<Event>));
     expect(printedPercents(html)).toEqual([]);
-    expect(html).not.toContain("No price yet");
+    expect(html).not.toContain("No probability yet");
     expect(html).not.toContain('role="meter"');
   });
 });

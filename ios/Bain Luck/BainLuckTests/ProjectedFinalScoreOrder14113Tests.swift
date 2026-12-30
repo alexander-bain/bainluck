@@ -49,7 +49,8 @@ final class ProjectedFinalScoreOrder14113Tests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Bain Luck/Views/EventDetailView.swift")
-        let stripped = try String(contentsOf: url, encoding: .utf8)
+        let source = try String(contentsOf: url, encoding: .utf8)
+        let stripped = source
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map { line -> String in
                 guard let slashes = line.range(of: "//") else { return String(line) }
@@ -85,9 +86,20 @@ final class ProjectedFinalScoreOrder14113Tests: XCTestCase {
         XCTAssertLessThan(projected.upperBound, segments.lowerBound,
                           "GameSegmentsView must follow ProjectedFinalPointsChartView")
 
+        let segmentsGate = try XCTUnwrap(
+            ProjectTree.conditions(wrapping: "GameSegmentsView(", in: source),
+            "GameSegmentsView has no plain gate of its own, or is mounted more than once"
+        )
         XCTAssertTrue(
-            postBlock.contains("if(isLive||isFinished),event.scoreSourceUnavailable!=true,!projectionReplacesDifferential,vm.history!=nil||event.boxScoreData!=nil{GameSegmentsView("),
-            "GameSegmentsView must be omitted whenever ProjectedFinalPointsChartView replaces score differential"
+            segmentsGate.contains("!projectionReplacesDifferential"),
+            "GameSegmentsView must be omitted whenever ProjectedFinalPointsChartView replaces score differential: \(segmentsGate)"
+        )
+        for clause in ["(isLive||isFinished)", "event.scoreSourceUnavailable!=true"] {
+            XCTAssertTrue(segmentsGate.contains(clause), "GameSegmentsView lost the condition \(clause): \(segmentsGate)")
+        }
+        XCTAssertTrue(
+            segmentsGate.contains { $0.contains("vm.history!=nil") && $0.contains("event.boxScoreData") },
+            "GameSegmentsView needs a history or a stored line score to draw: \(segmentsGate)"
         )
         XCTAssertEqual(content.components(separatedBy: "ProjectedFinalPointsChartView(").count - 1, 1)
     }

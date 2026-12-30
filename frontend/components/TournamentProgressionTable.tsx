@@ -995,11 +995,17 @@ export default function TournamentProgressionTable({
                           reader still hears "Rasmus Hojgaard" on a phone. Reading
                           the abbreviation aloud would be a real regression:
                           truncation today is visual only, and assistive tech reads
-                          the whole text node. */}
+                          the whole text node.
+
+                          #11492 — the underline is the LINK's. A golfer, or a
+                          team on a table that knows no sport key, has no page
+                          to open, and a name that underlines and goes nowhere
+                          teaches a reader their tap did not register. */}
                       <TeamNameLink
                         name={participant.name}
                         sportKey={data.sport}
-                        className="text-text-primary font-medium truncate max-w-[104px] sm:max-w-[300px] hover:underline"
+                        className="text-text-primary font-medium truncate max-w-[104px] sm:max-w-[300px]"
+                        linkClassName="hover:underline"
                       >
                         {shortName === participant.name ? undefined : (
                           <>

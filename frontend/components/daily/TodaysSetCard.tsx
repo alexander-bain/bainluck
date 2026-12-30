@@ -64,7 +64,7 @@ export interface TodaysSetRow {
   current: boolean;
 }
 
-export const TODAYS_SET_HEADING = "Today's Questions";
+export const TODAYS_SET_HEADING = "Today's Cards";
 export const TODAYS_SET_HEADING_ANSWERED = "How you did";
 
 /**

@@ -191,8 +191,8 @@ async def test_defer_rebuild_stashes_only_unbanked_markets_and_skips_second_rost
     assert db_pub.unit_reads == 0
     assert runner.rebuild_deferred is True
     assert runner._deferred_rebuild_plan is not None
-    _gen, _stashed_chunks, stashed_assign = runner._deferred_rebuild_plan
-    assert set(stashed_assign) == unbanked_mids
+    assert set(runner._deferred_rebuild_plan.assignment) == unbanked_mids
+    assert runner._deferred_rebuild_plan.units is None  # everything the rebuild can reach
 
     db_reb = _FakeDB(roster)
     _install_rebuild_session(monkeypatch, db_reb)
@@ -206,16 +206,120 @@ async def test_defer_rebuild_stashes_only_unbanked_markets_and_skips_second_rost
 
 
 @pytest.mark.asyncio
-async def test_deferred_rebuild_caps_statement_timeout_to_window_ms_when_falling_back(monkeypatch):
-    """Fallback roster reads arm statement_timeout <= window_ms rather than 1,500,000 ms."""
-    roster = _roster(60)
-    _chunks, _partial_cursor, _store = await _install_cursor_store(monkeypatch, roster, bank_fraction=0.5)
-    monkeypatch.setattr(cmb, "DEFERRED_HANDOFF_MAX_MARKETS", 1)
+async def test_over_the_cap_the_first_units_are_handed_over_and_the_list_is_never_read_again(
+    monkeypatch,
+):
+    """600 markets left against a cap of 500: as many whole units as fit, never nothing.
 
-    runner = _make_phase_runner(total_budget_ms=42_500)
-    db_pub = _FakeDB(roster)
-    await pc._run_staged_futures(db_pub, runner, lambda frozen: "SELECT 2")
+    Handing over nothing made the rebuild read the whole list a second time in the same
+    process, and the job was stopped there three nights in a row.
+    """
+    from app.utils.calibration_staged_futures import attempt_order
+
+    roster = _roster(610)
+    _chunks, partial_cursor, _store = await _install_cursor_store(
+        monkeypatch, roster, bank_fraction=0.01
+    )
+    chunks = plan_units(roster, buckets=cmb.STAGED_FUTURES_BUCKETS)
+    left = [ch for ch in attempt_order(chunks, partial_cursor) if not partial_cursor.has(ch.key)]
+    assert sum(len(ch.market_ids) for ch in left) >= 600
+    monkeypatch.setattr(cmb, "DEFERRED_HANDOFF_MAX_MARKETS", 500)
+
+    runner = _make_phase_runner(total_budget_ms=1_000_000)
+    await pc._run_staged_futures(_FakeDB(roster), runner, lambda frozen: "SELECT 2")
+    plan = runner._deferred_rebuild_plan
+    assert plan is not None
+    handed_over = [ch for ch in left if ch.key in plan.units]
+    assert handed_over == left[: len(handed_over)], "the front of the order, not a selection"
+    assert 0 < len(handed_over) < len(left)
+    assert set(plan.assignment) == {int(mid) for ch in handed_over for mid in ch.market_ids}
+    next_unit = left[len(handed_over)]
+    assert len(plan.assignment) <= 500 < len(plan.assignment) + len(next_unit.market_ids)
+
+    db_reb = _FakeDB(roster)
+    _install_rebuild_session(monkeypatch, db_reb)
+    monkeypatch.setattr(pc, "_read_futures_roster", AsyncMock(side_effect=AssertionError("read again")))
+    result = await pc._run_deferred_rebuild(runner)
+
+    assert result["status"] == "ran"
+    assert db_reb.unit_reads == len(handed_over)
+    stages = runner.ledger.stages
+    assert "staged:rebuild_stop:handoff_spent" in stages  # the stop says why
+    assert "staged:unit_missing_assignment" not in stages  # and is not mistaken for a fault
+
+
+@pytest.mark.asyncio
+async def test_night_after_night_a_capped_handoff_still_rebuilds_every_unit(monkeypatch):
+    roster = _roster(300)
+    chunks, _partial_cursor, _store = await _install_cursor_store(
+        monkeypatch, roster, bank_fraction=0.01
+    )
+    monkeypatch.setattr(cmb, "DEFERRED_HANDOFF_MAX_MARKETS", 90)
+    rebuilt = 0
+    for _night in range(12):
+        runner = _make_phase_runner(total_budget_ms=1_000_000)
+        db_pub = _FakeDB(roster)
+        assert await pc._run_staged_futures(db_pub, runner, lambda frozen: "SELECT 2") is not None
+        db_reb = _FakeDB(roster)
+        _install_rebuild_session(monkeypatch, db_reb)
+        result = await pc._run_deferred_rebuild(runner)
+        if result["status"] == "not_deferred":
+            break
+        assert (db_pub.roster_reads, db_reb.roster_reads) == (1, 0)
+        rebuilt += db_reb.unit_reads
+        if rebuilt >= len(chunks) - 1:
+            break
+    assert rebuilt >= len(chunks) - 1, f"stalled at {rebuilt} of {len(chunks)} units"
+
+
+@pytest.mark.asyncio
+async def test_with_nothing_handed_over_the_rebuild_stops_and_says_so(monkeypatch):
+    roster = _roster(60)
+    await _install_cursor_store(monkeypatch, roster, bank_fraction=0.5)
+    monkeypatch.setattr(cmb, "DEFERRED_HANDOFF_MAX_MARKETS", 0)
+
+    runner = _make_phase_runner(total_budget_ms=200_000)
+    merged = await pc._run_staged_futures(_FakeDB(roster), runner, lambda frozen: "SELECT 2")
+    assert merged is not None  # the page still publishes
     assert runner.rebuild_deferred is True
+    assert runner.take_deferred_rebuild_plan() is None
+
+    def _no_session():
+        raise AssertionError("a rebuild with nothing to do opened a database session")
+
+    monkeypatch.setattr("app.tasks.base.get_task_session", _no_session)
+    result = await pc._run_deferred_rebuild(runner)
+    assert result["status"] == "no_handoff"
+    assert "staged:rebuild_stop:no_handoff" in runner.ledger.stages
+
+
+def test_the_nightly_run_starts_after_the_backup_and_ends_before_the_next_long_jobs():
+    """The backup reads the whole database from 10:05 to about 10:58 UTC."""
+    from app.tasks import celery_app
+
+    schedule = celery_app.conf.beat_schedule
+    ours = schedule["precompute-calibration-main"]["schedule"]
+    assert (set(ours.hour), set(ours.minute)) == ({12}, {15})
+    latest_end = 12 * 60 + 15 + celery_app.tasks["app.tasks.precompute_calibration_main"].time_limit / 60
+    prices = schedule["poll-kalshi"]["schedule"]
+    assert latest_end < min(h * 60 + m for h in prices.hour for m in prices.minute if h >= 12)
+    horizons = schedule["compute-time-horizon-calibration"]["schedule"]
+    assert latest_end < min(h * 60 + m for h in horizons.hour for m in horizons.minute if h >= 12)
+
+
+def _carried_night_runner(*, total_budget_ms: int) -> cmb.PhaseRunner:
+    """A night that carried the futures phase: it never read the list, so its rebuild may (#4275)."""
+    runner = _make_phase_runner(total_budget_ms=total_budget_ms)
+    runner.defer_rebuild()
+    return runner
+
+
+@pytest.mark.asyncio
+async def test_deferred_rebuild_caps_statement_timeout_to_window_ms_on_a_carried_night(monkeypatch):
+    """A carried night's one roster read arms statement_timeout <= window_ms, not 1,500,000 ms."""
+    roster = _roster(60)
+    await _install_cursor_store(monkeypatch, roster, bank_fraction=0.5)
+    runner = _carried_night_runner(total_budget_ms=42_500)
     assert runner._deferred_rebuild_plan is None
 
     db_reb = _FakeDB(roster)
@@ -230,15 +334,10 @@ async def test_deferred_rebuild_caps_statement_timeout_to_window_ms_when_falling
 
 @pytest.mark.asyncio
 async def test_deferred_rebuild_records_statement_timeout_as_interrupted_and_clears_plan(monkeypatch):
-    """A statement_timeout inside fallback rebuild records interruption (never error) and clears stash."""
+    """A statement_timeout on a carried night's read records interruption (never error) and clears stash."""
     roster = _roster(60)
-    _chunks, _partial_cursor, _store = await _install_cursor_store(monkeypatch, roster, bank_fraction=0.5)
-    monkeypatch.setattr(cmb, "DEFERRED_HANDOFF_MAX_MARKETS", 1)
-
-    runner = _make_phase_runner(total_budget_ms=10_000)
-    db_pub = _FakeDB(roster)
-    await pc._run_staged_futures(db_pub, runner, lambda frozen: "SELECT 2")
-    assert runner._deferred_rebuild_plan is None
+    await _install_cursor_store(monkeypatch, roster, bank_fraction=0.5)
+    runner = _carried_night_runner(total_budget_ms=10_000)
 
     db_reb = _FakeDB(roster, raise_timeout_on_roster=True)
     _install_rebuild_session(monkeypatch, db_reb)

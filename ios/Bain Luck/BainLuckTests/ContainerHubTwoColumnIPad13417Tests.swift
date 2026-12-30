@@ -262,12 +262,18 @@ final class ContainerHubTwoColumnIPad13417Tests: XCTestCase {
         let game0Token = firstTwoEvents[0].away.split(separator: " ").last.map(String.init) ?? firstTwoEvents[0].away
         let game1Token = firstTwoEvents[1].away.split(separator: " ").last.map(String.init) ?? firstTwoEvents[1].away
 
-        if let dir = ProcessInfo.processInfo.environment["BAINLUCK_13417_RENDER_DIR"], !dir.isEmpty {
+        let saveRenders = !(ProcessInfo.processInfo.environment["BAINLUCK_13417_RENDER_DIR"] ?? "").isEmpty
+        if saveRenders {
             await prewarmTeamCrests(for: nflResp)
         }
 
-        let nflService = MockContainerHubService13417(response: nflResp, pairedSets: [])
-        let oscarsService = MockContainerHubService13417(response: oscarsResp, pairedSets: pairedSets)
+        let sharedNav = NavigationCoordinator()
+        let sharedPins = PinManager(allowLegacyGuestPins: false)
+        let sharedAuth = AuthManager(restoreOnInit: false)
+        let nflSignal = LoadSignal13417()
+        let oscarsSignal = LoadSignal13417()
+        let nflService = MockContainerHubService13417(response: nflResp, pairedSets: [], loadSignal: nflSignal)
+        let oscarsService = MockContainerHubService13417(response: oscarsResp, pairedSets: pairedSets, loadSignal: oscarsSignal)
 
         struct Spec {
             let tag: String
@@ -299,15 +305,21 @@ final class ContainerHubTwoColumnIPad13417Tests: XCTestCase {
         var oscarsImages: [(String, UIImage)] = []
 
         for spec in specs {
+            let needsAccurateOCR = spec.dynamicType >= .xxxLarge
+            nflSignal.didStartLoad = false
             let nflImage = await captureHub(
                 ContainerHubView(slug: "nfl-2026-week-12", displayName: "NFL Week 12", service: nflService),
                 width: spec.width,
                 height: spec.height,
                 sizeClass: spec.sizeClass,
                 scheme: spec.scheme,
-                dynamicType: spec.dynamicType
+                dynamicType: spec.dynamicType,
+                loadSignal: nflSignal,
+                nav: sharedNav,
+                pins: sharedPins,
+                auth: sharedAuth
             )
-            let nflObs = try ocrObservations(nflImage)
+            let nflObs = try ocrObservations(nflImage, accurate: needsAccurateOCR, requiredTokens: [game0Token, game1Token])
             let nflText = nflObs.map(\.text).joined(separator: "\n")
             XCTAssertFalse(nflText.contains("Loading"), "[\(spec.tag)] NFL hub did not finish loading")
 
@@ -328,18 +340,25 @@ final class ContainerHubTwoColumnIPad13417Tests: XCTestCase {
             if spec.dynamicType >= .xxxLarge {
                 XCTAssertFalse(nflText.contains("..."), "[\(spec.tag)] found ellipsis truncation at large text size:\n\(nflText)")
             }
-            nflImages.append((spec.label, nflImage))
-            try maybeSave(nflImage, "13417-nfl-\(spec.tag).png")
+            if saveRenders {
+                nflImages.append((spec.label, nflImage))
+                try maybeSave(nflImage, "13417-nfl-\(spec.tag).png")
+            }
 
+            oscarsSignal.didStartLoad = false
             let oscarsImage = await captureHub(
                 ContainerHubView(slug: "oscars-2027", displayName: "Oscars 2027", service: oscarsService),
                 width: spec.width,
                 height: spec.height,
                 sizeClass: spec.sizeClass,
                 scheme: spec.scheme,
-                dynamicType: spec.dynamicType
+                dynamicType: spec.dynamicType,
+                loadSignal: oscarsSignal,
+                nav: sharedNav,
+                pins: sharedPins,
+                auth: sharedAuth
             )
-            let oscObs = try ocrObservations(oscarsImage)
+            let oscObs = try ocrObservations(oscarsImage, accurate: needsAccurateOCR, requiredTokens: pairedSets.count >= 2 ? ["Best Picture", "Best Director"] : ["Best Picture"])
             let oscText = oscObs.map(\.text).joined(separator: "\n")
             XCTAssertTrue(oscText.localizedCaseInsensitiveContains("Best Picture"), "[\(spec.tag)] Oscars Best Picture missing:\n\(oscText)")
             XCTAssertFalse(nflText.localizedCaseInsensitiveContains("aren't available right now"), "[\(spec.tag)] NFL fixture should not show partial warning")
@@ -359,8 +378,10 @@ final class ContainerHubTwoColumnIPad13417Tests: XCTestCase {
             if spec.dynamicType >= .xxxLarge {
                 XCTAssertFalse(oscText.contains("..."), "[\(spec.tag)] Oscars truncated at large text size:\n\(oscText)")
             }
-            oscarsImages.append((spec.label, oscarsImage))
-            try maybeSave(oscarsImage, "13417-oscars-\(spec.tag).png")
+            if saveRenders {
+                oscarsImages.append((spec.label, oscarsImage))
+                try maybeSave(oscarsImage, "13417-oscars-\(spec.tag).png")
+            }
         }
 
         // Save composite contact sheets when BAINLUCK_13417_RENDER_DIR is specified.
@@ -459,7 +480,11 @@ final class ContainerHubTwoColumnIPad13417Tests: XCTestCase {
         height: CGFloat,
         sizeClass: UserInterfaceSizeClass,
         scheme: ColorScheme,
-        dynamicType: DynamicTypeSize
+        dynamicType: DynamicTypeSize,
+        loadSignal: LoadSignal13417? = nil,
+        nav: NavigationCoordinator? = nil,
+        pins: PinManager? = nil,
+        auth: AuthManager? = nil
     ) async -> UIImage {
         let bg = scheme == .dark ? Color.black : Color(UIColor.systemGroupedBackground)
         let root = NavigationStack {
@@ -471,9 +496,9 @@ final class ContainerHubTwoColumnIPad13417Tests: XCTestCase {
         .environment(\.horizontalSizeClass, sizeClass)
         .environment(\.colorScheme, scheme)
         .environment(\.dynamicTypeSize, dynamicType)
-        .environmentObject(NavigationCoordinator())
-        .environmentObject(PinManager())
-        .environmentObject(AuthManager())
+        .environmentObject(nav ?? NavigationCoordinator())
+        .environmentObject(pins ?? PinManager(allowLegacyGuestPins: false))
+        .environmentObject(auth ?? AuthManager(restoreOnInit: false))
 
         let traits = UITraitCollection(traitsFrom: [
             UITraitCollection(horizontalSizeClass: sizeClass == .regular ? .regular : .compact),
@@ -490,10 +515,24 @@ final class ContainerHubTwoColumnIPad13417Tests: XCTestCase {
         window.rootViewController = container
         window.isHidden = false
 
-        for _ in 0..<12 {
+        container.view.setNeedsLayout()
+        container.view.layoutIfNeeded()
+        if let loadSignal {
+            for _ in 0..<25 {
+                if loadSignal.didStartLoad { break }
+                try? await Task.sleep(nanoseconds: 15_000_000)
+            }
             container.view.setNeedsLayout()
             container.view.layoutIfNeeded()
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            container.view.setNeedsLayout()
+            container.view.layoutIfNeeded()
+        } else {
+            for _ in 0..<4 {
+                container.view.setNeedsLayout()
+                container.view.layoutIfNeeded()
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
         }
 
         let format = UIGraphicsImageRendererFormat()
@@ -569,17 +608,33 @@ final class ContainerHubTwoColumnIPad13417Tests: XCTestCase {
         let midY: CGFloat // normalized 0 = top, 1 = bottom
     }
 
-    private func ocrObservations(_ image: UIImage) throws -> [OCRObs] {
+    private func ocrObservations(_ image: UIImage, accurate: Bool = true, requiredTokens: [String] = []) throws -> [OCRObs] {
         guard let cg = image.cgImage else { return [] }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
-        return (request.results ?? []).compactMap { obs in
-            guard let top = obs.topCandidates(1).first else { return nil }
-            let box = obs.boundingBox
-            return OCRObs(text: top.string, midX: box.midX, midY: 1.0 - box.midY)
+        func run(level: VNRequestTextRecognitionLevel) throws -> [OCRObs] {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = level
+            request.recognitionLanguages = ["en-US"]
+            request.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
+            return (request.results ?? []).compactMap { obs in
+                guard let top = obs.topCandidates(1).first else { return nil }
+                let box = obs.boundingBox
+                return OCRObs(text: top.string, midX: box.midX, midY: 1.0 - box.midY)
+            }
         }
+        if accurate {
+            return try run(level: .accurate)
+        }
+        let fastObs = try run(level: .fast)
+        if !requiredTokens.isEmpty {
+            let missing = requiredTokens.contains { token in
+                !fastObs.contains { $0.text.localizedCaseInsensitiveContains(token) }
+            }
+            if missing {
+                return try run(level: .accurate)
+            }
+        }
+        return fastObs
     }
 
     private func maybeSave(_ image: UIImage, _ filename: String) throws {

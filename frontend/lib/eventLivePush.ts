@@ -32,6 +32,7 @@ import { isQuoteStreamStatus } from "./eventQuoteStream";
 import { compareFoldRevision, frameFoldOrder, parseFoldRevision } from "./foldRevision";
 import { readSourceSnapshot } from "./sourceSnapshot";
 import { PROBABILITY_SOURCE_KEYS } from "./confidence";
+import { shouldSyncStoryOnLiveFrame, syncStoryWithLivePrice } from "./storyComposerModules";
 
 /**
  * How often an open event page revalidates, given what the stream is doing.
@@ -486,7 +487,19 @@ export function adoptFoldedQuote<T>(
   // rail. Never derive away, invent an observation stamp, or retain a removed
   // source from the previous snapshot.
   void target;
-  return { handled: true, next: { ...prev, ...fields } as T };
+  const shouldSync = shouldSyncStoryOnLiveFrame(
+    prev as Record<string, unknown>,
+    quote.hero_probability,
+    quote.hero_probability_observed_at ?? "",
+  );
+  const storySync = shouldSync
+    ? syncStoryWithLivePrice(
+        { ...(prev as Record<string, unknown>), hero_probability_source: quote.hero_probability_source },
+        quote.hero_probability,
+        quote.hero_probability_observed_at ?? "",
+      )
+    : {};
+  return { handled: true, next: { ...prev, ...fields, ...storySync } as T };
 }
 
 /**
@@ -565,6 +578,14 @@ export function applyLiveFrameRail<T>(
   // never orders a raw frame as newer, and a refused snapshot is legacy.
   const snapshotRail = snapshot.state === "valid" && foldOrder === "newer" &&
     (prev as { id?: unknown }).id === frame.event_id;
+  const shouldSync = shouldSyncStoryOnLiveFrame(
+    prev as Record<string, unknown>,
+    frame.p,
+    frame.updated_at,
+  );
+  const storySync = shouldSync
+    ? syncStoryWithLivePrice(prev as Record<string, unknown>, frame.p, frame.updated_at)
+    : {};
   const next = {
     ...prev,
     // `resolveProbability` reads `hero_probability` first on the live branch, so
@@ -576,6 +597,7 @@ export function applyLiveFrameRail<T>(
     hero_probability_observed_at: frame.updated_at,
     // #9051: the held blend is now this write's; keep its revision with it.
     ...(revision || heldRevision ? { blend_fold_revision: revision ?? undefined } : {}),
+    ...storySync,
     win_probability_sources: snapshotRail ? { ...snapshot.sources } : {
       ...sources,
       [frame.source]: {

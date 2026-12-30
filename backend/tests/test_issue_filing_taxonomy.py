@@ -332,21 +332,14 @@ class TestCreateIssueChokepoint:
 
 
 class TestAlertIntakeRail:
-    """``scripts/alert_intake.py`` — Sentry + GitHub Actions. 78 all-time CI-failure
-    issues were filed by this rail with no priority label."""
+    """``scripts/alert_intake.py`` — Sentry. (Its GitHub Actions half filed 78 CI-failure
+    issues with no priority label; since #992 it files nothing at all.)"""
 
     @staticmethod
     def _module():
         return _load_standalone(
             "q434_alert_intake", REPO_ROOT / "scripts" / "alert_intake.py"
         )
-
-    def test_github_actions_labels_carry_priority_area_and_type(self):
-        labels = self._module().GITHUB_ACTIONS_LABELS
-        assert len(_priority_of(labels)) == 1
-        assert "area:infra" in labels and "type:ops" in labels
-        # The source labels are hardcoded by BOARD-TAXONOMY contract — do not rename.
-        assert {"alert-intake", "ci-failure", "github-actions"} <= set(labels)
 
     @pytest.mark.parametrize(
         "level,expected",

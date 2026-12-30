@@ -150,8 +150,8 @@
       "savedBest": 0,
       "rngSeed": 202,
       "expectedHandicap": 8,
-      "expectedLuckHandicap": 30,
-      "expectedYardstickLine": "Pure Luck, who always says 50%, missed the same card by 30.0. You are ahead by 22.0.",
+      "expectedLuckHandicap": 18,
+      "expectedYardstickLine": "Pure Luck, picking at random, missed the same card by 18.0. You are ahead by 10.0.",
       "expectedByTopic": [
         {
           "topic": "Sports",
@@ -223,8 +223,8 @@
       "savedBest": 4,
       "rngSeed": 303,
       "expectedHandicap": 30,
-      "expectedLuckHandicap": 15,
-      "expectedYardstickLine": "Pure Luck, who always says 50%, missed the same card by 15.0. You are behind by 15.0.",
+      "expectedLuckHandicap": 3,
+      "expectedYardstickLine": "Pure Luck, picking at random, missed the same card by 3.0. You are behind by 27.0.",
       "expectedByTopic": [
         {
           "topic": "World and money",
@@ -345,8 +345,8 @@
       "savedBest": 2,
       "rngSeed": 404,
       "expectedHandicap": 12.777777777777779,
-      "expectedLuckHandicap": 24.666666666666668,
-      "expectedYardstickLine": "Pure Luck, who always says 50%, missed the same cards by 24.7 on average. You are ahead by 11.9.",
+      "expectedLuckHandicap": 33.666666666666664,
+      "expectedYardstickLine": "Pure Luck, picking at random, missed the same cards by 33.7 on average. You are ahead by 20.9.",
       "expectedByTopic": [
         {
           "topic": "World and money",
@@ -467,8 +467,8 @@
       "savedBest": 3,
       "rngSeed": 505,
       "expectedHandicap": 15,
-      "expectedLuckHandicap": 26,
-      "expectedYardstickLine": "Pure Luck, who always says 50%, missed the same cards by 26.0 on average. You are ahead by 11.0.",
+      "expectedLuckHandicap": 20,
+      "expectedYardstickLine": "Pure Luck, picking at random, missed the same cards by 20.0 on average. You are ahead by 5.0.",
       "expectedByTopic": [
         {
           "topic": "Sports",
@@ -691,8 +691,8 @@
       "savedBest": 15,
       "rngSeed": 606,
       "expectedHandicap": 8.3,
-      "expectedLuckHandicap": 8,
-      "expectedYardstickLine": "Pure Luck, who always says 50%, missed the same cards by 8.0 on average. You are behind by 0.3.",
+      "expectedLuckHandicap": 23.75,
+      "expectedYardstickLine": "Pure Luck, picking at random, missed the same cards by 23.8 on average. You are ahead by 15.5.",
       "expectedByTopic": [
         {
           "topic": "Sports",

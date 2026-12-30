@@ -14,9 +14,13 @@ import { useEffect, useState } from "react";
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import { usePlayChances } from "@/hooks/usePlayChances";
 import { preloadFirebaseAuth } from "@/lib/firebase";
+import { resolveWebFunnelCampaign } from "@/lib/funnelCount";
 import { trackGuessStartDoorTap } from "@/lib/guess/analytics";
+import { captureDailyFunnelAttribution, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { type GuessFirstScreenExample } from "@/lib/guess/examples";
+import { askAboutDay } from "@/lib/guess/playChances";
 import { hasEverFinishedAnyDaily, hasPlayedTodayGame, pacificTodayPackId } from "@/lib/guess/storage";
 import { fetchMyGuessGames } from "@/lib/guess/sync";
 
@@ -67,6 +71,16 @@ export default function StartPageClient({
   const [signingIn, setSigningIn] = useState(false);
   const auth = useOptionalAuthContext();
   const day = usePacificDay();
+  // Asked for here so the Daily's first card already has the player's own chance on it.
+  usePlayChances(day && !playedToday && !hasPlayedTodayGame() ? askAboutDay(day) : null);
+
+  // No step is counted on this page, and the game's address carries no `?c=`. Read the
+  // campaign link here, or the game counts everyone it brought under "none" (#15273).
+  useEffect(() => {
+    resolveWebFunnelCampaign();
+    captureDailyFunnelAttribution();
+    recordDailyFunnelStep("landing", { roundKey: pacificTodayPackId() });
+  }, []);
 
   // Read after the first paint, so the server's page and the browser's first
   // page are the same page.

@@ -280,7 +280,7 @@ enum TennisChartReading9483 {
         reading.source == "aggregate" ? 1.0 - reading.home : reading.away
     }
 
-    /// "2:51 PM" today, "Sep 13, 2:51 PM" otherwise: a match's readings span
+    /// "2:51 PM PT" today, "Sep 13, 2:51 PM PT" otherwise: a match's readings span
     /// days, and a weekday alone cannot date an archived one.
     static func time(_ date: Date, now: Date = Date(), timeZone: TimeZone = .autoupdatingCurrent,
                      locale: Locale = .autoupdatingCurrent) -> String {
@@ -289,7 +289,7 @@ enum TennisChartReading9483 {
         let style = calendar.isDate(date, inSameDayAs: now)
             ? Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: timeZone)
             : Date.FormatStyle(locale: locale, timeZone: timeZone).month(.abbreviated).day().hour().minute()
-        return date.formatted(style)
+        return "\(date.formatted(style)) \(clockZoneLabel(for: date, in: timeZone))"
     }
 
     /// The inspected reading's line. An observation before the scheduled start

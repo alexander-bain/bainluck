@@ -32,6 +32,8 @@ import { RODEO_BANK } from "@/lib/guess/rodeoBank";
 import { saveRodeo } from "@/lib/guess/rodeoStorage";
 import { dealRound, SHOWDOWN_CARDS, unseenCount } from "@/lib/guess/showdown";
 
+import { playSource } from "../helpers/playSource";
+
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
   useScrollDepth: jest.fn(),
@@ -212,7 +214,7 @@ describe("a page of the game omits data-location footnotes (Call 268)", () => {
   // Call 268 replaces Call 267: Rodeo and Showdown remove the storage and
   // anonymous-counting footnote sentences rather than claiming where data stays.
   const pagesThatCount = ["app/guess/rodeo/page.tsx", "app/guess/showdown/page.tsx", "app/guess/start/StartPageClient.tsx"].filter((file) =>
-    /from "@\/lib\/guess\/analytics"/.test(read(file)),
+    /from "@\/lib\/guess\/analytics"/.test(playSource(file)),
   );
 
   it("covers the Rodeo and Showdown, which both count", () => {
@@ -221,7 +223,7 @@ describe("a page of the game omits data-location footnotes (Call 268)", () => {
 
   it("never prints that nothing leaves the device on a page that counts", () => {
     for (const file of pagesThatCount) {
-      const code = read(file);
+      const code = playSource(file);
       expect({ file, saysNothingLeaves: /nothing (here )?leaves (this|the|your) device/i.test(code.replace(/^\s*\/\/.*$/gm, "")) }).toEqual({
         file,
         saysNothingLeaves: false,
@@ -266,7 +268,7 @@ describe("Showdown: ten new cards means ten new cards", () => {
   });
 
   it("the button says \"new\" only while that is true", () => {
-    const code = read("app/guess/showdown/page.tsx");
+    const code = playSource("app/guess/showdown/page.tsx");
     expect(code).toContain('unseenCount(bankIds, seen) >= SHOWDOWN_CARDS ? "Same players, ten new cards" : "Same players, ten more cards"');
     // The round is dealt through the one function that knows what was seen.
     expect(code).toContain("dealRound(playableBank, seen)");
@@ -346,7 +348,7 @@ describe("the lines under the handicap", () => {
     await mount(<RodeoPage />, () => saveRodeo({ plays: fourPlays, best: 4 }));
     expect(byTestId(host, "rodeo-no-insight")?.textContent).toBe(earlyLine);
 
-    const pageSource = read("app/guess/rodeo/page.tsx");
+    const pageSource = playSource("app/guess/rodeo/page.tsx");
     const lockMatch = pageSource.match(/const lock = useCallback\(\(\) => \{[\s\S]*?\n  \}, \[/);
     expect(lockMatch).not.toBeNull();
     expect(lockMatch![0]).not.toContain("saveRodeo(");

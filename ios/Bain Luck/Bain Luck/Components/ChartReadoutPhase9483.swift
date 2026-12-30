@@ -46,8 +46,8 @@ struct ChartReadoutContext9483 {
         return nil
     }
 
-    /// The reading's time as the inline card prints it ("3:50 PM"), with the
-    /// weekday only when the reading is not from today ("Sun 6:06 PM"), so a
+    /// The reading's time as the inline card prints it ("3:50 PM PT"), with the
+    /// weekday only when the reading is not from today ("Sun 6:06 PM PT"), so a
     /// scrub tick stays one short clause.
     func spokenTime(_ date: Date) -> String {
         var calendar = Calendar(identifier: .gregorian)
@@ -55,7 +55,7 @@ struct ChartReadoutContext9483 {
         let style = calendar.isDate(date, inSameDayAs: now)
             ? Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: timeZone)
             : Date.FormatStyle(locale: locale, timeZone: timeZone).weekday(.abbreviated).hour().minute()
-        return date.formatted(style)
+        return "\(date.formatted(style)) \(clockZoneLabel(for: date, in: timeZone))"
     }
 
     /// The chart's context: `readoutPoints` is the series the readout names

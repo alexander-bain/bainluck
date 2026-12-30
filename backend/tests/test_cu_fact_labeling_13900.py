@@ -2042,3 +2042,183 @@ def test_practice_senators_shown_date_rejects_date_unknown_as_miss():
     assert senators_date_unknown["all_facts_matched"] is False
     day_field = next(f for f in senators_date_unknown["fields"] if f["field"] == "event_date")
     assert day_field["matched"] is False
+
+
+
+# ---------------------------------------------------------------------------
+# One party, one partner: a missing party is always a disagreement
+# ---------------------------------------------------------------------------
+
+
+def _named_payload(names: list[str], *, rater: str = "helper-a", role: str = "helper") -> dict:
+    """A development-set answer that differs from another only by the names picked."""
+    tiebreak = role == "tiebreak"
+    return _sample_label(
+        dataset_split="dev",
+        market_id=8101,
+        rater=rater,
+        role=role,
+        event_date=None,
+        no_single_day=True,
+        subjects_answer={"selection_kind": "candidate", "selected": names},
+        stakes=None if tiebreak else 3,
+        breadth=None if tiebreak else 3,
+        evidence_note="Both parties are in the title." if tiebreak else None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        # Two names against one word both of them share.
+        (["Northfield Otters", "Westfield Otters"], ["Otters"]),
+        # Two names against one of them.
+        (["Avaland", "Bexland"], ["Avaland"]),
+        # One suggestion that joins two names, against either party alone.
+        (["Avaland and Bexland"], ["Avaland"]),
+        (["Avaland and Bexland"], ["Bexland"]),
+        (["Dover at Salem"], ["Salem"]),
+        # Every name finds a match, but the names cannot be paired one to one.
+        (["Red Alpha", "Red Beta", "Gamma Delta"], ["Red", "Gamma", "Delta"]),
+        (["Avaland"], ["Bexland"]),
+    ],
+)
+def test_a_missing_party_is_a_disagreement_and_opens_the_tiebreak(first, second):
+    from app.utils.cu_fact_labeling import compute_cu_fact_agreement
+
+    for left, right in ((first, second), (second, first)):
+        pair = [
+            validate_label_submission(_named_payload(left, rater="helper-a")),
+            validate_label_submission(_named_payload(right, rater="helper-b")),
+        ]
+        assert fact_disagreements(pair[0], pair[1]) == ["subjects"]
+        assert compute_cu_fact_agreement(pair, split="dev")["needs_tiebreak"] == 1
+        # A third look is allowed only while the two helpers disagree on a fact.
+        third = _named_payload(first, rater="reviewer-c", role="tiebreak")
+        assert validate_label_submission(third, existing_market_rows=pair)["role"] == "tiebreak"
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        # A team's long and short names, alone and in a pair, in any order.
+        (["Northfield Otters"], ["Otters"]),
+        (["Northfield Otters", "Westfield Bears"], ["Bears", "Otters"]),
+        # The first free partner is not always the right one.
+        (["Red Fox", "Red Fox Den"], ["Red Fox Den", "Fox"]),
+        # One joined suggestion and the same two names picked on their own.
+        (["Avaland and Bexland"], ["Bexland", "Avaland"]),
+        (["Dover & Salem"], ["Salem", "Dover"]),
+        # A country whose own name has an "and" in it is one party.
+        (["Trinidad and Tobago"], ["Trinidad"]),
+    ],
+)
+def test_the_same_parties_still_agree(first, second):
+    for left, right in ((first, second), (second, first)):
+        pair = [
+            validate_label_submission(_named_payload(left, rater="helper-a")),
+            validate_label_submission(_named_payload(right, rater="helper-b")),
+        ]
+        assert fact_disagreements(pair[0], pair[1]) == []
+        third = _named_payload(first, rater="reviewer-c", role="tiebreak")
+        with pytest.raises(ValueError, match="disagree on a fact field"):
+            validate_label_submission(third, existing_market_rows=pair)
+
+
+def test_practice_cards_accept_a_joined_name_but_not_a_missing_party():
+    # The practice card about China and Taiwan (5455924) needs both.
+    def _subjects_right(names: list[str]) -> bool:
+        spec = PRACTICE_CARD_BY_ID[5455924]
+        feedback = evaluate_practice_submission(
+            5455924,
+            {
+                "subjects_answer": {"selection_kind": "candidate", "selected": names},
+                "event_date_answer": None,
+                "no_single_day": True,
+                "geography_answer": spec["geography"],
+            },
+        )
+        return next(f for f in feedback["fields"] if f["field"] == "subjects")["matched"]
+
+    assert _subjects_right(["China", "Taiwan"])
+    assert _subjects_right(["China and Taiwan"])
+    assert not _subjects_right(["China"])
+    assert not _subjects_right(["China", "China Sea"])
+
+
+def _post_answers_in_turn(monkeypatch, answers: list[list[str]]) -> list[dict]:
+    """Save one helper's answers to one made-up market, one after another."""
+    from sqlalchemy.dialects import postgresql
+
+    class _Result:
+        def __init__(self, value):
+            self._value = value
+
+        def scalar_one_or_none(self):
+            return self._value
+
+        def scalar_one(self):
+            return self._value
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return [self._value] if self._value is not None else []
+
+    class _OneRowDb:
+        saved: CuFactLabel | None = None
+
+        async def execute(self, stmt, *args, **kwargs):
+            if getattr(stmt, "is_insert", False):
+                values = stmt.compile(dialect=postgresql.dialect()).params
+                columns = {c.key for c in CuFactLabel.__table__.columns} - {"id"}
+                self.saved = CuFactLabel(id=1, **{k: values[k] for k in columns if k in values})
+                return _Result(self.saved)
+            if "futures_markets" in str(stmt):
+                return _Result("Will Avaland and Bexland sign the made-up treaty?")
+            return _Result(self.saved)
+
+        async def commit(self):
+            return None
+
+    store = _OneRowDb()
+
+    async def _fake_rw():
+        yield store
+
+    monkeypatch.setattr(admin_cu_labeling, "_check_admin_secret", lambda *args, **kwargs: None)
+    app.dependency_overrides[get_db_rw] = _fake_rw
+    labels = []
+    try:
+        client = TestClient(app)
+        for names in answers:
+            resp = client.post("/api/admin/cu-labeling/label", json=_named_payload(names))
+            assert resp.status_code == 200, resp.text
+            labels.append(resp.json()["label"])
+    finally:
+        app.dependency_overrides.pop(get_db_rw, None)
+    return labels
+
+
+def test_dropping_a_party_is_counted_as_one_edit(monkeypatch):
+    labels = _post_answers_in_turn(
+        monkeypatch,
+        [["Avaland", "Bexland"], ["Avaland"], ["Avaland"]],
+    )
+    assert [row["revision_count"] for row in labels] == [0, 1, 1]
+    assert [row["changed_fields"] for row in labels] == [[], ["subjects"], ["subjects"]]
+
+
+def test_every_real_edit_counts_even_through_a_shared_word(monkeypatch):
+    from app.utils.cu_fact_labeling import compute_cu_fact_agreement
+
+    long_a, shared, long_b = ["Northfield Otters"], ["Otters"], ["Westfield Otters"]
+    labels = _post_answers_in_turn(monkeypatch, [long_a, long_a, shared, long_b, shared, long_a])
+    assert [row["revision_count"] for row in labels] == [0, 0, 1, 2, 3, 4]
+    # The answer is back where it started, so nothing differs from the first save,
+    # and the card is still reported as one that was revised.
+    assert labels[-1]["changed_fields"] == []
+    assert labels[-1]["revised_at"] is not None
+    summary = compute_cu_fact_agreement([labels[-1]], split="dev")["revision_summary"]
+    assert summary["cards_revised"] == 1

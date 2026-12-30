@@ -12,6 +12,8 @@ branches on the clock.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 from datetime import datetime, timedelta, timezone
 
 from app.routes import events as events_route
@@ -139,7 +141,7 @@ def test_both_headline_lanes_and_the_reranker_apply_the_rule():
     # contender list; the unit tests above cannot see either call site.
     from pathlib import Path
 
-    src = Path(events_route.__file__).read_text()
+    src = events_and_search_source()
     assert src.count("_live_twin_first(_headline_rows)") == 1
     assert src.count("_live_twin_first(_ta_headline_rows)") == 1
     assert src.count("return _live_twin_first(ordered)") == 1

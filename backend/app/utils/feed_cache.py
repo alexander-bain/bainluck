@@ -472,6 +472,11 @@ FEED_PAGE_BASE_LAST_GOOD_SUFFIX = ":last_good"
 # ceiling so overnight or mid-game budget misses never serve an empty page
 # and never serve a stale live score.
 FEED_PAGE_BASE_LAST_GOOD_MAX_AGE_SECONDS = 21600
+#: #16613: the oldest spare of the page WITH the week's groupings that a reader gets.
+#: Past it the plain page's spare is served, as before. Shorter than the bound above,
+#: because a grouping the owner takes off Discover has to leave it within minutes and
+#: nobody filters a stored page for that. The pre-warm writes this spare every minute.
+FEED_MACHINERY_SPARE_MAX_AGE_SECONDS = 900
 
 #: #5105. Folded into BOTH cache keys when a build opted into opening seating
 #: (``discover_opening_seating.seat_opening``). A seated deck and an unseated
@@ -613,8 +618,38 @@ def feed_machinery_page_base_key(page_base_key: str) -> str:
     return f"feed:machinery_pagebase:{page_base_key}"
 
 
+# #12886: Pre-personalization shared base for `mode=sports`.
+# Under `FEED_RESPONSE_CACHE_PREFIX:` so `invalidate_feed_response_cache`'s
+# `feed_cache:*` scan deletes it automatically alongside page bases and pages.
+FEED_SPORTS_PERS_BASE_CACHE_PREFIX = f"{FEED_RESPONSE_CACHE_PREFIX}:sportspersbase"
+FEED_SPORTS_PERS_BASE_ENV = "FEED_SPORTS_PERS_BASE"
+_SPORTS_PERS_BASE_OFF_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def feed_sports_pers_base_enabled() -> bool:
+    """Whether signed-in `mode=sports` readers may personalize a shared base (#12886)."""
+    raw = os.environ.get(FEED_SPORTS_PERS_BASE_ENV)
+    if raw is None:
+        return True
+    return str(raw).strip().lower() not in _SPORTS_PERS_BASE_OFF_VALUES
+
+
+def feed_sports_pers_base_cache_key(page_base_key: str) -> str:
+    """Derived Redis key for a `mode=sports` pre-personalization shared base (#12886).
+
+    Derived strictly from ``feed_page_base_cache_key(**shape)`` so every build
+    input stays aligned with the anonymous page base and no principal can ever
+    be keyed into it. Distinct prefix from ``pagebase`` so anonymous page-base
+    readers never deserialize internal personalization inputs.
+    """
+    prefix = f"{FEED_PAGE_BASE_CACHE_PREFIX}:"
+    if page_base_key.startswith(prefix):
+        return f"{FEED_SPORTS_PERS_BASE_CACHE_PREFIX}:{page_base_key[len(prefix):]}"
+    return f"{FEED_SPORTS_PERS_BASE_CACHE_PREFIX}:{page_base_key}"
+
+
 def render_feed_page_from_base(
-    base: Any, *, limit: int, offset: int
+    base: Any, *, limit: int, offset: int, guest_sports: bool = False
 ) -> Optional[dict]:
     """Slice a stored page base into the payload ``get_feed`` would have built.
 
@@ -652,6 +687,13 @@ def render_feed_page_from_base(
     if not isinstance(total, int) or total != len(items):
         return None
     out = dict(base)
+    if guest_sports and items:
+        # The shared input stays in base order. The edition names the full
+        # guest list that actually supplies this page, including on cache hits.
+        from app.utils.feed_opening_explanations import order_guest_sports_opening
+
+        items = order_guest_sports_opening(items)
+        out[FEED_EDITION_FIELD] = feed_edition_token(items)
     out["items"] = items[offset : offset + limit]
     out["total"] = total
     out["limit"] = limit
@@ -779,10 +821,15 @@ def base_has_started_scheduled_game(base: Any, *, now: float) -> bool:
     if not isinstance(items, list):
         return False
     for item in items:
-        if not isinstance(item, dict) or item.get("type") != "event":
+        if not isinstance(item, dict) or item.get("type") not in ("event", "bundle"):
             continue
         data = item.get("data")
         if not isinstance(data, dict):
+            continue
+        if item["type"] == "bundle":
+            # A grouping holds games of its own, and they start too (#16613).
+            if base_has_started_scheduled_game(data, now=now):
+                return True
             continue
         if str(data.get("status") or "").strip().lower() != "scheduled":
             continue
@@ -903,6 +950,34 @@ def base_from_last_good(
         filtered = {**base, "items": kept, "total": len(kept)}
         return filtered, origin
     return base, origin
+
+
+#: KEYS: the spare, the moment its page is from. ARGV: that moment, seconds to keep, the spare.
+#: The moment has a key of its own because the spare is compressed.
+KEEP_NEWER_SPARE_LUA = """
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  local held = tonumber(redis.call('GET', KEYS[2]) or '')
+  if held and held > tonumber(ARGV[1]) then return 0 end
+end
+redis.call('SETEX', KEYS[1], ARGV[2], ARGV[3])
+redis.call('SETEX', KEYS[2], ARGV[2], ARGV[1])
+return 1
+"""
+
+
+def keep_newer_spare(client: Any, base_key: str, spare_json: str, *, origin: float, ttl_s: int):
+    """Store the spare of the page with groupings, unless the one there is of a later page (#16613).
+
+    Two writers share it: the job, and a reader's own full build. Either can finish after the
+    other with an older page, and then one market in a grouping would go back to its old
+    chance. So the comparison and the write are one step on the Redis server. Returns what the
+    client returns: 1 or 0, or the awaitable of an async client.
+    """
+    key = feed_page_base_last_good_key(base_key)
+    wire = encode_base_last_good(spare_json)
+    return client.eval(
+        KEEP_NEWER_SPARE_LUA, 2, key, f"{key}:origin", repr(float(origin)), int(ttl_s), wire
+    )
 
 
 # --- D1 clause (a) / #4110: the edition token ----------------------------------

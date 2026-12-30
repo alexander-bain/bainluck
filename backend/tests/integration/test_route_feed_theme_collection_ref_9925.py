@@ -30,6 +30,7 @@ from app.utils import theme_collection_ref as tcr
 AI_IDS = [61461524, 13791997, 5550001]
 AI_CID = 10
 _REAL_READ_CANDIDATE_ROWS = tcr.read_candidate_rows
+_REAL_READ_PUBLISHED_THEMES = tcr.read_published_themes
 
 
 def _bundle():
@@ -370,4 +371,60 @@ async def test_a_stalled_publication_read_serves_uncached_inside_the_budget(
     assert second.status_code == 200
     assert second.headers["x-feed-cache"] != "disabled"
     assert second.headers["x-feed-cache"] != "miss"
+    tcr._reset_published_cache_for_tests()
+
+
+async def test_a_refresh_with_a_stalled_publication_read_keeps_the_link_and_the_readers_key(
+    client, deck, redis, world, monkeypatch
+):
+    """#14895: the background refresh reads the publication state too. When that
+    read is slow it uses the saved copy, so its page carries the link and is
+    saved where the next reader looks."""
+    from app.routes import feed
+
+    # The real publication read; the warmer's scope mark, sent as a header here.
+    monkeypatch.setattr(tcr, "read_published_themes", _REAL_READ_PUBLISHED_THEMES)
+    monkeypatch.setattr(tcr, "THEME_PUBLICATION_READ_BUDGET_SECONDS", 0.05)
+    monkeypatch.setattr(tcr, "THEME_REF_CLEANUP_STEP_SECONDS", 0.05)
+    monkeypatch.setattr(
+        feed, "_is_feed_prewarm", lambda request: "x-refresh" in request.headers
+    )
+    tcr._reset_published_cache_for_tests()
+    publication = {"session": _SideSession(published=[(AI_CID, "ai", 18)])}
+    monkeypatch.setattr(tcr, "_default_session_factory", lambda: publication["session"])
+    keys = []
+    real_key = feed.feed_response_cache_key
+
+    def spy(**kwargs):
+        if kwargs.get("limit") == 10:
+            keys.append(kwargs.get("collections"))
+        return real_key(**kwargs)
+
+    monkeypatch.setattr(feed, "feed_response_cache_key", spy)
+    _, scheduled = redis
+
+    reader = await client.get("/api/feed?limit=10")
+    assert _theme(reader.json())["collection_ref"]["revision"] == 18
+    await _drain(scheduled)
+    reader_keys, keys[:] = set(keys), []
+
+    # Only the publication read stalls; the per-page read has its own session.
+    real_side_read = tcr._side_read
+
+    async def side_read(work, *, what, session_factory, **kwargs):
+        if what == "publication":
+            session_factory = lambda: _SideSession(stall=True)  # noqa: E731
+        return await real_side_read(
+            work, what=what, session_factory=session_factory, **kwargs
+        )
+
+    monkeypatch.setattr(tcr, "_side_read", side_read)
+    refreshed = await client.get("/api/feed?limit=10", headers={"x-refresh": "1"})
+    assert refreshed.status_code == 200
+    assert _theme(refreshed.json())["collection_ref"]["slug"] == "ai"
+    assert set(keys) == reader_keys
+    await _drain(scheduled)
+    while tcr._abandoned_reads:
+        await asyncio.gather(*list(tcr._abandoned_reads), return_exceptions=True)
+        await asyncio.sleep(0)
     tcr._reset_published_cache_for_tests()

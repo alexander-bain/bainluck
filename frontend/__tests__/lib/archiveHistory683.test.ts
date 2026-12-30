@@ -75,7 +75,7 @@ describe("archiveChartNote", () => {
   it("names the span from the first interval's OPEN to the last close, hourly trades", () => {
     const note = archiveChartNote(series(...hours(72)), OPTS)!;
     expect(note.text).toBe(
-      "From Mar 2 to Mar 5, this line is hourly trade prices recovered from the market's archive, not our own live price checks.",
+      "From Mar 2 to Mar 5, this line is hourly trade prices recovered from the market's archive, not our own live readings.",
     );
     expect(note.from).toBe(new Date(START).toISOString());
     expect(note.through).toBe(new Date(START + 72 * HOUR).toISOString());

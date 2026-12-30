@@ -105,26 +105,26 @@ describe("formatEventTime", () => {
   // Jest pins TZ=UTC (jest.config.js), so "today" below is the UTC calendar day.
   test("later today it is a bare clock time, with no weekday", () => {
     // NOW is 18:00 on Aug 9; 21:00 the same day is 3 hours out.
-    expect(formatEventTime("2026-08-09T21:00:00.000Z", NOW)).toBe("9:00 PM");
+    expect(formatEventTime("2026-08-09T21:00:00.000Z", NOW)).toBe("9:00 PM UTC");
   });
 
   test("#8513: under 24 hours away but on tomorrow's date says Tomorrow", () => {
     // 23h51m out — the old `diffHours < 24` rule printed a bare "5:51 PM",
     // which beside tonight's live game reads as tonight.
-    expect(formatEventTime("2026-08-10T17:51:00.000Z", NOW)).toBe("Tomorrow 5:51 PM");
+    expect(formatEventTime("2026-08-10T17:51:00.000Z", NOW)).toBe("Tomorrow 5:51 PM UTC");
   });
 
   test("#8513: just after midnight is tomorrow, not tonight", () => {
-    expect(formatEventTime("2026-08-10T01:30:00.000Z", NOW)).toBe("Tomorrow 1:30 AM");
+    expect(formatEventTime("2026-08-10T01:30:00.000Z", NOW)).toBe("Tomorrow 1:30 AM UTC");
   });
 
   test("tomorrow stays Tomorrow even when it is more than 24 hours out", () => {
     const lateNow = new Date("2026-08-09T22:00:00.000Z");
-    expect(formatEventTime("2026-08-10T23:00:00.000Z", lateNow)).toBe("Tomorrow 11:00 PM");
+    expect(formatEventTime("2026-08-10T23:00:00.000Z", lateNow)).toBe("Tomorrow 11:00 PM UTC");
   });
 
   test("the last minute of today is still a bare clock time", () => {
-    expect(formatEventTime("2026-08-09T23:59:00.000Z", NOW)).toBe("11:59 PM");
+    expect(formatEventTime("2026-08-09T23:59:00.000Z", NOW)).toBe("11:59 PM UTC");
   });
 
   test("beyond a day it leads with the weekday", () => {
@@ -623,7 +623,7 @@ describe("the real production payload", () => {
     // never a bare clock time beside a game that is live right now.
     expect(suggestionSubtitle(LIVE[2], NOW)).toEqual({
       kind: "event-time",
-      text: "Tomorrow 11:07 PM",
+      text: "Tomorrow 11:07 PM UTC",
     });
   });
 

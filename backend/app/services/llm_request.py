@@ -51,6 +51,7 @@ from app.services.llm_models import (
     chat_request_kwargs,
     cost_upper_bound_usd,
     estimate_cost_usd,
+    prompt_tokens_upper_bound,
 )
 
 logger = logging.getLogger(__name__)
@@ -392,6 +393,22 @@ def _provider_errors():
 
 
 _ANTHROPIC_UNSUPPORTED_KEYS = frozenset({"response_format", "temperature", "top_p", "top_k", "thinking"})
+#: Anthropic automatic ephemeral prompt caching starts paying off above ~1,024 tokens (~4 KiB).
+_ANTHROPIC_MIN_CACHE_BYTES = 4096
+
+
+def _client_accepts_kwarg(fn: Any, kwarg: str) -> bool:
+    """True when ``fn`` accepts ``kwarg`` explicitly or via ``**kwargs``."""
+    import inspect
+
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.name == kwarg or param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+    return False
 
 
 def _anthropic_payload(
@@ -615,7 +632,15 @@ def complete_chat_detailed(
             try:
                 if provider == "anthropic":
                     anth_payload = _anthropic_payload(request, messages, extra)
-                    if stream and hasattr(client.messages, "stream"):
+                    use_stream = stream and hasattr(client.messages, "stream")
+                    target_fn = client.messages.stream if use_stream else client.messages.create
+                    if (
+                        "cache_control" not in anth_payload
+                        and prompt_tokens_upper_bound(messages) >= _ANTHROPIC_MIN_CACHE_BYTES
+                        and _client_accepts_kwarg(target_fn, "cache_control")
+                    ):
+                        anth_payload["cache_control"] = {"type": "ephemeral"}
+                    if use_stream:
                         with client.messages.stream(**anth_payload) as msg_stream:
                             last_delta_usage = None
                             if hasattr(msg_stream, "__iter__"):

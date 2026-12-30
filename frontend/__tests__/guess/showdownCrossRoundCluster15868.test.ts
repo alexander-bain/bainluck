@@ -2,6 +2,8 @@ import { cardClusterKey, dealUnplayedFirst, SPREAD_DEAL_NEAR, type SpreadDealCar
 import { dealRound, SHOWDOWN_CARDS } from "@/lib/guess/showdown";
 import { saveRodeo, saveShowdownSeen } from "@/lib/guess/rodeoStorage";
 
+import { playSource } from "../helpers/playSource";
+
 function makeRng(seedStart: number): () => number {
   let state = seedStart;
   return () => {
@@ -82,14 +84,9 @@ describe("Checker #15868: Showdown cross-round cluster spacing", () => {
   });
 
   it("page loads saved Showdown seen history at the tail of seen ahead of older Rodeo plays", async () => {
-    const fs = await import("fs");
-    const path = await import("path");
-    const pageSrc = fs.readFileSync(
-      path.join(__dirname, "../../app/guess/showdown/page.tsx"),
-      "utf8",
-    );
-    expect(pageSrc).toContain("[...loadRodeo().plays.map((p) => p.cardId), ...loadShowdownSeen()]");
-    // Keep the storage roundtrip working cleanly too.
+    const pageSrc = playSource("app/guess/showdown/page.tsx");
+    // #16428 moved the list into one shared reader; its order is tested in showdownNoRepeats16428.
+    expect(pageSrc).toContain("const remembered = loadCardsSeenHere();");
     saveRodeo({ plays: [{ cardId: "r-old", topic: "Sports", guess: 40, answer: 50 }], best: 1, run: 1 });
     saveShowdownSeen(["sd-8", "sd-9"]);
     const tailIds = ["r-old", ...["sd-8", "sd-9"]].slice(-SPREAD_DEAL_NEAR);
@@ -126,9 +123,7 @@ describe("Checker #15868: Showdown cross-round cluster spacing", () => {
     }
 
     expect(joinReuses).toBe(0);
-    const fs = await import("fs");
-    const path = await import("path");
-    const rodeoSrc = fs.readFileSync(path.join(__dirname, "../../app/guess/rodeo/page.tsx"), "utf8");
+    const rodeoSrc = playSource("app/guess/rodeo/page.tsx");
     expect(rodeoSrc).toContain("recentTailIds");
   });
 });

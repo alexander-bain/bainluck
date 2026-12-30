@@ -8,6 +8,7 @@ import { Analytics } from "@vercel/analytics/next";
 import { AuthProvider } from "@/components/AuthProvider";
 import PinSyncEffect from "@/components/PinSyncEffect";
 import FirstPinAccountPitchHost from "@/components/FirstPinAccountPitchHost";
+import AccountSaveNotice from "@/components/AccountSaveNotice";
 import UserMenu from "@/components/UserMenu";
 import SWRProvider from "@/components/SWRProvider";
 import BottomNav from "@/components/BottomNav";
@@ -271,6 +272,7 @@ export default function RootLayout({
             <EmbedGate>
               <ConsentBanner />
               <FirstPinAccountPitchHost />
+              <AccountSaveNotice />
             </EmbedGate>
           </AuthProvider>
         </AnalyticsProvider>

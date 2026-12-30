@@ -33,16 +33,16 @@ async def test_check_admin_auth_allows_configured_admin_email_via_env(monkeypatc
         "_check_admin_secret",
         lambda secret, **kw: False,
     )
-    monkeypatch.setenv("ADMIN_USER_EMAILS", "alex.bain@gmail.com")
+    monkeypatch.setenv("ADMIN_USER_EMAILS", "owner@example.com")
     monkeypatch.setattr(
         "app.services.firebase_auth.verify_id_token",
-        lambda token: {"uid": "firebase-1", "email": "alex.bain@gmail.com"},
+        lambda token: {"uid": "firebase-1", "email": "owner@example.com"},
     )
 
     assert await admin_utils._check_admin_auth(
         None,
         _request(),
-        _DB(SimpleNamespace(id=999, email="alex.bain@gmail.com", deletion_retry_at=None)),
+        _DB(SimpleNamespace(id=999, email="owner@example.com", deletion_retry_at=None)),
     )
 
 

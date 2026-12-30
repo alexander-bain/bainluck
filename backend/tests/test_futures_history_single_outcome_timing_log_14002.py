@@ -99,7 +99,7 @@ def _snap_tuple(oid: int, captured_at: datetime, prob: float, *, is_target: bool
 
 @pytest.mark.asyncio
 async def test_fetch_single_outcome_window_snapshots_populates_dense_and_sparse_timings():
-    base = datetime(2026, 11, 1, tzinfo=UTC)
+    base = datetime.now(UTC) - timedelta(hours=5)  # seen today, so one question finds the newest
     sparse_ts = [(base + timedelta(hours=i),) for i in range(3)]
     sparse_rows = [_snap_tuple(1, base + timedelta(hours=i), 0.3) for i in range(3)]
 
@@ -415,7 +415,7 @@ async def test_single_outcome_slow_log_emits_from_finally_when_query_fails(caplo
 
 @pytest.mark.asyncio
 async def test_non_exclusive_single_outcome_skips_sibling_scan():
-    base = datetime(2026, 11, 1, tzinfo=UTC)
+    base = datetime.now(UTC) - timedelta(hours=20)  # seen today, so one question finds the newest
     dense_instants = [(base + timedelta(minutes=15 * i),) for i in range(365)]
     target_rows = [_snap_tuple(1, base + timedelta(hours=i), 0.25, is_target=True) for i in range(3)]
     sibling_tail = [_snap_tuple(2, base + timedelta(hours=10), 0.15)]

@@ -99,7 +99,7 @@ describe("SourceComparisonRow — a source with no outcomes in the cohort", () =
   });
 
   test("says so explicitly instead of leaving a blank", () => {
-    expect(text).toContain("No outcomes in this cohort");
+    expect(text).toContain("No outcomes in this group");
   });
 
   // #4118 / standing notice 34. The cell used to go on: "— not measured, not
@@ -350,7 +350,7 @@ describe("SourceComparisonRow — a source whose population has one side (#6211)
     // The two absences render two different sentences, and the censored row
     // must not offer the toggle as a remedy — the reader already used it.
     expect(html).not.toContain("calibration-provider-no-data");
-    expect(text).not.toContain("No outcomes in this cohort");
+    expect(text).not.toContain("No outcomes in this group");
     expect(text).not.toContain(TOGGLE);
   });
 

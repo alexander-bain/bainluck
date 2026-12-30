@@ -190,6 +190,7 @@ TASKS: dict[str, str] = {
     # other
     "admin_diagnosis": "admin ops diagnosis panel",
     "bug_fixed_email": "bug-fixed notification email body",
+    "radar_scout_report": "Probability Radar scout report, once per edition (#16662)",
     "factory_notes": "Factory floor and station captions",
     "testflight_screenshot_summary": "TestFlight bug-report screenshot description (249-A)",
     # utils/discover_fun_scout.py (#13102, Ruling 276: B)
@@ -235,6 +236,18 @@ def _today_utc() -> date:
     return datetime.now(timezone.utc).date()
 
 
+def live_model(model: str, *, today: Optional[date] = None) -> str:
+    """``model``, or its recorded replacement once its shutdown date has come."""
+    spec = MODELS.get(model)
+    if spec is None:
+        raise UnsupportedModelError(f"no recorded request shape/price for model {model!r}")
+    if spec.shutdown is None or (today or _today_utc()) < spec.shutdown:
+        return model
+    if spec.replacement not in MODELS:
+        raise UnsupportedModelError(f"{spec.model} is shut down and has no recorded replacement")
+    return spec.replacement
+
+
 def resolve_model(
     task: str,
     *,
@@ -272,19 +285,13 @@ def resolve_model(
             global_override,
         )
         model = next((c.strip() for c in candidates if c and c.strip()), default_model)
-    spec = MODELS.get(model)
-    if spec is None:
-        raise UnsupportedModelError(f"no recorded request shape/price for model {model!r}")
-    day = today or _today_utc()
-    if spec.shutdown is not None and day >= spec.shutdown:
+    live = live_model(model, today=today)
+    if live != model:
         logger.warning(
             "LLM task %s configured for %s, shut down %s; using %s",
-            task, model, spec.shutdown.isoformat(), spec.replacement,
+            task, model, MODELS[model].shutdown, live,
         )
-        model = spec.replacement or ""
-        if model not in MODELS:
-            raise UnsupportedModelError(f"{spec.model} is shut down and has no recorded replacement")
-    return model
+    return live
 
 
 _UNSET: Any = object()
@@ -328,7 +335,18 @@ def chat_request_kwargs(
     call site has always had; with ``reasoning_effort="none"`` no hidden
     reasoning tokens compete for it.
     """
-    model = resolve_model(task, today=today, model_override=model_override)
+    return model_request_kwargs(
+        resolve_model(task, today=today, model_override=model_override),
+        max_output_tokens=max_output_tokens,
+        temperature=temperature,
+        effort_override=effort_override,
+    )
+
+
+def model_request_kwargs(
+    model: str, *, max_output_tokens: int, temperature: float, effort_override: Any = _UNSET,
+) -> dict[str, Any]:
+    """The request shape one recorded model takes. Features ask by task instead."""
     spec = MODELS[model]
     if spec.reasoning:
         kwargs: dict[str, Any] = {
@@ -415,6 +433,26 @@ def extract_advisor_iteration_tokens(usage: Any) -> tuple[int, int]:
     return adv_in, adv_out
 
 
+def _usage_field(usage: Any, name: str) -> Any:
+    if isinstance(usage, dict):
+        return usage.get(name)
+    return getattr(usage, name, None)
+
+
+def _optional_nonneg_int(usage: Any, name: str) -> tuple[bool, int]:
+    raw = _usage_field(usage, name)
+    if raw is None:
+        return True, 0
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        return False, 0
+    return True, raw
+
+
+#: Anthropic 5-minute ephemeral prompt-cache multipliers relative to base input price.
+ANTHROPIC_CACHE_WRITE_MULTIPLIER = 1.25
+ANTHROPIC_CACHE_READ_MULTIPLIER = 0.10
+
+
 def estimate_cost_usd(
     model: str,
     usage: Any,
@@ -425,22 +463,40 @@ def estimate_cost_usd(
 
     ``None`` for an unrecorded model or a response with no usable token counts.
     Supports both OpenAI (``prompt_tokens`` / ``completion_tokens``) and
-    Anthropic (``input_tokens`` / ``output_tokens`` plus ``usage.iterations[]``
-    ``advisor_message`` tokens billed at ``advisor_model``'s rate per Call 188).
+    Anthropic (``input_tokens`` / ``output_tokens`` plus optional
+    ``cache_creation_input_tokens`` at 1.25x, ``cache_read_input_tokens`` at
+    0.10x, and ``usage.iterations[]`` ``advisor_message`` tokens billed at
+    ``advisor_model``'s rate per Call 188).
     """
     spec = MODELS.get(model)
     if spec is None or usage is None:
         return None
     prompt = getattr(usage, "prompt_tokens", None)
     completion = getattr(usage, "completion_tokens", None)
+    is_anthropic_usage = False
     if prompt is None and completion is None:
+        is_anthropic_usage = True
         prompt = getattr(usage, "input_tokens", None)
         completion = getattr(usage, "output_tokens", None)
+    if isinstance(prompt, bool) or isinstance(completion, bool):
+        return None
     if not isinstance(prompt, int) or not isinstance(completion, int):
         return None
     if prompt < 0 or completion < 0:
         return None
-    total = (prompt * spec.input_per_m + completion * spec.output_per_m) / 1_000_000
+    cache_write_tok = 0
+    cache_read_tok = 0
+    if is_anthropic_usage or spec.provider == "anthropic":
+        ok_w, cache_write_tok = _optional_nonneg_int(usage, "cache_creation_input_tokens")
+        ok_r, cache_read_tok = _optional_nonneg_int(usage, "cache_read_input_tokens")
+        if not ok_w or not ok_r:
+            return None
+    input_cost_per_m = (
+        prompt
+        + cache_write_tok * ANTHROPIC_CACHE_WRITE_MULTIPLIER
+        + cache_read_tok * ANTHROPIC_CACHE_READ_MULTIPLIER
+    ) * spec.input_per_m
+    total = (input_cost_per_m + completion * spec.output_per_m) / 1_000_000
     adv_in, adv_out = extract_advisor_iteration_tokens(usage)
     if adv_in or adv_out:
         adv_spec = MODELS.get(advisor_model or STRONGEST_MODEL)

@@ -2196,7 +2196,7 @@ def test_golf_timeline_budget_and_threshold_constants_pinned():
     assert golf_route.GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT == 6
     assert GOLF_TIMELINE_FINISHED_ANCHOR_COUNT == 10
     assert GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS == 36
-    assert GOLF_TIMELINE_CACHE_PREFIX.endswith(":v7:")
+    assert GOLF_TIMELINE_CACHE_PREFIX.endswith(":v8:")
 
 
 @pytest.mark.asyncio

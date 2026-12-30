@@ -112,7 +112,11 @@ CREATE TABLE events (
     commence_time_source TEXT,
     home_score INTEGER,
     away_score INTEGER,
-    completed_at TEXT
+    completed_at TEXT,
+    espn_id TEXT,
+    external_id TEXT,
+    statpal_fixture_id TEXT,
+    event_tags TEXT
 );
 CREATE TABLE event_provider_anchors (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

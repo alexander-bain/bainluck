@@ -703,4 +703,11 @@ class TestBothSurfacesCallIt:
     def test_the_search_card_arm_is_the_real_serializer_not_a_copy(self):
         """Guards against the output assertions above going vacuous if the
         formatter stops being the thing `/search` serializes."""
-        assert "_format_futures_for_search" in inspect.getsource(events.search_events)
+        # #14073: the route makes each card through `_search_future_card`, which
+        # calls the formatter and stamps the one Search-only field on its card.
+        from app.routes import search as search_route
+
+        assert "_search_future_card(" in inspect.getsource(events.search_events)
+        assert "card = _format_futures_for_search(" in inspect.getsource(
+            search_route._search_future_card
+        )

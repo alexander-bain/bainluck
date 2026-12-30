@@ -852,10 +852,15 @@ def test_lease_and_stale_grace_scheduled_boundaries():
     marks = ehc.BuildMarks()
     marks.finished = False
 
-    far_kickoff = (now + timedelta(seconds=120)).isoformat()
+    far_kickoff = (now + timedelta(seconds=1200)).isoformat()
     assert ehc.lease_and_stale_grace_for(
         marks, {"status": "scheduled", "commence_time": far_kickoff}, now_utc=now
     ) == (ehc.SCHEDULED_TTL, True, ehc.SCHEDULED_STALE_GRACE)
+
+    two_min_left = (now + timedelta(seconds=120)).isoformat()
+    assert ehc.lease_and_stale_grace_for(
+        marks, {"status": "scheduled", "commence_time": two_min_left}, now_utc=now
+    ) == (15.0, True, 105.0)
 
     twenty_left = (now + timedelta(seconds=20)).isoformat()
     assert ehc.lease_and_stale_grace_for(
@@ -1284,3 +1289,423 @@ def test_invalidate_event_and_disable_stale_maintain_scheduled_byte_counters():
         assert ehc.read(k_fin, now=115.0) == (bf, "public, max-age=3600")
     finally:
         ehc._reset_for_tests()
+
+
+def _make_live_history_test_env(monkeypatch, *, event, odds_pg_rows, wp_pg_rows, split_rows):
+    from types import SimpleNamespace
+
+    class _FakeScalarResult:
+        def __init__(self, rows):
+            self._rows = list(rows)
+
+        def scalar_one_or_none(self):
+            return self._rows[0] if self._rows else None
+
+        def scalars(self):
+            return self
+
+        def unique(self):
+            return self
+
+        def all(self):
+            return list(self._rows)
+
+        def first(self):
+            return self._rows[0] if self._rows else None
+
+    class _FakeRouteDB:
+        def get_bind(self):
+            return None
+
+        async def execute(self, stmt, *args, **kwargs):
+            sql = str(stmt)
+            if "events.id, events.home_team_name" in sql:
+                return _FakeScalarResult(
+                    [(event.id, event.home_team_name, event.away_team_name)]
+                )
+            if "FROM events" in sql:
+                return _FakeScalarResult([event])
+            return _FakeScalarResult([])
+
+    calls = {"odds_pg": [], "wp_pg": [], "split": []}
+
+    async def _spy_odds_pg(*args, **kwargs):
+        calls["odds_pg"].append((args, kwargs))
+        return list(odds_pg_rows)
+
+    async def _spy_wp_pg(*args, **kwargs):
+        calls["wp_pg"].append((args, kwargs))
+        return list(wp_pg_rows)
+
+    async def _spy_split(*args, **kwargs):
+        calls["split"].append((args, kwargs))
+        return list(split_rows)
+
+    async def _resolve_event(db, ev_arg, *, requested_id):
+        return SimpleNamespace(event=ev_arg, event_id=requested_id)
+
+    async def _fold_series(db, eid, absorbed):
+        return [eid]
+
+    async def _folded_sources(db, ev_arg, absorbed):
+        return dict(getattr(ev_arg, "win_probability_sources", None) or {}), None
+
+    async def _no_absorbed(db, ev_arg):
+        return [], True
+
+    async def _noop_settled(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(events_route, "_is_postgresql_session", lambda db: True)
+    monkeypatch.setattr(events_route, "_read_odds_since_start_pg", _spy_odds_pg)
+    monkeypatch.setattr(events_route, "_read_win_prob_since_start_pg", _spy_wp_pg)
+    monkeypatch.setattr(events_route, "_snapshots_with_split_budget", _spy_split)
+    monkeypatch.setattr(
+        "app.utils.serve_fold_absorbed.serve_fold_absorbed_rows_with_completeness",
+        _no_absorbed,
+    )
+    monkeypatch.setattr(events_route, "resolve_served_event", _resolve_event)
+    monkeypatch.setattr(
+        "app.utils.proven_duplicates.folded_series_event_ids", _fold_series
+    )
+    monkeypatch.setattr(
+        "app.utils.proven_duplicates.folded_probability_sources_with_revision",
+        _folded_sources,
+    )
+    monkeypatch.setattr(events_route, "_settled_hero_result", _noop_settled)
+    monkeypatch.setattr(
+        "app.utils.winprob_evidence.drop_superseded_estimates", lambda pts: (pts, 0)
+    )
+    monkeypatch.setattr(
+        "app.utils.winprob_evidence.drop_candles_under_live_readings",
+        lambda pts: (pts, 0),
+    )
+    return _FakeRouteDB(), calls
+
+
+@pytest.mark.asyncio
+async def test_live_since_start_pushes_down_on_pg_and_is_not_cached(monkeypatch):
+    from app.models.models import Event, OddsSnapshot, Sport, WinProbSnapshot
+
+    ehc._reset_for_tests()
+    now_utc = datetime.now(timezone.utc)
+    kickoff = (now_utc - timedelta(minutes=30)).replace(second=0, microsecond=0)
+    sport = Sport(id=1, key="americanfootball_nfl", name="NFL")
+    ev = Event(
+        id=9501,
+        sport_id=1,
+        sport=sport,
+        home_team_name="Bears",
+        away_team_name="Packers",
+        commence_time=kickoff,
+        commence_time_source="espn",
+        external_id="espn-9501",
+        status="live",
+        win_probability_sources={"betting": {"home_prob": 0.61, "weight": 3.0}},
+        box_score_data={},
+    )
+    odds_rows = [
+        OddsSnapshot(
+            id=1,
+            event_id=9501,
+            bookmaker="draftkings",
+            captured_at=kickoff - timedelta(minutes=10),
+            home_win_probability=0.52,
+            away_win_probability=0.48,
+        ),
+        OddsSnapshot(
+            id=2,
+            event_id=9501,
+            bookmaker="draftkings",
+            captured_at=kickoff + timedelta(minutes=5),
+            home_win_probability=0.55,
+            away_win_probability=0.45,
+        ),
+        OddsSnapshot(
+            id=3,
+            event_id=9501,
+            bookmaker="draftkings",
+            captured_at=kickoff + timedelta(minutes=15),
+            home_win_probability=0.61,
+            away_win_probability=0.39,
+        ),
+    ]
+    wp_rows = [
+        WinProbSnapshot(
+            id=11,
+            event_id=9501,
+            source="kalshi",
+            captured_at=kickoff + timedelta(minutes=10),
+            home_win_probability=0.58,
+            away_win_probability=0.42,
+        ),
+        WinProbSnapshot(
+            id=12,
+            event_id=9501,
+            source="kalshi",
+            captured_at=kickoff + timedelta(minutes=20),
+            home_win_probability=0.62,
+            away_win_probability=0.38,
+        ),
+    ]
+
+    db, calls = _make_live_history_test_env(
+        monkeypatch,
+        event=ev,
+        odds_pg_rows=odds_rows,
+        wp_pg_rows=wp_rows,
+        split_rows=[],
+    )
+    payload = await events_route.get_event_odds_history(
+        9501,
+        hours=168,
+        chart_range=events_route.EVENT_HISTORY_RANGE_SINCE_START,
+        db=db,
+        fresh=False,
+    )
+    assert len(calls["odds_pg"]) == 1
+    assert len(calls["wp_pg"]) == 1
+    assert calls["split"] == []
+    assert payload["pre_window_omitted"] is True
+    assert payload["served_range"] == events_route.EVENT_HISTORY_RANGE_SINCE_START
+    assert payload["points"] == 2
+    assert ehc.lease_and_stale_grace_for(ehc.BuildMarks(), payload) == (0.0, False, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_live_since_start_falls_back_to_split_budget_when_no_post_start_rows(monkeypatch):
+    from app.models.models import Event, OddsSnapshot, Sport
+
+    now_utc = datetime.now(timezone.utc)
+    kickoff = (now_utc - timedelta(minutes=20)).replace(second=0, microsecond=0)
+    sport = Sport(id=1, key="basketball_nba", name="NBA")
+    ev = Event(
+        id=9502,
+        sport_id=1,
+        sport=sport,
+        home_team_name="Lakers",
+        away_team_name="Celtics",
+        commence_time=kickoff,
+        commence_time_source="espn",
+        external_id="espn-9502",
+        status="live",
+        win_probability_sources={},
+        box_score_data={},
+    )
+    pre_snaps = [
+        OddsSnapshot(
+            id=20 + i,
+            event_id=9502,
+            bookmaker="fanduel",
+            captured_at=kickoff - timedelta(hours=3 - i),
+            home_win_probability=0.50 + 0.02 * i,
+            away_win_probability=0.50 - 0.02 * i,
+        )
+        for i in range(3)
+    ]
+
+    db, calls = _make_live_history_test_env(
+        monkeypatch,
+        event=ev,
+        odds_pg_rows=[pre_snaps[-1]],
+        wp_pg_rows=[],
+        split_rows=pre_snaps,
+    )
+    payload = await events_route.get_event_odds_history(
+        9502,
+        hours=48,
+        chart_range=events_route.EVENT_HISTORY_RANGE_SINCE_START,
+        db=db,
+        fresh=False,
+    )
+    assert len(calls["odds_pg"]) == 1
+    assert len(calls["split"]) == 1
+    split_kwargs = calls["split"][0][1]
+    assert split_kwargs["split_at"] is not None
+    assert split_kwargs["pre_window_extra"] is not None
+    assert payload["pre_window_omitted"] is False
+    assert payload["points"] == 3
+
+
+@pytest.mark.asyncio
+async def test_live_since_start_pushdown_skips_scheduled_future_and_fresh_true(monkeypatch):
+    from app.models.models import Event, Sport
+
+    now_utc = datetime.now(timezone.utc)
+    sport = Sport(id=1, key="basketball_nba", name="NBA")
+    ev_sched = Event(
+        id=9503,
+        sport_id=1,
+        sport=sport,
+        home_team_name="Knicks",
+        away_team_name="Spurs",
+        commence_time=(now_utc + timedelta(hours=2)).replace(second=0, microsecond=0),
+        commence_time_source="espn",
+        external_id="espn-9503",
+        status="scheduled",
+        win_probability_sources={},
+        box_score_data={},
+    )
+    ev_live = Event(
+        id=9504,
+        sport_id=1,
+        sport=sport,
+        home_team_name="Bears",
+        away_team_name="Packers",
+        commence_time=(now_utc - timedelta(minutes=25)).replace(second=0, microsecond=0),
+        commence_time_source="espn",
+        external_id="espn-9504",
+        status="live",
+        win_probability_sources={},
+        box_score_data={},
+    )
+
+    db_sched, calls_sched = _make_live_history_test_env(
+        monkeypatch, event=ev_sched, odds_pg_rows=[], wp_pg_rows=[], split_rows=[]
+    )
+    await events_route.get_event_odds_history(
+        9503,
+        hours=48,
+        chart_range=events_route.EVENT_HISTORY_RANGE_SINCE_START,
+        db=db_sched,
+        fresh=False,
+    )
+    assert calls_sched["odds_pg"] == []
+    assert calls_sched["wp_pg"] == []
+    assert len(calls_sched["split"]) == 1
+
+    db_fresh, calls_fresh = _make_live_history_test_env(
+        monkeypatch, event=ev_live, odds_pg_rows=[], wp_pg_rows=[], split_rows=[]
+    )
+    await events_route.get_event_odds_history(
+        9504,
+        hours=48,
+        chart_range=events_route.EVENT_HISTORY_RANGE_SINCE_START,
+        db=db_fresh,
+        fresh=True,
+    )
+    assert calls_fresh["odds_pg"] == []
+    assert calls_fresh["wp_pg"] == []
+    assert len(calls_fresh["split"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_live_since_start_respects_hours_cutoff_for_omission_and_refill(monkeypatch):
+    """Checker #16718: old reading 120h pre-kickoff must not change 24h/48h omission or refill."""
+    from app.models.models import Event, Sport, WinProbSnapshot
+    from app.tasks import event_chart_backfill as ecb
+
+    now_utc = datetime.now(timezone.utc)
+    kickoff = (now_utc - timedelta(hours=2)).replace(second=0, microsecond=0)
+    sport = Sport(id=1, key="basketball_nba", name="NBA")
+    ev = Event(
+        id=9505,
+        sport_id=1,
+        sport=sport,
+        home_team_name="Heat",
+        away_team_name="Knicks",
+        commence_time=kickoff,
+        commence_time_source="espn",
+        external_id="espn-9505",
+        status="live",
+        win_probability_sources={},
+        box_score_data={},
+    )
+    old_row = WinProbSnapshot(
+        id=9000,
+        event_id=9505,
+        source="kalshi",
+        captured_at=kickoff - timedelta(hours=120),
+        home_win_probability=0.50,
+        away_win_probability=0.50,
+    )
+    in_game_rows = [
+        WinProbSnapshot(
+            id=9001 + i,
+            event_id=9505,
+            source="kalshi",
+            captured_at=kickoff + timedelta(minutes=i),
+            home_win_probability=0.52,
+            away_win_probability=0.48,
+        )
+        for i in range(1, 120)
+    ]
+
+    refill_seen: list[int] = []
+
+    async def _stub_plan(db, event, *, served_points, allow_claim=True, prefetched_first_venue_market_at=None):
+        refill_seen.append(served_points)
+        return {"enqueue": served_points < ecb.THIN_MAX_EXPECTED_POINTS, "served_points": served_points}
+
+    monkeypatch.setattr(ecb, "plan_on_demand_fill", _stub_plan)
+    monkeypatch.setattr("app.tasks.backfill_event_chart_history.apply_async", lambda **kw: None)
+
+    for hours, expect_omitted, expect_points in (
+        (24, False, 119),
+        (48, False, 119),
+        (168, True, 120),
+    ):
+        cutoff_min_seen = []
+
+        async def _spy_wp_pg(*args, min_captured_at=None, **kwargs):
+            cutoff_min_seen.append(min_captured_at)
+            rows = list(in_game_rows)
+            if min_captured_at is None or old_row.captured_at >= min_captured_at:
+                rows.insert(0, old_row)
+            return rows
+
+        async def _spy_eligible_count(db, event_id, *, before, end_cap=None, min_captured_at=None, limit, **kw):
+            if min_captured_at is not None and min_captured_at >= before:
+                return len(in_game_rows)
+            if min_captured_at is not None and old_row.captured_at < min_captured_at:
+                return len(in_game_rows)
+            return len(in_game_rows) + (1 if old_row.captured_at < before else 0)
+
+        db, _ = _make_live_history_test_env(
+            monkeypatch, event=ev, odds_pg_rows=[], wp_pg_rows=[], split_rows=[]
+        )
+        monkeypatch.setattr(events_route, "_read_win_prob_since_start_pg", _spy_wp_pg)
+        monkeypatch.setattr(events_route, "_count_eligible_venue_win_prob_pg", _spy_eligible_count)
+        refill_seen.clear()
+        payload = await events_route.get_event_odds_history(
+            9505,
+            hours=hours,
+            chart_range=events_route.EVENT_HISTORY_RANGE_SINCE_START,
+            db=db,
+            fresh=False,
+        )
+        assert cutoff_min_seen and cutoff_min_seen[0] is not None
+        assert payload["pre_window_omitted"] is expect_omitted, f"hours={hours}"
+        assert refill_seen == [expect_points], f"hours={hours}: {refill_seen}"
+        assert payload["on_demand_backfill"]["enqueue"] is (not expect_omitted)
+
+
+def test_certain_since_start_venue_points_excludes_boundary_candles_and_estimates():
+    wp_floor = NOW - timedelta(minutes=25)
+    win_prob_history = {
+        "kalshi": [
+            # Boundary row strictly before wp_floor — excluded.
+            {"timestamp": (wp_floor - timedelta(minutes=2)).isoformat(), "game_state": {}},
+            # Candle inside >= wp_floor — could be dropped by hidden pre-floor live reading.
+            {
+                "timestamp": (wp_floor + timedelta(minutes=1)).isoformat(),
+                "game_state": {"poll_type": "history_backfill", "backfill_source": "kalshi_candlesticks"},
+            },
+            # Estimated-time backfill row inside >= wp_floor — excluded.
+            {
+                "timestamp": (wp_floor + timedelta(minutes=2)).isoformat(),
+                "game_state": {"backfilled": True, "seconds_left": 120},
+            },
+            # Genuine observations (plain and observed span) at/after wp_floor — counted.
+            {"timestamp": wp_floor.isoformat(), "game_state": {}},
+            {"timestamp": (wp_floor + timedelta(minutes=5)).isoformat(), "game_state": {}},
+        ],
+        "polymarket": [
+            {"timestamp": (wp_floor + timedelta(minutes=10)).isoformat(), "game_state": {}},
+        ],
+        # Non-venue series ignored.
+        "espn": [
+            {"timestamp": (wp_floor + timedelta(minutes=10)).isoformat(), "game_state": {}},
+        ],
+    }
+    assert events_route._certain_since_start_venue_points(win_prob_history, wp_floor) == 3

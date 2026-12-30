@@ -59,12 +59,17 @@ SERVED_AFFINITY_VOCABULARY = {
     "golf_dp_world",
     "golf_lpga",
     "golf_liv",
+    # beside the tours, when all four hold one level: the website's Golf row (#14100)
+    "golf",
     "mma",
     "boxing",
     "cricket",
     "rugby",
     "aussierules",
-    "motorsport",
+    # `motorsport` is still accepted on write and is served under this name (#14100)
+    "motorsports",
+    "lacrosse",
+    "chess",
     "esports",
     # beyond sports
     "politics",
@@ -80,7 +85,9 @@ SERVED_AFFINITY_VOCABULARY = {
 
 def test_served_vocabulary_is_exactly_this_list():
     """The keys a client can read are pinned, so adding a sport is a decision."""
-    assert set(SPORT_KEY_TO_CATEGORY.values()) == SERVED_AFFINITY_VOCABULARY
+    one_golf_level = _compress_sport_affinities(_expand_sport_affinities({"golf": 0.3}))
+    served = set(SPORT_KEY_TO_CATEGORY.values()) | set(one_golf_level)
+    assert served == SERVED_AFFINITY_VOCABULARY
 
 
 def test_every_served_key_is_accepted_back_on_write():

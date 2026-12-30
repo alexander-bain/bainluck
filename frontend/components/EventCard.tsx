@@ -35,6 +35,7 @@ import { FirstTapActionNote, useFirstTapNote } from "@/components/FirstTapAction
 import { cardProjectedFinal, liveCardProjectedFinal, projectedFinalLabel } from "@/lib/projectedFinalPair";
 import ProjectedFinalLine from "@/components/ProjectedFinalLine";
 import { finalForecastComparison, finalScorePeriod } from "@/lib/finalForecastComparison";
+import { withReaderZone } from "@/lib/readerClock";
 import {
   hasNoReportedResult,
   isFinishedStatus,
@@ -599,10 +600,10 @@ export default function EventCard({
   tomorrow.setDate(tomorrow.getDate() + 1);
   const isTomorrow = gameTime.toDateString() === tomorrow.toDateString();
   
-  const timeStr = gameTime.toLocaleTimeString("en-US", {
+  const timeStr = withReaderZone(gameTime.toLocaleTimeString("en-US", {
     hour: "numeric",
     minute: "2-digit",
-  });
+  }), gameTime);
   
   // For upcoming: show "Today 7:00 PM" or "Mar 8 7:00 PM" — or, when the
   // start has not been announced (#8841), the day and "TBD" with no clock.
@@ -940,11 +941,13 @@ export default function EventCard({
                 <TeamNameLink
                   name={event.home_team}
                   sportKey={event.sport}
+                  teamSlug={event.home_team_data?.slug}
                   className={cn(
                     sharedTeamSizeClass,
-                    "font-medium truncate hover:underline",
+                    "font-medium truncate",
                     homeNameClass,
                   )}
+                  linkClassName="hover:underline"
                 />
                 {/* #2764 — the prior, beside the name it is about. Grey on BOTH
                     rows, winner included: bold on this card means "this is what
@@ -1030,7 +1033,7 @@ export default function EventCard({
                 className="text-xs text-text-muted py-0.5"
                 data-testid="event-card-no-probability"
               >
-                No price yet
+                No probability yet
               </p>
             )}
 
@@ -1050,11 +1053,13 @@ export default function EventCard({
                 <TeamNameLink
                   name={event.away_team}
                   sportKey={event.sport}
+                  teamSlug={event.away_team_data?.slug}
                   className={cn(
                     sharedTeamSizeClass,
-                    "font-medium truncate hover:underline",
+                    "font-medium truncate",
                     awayNameClass,
                   )}
+                  linkClassName="hover:underline"
                 />
                 {/* #2764 — the away side's prior (see the home row above).
                     #6238 — withheld on a draw-priced sport: it is the opening

@@ -19,9 +19,13 @@ market suffixes. No venue `/series` read was taken for this ship, so the
 controls below are the Valorant series this repo registers by name plus the
 bare legacy alias, not a census of every KXVAL* series on Kalshi.
 
-WHAT WOULD MAKE THIS FILE VACUOUS: a matcher that answered None for everything,
-or a deleted `kxval` stem. The esports controls fail on both, and the strawman
-re-runs the specimens without the carve-out and requires the old wrong answer.
+WHAT WOULD MAKE THIS FILE VACUOUS: a matcher that answered None for everything.
+The esports controls fail on that, and the strawman puts the bare stem back and
+requires the old wrong answer.
+
+2026-12-23: the two council series were carved out by name first. The stem itself
+now ends at the hyphen, so no word that merely starts with "KXVAL" is claimed;
+`test_a_ticker_start_is_not_the_sport_11234.py` holds the whole class.
 """
 
 import pytest
@@ -86,8 +90,12 @@ def test_game_vs_futures_precedence_is_unchanged_for_valorant():
 
 
 def test_the_old_matcher_would_fail_this_file(monkeypatch):
-    """Strawman: without the carve-out both specimens answer esports again."""
-    monkeypatch.setattr(sport_keys, "KALSHI_TICKER_PREFIXES_NOT_A_SPORT", frozenset())
+    """Strawman: with the bare stem back, both specimens answer esports again."""
+    monkeypatch.setattr(
+        sport_keys,
+        "KALSHI_FUTURES_TICKER_TO_SPORT_KEY",
+        {**sport_keys.KALSHI_FUTURES_TICKER_TO_SPORT_KEY, "kxval": "esports"},
+    )
     for ticker, _name, _series in ELECTIONS:
         assert sport_keys.get_sport_key_from_ticker(ticker) == "esports"
 
@@ -196,18 +204,16 @@ class _RecordingDb:
 
 @pytest.mark.asyncio
 async def test_the_bulk_ticker_sweep_does_not_restamp_them_esports(monkeypatch):
-    """`fix-sport-categories` sweeps `LIKE 'kxval%'`; without the carve-out it
-    would write esports back onto both council series after any repair."""
+    """`fix-sport-categories` sweeps `LIKE '<prefix>%'` over the maps. No prefix may
+    reach a council series, or it would write esports back after any repair."""
     from app.routes import admin_matching
 
     monkeypatch.setattr(admin_matching, "_check_admin_secret", lambda *a, **k: None)
     db = _RecordingDb()
     await admin_matching.fix_sport_categories(request=None, secret="x", db=db)
 
-    kxval = [(sql, p) for sql, p in db.statements if p.get("pattern") == "kxval%"]
-    assert len(kxval) == 1
-    sql, params = kxval[0]
-    assert "NOT LIKE" in sql
-    for carved in ("kxvalladolidcouncil%", "kxvalenciacouncil%"):
-        assert carved in params.values()
-        assert all(carved in p.values() for _, p in db.statements), carved
+    patterns = [params["pattern"] for _sql, params in db.statements]
+    assert "kxvalorant%" in patterns
+    for ticker, _name, _series in ELECTIONS:
+        claimed = [p for p in patterns if ticker.lower().startswith(p.rstrip("%"))]
+        assert claimed == [], ticker

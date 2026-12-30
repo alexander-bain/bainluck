@@ -11,6 +11,7 @@ import { LADDER_COPY as COPY } from "@/lib/evals/copy";
 import {
   LADDER_AREAS,
   LADDER_STEP_ORDER,
+  type LadderAreaRow,
   type LadderCell,
   type LadderCount,
   type LadderStatus,
@@ -61,6 +62,46 @@ function CountLine({ count, truth }: { count: LadderCount; truth: FigureTruth })
           className="font-semibold text-text-primary"
         >
           {count.second.toLocaleString("en-US")}
+        </Figure>
+        {sep}
+        {count.after}
+      </span>
+    );
+  }
+  if (count.kind === "comparison") {
+    return (
+      <span>
+        {count.before}{" "}
+        <Figure
+          truth={truth}
+          value={String(count.firstNumerator)}
+          className="font-semibold text-text-primary"
+        >
+          {count.firstNumerator.toLocaleString("en-US")}
+        </Figure>{" "}
+        {COPY.ofWord}{" "}
+        <Figure
+          truth={truth}
+          value={String(count.firstDenominator)}
+          className="font-semibold text-text-primary"
+        >
+          {count.firstDenominator.toLocaleString("en-US")}
+        </Figure>{" "}
+        {count.middle}{" "}
+        <Figure
+          truth={truth}
+          value={String(count.secondNumerator)}
+          className="font-semibold text-text-primary"
+        >
+          {count.secondNumerator.toLocaleString("en-US")}
+        </Figure>{" "}
+        {COPY.ofWord}{" "}
+        <Figure
+          truth={truth}
+          value={String(count.secondDenominator)}
+          className="font-semibold text-text-primary"
+        >
+          {count.secondDenominator.toLocaleString("en-US")}
         </Figure>
         {sep}
         {count.after}
@@ -156,6 +197,72 @@ const LADDER_GRADES_SOURCE = {
   href: "https://api.bainluck.com/api/evals/ladder-grades",
 };
 
+const HUMAN_GRADES_TARGET = 200;
+const HELD_BACK_TARGET = 50;
+
+export interface LiveHumanGradeSource {
+  graded: number;
+  latest_at: string | null;
+  held_back_graded?: number | null;
+  verified_grader?: boolean | null;
+}
+
+export interface SearchHumanGradeSource {
+  as_of: string;
+  weighted_by: string;
+  practice?: {
+    searches: number;
+    graded: number;
+    excluded?: number;
+    total_weight: number;
+    right_first: number;
+    wrong_first: number;
+    unclear: number;
+    nothing_shown: number;
+  } | null;
+  held_back?: {
+    searches: number;
+    graded: number;
+  } | null;
+  verified_grader?: boolean | null;
+}
+
+function isNonNegInt(n: unknown): n is number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+}
+
+export function resolveLiveHumanGradesStatus(entry: LiveHumanGradeSource): LadderStatus {
+  if (
+    entry.verified_grader === true &&
+    isNonNegInt(entry.held_back_graded) &&
+    entry.held_back_graded >= HELD_BACK_TARGET &&
+    isNonNegInt(entry.graded) &&
+    entry.graded >= HUMAN_GRADES_TARGET
+  ) {
+    return "met";
+  }
+  return "under_way";
+}
+
+export function resolveSearchHumanGradesStatus(data: SearchHumanGradeSource): LadderStatus {
+  const hasPractice =
+    isNonNegInt(data.practice?.graded) && isNonNegInt(data.practice?.searches);
+  const hasHeldBack =
+    isNonNegInt(data.held_back?.graded) && isNonNegInt(data.held_back?.searches);
+  if (
+    data.verified_grader === true &&
+    hasPractice &&
+    hasHeldBack &&
+    data.practice!.graded >= data.practice!.searches &&
+    data.held_back!.graded >= data.held_back!.searches &&
+    data.held_back!.graded >= HELD_BACK_TARGET &&
+    data.practice!.graded + data.held_back!.graded >= HUMAN_GRADES_TARGET
+  ) {
+    return "met";
+  }
+  return "under_way";
+}
+
 const LIVE_GRADE_AREA_KEYS: Record<string, "daily_cards" | "rodeo_cards" | "groupings"> = {
   "daily-cards": "daily_cards",
   "rodeo-cards": "rodeo_cards",
@@ -216,13 +323,24 @@ function LiveHumanGradesCell({
     );
   }
 
-  const entry = state.data[fieldKey];
+  const entry = state.data[fieldKey] as LiveHumanGradeSource;
   const latestAt = entry.latest_at;
   const dated = latestAt ? pacificDayLabel(latestAt) ?? latestAt : null;
   const truth: FigureTruth | undefined = latestAt
     ? { kind: "live", asOf: latestAt, source: LADDER_GRADES_SOURCE }
     : undefined;
-  const status: LadderStatus = entry.graded >= 200 ? "met" : "under_way";
+  const hasHoldout =
+    isNonNegInt(entry.held_back_graded) && entry.held_back_graded >= HELD_BACK_TARGET;
+  const hasVerifiedGrader = entry.verified_grader === true;
+  const status = resolveLiveHumanGradesStatus(entry);
+  const coverageNote =
+    status === "met"
+      ? null
+      : !hasVerifiedGrader && !hasHoldout
+        ? "Shared coverage only. Single-grader separation and the fifty held-back items are not verified by this source."
+        : !hasVerifiedGrader
+          ? "Shared coverage only. Single-grader separation is not verified by this source."
+          : "Coverage only. Fewer than fifty held-back items are verified.";
 
   return (
     <div
@@ -245,7 +363,7 @@ function LiveHumanGradesCell({
       </div>
 
       <p className="text-caption text-text-secondary leading-snug">
-        {truth ? (
+        {status === "met" && truth ? (
           <>
             <Figure truth={truth} value={String(entry.graded)} className="font-semibold text-text-primary">
               {entry.graded.toLocaleString("en-US")}
@@ -254,12 +372,37 @@ function LiveHumanGradesCell({
             <Figure truth={truth} value="200" className="font-semibold text-text-primary">
               200
             </Figure>{" "}
-            graded.
+            graded (
+            <Figure
+              truth={truth}
+              value={String(entry.held_back_graded)}
+              className="font-semibold text-text-primary"
+            >
+              {entry.held_back_graded!.toLocaleString("en-US")}
+            </Figure>{" "}
+            held back, intended grader verified).
+          </>
+        ) : status === "met" ? (
+          `${entry.graded.toLocaleString("en-US")} of 200 graded (${entry.held_back_graded!.toLocaleString("en-US")} held back, intended grader verified).`
+        ) : truth ? (
+          <>
+            <Figure truth={truth} value={String(entry.graded)} className="font-semibold text-text-primary">
+              {entry.graded.toLocaleString("en-US")}
+            </Figure>{" "}
+            {COPY.ofWord}{" "}
+            <Figure truth={truth} value="200" className="font-semibold text-text-primary">
+              200
+            </Figure>{" "}
+            shared grades logged.
           </>
         ) : (
-          `${entry.graded.toLocaleString("en-US")} of 200 graded.`
+          `${entry.graded.toLocaleString("en-US")} of 200 shared grades logged.`
         )}
       </p>
+
+      {coverageNote && (
+        <p className="text-micro text-text-muted leading-snug">{coverageNote}</p>
+      )}
 
       {truth && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -291,7 +434,16 @@ function SearchHumanGradesCell({
   stepTitle: string;
   state: EvalsSearchState;
 }) {
-  if (state.status === "unavailable") {
+  const readyData =
+    state.status === "ready" ? (state.data as SearchHumanGradeSource) : null;
+  const hasPractice =
+    readyData !== null &&
+    isNonNegInt(readyData.practice?.graded) &&
+    isNonNegInt(readyData.practice?.searches);
+
+  if (state.status === "unavailable" || (state.status === "ready" && !hasPractice)) {
+    const errorRetry =
+      state.status === "unavailable" && state.reason === "error" ? state.onRetry : undefined;
     return (
       <div
         data-testid="evals-ladder-cell-search-humanGrades"
@@ -304,13 +456,13 @@ function SearchHumanGradesCell({
           <span className={`${CHIP_SHAPE} ${RESULT_TONE.unknown}`}>not available</span>
         </div>
         <p className="text-caption text-text-secondary leading-snug">
-          Owner grades of what Search served are not available right now.
+          Search grade coverage is not available right now.
         </p>
-        {state.reason === "error" && state.onRetry && (
+        {errorRetry && (
           <div>
             <button
               type="button"
-              onClick={state.onRetry}
+              onClick={errorRetry}
               data-testid="evals-search-retry"
               className="min-h-[44px] rounded-xl border border-surface-border bg-surface-elevated px-3 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
             >
@@ -340,24 +492,36 @@ function SearchHumanGradesCell({
           </span>
         </div>
         <p className="text-caption text-text-secondary leading-snug">
-          Loading owner grades of what Search served…
+          Loading Search grade coverage…
         </p>
       </div>
     );
   }
 
-  const { data } = state;
+  const data = readyData!;
+  const practice = data.practice!;
+  const hasHeldBack =
+    isNonNegInt(data.held_back?.graded) && isNonNegInt(data.held_back?.searches);
   const truth: FigureTruth = {
     kind: state.refreshError ? "last_run" : "live",
     asOf: data.as_of,
     source: SEARCH_EVALS_SOURCE,
   };
   const dated = pacificDayLabel(data.as_of) ?? data.as_of;
-  const status: LadderStatus =
-    data.practice.graded >= data.practice.searches &&
-    data.held_back.graded >= data.held_back.searches
-      ? "met"
-      : "under_way";
+  const status = resolveSearchHumanGradesStatus(data);
+  const hasVerifiedGrader = data.verified_grader === true;
+  const coverageNote =
+    status === "met"
+      ? null
+      : !hasHeldBack
+        ? "Coverage only. Held-back split is missing, and single-grader separation is not verified by this source."
+        : data.held_back!.graded < HELD_BACK_TARGET && !hasVerifiedGrader
+          ? "Shared coverage only. Fewer than fifty held-back items are graded, and single-grader separation is not verified by this source."
+          : data.held_back!.graded < HELD_BACK_TARGET
+            ? "Coverage only. Fewer than fifty held-back items are graded."
+            : !hasVerifiedGrader
+              ? "Shared coverage only. Single-grader separation is not verified by this source."
+              : "Coverage only. Full target is not reached yet.";
 
   return (
     <div
@@ -378,51 +542,63 @@ function SearchHumanGradesCell({
       </div>
 
       <p className="text-caption text-text-secondary leading-snug">
-        Owner grades of what Search served, as of {dated} (
-        <Figure truth={truth} value={String(data.practice.graded)} className="font-semibold text-text-primary">
-          {data.practice.graded.toLocaleString("en-US")}
+        {hasVerifiedGrader ? "Verified-grader Search coverage" : "Shared Search grade coverage"}, as of{" "}
+        <time dateTime={data.as_of}>{dated}</time> (
+        <Figure truth={truth} value={String(practice.graded)} className="font-semibold text-text-primary">
+          {practice.graded.toLocaleString("en-US")}
         </Figure>{" "}
         of{" "}
-        <Figure truth={truth} value={String(data.practice.searches)} className="font-semibold text-text-primary">
-          {data.practice.searches.toLocaleString("en-US")}
+        <Figure truth={truth} value={String(practice.searches)} className="font-semibold text-text-primary">
+          {practice.searches.toLocaleString("en-US")}
         </Figure>{" "}
         practice searches, weighted by how often each is searched
-        {(data.practice.excluded ?? 0) > 0 && (
+        {(practice.excluded ?? 0) > 0 && (
           <>
             ;{" "}
-            <Figure truth={truth} value={String(data.practice.excluded)} className="font-semibold text-text-primary">
-              {(data.practice.excluded ?? 0).toLocaleString("en-US")}
+            <Figure truth={truth} value={String(practice.excluded)} className="font-semibold text-text-primary">
+              {(practice.excluded ?? 0).toLocaleString("en-US")}
             </Figure>{" "}
             left out as incomplete, not judged, or graded before the empty-search change
           </>
         )}
-        ;{" "}
-        <Figure truth={truth} value={String(data.held_back.graded)} className="font-semibold text-text-primary">
-          {data.held_back.graded.toLocaleString("en-US")}
-        </Figure>{" "}
-        of{" "}
-        <Figure truth={truth} value={String(data.held_back.searches)} className="font-semibold text-text-primary">
-          {data.held_back.searches.toLocaleString("en-US")}
-        </Figure>{" "}
-        held-back searches kept apart):{" "}
+        {hasHeldBack ? (
+          <>
+            ;{" "}
+            <Figure truth={truth} value={String(data.held_back!.graded)} className="font-semibold text-text-primary">
+              {data.held_back!.graded.toLocaleString("en-US")}
+            </Figure>{" "}
+            of{" "}
+            <Figure truth={truth} value={String(data.held_back!.searches)} className="font-semibold text-text-primary">
+              {data.held_back!.searches.toLocaleString("en-US")}
+            </Figure>{" "}
+            held-back searches kept apart
+          </>
+        ) : (
+          "; held-back split not reported"
+        )}
+        ):{" "}
         Right result first{" "}
-        <Figure truth={truth} value={String(data.practice.right_first)} className="font-semibold text-text-primary">
-          {data.practice.right_first.toLocaleString("en-US")}
+        <Figure truth={truth} value={String(practice.right_first)} className="font-semibold text-text-primary">
+          {practice.right_first.toLocaleString("en-US")}
         </Figure>
         , wrong result first{" "}
-        <Figure truth={truth} value={String(data.practice.wrong_first)} className="font-semibold text-text-primary">
-          {data.practice.wrong_first.toLocaleString("en-US")}
+        <Figure truth={truth} value={String(practice.wrong_first)} className="font-semibold text-text-primary">
+          {practice.wrong_first.toLocaleString("en-US")}
         </Figure>
         , could not tell what they wanted{" "}
-        <Figure truth={truth} value={String(data.practice.unclear)} className="font-semibold text-text-primary">
-          {data.practice.unclear.toLocaleString("en-US")}
+        <Figure truth={truth} value={String(practice.unclear)} className="font-semibold text-text-primary">
+          {practice.unclear.toLocaleString("en-US")}
         </Figure>
         , nothing shown{" "}
-        <Figure truth={truth} value={String(data.practice.nothing_shown)} className="font-semibold text-text-primary">
-          {data.practice.nothing_shown.toLocaleString("en-US")}
+        <Figure truth={truth} value={String(practice.nothing_shown)} className="font-semibold text-text-primary">
+          {practice.nothing_shown.toLocaleString("en-US")}
         </Figure>
         .
       </p>
+
+      {coverageNote && (
+        <p className="text-micro text-text-muted leading-snug">{coverageNote}</p>
+      )}
 
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <TruthChip truth={truth} />
@@ -440,11 +616,13 @@ function SearchHumanGradesCell({
 }
 
 export interface LadderSectionProps {
+  areas?: readonly LadderAreaRow[];
   ladderGradesState?: EvalsLadderGradesState;
   searchEvalState?: EvalsSearchState;
 }
 
 export default function LadderSection({
+  areas = LADDER_AREAS,
   ladderGradesState = { status: "unavailable" },
   searchEvalState = { status: "unavailable" },
 }: LadderSectionProps) {
@@ -499,7 +677,7 @@ export default function LadderSection({
             </tr>
           </thead>
           <tbody className="block md:table-row-group divide-y divide-surface-border">
-            {LADDER_AREAS.map((area) => (
+            {areas.map((area) => (
               <tr
                 key={area.key}
                 data-testid={`evals-ladder-row-${area.key}`}
@@ -512,6 +690,43 @@ export default function LadderSection({
                   <h3 className="text-body font-semibold md:text-title-3 text-text-primary break-words">
                     {area.name}
                   </h3>
+                  {area.note && (
+                    <div
+                      data-testid={`evals-ladder-note-${area.key}`}
+                      data-truth-scope={area.note.truth.kind}
+                      className="mt-2 rounded-lg border border-surface-border bg-surface-deep/40 p-2.5 space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <time
+                          dateTime={area.note.truth.asOf}
+                          className="text-micro text-text-secondary"
+                        >
+                          {pacificDayLabel(area.note.truth.asOf) ?? area.note.truth.asOf}
+                        </time>
+                        <TruthChip truth={area.note.truth} />
+                      </div>
+                      {area.note.items.map((item, idx) => (
+                        <p key={idx} className="text-micro text-text-secondary leading-snug">
+                          <CountLine count={item} truth={area.note!.truth} />
+                        </p>
+                      ))}
+                      {(area.note.footnote || area.note.footnoteSource) && (
+                        <p className="text-micro text-text-muted leading-snug">
+                          {area.note.footnote}{" "}
+                          {area.note.footnoteSource && (
+                            <a
+                              href={area.note.footnoteSource.href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="underline text-text-secondary hover:text-text-primary"
+                            >
+                              {area.note.footnoteSource.label}
+                            </a>
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </th>
                 {LADDER_STEP_ORDER.map((stepKey) => {
                   const step = COPY.steps[stepKey];

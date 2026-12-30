@@ -11,6 +11,9 @@ import os
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.services.activitykit_fast_score_refresh import (
+    refresh_active_live_activity_scores,
+)
 from app.services.activitykit_start_dispatch import (
     EnvAPNsTransportPool,
     RedisStartDedupStore,
@@ -33,12 +36,23 @@ async def run_activitykit_start_dispatch() -> dict:
         sessions = async_sessionmaker(engine, expire_on_commit=False)
         transports = EnvAPNsTransportPool(bundle_id=config.bundle_id)
         dedup = RedisStartDedupStore()
+        # The switch that turns the fast score read off for running cards (#10542).
+        fast_refresh_enabled = (
+            os.environ.get("ACTIVITYKIT_FAST_SCORE_REFRESH_ENABLED", "true").lower()
+            != "false"
+        )
+        score_refresher = (
+            (lambda event_ids: refresh_active_live_activity_scores(sessions, event_ids))
+            if fast_refresh_enabled
+            else None
+        )
         summary = await dispatch_kickoff_starts(
             sessions,
             transports,
             config.provider_token,
             dedup,
             min_app_version=min_version,
+            score_refresher=score_refresher,
         )
         result = summary.as_dict()
     except Exception:

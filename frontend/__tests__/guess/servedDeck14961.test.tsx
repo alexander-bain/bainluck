@@ -313,7 +313,7 @@ describe("the pages on the served deck", () => {
     await mount(<RodeoPage />);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/api\/guess\/rodeo\/cards\?limit=120$/);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/api\/guess\/rodeo\/cards\?limit=200$/);
     expect(SERVED_PROMPTS.has(rodeoPrompt())).toBe(true);
     expect(BANK_PROMPTS.has(rodeoPrompt())).toBe(false);
     const note = byTestId(host, "rodeo-footnote")?.textContent ?? "";

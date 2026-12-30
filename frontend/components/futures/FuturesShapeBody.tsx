@@ -23,6 +23,7 @@ import {
 import { outcomeRowVerdict } from "@/components/futures/OutcomeRow";
 import { ATLAS_STATE_COPY } from "@/components/atlas/atlasStateCopy";
 import { SERIES_COLORS } from "@/lib/seriesColors";
+import { isVoided, VOIDED_LABEL } from "@/lib/settledResultDisplay";
 
 /**
  * Retain each continuing contender's color slot across cohort changes
@@ -372,6 +373,26 @@ export default function FuturesShapeBody({
 
   if (!bodyKind || bodyKind === "quantity" || orderedOutcomes.length === 0) {
     return null;
+  }
+
+  // #12656 (175: A) — the venue voided the market, so there is no chance and no
+  // result to draw. Each name carries the ruled words, as in the page's other layout.
+  if (isResolved && orderedOutcomes.every(isVoided)) {
+    return (
+      <section
+        data-testid="atlas-voided-body"
+        className="divide-y divide-surface-border rounded-card border border-surface-border bg-surface-card px-5 py-2 shadow-card"
+      >
+        {orderedOutcomes.map((row) => (
+          <div key={row.id} data-testid="atlas-voided-row" className="py-3">
+            <p className="text-sm font-semibold text-text-primary">
+              {boardOutcomeLabel(row.name, marketName)}
+            </p>
+            <p className="text-xs font-medium text-text-secondary">{VOIDED_LABEL}</p>
+          </div>
+        ))}
+      </section>
+    );
   }
 
   const isMultiVenue = (sourceCount ?? 1) > 1;

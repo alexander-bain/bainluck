@@ -50,6 +50,8 @@ numbers are banked in the constant's docstring instead.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 import ast
 import inspect
 import re
@@ -330,7 +332,7 @@ class TestTheBoundIsAnActualBound:
         assert db.arm_statements == []
 
     def test_the_arm_budget_is_env_tunable(self):
-        src = inspect.getsource(events_mod)
+        src = events_and_search_source()
         assert 'os.getenv("TYPEAHEAD_OUTCOME_ARM_TIMEOUT_MS"' in src
 
     def test_the_arm_budget_is_well_under_the_request_deadline(self):

@@ -211,9 +211,10 @@ struct ContainerHubView: View {
 
     private func hub(_ presentation: ContainerHubPresentation) -> some View {
         let setName = presentation.title ?? displayName
-        let alertsContextId = "set-hub:\(vm.slug)"
+        // The served name, so a set opened from a shared address is the one its card already follows (#15382).
+        let alertsContextId = "set-hub:\(presentation.response.slug)"
         let followSubject = FollowedSubject295A.set(
-            slug: vm.slug,
+            slug: presentation.response.slug,
             setKind: .container,
             name: setName
         )

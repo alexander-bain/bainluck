@@ -26,6 +26,7 @@ from tests.test_daily_real_card_label_set_14562 import (
 )
 
 ROOT = "/api/admin/ranking/label"
+COMPARE_ANSWERS = f"{ROOT}/comparison-answers"
 URL = f"{ROOT}/batch/{fc.BATCH}"
 EXPORT = f"{ROOT}/comparisons-export"
 SUMMARY = f"{ROOT}/summary?batch_id={fc.BATCH}"
@@ -182,13 +183,18 @@ def client(role="owner"):
     )
 
 
-def answer(item, value):
-    return {
+def answer(item, value, *, labels=True):
+    body = {
         "batch_id": fc.BATCH,
         "position": item["position"],
         "item_key": item["item_key"],
         "answer": value,
     }
+    if labels is True:
+        body["comparison_labels"] = [c["label"] for c in fc.CHOICES]
+    elif labels is not False and labels is not None:
+        body["comparison_labels"] = labels
+    return body
 
 
 @pytest.mark.asyncio
@@ -208,7 +214,7 @@ async def test_web_opt_in_and_owner_gates(owner_db):
         assert [c["label"] for c in data["choices"]] == [
             "Left",
             "Right",
-            "Both are great",
+            "Both are good",
             "Neither",
         ]
         assert [c["value"] for c in data["choices"]] == [
@@ -927,8 +933,15 @@ async def test_new_picks_flow_to_later_comparisons_and_restore_the_deal(new_pick
         assert {item["item_key"] for item in items} == set(keys)
         for i, item in enumerate(items):
             body = dict(
-                answer(item, "great" if i % 2 else "keep"), batch_id=FUN_BASELINE
+                answer(item, "great" if i % 2 else "keep", labels=False),
+                batch_id=FUN_BASELINE,
             )
+            if i == 0:
+                bad_body = {
+                    **body,
+                    "comparison_labels": [c["label"] for c in fc.CHOICES],
+                }
+                assert (await c.post(ROOT + "/answers", json=bad_body)).status_code == 422
             r = await c.post(ROOT + "/answers", json=body)
             assert r.status_code == 200, r.text
         # Ordinary grades use the database clock. Align the fixture with
@@ -1175,3 +1188,342 @@ async def test_restoring_does_not_accept_a_pair_of_swapped_catalog_ids(new_picks
         _AsyncSessionAdapter(db), "user:1", now[0], restoring=True
     )
     assert [m.key for m in rows] == [keys[2]]
+
+
+@pytest.mark.asyncio
+async def test_saved_both_answer_from_prior_label_stays_valid_on_export_and_consistency(
+    owner_db,
+):
+    """Saved 'both' grades remain valid even when older snapshots carry the prior label."""
+    db, now = owner_db
+    legacy_choices = [
+        {"value": "left", "label": "Left", "hint": ""},
+        {"value": "right", "label": "Right", "hint": ""},
+        {"value": "both", "label": "Both are great", "hint": ""},
+        {"value": "neither", "label": "Neither", "hint": ""},
+    ]
+    a, b = fixture_keys(2)
+    orig_key = "choice-" + "a" * 64
+    repeat_key = "choice-" + "b" * 64
+    prior_time = now[0] - timedelta(days=1)
+    db.add(
+        RankingGrade(
+            slate_id=fc.BATCH,
+            surface=fc.SURFACE,
+            grader="user:1",
+            expert=True,
+            position=1,
+            item_key=orig_key,
+            grade=fc.ENCODE["both"],
+            graded_at=prior_time,
+            served_card_json={
+                "comparison": {
+                    "kind": "market",
+                    "left_keys": [a],
+                    "right_keys": [b],
+                    "repeat_of": None,
+                },
+                "choices": legacy_choices,
+            },
+        )
+    )
+    db.add(
+        RankingGrade(
+            slate_id=fc.BATCH,
+            surface=fc.SURFACE,
+            grader="user:1",
+            expert=True,
+            position=2,
+            item_key=repeat_key,
+            grade=fc.ENCODE["both"],
+            graded_at=prior_time + timedelta(minutes=5),
+            served_card_json={
+                "comparison": {
+                    "kind": "market",
+                    "left_keys": [b],
+                    "right_keys": [a],
+                    "repeat_of": orig_key,
+                },
+                "choices": legacy_choices,
+            },
+        )
+    )
+    db.commit()
+
+    async with client() as c:
+        exported = (await c.get(EXPORT)).json()
+        assert exported["count"] == 2
+        assert [row["answer"] for row in exported["rows"]] == ["both", "both"]
+        assert exported["consistency"] == {"compared": 1, "matched": 1}
+
+        data = (await c.get(URL)).json()
+        assert [choice["label"] for choice in data["choices"]] == [
+            "Left",
+            "Right",
+            "Both are good",
+            "Neither",
+        ]
+        res = await c.post(f"{ROOT}/answers", json=answer(data["items"][0], "both"))
+        assert res.status_code == 200
+        assert res.json()["answer"] == "both"
+        saved = (
+            db.query(RankingGrade)
+            .filter_by(item_key=data["items"][0]["item_key"])
+            .one()
+        )
+        assert saved.grade == fc.ENCODE["both"]
+        assert saved.served_card_json["choices"] == fc.CHOICES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_answer", ["both", "left"])
+async def test_in_progress_same_day_deal_survives_label_transition(
+    owner_db, monkeypatch, first_answer
+):
+    """A same-day deal created before the label rename resumes, retries, and saves cleanly."""
+    db, _ = owner_db
+    # Simulate base revision serving the prior display label when the deal started.
+    with monkeypatch.context() as mp:
+        mp.setattr(fc, "CHOICES", fc._KEY_CHOICES)
+        async with client() as c:
+            before = (await c.get(URL)).json()
+            assert len(before["items"]) == 50
+            first_item = before["items"][0]
+            second_item = before["items"][1]
+            save_first = await c.post(
+                f"{ROOT}/answers", json=answer(first_item, first_answer)
+            )
+            assert save_first.status_code == 200
+            assert (
+                db.query(RankingGrade)
+                .filter_by(surface=fc.SURFACE, item_key=first_item["item_key"])
+                .one()
+                .served_card_json["choices"]
+                == fc._KEY_CHOICES
+            )
+
+    new_choices = fc.CHOICES
+    assert [x["label"] for x in new_choices] == [
+        "Left",
+        "Right",
+        "Both are good",
+        "Neither",
+    ]
+
+    async with client() as c:
+        reopened = await c.get(URL)
+        assert reopened.status_code == 200
+        data = reopened.json()
+        assert data["already_completed"] == 1
+        assert len(data["items"]) == 49
+        assert [x["label"] for x in data["choices"]] == [
+            "Left",
+            "Right",
+            "Both are good",
+            "Neither",
+        ]
+        assert data["items"][0]["item_key"] == second_item["item_key"]
+
+        # Summary remains available.
+        summary = await c.get(SUMMARY)
+        assert summary.status_code == 200
+        assert summary.json()["done_count"] == 1
+
+        # Idempotent retry of the already-saved first answer from a stale tab
+        # (omitting comparison_labels, matching 58bb2a1046) succeeds without
+        # mutating the saved prior-label snapshot.
+        retry_stale = await c.post(
+            f"{ROOT}/answers", json=answer(first_item, first_answer, labels=False)
+        )
+        assert retry_stale.status_code == 200
+        assert (
+            db.query(RankingGrade)
+            .filter_by(surface=fc.SURFACE, item_key=first_item["item_key"])
+            .one()
+            .served_card_json["choices"]
+            == fc._KEY_CHOICES
+        )
+
+        # Submitting card 2 from a stale tab (omitting comparison_labels or sending
+        # the retired label list) requires refresh instead of storing mismatched wording.
+        for stale_labels in (False, [x["label"] for x in fc._KEY_CHOICES]):
+            stale_next = await c.post(
+                f"{ROOT}/answers",
+                json=answer(second_item, "both", labels=stale_labels),
+            )
+            assert stale_next.status_code == 409
+            assert (
+                db.query(RankingGrade)
+                .filter_by(surface=fc.SURFACE, item_key=second_item["item_key"])
+                .one_or_none()
+                is None
+            )
+
+        # Conflicting answer for the same item_key is still rejected.
+        conflict_ans = "right" if first_answer != "right" else "left"
+        assert (
+            await c.post(f"{ROOT}/answers", json=answer(first_item, conflict_ans))
+        ).status_code == 409
+
+        # Saving the next comparison after refresh succeeds and records the new CHOICES snapshot.
+        next_save = await c.post(f"{ROOT}/answers", json=answer(second_item, "both"))
+        assert next_save.status_code == 200
+        saved_second = (
+            db.query(RankingGrade)
+            .filter_by(surface=fc.SURFACE, item_key=second_item["item_key"])
+            .one()
+        )
+        assert saved_second.served_card_json["choices"] == new_choices
+
+        # Genuinely changed card / stale item_key is still rejected with 409.
+        tampered = {**data["items"][1], "item_key": "choice-" + "f" * 64}
+        assert (
+            await c.post(f"{ROOT}/answers", json=answer(tampered, "left"))
+        ).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_stale_tab_card_one_without_labels_requires_refresh(owner_db):
+    """A stale tab on card 1 (zero prior saves) cannot silently store new wording."""
+    db, _ = owner_db
+    async with client() as c:
+        first_item = (await c.get(URL)).json()["items"][0]
+        for stale_labels in (False, [x["label"] for x in fc._KEY_CHOICES]):
+            res = await c.post(
+                f"{ROOT}/answers",
+                json=answer(first_item, "both", labels=stale_labels),
+            )
+            assert res.status_code == 409
+            assert db.query(RankingGrade).filter_by(surface=fc.SURFACE).count() == 0
+
+        ok = await c.post(f"{ROOT}/answers", json=answer(first_item, "both"))
+        assert ok.status_code == 200
+        saved = (
+            db.query(RankingGrade)
+            .filter_by(surface=fc.SURFACE, item_key=first_item["item_key"])
+            .one()
+        )
+        assert saved.served_card_json["choices"] == fc.CHOICES
+
+
+def test_format_trial_presentation_receipt_survives_label_transition(monkeypatch):
+    """An offline presentation receipt captured with the prior label replays cleanly."""
+    import importlib
+
+    tools_dir = str(Path(__file__).resolve().parents[2] / "tools" / "exceptional")
+    monkeypatch.syspath_prepend(tools_dir)
+    format_trial = importlib.import_module("format_trial")
+
+    keys = fixture_keys(4)
+    markets = [
+        fc.Market(keys[i], f"Will vessel {i} cross the strait?", f"topic-{i % 3}", "keep")
+        for i in range(4)
+    ]
+    catalog = {m.key: m for m in markets}
+    pair = fc.Choice(
+        "presentation",
+        fc.Side("How likely is this?", (markets[0],)),
+        fc.Side("Which is more likely?", (markets[0], markets[1])),
+    )
+    now_dt = datetime(2025, 3, 9, 9, tzinfo=timezone.utc)
+    # Build receipt using prior label hash (identical to 58bb2a1046).
+    captured_offers = format_trial.offers("2025-03-09", [pair], captured=now_dt)
+    replayed = format_trial._verify_offers(captured_offers, catalog, now_dt)
+    assert replayed[0]["item_key"] == captured_offers[0]["item_key"]
+
+    # Mutating a card title must still be rejected by _verify_offers.
+    mutated_catalog = {
+        **catalog,
+        markets[1].key: fc.Market(
+            markets[1].key, "Will vessel 1 dock somewhere else?", "topic-1", "keep"
+        ),
+    }
+    with pytest.raises(ValueError, match="Presentation titles or dealer receipt changed"):
+        format_trial._verify_offers(captured_offers, mutated_catalog, now_dt)
+
+
+@pytest.mark.asyncio
+async def test_comparison_answers_endpoint_and_guards(owner_db):
+    """Dedicated /comparison-answers endpoint enforces labels, owner auth, and batch scope."""
+    db, _ = owner_db
+    async with client() as c:
+        items = (await c.get(URL)).json()["items"]
+        first_item = items[0]
+        body = answer(first_item, "both")
+
+        # Stale or missing labels are rejected with 409 and write nothing.
+        for bad_labels in (False, [x["label"] for x in fc._KEY_CHOICES]):
+            res = await c.post(
+                COMPARE_ANSWERS, json=answer(first_item, "both", labels=bad_labels)
+            )
+            assert res.status_code == 409
+            assert db.query(RankingGrade).filter_by(surface=fc.SURFACE).count() == 0
+
+        # A batch that holds no comparisons is rejected with 422.
+        assert (
+            await c.post(
+                COMPARE_ANSWERS, json={**body, "batch_id": "label-triage-daily-dated"}
+            )
+        ).status_code == 422
+
+        # Owner save with matching labels succeeds and stores current wording.
+        ok = await c.post(COMPARE_ANSWERS, json=body)
+        assert ok.status_code == 200
+        assert ok.json()["answer"] == "both"
+        saved = (
+            db.query(RankingGrade)
+            .filter_by(surface=fc.SURFACE, item_key=first_item["item_key"])
+            .one()
+        )
+        assert saved.served_card_json["choices"] == fc.CHOICES
+
+        # Idempotent retry succeeds; conflicting retry returns 409.
+        assert (await c.post(COMPARE_ANSWERS, json=body)).status_code == 200
+        assert (
+            await c.post(COMPARE_ANSWERS, json=answer(first_item, "left"))
+        ).status_code == 409
+
+    for role in ("reader", "other"):
+        async with client(role) as c:
+            assert (await c.post(COMPARE_ANSWERS, json=body)).status_code == 403
+
+
+def test_grade_sorting_handles_mixed_naive_and_utc_timestamps():
+    """Mixed offset-naive and UTC-aware graded_at rows sort cleanly by UTC instant."""
+    early_naive = datetime(2025, 3, 9, 9, 0, 0)  # naive -> treated as 09:00Z
+    late_aware = datetime(2025, 3, 9, 9, 5, 0, tzinfo=timezone.utc)
+    mid_aware = datetime(2025, 3, 9, 9, 2, 0, tzinfo=timezone.utc)
+
+    def _row(rid: int, item_key: str, grade: str, graded_at: datetime, *, is_check: bool = False):
+        return SimpleNamespace(
+            id=rid,
+            slate_id="slate-mixed-ts",
+            surface=SURFACE_LABEL_TRIAGE,
+            grader="user:1",
+            expert=True,
+            position=1,
+            item_key=item_key,
+            grade=grade,
+            note=None,
+            graded_at=graded_at,
+            served_card_json={"is_check": True, "check_kind": "planted"} if is_check else None,
+        )
+
+    real_rows = [
+        _row(1, "item-1", "great", late_aware),
+        _row(2, "item-1", "interesting", early_naive),
+    ]
+    check_rows = [
+        _row(3, "chk-1", "dull", mid_aware, is_check=True),
+        _row(4, "chk-1", "shareable", early_naive, is_check=True),
+    ]
+
+    # _decode_grade_row decodes SURFACE_LABEL_TRIAGE DB codes:
+    # "interesting" -> "fix", "shareable" -> "keep".
+    assert [r["grade"] for r in routes.first_grades(real_rows)] == ["fix"]
+    assert [r["grade"] for r in routes.latest_grades(real_rows)] == ["great"]
+    scored = {
+        r["item_key"]: r["grade"]
+        for r in routes.grades_for_label_scoring(real_rows + check_rows)
+    }
+    assert scored == {"item-1": "great", "chk-1": "keep"}

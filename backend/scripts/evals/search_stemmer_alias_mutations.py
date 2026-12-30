@@ -52,6 +52,8 @@ from _mutation_guard import guarded_targets  # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[2]
 EVENTS = BACKEND / "app/routes/events.py"
+# #14073: the Search routes moved to routes/search.py, and this code went with them.
+SEARCH = BACKEND / "app/routes/search.py"
 
 ORACLE = "tests/test_search_stemmer_alias_and_league_demotion.py"
 
@@ -81,7 +83,7 @@ MUTANTS: list[tuple[str, Path, str, str, str, str]] = [
     ),
     (
         "alias-tier-removed",
-        EVENTS,
+        SEARCH,
         """    if _futures_alias_arms:
         _futures_tier_whens.append((or_(*_futures_alias_arms), 1))
 """,
@@ -92,7 +94,7 @@ MUTANTS: list[tuple[str, Path, str, str, str, str]] = [
     ),
     (
         "alias-arms-not-shared",
-        EVENTS,
+        SEARCH,
         """    _futures_alias_arms = _alias_futures_arms(terms)
     _futures_where_or.extend(_futures_alias_arms)""",
         "    _futures_where_or.extend(_alias_futures_arms(terms))",
@@ -124,7 +126,7 @@ MUTANTS: list[tuple[str, Path, str, str, str, str]] = [
     ),
     (
         "alias-tier-promoted-to-literal",
-        EVENTS,
+        SEARCH,
         "_futures_tier_whens.append((or_(*_futures_alias_arms), 1))",
         "_futures_tier_whens.append((or_(*_futures_alias_arms), 0))",
         ORACLE,

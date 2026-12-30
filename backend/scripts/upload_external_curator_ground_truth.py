@@ -46,11 +46,12 @@ def upload_rows(
     timeout: float = 60.0,
 ) -> dict[str, Any]:
     base = api_url.rstrip("/")
+    url = f"{base}/api/admin/discover-external-curator-ground-truth/import-rows"
     response = httpx.post(
-        f"{base}/api/admin/discover-external-curator-ground-truth/import-rows",
-        params={"secret": admin_token},
+        url,
         json=build_import_payload(rows),
-        timeout=timeout, headers=tagged(f"{base}/api/admin/discover-external-curator-ground-truth/import-rows"),
+        timeout=timeout,
+        headers=tagged(url, {"Authorization": f"Bearer {admin_token}"}),
     )
     response.raise_for_status()
     return response.json()

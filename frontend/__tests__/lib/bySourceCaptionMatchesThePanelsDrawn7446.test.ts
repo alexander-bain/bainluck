@@ -90,7 +90,7 @@ describe("#7446 — the caption cannot outrun the panels", () => {
 
     const caption = bySourceCaption(orderSourceRows(LIVE));
     expect(caption.startsWith(UNQUALIFIED)).toBe(false);
-    expect(caption).toContain("with outcomes in this cohort");
+    expect(caption).toContain("with outcomes in this group");
   });
 
   it("keeps the plain promise when every provider is drawn", () => {
@@ -145,7 +145,7 @@ describe("#7446 — the caption cannot outrun the panels", () => {
     ];
     const caption = bySourceCaption(orderSourceRows(rows));
     expect(sourceRowsExcludedFromRollup(orderSourceRows(rows))).toHaveLength(2);
-    expect(caption.match(/with outcomes in this cohort/g)).toHaveLength(1);
+    expect(caption.match(/with outcomes in this group/g)).toHaveLength(1);
     // Still one sentence about what the card IS — no count, no provider name.
     // Notice 34 keeps coverage and limitation out of the page body; the fold
     // below carries who and why.

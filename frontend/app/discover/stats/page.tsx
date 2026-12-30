@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import { trackEvent } from "@/lib/analytics";
-import { buildScorecardShareSentence } from "@/lib/share";
+import { buildOutgoingShareUrl, buildScorecardShareSentence } from "@/lib/share";
 import LoadingState from "@/components/LoadingState";
 import { CHALLENGE_SURFACES_ENABLED } from "@/lib/launchSurfaces";
 
@@ -48,8 +48,19 @@ export default function PredictionStatsPage() {
     if (!stats || stats.total === 0) return;
 
     const accuracy = Math.round(stats.accuracy * 100);
-    const shareParams = `accuracy=${accuracy}&total=${stats.total}&correct=${stats.correct}&streak=${stats.current_streak}&best=${stats.best_streak}`;
-    const shareUrl = `${window.location.origin}/discover/scorecard?${shareParams}`;
+    const shareUrl = buildOutgoingShareUrl({
+      path: "/discover/scorecard",
+      surface: "page",
+      contentType: "scorecard",
+      itemId: "scorecard",
+      params: {
+        accuracy,
+        total: stats.total,
+        correct: stats.correct,
+        streak: stats.current_streak,
+        best: stats.best_streak,
+      },
+    });
     const shareText = `I'm ${buildScorecardShareSentence({
       accuracy,
       total: stats.total,

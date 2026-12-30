@@ -48,6 +48,8 @@ export const APP_STORE_CAMPAIGNS = {
   footerGetTheApp: "web-footer-get-the-app",
   /** The /guess result's "Get the app" button after a finished game (#15585). */
   gameGetTheApp: "web-game-get-the-app",
+  /** The small line under an ad visitor's five-card score (#15273). */
+  fiveCardGetTheApp: "web-five-card-get-the-app",
 } as const;
 
 export type AppStoreCampaign = (typeof APP_STORE_CAMPAIGNS)[keyof typeof APP_STORE_CAMPAIGNS];

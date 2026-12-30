@@ -22,7 +22,7 @@ export function GuessCard({
   item,
   onGuessCompleted,
   showNextButton = true,
-  nextButtonLabel = "Next question →",
+  nextButtonLabel = "Next card →",
   onNextQuestion,
 }: GuessCardProps) {
   const isEvent = item.type === "event";

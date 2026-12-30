@@ -347,6 +347,34 @@
     ],
     "slug": "mlb-2026-postseason",
     "state": "published",
+    "story_commentary": {
+      "as_of": null,
+      "lines": [],
+      "phase": "pre_event",
+      "phase_label": "Pre-game",
+      "schema_version": 1,
+      "source_label": null,
+      "status": "withheld",
+      "withheld_reason": "missing_timestamp"
+    },
+    "story_ranked_modules": {
+      "modules": [],
+      "phase": "pre_event",
+      "phase_label": "Pre-game",
+      "schema_version": 1,
+      "withheld_modules": [
+        {
+          "kind": "pre_game_outlook",
+          "reason": "stale",
+          "title": "Upcoming Matchups"
+        },
+        {
+          "kind": "prop_spotlight",
+          "reason": "stale",
+          "title": "Key Markets"
+        }
+      ]
+    },
     "withheld": [],
     "withheld_count": 0
   }

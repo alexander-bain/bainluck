@@ -14,6 +14,7 @@ from app.services.activitykit_apns import APNsResult
 from app.services.activitykit_start_dispatch import (
     DEDUP_TTL_SECONDS,
     build_kickoff_event_ids_query,
+    build_tip_off_event_ids_query,
     dispatch_kickoff_starts,
 )
 from app.services.push_audience import KickoffPlan, StartTarget
@@ -447,6 +448,145 @@ def test_kickoff_query_compiles_pg_array_contains_for_gin_index():
     assert "FROM user_pins, events" not in normalized
     assert "JOIN user_pins ON user_pins.user_id = push_devices.user_id" in normalized
     assert "ORDER BY events.commence_time DESC, events.id DESC" in normalized
+
+
+# --- #14347: a pinned game's card starts with the game, not one to three minutes later ---
+
+
+def test_tip_off_query_asks_only_about_pinned_games_around_their_scheduled_start():
+    from sqlalchemy.dialects import postgresql
+
+    query = build_tip_off_event_ids_query(now=_T0).compile(dialect=postgresql.dialect())
+    kickoff = build_kickoff_event_ids_query(now=_T0).compile(
+        dialect=postgresql.dialect()
+    )
+    # The same phones and pins as the pass that starts the cards.
+    assert str(query) == str(kickoff)
+    assert "scheduled" in query.params.values()
+    times = {v for v in query.params.values() if isinstance(v, datetime)}
+    assert times == {_T0 - timedelta(minutes=15), _T0 + timedelta(minutes=2)}
+
+
+class _TipOffNight:
+    """One pinned game: the score source already has it live, our row still says scheduled."""
+
+    def __init__(self, near_tip_off: tuple[int, ...] = (4201,)) -> None:
+        self.near_tip_off = near_tip_off
+        self.live: set[int] = set()
+        self.asked: list[list[int]] = []
+
+    async def execute(self, _query):
+        rows = [(event_id,) for event_id in self.near_tip_off]
+        return type("Rows", (), {"all": lambda _self: rows})()
+
+    async def refresh(self, event_ids: list[int]) -> dict:
+        self.asked.append(event_ids)
+        self.live.update(event_ids)
+        return {"refreshed": len(event_ids)}
+
+    async def find_live(self, _db, _now) -> list[int]:
+        return sorted(self.live)
+
+    async def one_pass(self, score_refresher) -> tuple[_FakeTransportPool, object]:
+        pool = _FakeTransportPool()
+        target = StartTarget(uuid4(), "production", True, "1.0.8", "aa" * 32)
+        plan = KickoffPlan(start=[target], alert=[])
+
+        with (
+            patch(
+                "app.services.activitykit_start_dispatch.kickoff_plan",
+                AsyncMock(return_value=plan),
+            ),
+            patch(
+                "app.services.activitykit_start_dispatch._active_device_ids_for_event",
+                AsyncMock(return_value=set()),
+            ),
+            patch(
+                "app.services.activitykit_start_dispatch.project_activitykit_snapshot",
+                return_value=_live_snapshot(),
+            ),
+        ):
+            summary = await dispatch_kickoff_starts(
+                _dummy_sessions(self),
+                pool,
+                AsyncMock(return_value="jwt"),
+                _MemoryDedup(),
+                now=_T0,
+                detail_reader=AsyncMock(return_value={}),
+                candidate_finder=self.find_live,
+                score_refresher=score_refresher,
+            )
+        return pool, summary
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_game_that_just_started_gets_its_card_in_the_same_pass():
+    night = _TipOffNight()
+    pool, summary = await night.one_pass(night.refresh)
+    assert night.asked == [[4201]]
+    assert summary.accepted == 1
+    (sent,) = pool.for_env("production").calls
+    assert sent["body"]["aps"]["event"] == "start"
+
+    # Without the question the same pass finds no live game and starts nothing.
+    late = _TipOffNight()
+    pool, summary = await late.one_pass(None)
+    assert (summary.accepted, pool.for_env("production").calls) == (0, [])
+
+
+@pytest.mark.asyncio
+async def test_no_question_is_asked_when_no_pinned_game_is_near_its_start():
+    night = _TipOffNight(near_tip_off=())
+    _pool, summary = await night.one_pass(night.refresh)
+    assert night.asked == []
+    assert summary.events_matched == 0
+
+
+@pytest.mark.asyncio
+async def test_a_failed_score_read_leaves_the_pass_as_it_was(caplog):
+    night = _TipOffNight()
+    night.live.add(4201)
+
+    async def breaks(_event_ids):
+        raise RuntimeError("invented failure with a secret in it")
+
+    _pool, summary = await night.one_pass(breaks)
+    assert summary.accepted == 1
+    assert "activitykit_tip_off_refresh_failed RuntimeError" in caplog.text
+    assert "secret" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("switch", "asks"), [(None, True), ("true", True), ("false", False)])
+async def test_the_fast_score_switch_also_turns_this_question_off(monkeypatch, switch, asks):
+    from app.tasks import activitykit_start as task
+
+    seen = {}
+
+    async def dispatch(*_args, **kwargs):
+        seen.update(kwargs)
+        raise RuntimeError("the pass itself is not under test")
+
+    monkeypatch.setenv("ACTIVITYKIT_START_PUSH_ENABLED", "true")
+    monkeypatch.delenv("ACTIVITYKIT_FAST_SCORE_REFRESH_ENABLED", raising=False)
+    if switch is not None:
+        monkeypatch.setenv("ACTIVITYKIT_FAST_SCORE_REFRESH_ENABLED", switch)
+    engine = AsyncMock()
+    config = type("Config", (), {"bundle_id": "test.app", "provider_token": None})()
+    monkeypatch.setattr(
+        task.ProviderConfiguration, "from_environment", lambda _env: config
+    )
+    monkeypatch.setattr(task, "_get_task_engine", lambda **_k: engine)
+    monkeypatch.setattr(task, "async_sessionmaker", lambda *_a, **_k: "sessions")
+    monkeypatch.setattr(task, "dispatch_kickoff_starts", dispatch)
+    asked = AsyncMock()
+    monkeypatch.setattr(task, "refresh_active_live_activity_scores", asked)
+
+    await task.run_activitykit_start_dispatch()
+    assert (seen["score_refresher"] is not None) is asks
+    if asks:
+        await seen["score_refresher"]([4201])
+        asked.assert_awaited_once_with("sessions", [4201])
 
 
 @pytest.mark.asyncio

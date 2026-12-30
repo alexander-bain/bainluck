@@ -348,6 +348,34 @@ class TestPoliticsPresidentialNormalization:
         kalshi_sum = sum(c["kalshi"] for c in candidates)
         assert kalshi_sum <= 101.0, f"Normalized sum should be ~100, got {kalshi_sum}"
 
+    async def test_a_trend_line_ends_on_its_candidates_own_number(self, client, mock_db):
+        """A field that adds to 108 is shared out to 100; its lines stayed at 108 (#11949)."""
+        chances = {3001: 0.54, 3002: 0.324, 3003: 0.216}
+        now = datetime.now(timezone.utc)
+        mock_db.execute.side_effect = [
+            _query_result([
+                _market(
+                    market_id=300,
+                    name="Who will win the 2028 presidential election?",
+                    external_id="kxpresident2028",
+                    outcomes=[
+                        _outcome(f"Candidate {oid}", chance, outcome_id=oid, rank=rank)
+                        for rank, (oid, chance) in enumerate(chances.items(), start=1)
+                    ],
+                ),
+            ]),
+            _query_result([
+                (oid, now - timedelta(days=days), chance)
+                for days in (9, 0)
+                for oid, chance in chances.items()
+            ]),
+        ]
+
+        race = (await client.get("/api/politics")).json()["themes"]["presidential"]
+        assert [c["merged"] for c in race["candidates"]] == [50.0, 30.0, 20.0]
+        assert [c["history"][-1]["p"] for c in race["candidates"]] == [50.0, 30.0, 20.0]
+        assert "field_divisor" not in race
+
 
 # ============================================================================
 # Congressional section

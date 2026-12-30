@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+from app.utils.feed_opening_explanations import explain_feed_opening
 from app.utils.grouping_licence_registry import is_kind_licensed
 from app.utils.nfl_week_identity import parse_nfl_week_slug
 
@@ -176,7 +177,29 @@ def decode_week_leader_card(raw: str | bytes | None, now: float) -> dict | None:
     return card
 
 
-def filter_week_leader_cards(payload: dict, now: float) -> dict:
+def filter_week_leader_cards(
+    payload: dict, now: float, *, sports_mode: bool = False
+) -> dict:
+    """Last public feed check, after projection and before trade refresh.
+
+    Check the actual opening after any expiry, including cache hits. Internal
+    leader-card batches have no page envelope and use only the licence check.
+    """
+    available = _unexpired_leader_cards(payload, now)
+    if "offset" not in available or not isinstance(available.get("items"), list):
+        return available
+
+    # Sports pages, including guest cache hits, are already slices of a
+    # ranked edition. A projected caption can change, a card's seat cannot.
+    items = explain_feed_opening(
+        available["items"],
+        offset=available["offset"],
+        preserve_order=sports_mode or available.get("personalized") is True,
+    )
+    return available if items is available["items"] else {**available, "items": items}
+
+
+def _unexpired_leader_cards(payload: dict, now: float) -> dict:
     """Apply licence and price expiry even when Discover serves a cached page."""
     items = payload.get("items")
     if not isinstance(items, list) or not any(map(is_week_leader_card, items)):

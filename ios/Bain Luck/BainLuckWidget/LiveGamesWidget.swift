@@ -110,19 +110,25 @@ struct SmallLiveGameView: View {
     /// quantity, "not the home team") but loses the away team's colour, which is
     /// the rule the event page set in #5271.
     private func probabilityBar(homeProb: Int, homeColor: String?, awayColor: String?, awayIsWithheld: Bool) -> some View {
+        // #14352: `barWidth` keeps both parts between nothing and the whole bar.
         GeometryReader { geo in
             HStack(spacing: 1) {
                 RoundedRectangle(cornerRadius: 2)
                     .fill(awayIsWithheld
                           ? Color.secondary.opacity(0.25)
                           : Color(hex: awayColor ?? "#666666").opacity(0.7))
-                    .frame(width: geo.size.width * CGFloat(100 - homeProb) / 100.0)
+                    .frame(width: Self.barWidth(geo.size.width, percent: 100 - homeProb))
                 RoundedRectangle(cornerRadius: 2)
                     .fill(Color(hex: homeColor ?? "#0A84FF").opacity(0.7))
-                    .frame(width: geo.size.width * CGFloat(homeProb) / 100.0)
+                    .frame(width: Self.barWidth(geo.size.width, percent: homeProb))
             }
         }
         .frame(height: 4)
+    }
+
+    /// One part of the bar. A widget cannot draw a negative width, whatever percent arrives.
+    nonisolated static func barWidth(_ total: CGFloat, percent: Int) -> CGFloat {
+        max(0, total) * CGFloat(min(100, max(0, percent))) / 100.0
     }
 
     private var noGamesView: some View {

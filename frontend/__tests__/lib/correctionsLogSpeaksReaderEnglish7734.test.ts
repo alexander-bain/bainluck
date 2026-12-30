@@ -279,7 +279,7 @@ describe("what the eight specimens now say", () => {
     ],
     [
       "Golf FIELD one-sided-ask placeholder exclusion",
-      "Golf: prices that put two players in one event both above 80% to win are no longer scored",
+      "Golf: probabilities that put two players in one event both above 80% to win are no longer scored",
     ],
     [
       "Multi-candidate probability normalization",
@@ -287,7 +287,7 @@ describe("what the eight specimens now say", () => {
     ],
     [
       "Soccer 2-way (draw-omission) historical exclusion",
-      "Soccer: older win-or-lose prices left the draw out, so they are no longer scored",
+      "Soccer: older win-or-lose probabilities left the draw out, so they are no longer scored",
     ],
     [
       "Esports match-bundle exclusion",

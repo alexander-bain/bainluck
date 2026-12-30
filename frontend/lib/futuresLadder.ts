@@ -196,12 +196,12 @@ export function parseLadderDate(label: string | null | undefined): LadderDate | 
  *   - any label points forward ("After June", "2029 or later"), where ascending
  *     date is the wrong direction.
  */
-function chronologicalRanks(
-  rows: readonly LadderOutcome[],
-): Map<LadderOutcome, number> | null {
+export function chronologicalRanks<T extends { name: string }>(
+  rows: readonly T[],
+): Map<T, number> | null {
   if (rows.length < 2) return null;
 
-  const parsed: Array<[LadderOutcome, LadderDate]> = [];
+  const parsed: Array<[T, LadderDate]> = [];
   for (const row of rows) {
     if (pointsForward(row.name ?? "")) return null;
     const got = parseLadderDate(row.name);
@@ -221,7 +221,7 @@ function chronologicalRanks(
     anchor = 2000; // no year anywhere: relative month order is still a ladder
   }
 
-  const ranks = new Map<LadderOutcome, number>();
+  const ranks = new Map<T, number>();
   for (const [row, d] of parsed) {
     const year = d.year ?? anchor;
     if (year === null) return null;
@@ -266,7 +266,7 @@ function labelNumber(label: string): number | null {
 export function ladderInclusionRanks<T extends LadderOutcome>(
   rows: readonly T[],
 ): Map<T, number> | null {
-  const chrono = chronologicalRanks(rows) as Map<T, number> | null;
+  const chrono = chronologicalRanks(rows);
   if (chrono) return chrono;
   if (rows.length < 2) return null;
 

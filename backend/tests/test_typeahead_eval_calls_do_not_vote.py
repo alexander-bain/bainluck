@@ -52,6 +52,8 @@ in its single home inside `_record_trending` (gotcha #128).
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 import json
 
 import pytest
@@ -271,9 +273,7 @@ def test_the_suppression_guard_still_lives_in_exactly_one_place():
     """
     from pathlib import Path
 
-    src = (
-        Path(__file__).resolve().parents[1] / "app" / "routes" / "events.py"
-    ).read_text()
+    src = events_and_search_source()
 
     assert src.count("_suppress_trending_write.get()") == 1, (
         "the suppression guard has been copied — it must be read only inside "

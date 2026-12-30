@@ -34,7 +34,9 @@ import EntityImage from "./EntityImage";
 import TournamentCard from "./TournamentCard";
 import { PinButton } from "./PinButton";
 import { FilmPosterThumb } from "./discover/FilmPosterThumb";
+import { RowTeamLogo } from "./discover/RowTeamLogo";
 import { verifiedFilmPosterUrl } from "@/lib/discover/filmPosterArt";
+import { teamBarColor, teamLogoUrl } from "@/lib/discover/rankedRowArt";
 import { isNonSportsCategory, isInternationalSport, flagUrl, espnTeamLogoByName } from "@/lib/images";
 import { useAnalyticsContext } from "@/components/Analytics";
 import { feedContextSnippet, feedItemHasRenderableContent, resolvesLabel, formatConceptMovement, conceptDomainLabel, stripCardTitleHead, stripResolutionWindowClause } from "@/components/discover/utils";
@@ -81,11 +83,12 @@ interface FeedCardProps {
   onThumbsDown?: (category: string) => void;
   category?: string;
   collectionCard?: boolean;
+  hideSportLabel?: boolean;
   eventPinFor?: (eventId: number) => FeedCardPinBinding | undefined;
   futuresPinFor?: (futuresId: number) => FeedCardPinBinding | undefined;
 }
 
-export default function FeedCard({ item, onThumbsUp, onThumbsDown, category, collectionCard, eventPinFor, futuresPinFor }: FeedCardProps) {
+export default function FeedCard({ item, onThumbsUp, onThumbsDown, category, collectionCard, hideSportLabel, eventPinFor, futuresPinFor }: FeedCardProps) {
   // L2-215 Item 1: fail-closed defense-in-depth (#1486). The Sports page filters
   // empty predictive envelopes at its section boundary; guard the leaf too so an
   // empty concept/futures/tournament can never render as a bare tile.
@@ -100,6 +103,7 @@ export default function FeedCard({ item, onThumbsUp, onThumbsDown, category, col
         onThumbsUp={onThumbsUp}
         onThumbsDown={onThumbsDown}
         category={category}
+        hideSportLabel={hideSportLabel}
         pin={eventPinFor?.(eventData.id)}
       />
     );
@@ -411,6 +415,7 @@ function EventFeedCard({
   onThumbsUp,
   onThumbsDown,
   category,
+  hideSportLabel,
   pin,
 }: {
   item: FeedItem;
@@ -418,6 +423,7 @@ function EventFeedCard({
   onThumbsUp?: (category: string) => void;
   onThumbsDown?: (category: string) => void;
   category?: string;
+  hideSportLabel?: boolean;
   pin?: FeedCardPinBinding;
 }) {
   const { track } = useAnalyticsContext();
@@ -427,6 +433,7 @@ function EventFeedCard({
       <EventCard183A
         card={unified}
         surface="standard"
+        hideSportLabel={hideSportLabel}
         isPinned={pin?.pinned ?? false}
         pinDisabled={Boolean(pin?.atMax && !pin?.pinned)}
         onPinToggle={pin?.onToggle}
@@ -968,8 +975,11 @@ function EventFeedCard({
               multiplier={item.multiplier}
               personalizationReasons={item.personalization_reasons}
             />
-            {leagueName && (
-              <span className="text-[11px] text-text-muted tracking-wide truncate">
+            {!hideSportLabel && leagueName && (
+              <span
+                data-testid="event-card-sport-label"
+                className="text-[11px] text-text-muted tracking-wide truncate"
+              >
                 {sportEmoji && <span className="mr-0.5">{sportEmoji}</span>}
                 {leagueName}
               </span>
@@ -1070,7 +1080,9 @@ function EventFeedCard({
               <TeamNameLink
                 name={data.away_team}
                 sportKey={data.sport}
-                className={`text-sm truncate hover:underline ${
+                teamSlug={data.away_team_data?.slug}
+                linkClassName="hover:underline"
+                className={`text-sm truncate ${
                   isFinished
                     ? (awayWon ? "font-semibold text-text-primary" : "text-text-muted")
                     : `font-medium ${displayAwayProb !== null && displayAwayProb >= 0.5 ? "text-text-primary" : "text-text-secondary"}`
@@ -1114,7 +1126,9 @@ function EventFeedCard({
               <TeamNameLink
                 name={data.home_team}
                 sportKey={data.sport}
-                className={`text-sm truncate hover:underline ${
+                teamSlug={data.home_team_data?.slug}
+                linkClassName="hover:underline"
+                className={`text-sm truncate ${
                   isFinished
                     ? (homeWon ? "font-semibold text-text-primary" : "text-text-muted")
                     : `font-medium ${displayHomeProb !== null && displayHomeProb >= 0.5 ? "text-text-primary" : "text-text-secondary"}`
@@ -1788,6 +1802,8 @@ function FuturesFeedCard({
             exactly what it draws today. */}
         {board ? (() => {
           const anyBoardRowHasPoster = board.rows.some((r) => Boolean(verifiedFilmPosterUrl(r.art)));
+          const anyBoardRowHasLogo =
+            !anyBoardRowHasPoster && board.rows.some((r) => Boolean(teamLogoUrl(r.art)));
           return (
           <div
             className="mt-2 pt-2 border-t border-surface-border/50 space-y-1.5"
@@ -1829,6 +1845,14 @@ function FuturesFeedCard({
                       reserveSlot
                     />
                   )}
+                  {anyBoardRowHasLogo && (
+                    <RowTeamLogo
+                      art={row.art}
+                      name={row.label}
+                      testId="feed-board-row-team-logo"
+                      sizeClass="h-6 w-6"
+                    />
+                  )}
                   <span
                     title={row.label}
                     className={`text-[11px] flex-1 min-w-0 truncate ${leads ? "font-semibold text-text-primary" : "text-text-secondary"}`}
@@ -1848,7 +1872,10 @@ function FuturesFeedCard({
                   >
                     <div
                       className={`h-full rounded-full transition-all duration-500 ${leads ? "bg-accent-brand" : "bg-text-muted/30"}`}
-                      style={{ width: `${(row.probability ?? 0) * 100}%` }}
+                      style={{
+                        width: `${(row.probability ?? 0) * 100}%`,
+                        backgroundColor: teamBarColor(row.art),
+                      }}
                     />
                   </div>
                   <span className="font-mono tabular-nums text-[11px] font-bold text-text-primary w-8 text-right">

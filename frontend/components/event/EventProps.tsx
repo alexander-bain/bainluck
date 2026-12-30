@@ -79,6 +79,16 @@ function PropCard({ child, domain }: { child: EventConceptChild; domain?: string
     );
   }
 
+  // #11655: a finished market with no graded winner shows no name and no price.
+  if (child.settled === true) {
+    return (
+      <div className={`${CARD_CLASS} opacity-90`}>
+        <div className="text-xs text-text-muted truncate mb-2.5">{title}</div>
+        <div className="text-sm text-text-secondary">No confirmed winner</div>
+      </div>
+    );
+  }
+
   const outs = topOutcomes(child);
   // L2-175 Item 2b: an upcoming (unpriced) stage gets an honest "Stage 20 · Saturday"
   // label instead of an empty card.

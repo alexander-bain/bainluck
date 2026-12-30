@@ -7,6 +7,8 @@ import { SPORT_CATEGORIES, getCategoryByKey } from "@/lib/sportCategories";
 import Link from "next/link";
 import { SkeletonGrid } from "@/components/SkeletonCard";
 import ErrorState from "@/components/ErrorState";
+import BreakingRipplesStrip from "@/components/moves/BreakingRipplesStrip";
+import { useOwnerRipplesPreview } from "@/hooks/useOwnerRipplesPreview";
 import {
   usePageTracking,
   useScrollDepth,
@@ -26,6 +28,10 @@ export default function CategoriesIndexPage() {
   const { data, isLoading, error } = useSWR("tag-counts", fetchTagCounts, {
     refreshInterval: 60000,
   });
+
+  // "Moving now" (#9878) is drawn only for the owner's browser, and only once
+  // it has asked with `?moves=1`. Everyone else gets the page as it was.
+  const showMovingNow = useOwnerRipplesPreview();
 
   // A tile with no items is a door that opens onto nothing: `/categories/<key>`
   // asks the feed for `category=<key>` and renders that answer, so a category
@@ -65,6 +71,8 @@ export default function CategoriesIndexPage() {
           Browse events and futures by sport or topic
         </p>
       </div>
+
+      {showMovingNow && <BreakingRipplesStrip />}
 
       {isLoading && <SkeletonGrid count={12} />}
 

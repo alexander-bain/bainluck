@@ -144,7 +144,7 @@ final class AppClip12307Tests: XCTestCase {
 
     func testALivePriceSaysWhenItWasObservedThenThatItIsTheLastRecorded() throws {
         let payload = try SavedWidgetDetailPayload10875.decode(eventJSON(observed: t0), as: .game)
-        let clock = t0.formatted(date: .omitted, time: .shortened)
+        let clock = "\(t0.formatted(date: .omitted, time: .shortened)) \(clockZoneLabel(for: t0))"
 
         let fresh = ClipLoader12307.reading(payload, at: t0)
         XCTAssertEqual(fresh.phase, .current)
@@ -180,7 +180,7 @@ final class AppClip12307Tests: XCTestCase {
                                     headline: nil, priceCaption: nil, observedAt: observed, becomesLastRecordedAt: nil,
                                     spoken: "", lastRecordedFigure: figure)
         }
-        let clock = t0.formatted(date: .omitted, time: .shortened)
+        let clock = "\(t0.formatted(date: .omitted, time: .shortened)) \(clockZoneLabel(for: t0))"
         XCTAssertEqual(ClipLoader12307.caption(reading(.openingLine, observed: nil), now: t0), "Opening line")
         XCTAssertEqual(ClipLoader12307.caption(reading(.lastRecorded, observed: nil), now: t0), "Last recorded · time unknown")
         XCTAssertEqual(ClipLoader12307.caption(reading(.noResult, observed: t0, figure: "50%"), now: t0),
@@ -188,7 +188,8 @@ final class AppClip12307Tests: XCTestCase {
         XCTAssertNil(ClipLoader12307.caption(reading(.noResult, observed: t0), now: t0))
         XCTAssertNil(ClipLoader12307.caption(reading(.unavailable, observed: t0), now: t0))
         XCTAssertEqual(ClipLoader12307.clock(t0, relativeTo: t0.addingTimeInterval(3 * 86_400)),
-                       t0.formatted(.dateTime.month(.abbreviated).day().hour().minute()), "another day names the date")
+                       "\(t0.formatted(.dateTime.month(.abbreviated).day().hour().minute())) \(clockZoneLabel(for: t0))",
+                       "another day names the date")
     }
 
     func testALiveGameCarriesScoreAndClockWhenPresentAndOmitsThemWhenAbsent() throws {

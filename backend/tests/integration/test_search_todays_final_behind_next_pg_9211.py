@@ -244,11 +244,8 @@ async def test_a_teamless_namesake_does_not_take_the_next_games_slot(maker, sear
 #
 # Production 2026-10-02 09:55Z: `steelers` printed the TNF 27–24 final (kickoff
 # 8:15 PM ET the night before) as card 16 — the Eastern-day rule had let go at
-# midnight ET. The window now opens at the earlier of Eastern midnight and
-# `now - _RECENT_FINAL_LOOKBACK`. The lookback is pinned in
-# `tests/test_search_night_final_window_10186.py`; here it is set RELATIVE to
-# the wall clock so the row is always before Eastern midnight and inside the
-# window, whatever hour CI runs (gotcha #44: no branch on the clock).
+# midnight ET. #11654: the morning after a 1 PM game did the same. The window
+# now opens at midnight of the previous Eastern day.
 
 
 def _eastern_midnight_utc() -> datetime:
@@ -281,16 +278,10 @@ async def _seed_night_final(maker, kickoff: datetime) -> dict[int, str]:
     return ids
 
 
-async def test_last_nights_final_survives_midnight_eastern(maker, search, monkeypatch):
-    from app.routes import events as events_module
-
-    midnight = _eastern_midnight_utc()
-    kickoff = midnight - timedelta(hours=1)  # 11 PM ET last night
-    monkeypatch.setattr(
-        events_module,
-        "_RECENT_FINAL_LOOKBACK",
-        datetime.now(timezone.utc) - kickoff + timedelta(hours=2),
-    )
+@pytest.mark.parametrize("hours_before_midnight", [1, 11])
+async def test_yesterdays_final_is_lifted(maker, search, hours_before_midnight):
+    """11 PM ET last night (#10186) and 1 PM ET yesterday (#11654)."""
+    kickoff = _eastern_midnight_utc() - timedelta(hours=hours_before_midnight)
     ids = await _seed_night_final(maker, kickoff)
     payload = await search(QUERY)
     _card_leads_with_the_club(payload)
@@ -299,19 +290,9 @@ async def test_last_nights_final_survives_midnight_eastern(maker, search, monkey
     ]
 
 
-async def test_past_the_lookback_last_nights_final_is_not_lifted(
-    maker, search, monkeypatch,
-):
-    """Control: the same row with the lookback ending after its kickoff falls
-    back to the old order (and to Eastern midnight, which is later still)."""
-    from app.routes import events as events_module
-
-    kickoff = _eastern_midnight_utc() - timedelta(hours=1)
-    monkeypatch.setattr(
-        events_module,
-        "_RECENT_FINAL_LOOKBACK",
-        datetime.now(timezone.utc) - kickoff - timedelta(hours=2),
-    )
+async def test_a_final_from_two_days_ago_is_not_lifted(maker, search):
+    """Control: before yesterday's Eastern midnight, the old order."""
+    kickoff = _eastern_midnight_utc() - timedelta(hours=35)
     ids = await _seed_night_final(maker, kickoff)
     payload = await search(QUERY)
     assert _labels(payload, ids) == [

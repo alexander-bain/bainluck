@@ -14,7 +14,7 @@ test('a final result stays separate from the complete open contract and honest r
 test('independent raw venue prices keep their values and explain non100 total', () => {
   const html = renderToStaticMarkup(<FinalGameWinnerQuote quote={quote(.65,.55)} eventId={7} finished />);
   expect(html).toContain('65%'); expect(html).toContain('55%');
-  expect(html).toContain('Individual venue prices');
+  expect(html).toContain('Individual source probabilities');
 });
 test.each(['unfinished','wrong event','closed','missing side'])('refuses %s quote', condition => {
   const q=quote(); if(condition==='closed') q.status='closed'; if(condition==='missing side') q.outcomes.pop();
@@ -28,5 +28,5 @@ test('terminal contract cannot show asopen after later stale snapshot', () => {
 test.each([[.50,.51,'50%','51%'],[.50,.49,'50%','49%']] as const)('near-unit raw venue pair %s/%s is not normalized', (a,b,pa,pb) => {
   const html = renderToStaticMarkup(<FinalGameWinnerQuote quote={quote(a,b)} eventId={7} finished />);
   expect([...html.matchAll(/<strong[^>]*>([^<]+)<\/strong>/g)].map(match => match[1])).toEqual([pa,pb]);
-  expect(html).toContain('Individual venue prices');
+  expect(html).toContain('Individual source probabilities');
 });

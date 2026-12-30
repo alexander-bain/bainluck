@@ -170,7 +170,7 @@ final class TextSitesResolveTeamColourThroughTheFloor7036Tests: XCTestCase {
     func testTheGuessCardsRenderedPropertiesRouteThroughTheFloor() throws {
         let body = try String(contentsOf: Self.discoverViewURL, encoding: .utf8)
 
-        XCTAssertEqual(body.components(separatedBy: "Color(hex: GuessCardTeamTextColour.homeHex(event))").count - 1, 2,
+        XCTAssertEqual(body.components(separatedBy: "Color(hex: GuessCardTeamTextColour.homeHex(event, colorScheme: colorScheme))").count - 1, 2,
                        "both thresholdColor AND resultColor must route through the #7036 floor")
         XCTAssertFalse(body.contains("return Color(hex: event.homeTeamData?.primaryColor ?? \"#2563eb\")"),
                        "a guess-card TEXT colour is being painted from the raw primary_color again")

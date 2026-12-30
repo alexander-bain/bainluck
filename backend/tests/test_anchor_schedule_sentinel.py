@@ -50,7 +50,6 @@ from app.tasks import reconcile_anchor_schedule as rail
 from app.utils.anchor_schedule import (
     AUTHORITY_MOVES_US,
     SCHEDULE_VERDICTS,
-    is_midnight_placeholder_move,
 )
 
 # NOT `from app.tasks import anchor_schedule_sentinel`: the Celery wrapper in
@@ -240,8 +239,9 @@ def _move(event_id: int = 7):
 class TestItCannotWrite:
     """The whole-plan apply path is not merely defaulted off — it is unreachable.
 
-    #3023 opened ONE narrowed write; these guards now assert that it is the only
-    one, and that the stop switch really does return the driver to read-only.
+    #3023 opened a narrowed write and #2978 a second; these guards assert that the
+    rail is only ever handed the narrowed one, and that the stop switch really does
+    return the driver to read-only.
     """
 
     def test_the_driver_exposes_no_apply_parameter(self):
@@ -253,12 +253,13 @@ class TestItCannotWrite:
         assert "apply" not in inspect.signature(sentinel._sweep).parameters
 
     @pytest.mark.asyncio
-    async def test_every_apply_the_rail_is_handed_is_narrowed_to_placeholders(
+    async def test_every_apply_the_rail_is_handed_is_narrowed(
         self, monkeypatch
     ):
         """Asserted on what RUNS: capture the kwargs the sweep actually hands the
         rail, over several pages, rather than trusting the source line. An
-        `apply=True` without the placeholder filter would be the whole plan."""
+        `apply=True` without the filter would be the whole plan. What the filter
+        admits is `tests/test_anchor_placeholder_apply_3023.py`'s subject."""
         monkeypatch.delenv(sentinel.PLACEHOLDER_APPLY_DISABLED_ENV, raising=False)
         seen = []
 
@@ -284,7 +285,9 @@ class TestItCannotWrite:
         assert len(seen) == 3
         for call in seen:
             assert call["apply"] is True
-            assert call["apply_only"] is is_midnight_placeholder_move
+            assert call["write_guard"] is sentinel._automatic_write_guard
+        # One predicate for the run, so its cap counts across pages (#2978).
+        assert len({id(call["apply_only"]) for call in seen}) == 1
 
     @pytest.mark.asyncio
     async def test_the_stop_switch_passes_apply_false(self, monkeypatch):
@@ -314,6 +317,7 @@ class TestItCannotWrite:
         assert len(seen) == 3
         assert all(call["apply"] is False for call in seen)
         assert all(call["apply_only"] is None for call in seen)
+        assert all(call["write_guard"] is None for call in seen)
 
 
 class TestAnUnfinishedSweepIsNotAnAllClear:
@@ -1287,7 +1291,9 @@ class TestThePlaceholderClassIsFixedNotFiled:
         assert state["terminal"] == "complete"
         assert state["moves"] == []
         assert state["filing"]["red"] is False
-        assert "placeholders_applied=1" in sentinel._summarize(state)
+        assert "moved_by_this_run=1" in sentinel._summarize(state)
+        # The ticket closes here, so the closing words carry the undo (#2978).
+        assert self.UNDO in state["filing"]["green_comment"]
 
     def test_the_issue_body_names_the_written_rows_undo(self):
         state = {

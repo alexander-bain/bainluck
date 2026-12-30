@@ -87,6 +87,10 @@ from app.utils.lifecycle import served_event_status
 from app.utils.score_observation import score_observation_fields
 from app.utils.score_source_availability import score_source_unavailable_fields
 from app.utils.scheduled_start import loaded_commence_time_source
+from app.utils.exceptional_discover_cards import (
+    compute_non_fresh_salience_boost,
+    is_discover_junk_v9,
+)
 from app.utils.external_curator_freshness import (
     recall_cutoff as _curator_recall_cutoff,
 )
@@ -102,6 +106,7 @@ from app.models.models import (
     Team,
 )
 from app.services import get_db, get_db_rw
+from app.services.unplayable_listings import without_unplayable
 from app.utils.discover_final_seating import seat_marquee_finals
 from app.utils.live_first_page import hoist_live_events_into_first_page
 from app.utils.surface_rank import (
@@ -151,6 +156,7 @@ from app.utils.feed_event_candidates import (
 )
 from app.utils.sports_first_page_rails import SCHEDULED_TIPOFF_GRACE
 from app.utils.discover_card_archetypes import classify_discover_card_archetype
+from app.utils.ranked_row_team_art import ranked_row_team_art, team_art_by_id
 from app.utils.series_card_labels import reader_outcome_name
 from app.utils.graded_card import (
     card_sum_reason,
@@ -186,6 +192,7 @@ from app.utils import (
     get_season_multiplier,
 )
 from app.utils.highlights import parse_game_progress, tier_12_sport_keys
+from app.utils.league_classification import is_not_promoted_league
 from app.utils.ladder_monotonicity import cumulative_outcome_ladder
 from app.utils.participant_images import participant_images_for_event
 from app.utils.futures_highlights import (
@@ -269,11 +276,13 @@ from app.utils.discover_image_policy import (
     apply_discover_image_policy_in_place,
     dedup_discover_tournament_items,
     filter_refused_image_url,
+    guard_feed_stock_images,
     sanitize_feed_response_images,
 )
 from app.utils.futures_league_key import resolved_futures_sport_key
 from app.utils.feed_cache import (
     FEED_LAST_GOOD_MAX_AGE_LIVE_SECONDS,
+    FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
     FEED_PREWARM_KEY_SCOPE_KEY,
     FEED_PREWARM_MACHINERY_BASE_SCOPE_KEY,
     FEED_PREWARM_OPENING_SCOPE_KEY,
@@ -297,12 +306,15 @@ from app.utils.feed_cache import (
     feed_page_base_fallback_limits,
     feed_page_base_last_good_key,
     feed_page_base_last_good_max_age_s,
+    feed_sports_pers_base_cache_key,
+    feed_sports_pers_base_enabled,
     feed_response_cache_key,
     feed_response_cache_ttl,
     feed_response_cache_ttls,
     get_user_feed_prefs_revision,
     strip_live_and_started_items_for_last_good,
     inert_principal_share_enabled,
+    keep_newer_spare,
     live_stale_ceiling_seconds,
     live_total_age_headroom_s,
     payload_contains_live_event,
@@ -381,6 +393,7 @@ from app.utils.sport_keys import (
     sport_family_key,
 )
 from app.utils.outcome_display import (
+    chance_order_key,
     display_rank_order,
     drop_dominant_field_outcomes,
     drop_incoherent_ladder_outcomes,
@@ -4588,7 +4601,9 @@ def _public_feed_response(handler):
             return payload  # The warmer republishes this as an internal cache entry.
         from app.utils.container_nfl_leaders_cache import filter_week_leader_cards
 
-        payload = filter_week_leader_cards(payload, time.time())
+        payload = filter_week_leader_cards(
+            payload, time.time(), sports_mode=(kwargs.get("mode") or "").lower() == "sports"
+        )
         return _finish_trade_backed_feed(payload, refresh=not kwargs.get("debug"))
 
     return wrapped
@@ -4838,14 +4853,16 @@ async def get_feed(
             )
 
             items = await project_registered_futures_cards(payload["items"])
-            if (mode or "").lower() == "sports":
-                wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
-                items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
+            # On every feed, not only Sports: the market's page and the price
+            # refresh serve this number too (#14071).
+            wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
+            items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
             items = await filter_available_read_time_roundups(
                 items,
                 db,
                 now=_request_now,
             )
+            items = await guard_feed_stock_images(db, items)
             if items is not payload["items"]:
                 payload = {**payload, "items": items}
         return payload
@@ -5178,16 +5195,36 @@ async def get_feed(
         ):
             return None
         _read_at = time.perf_counter()
-        try:
-            raw = await _rc.bounded_redis_call(
-                lambda: _shared_redis.get(feed_page_base_last_good_key(base_key))
+        # #16613: a reader who gets the week's groupings gets the spare that holds
+        # them, while it is minutes old; then the plain page's spare, as before.
+        _spares = [(base_key, None)]
+        if _include_machinery_feed and not _include_machinery_preview:
+            _spares.insert(
+                0,
+                (
+                    feed_machinery_page_base_key(base_key),
+                    FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
+                ),
             )
-        except Exception:
-            return None
-        if not getattr(raw, "is_ok", False):
-            return None
-        _now = time.time()
-        base, origin = base_from_last_good(raw.value, now=_now)
+        base = origin = None
+        for _spare_key, _spare_max_age_s in _spares:
+            try:
+                raw = await _rc.bounded_redis_call(
+                    lambda _key=_spare_key: _shared_redis.get(
+                        feed_page_base_last_good_key(_key)
+                    )
+                )
+            except Exception:
+                continue
+            if not getattr(raw, "is_ok", False):
+                continue
+            _now = time.time()
+            base, origin = base_from_last_good(raw.value, now=_now)
+            if base is None:
+                continue
+            if _spare_max_age_s is None or _now - origin <= _spare_max_age_s:
+                break
+            base = None
         if base is None:
             return None
         if _opening_seating:
@@ -5220,7 +5257,9 @@ async def get_feed(
                 page, _lg_opening, requested=bool(_edition_request)
             )
         else:
-            page = render_feed_page_from_base(base, limit=limit, offset=offset)
+            page = render_feed_page_from_base(
+                base, limit=limit, offset=offset, guest_sports=(mode or "").lower() == "sports"
+            )
             if page is None:
                 return None
         _record_feed_timing(_timings, _started_at, _read_at, "cache_shared_last_good")
@@ -6396,7 +6435,12 @@ async def get_feed(
                     )
                 else:
                     _base_page = (
-                        render_feed_page_from_base(_base_body, limit=limit, offset=offset)
+                        render_feed_page_from_base(
+                            _base_body,
+                            limit=limit,
+                            offset=offset,
+                            guest_sports=(mode or "").lower() == "sports",
+                        )
                         if _base_body is not None
                         else None
                     )
@@ -6568,6 +6612,174 @@ async def get_feed(
                         },
                     )
                 return await _finish_feed_payload(sanitize_feed_response_images(_base_page))
+
+        # --- #12886: personalized `mode=sports` over the shared pre-pers base ---
+        # Signed-in readers with follows, pins, dismissals, or sport affinities
+        # cannot take the raw anonymous `inert_principal_share` or `page_base`
+        # entries. Instead, they read the pre-personalization sports base
+        # published by the anonymous/prewarmed build under a separate Redis key
+        # and run the exact same in-memory personalization, review-steer,
+        # display-chain, Sports "All" ordering, bundle-dismissal, and scrub
+        # functions as the cold build — zero DB pool/scoring work and zero
+        # parity drift. Anonymous keys are never modified or read here for
+        # personalized data, and Discover (`mode != "sports"`) / `my_teams_only`
+        # stay completely untouched.
+        _spb_mode_is_sports = (mode or "").lower() == "sports"
+        if (
+            _spb_mode_is_sports
+            and _cache_key
+            and _cache_shape is not None
+            and _shared_redis is not None
+            and feed_sports_pers_base_enabled()
+            and not _prewarm_rebuild
+            and not my_teams_only
+            and not debug
+            and not exclude_reviewed
+            and not _opening_seating
+            and not _edition_request
+            and ctx != PersonalizationContext()
+        ):
+            _spb_shape = {
+                k: v
+                for k, v in _cache_shape.items()
+                if k not in ("offset", "edition", "machinery")
+            }
+            _spb_candidate_keys = [
+                feed_sports_pers_base_cache_key(
+                    feed_page_base_cache_key(**_spb_shape)
+                )
+            ] + [
+                feed_sports_pers_base_cache_key(
+                    feed_page_base_cache_key(
+                        **{**_spb_shape, "limit": _fb_limit}
+                    )
+                )
+                for _fb_limit in feed_page_base_fallback_limits(
+                    limit=limit,
+                    include_events=include_events,
+                    include_futures=include_futures,
+                )
+            ]
+            _spb_raw, _spb_status_raw, _spb_body = None, None, None
+            for _cand_spb_key in _spb_candidate_keys:
+                _spb_raw, _spb_status_raw = await _read_shared_feed_cache(
+                    _shared_redis, _cand_spb_key
+                )
+                _spb_body = (
+                    _safe_cache_payload(_spb_raw)
+                    if _spb_raw is not None
+                    else None
+                )
+                if _spb_body is not None:
+                    break
+            if _spb_body is not None:
+                _spb_built_at = feed_page_base_built_at(_spb_body)
+                _spb_rendered = (
+                    await _render_sports_mode_from_pers_base(
+                        _spb_body,
+                        ctx=ctx,
+                        limit=limit,
+                        offset=offset,
+                        event_pct=event_pct,
+                        include_events=include_events,
+                        include_futures=include_futures,
+                        sport=sport,
+                        category=category,
+                        tags=tags,
+                        sport_filter=sport or category,
+                        tag_filter=dynamic_tag_filter or None,
+                        static_tag_filter=static_tag_filter or None,
+                        now=(
+                            _request_now
+                            if _request_now is not None
+                            else datetime.now(timezone.utc)
+                        ),
+                    )
+                    if isinstance(_spb_built_at, (int, float))
+                    else None
+                )
+                if _spb_rendered is not None:
+                    _spb_page, _spb_base_live = _spb_rendered
+                    _spb_page_live = payload_contains_live_event(_spb_page)
+                    _spb_age_s = max(0.0, time.time() - float(_spb_built_at))
+                    if _shared_origins:
+                        _spb_age_s = max(
+                            _spb_age_s,
+                            _pic.oldest_consumed_artifact_age_s(_shared_origins),
+                        )
+                    _spb_ceiling_s = (
+                        live_stale_ceiling_seconds(_spb_page)
+                        if _spb_page_live
+                        else FEED_RESPONSE_STALE_TTL_LIVE_SECONDS
+                    )
+                    if (_spb_page_live or _spb_base_live) and _spb_age_s >= _spb_ceiling_s:
+                        _spb_page = None
+                    if _spb_page is not None:
+                        _spb_status = (
+                            "page_base_hit"
+                            if _spb_status_raw == "shared_hit"
+                            else "page_base_stale_hit"
+                        )
+                        _rc.remember_last_good(
+                            _cache_key, _spb_page, built_at=_spb_built_at
+                        )
+                        _spb_fresh_ttl, _spb_stale_ttl = _live_ttls(
+                            _spb_page, oldest_artifact_age_s=_spb_age_s
+                        )
+                        _spb_page["cache"] = build_feed_cache_metadata(
+                            _spb_status,
+                            ttl_seconds=_spb_fresh_ttl,
+                            stale_ttl_seconds=_spb_stale_ttl,
+                            reason="sports_pers_base",
+                            live=_spb_page_live,
+                            built_at=_spb_built_at,
+                        )
+                        if _is_build_leader and _sf_future is not None:
+                            _rc.finish_build(
+                                _cache_key, _sf_future, result=_spb_page
+                            )
+                        _previous_at = _record_feed_timing(
+                            _timings,
+                            _started_at,
+                            _previous_at,
+                            "cache_sports_pers_base_hit",
+                        )
+                        _finalize_feed_response(
+                            response,
+                            cache_status=_spb_status,
+                            singleflight="leader" if _is_build_leader else "none",
+                            timings=_timings,
+                            started_at=_started_at,
+                            counts=_feed_obs_counts(
+                                _spb_page.get("items"),
+                                total=_spb_page.get("total", 0),
+                                returned=len(_spb_page.get("items") or []),
+                            ),
+                        )
+                        return await _finish_feed_payload(
+                            sanitize_feed_response_images(_spb_page)
+                        )
+
+        # #12886: capture pre-personalization inputs during an anonymous
+        # `mode=sports` build so signed-in readers can personalize the same
+        # warm base in memory without touching DB pools or scoring.
+        _capture_spb = bool(
+            _spb_mode_is_sports
+            and _shared_redis is not None
+            and feed_sports_pers_base_enabled()
+            and not my_teams_only
+            and not debug
+            and not exclude_reviewed
+            and not _opening_seating
+            and not _edition_request
+            and ctx == PersonalizationContext()
+        )
+        _spb_event_pers_inputs: dict[int, dict] | None = {} if _capture_spb else None
+        _spb_raw_tournaments: list[dict] = []
+        _spb_raw_concepts: list[dict] = []
+        _spb_raw_futures: list[dict] | None = [] if _capture_spb else None
+        _spb_review_maps: dict[str, Any] | None = {} if _capture_spb else None
+        _spb_live_size_scores: dict[int, float] = {}
 
         # Build team name set once (used by both scoring functions + response).
         # Only uses Team.name (full ESPN display name like "Brown Bears"), NOT
@@ -6768,6 +6980,7 @@ async def get_feed(
                             projection_budget_s=_feed_budget_remaining_s,
                             timing_records=_timings,
                             timing_started_at=_started_at,
+                            capture_pers_inputs=_spb_event_pers_inputs,
                         )
                     feed_items.extend(event_items)
                 except Exception as e:
@@ -6906,6 +7119,10 @@ async def get_feed(
                             provenance_sink=_golf_prov_sink,
                         )
                     _golf_provenance = _golf_prov_sink.get("golf")
+                    if _capture_spb and tournament_items:
+                        import copy as _spb_copy
+
+                        _spb_raw_tournaments = _spb_copy.deepcopy(tournament_items)
                     tournament_items = _drop_dismissed_keyed_items(
                         tournament_items, ctx=ctx, my_teams_only=my_teams_only
                     )
@@ -7126,6 +7343,10 @@ async def get_feed(
                         _build_concepts,
                         reuse_sink=_shared_reuse,
                     )
+                if _capture_spb and concept_items:
+                    import copy as _spb_copy
+
+                    _spb_raw_concepts = _spb_copy.deepcopy(concept_items)
                 concept_items = _drop_dismissed_keyed_items(
                     concept_items or [], ctx=ctx, my_teams_only=my_teams_only
                 )
@@ -7210,6 +7431,7 @@ async def get_feed(
                             share_inputs=not debug and not exclude_reviewed,
                             timing_records=_timings,
                             timing_started_at=_started_at,
+                            capture_unpersonalized=_spb_raw_futures,
                         ),
                         timeout=_futures_budget_s(),
                     )
@@ -7369,16 +7591,29 @@ async def get_feed(
         # ordering guard compares its line against the publish step.
         _review_incomplete: str | None = None
         _review_budget_s = _feed_budget_remaining_s()
-        if _review_budget_s <= 0:
-            if feed_items:
-                _review_incomplete = "review_budget"
-        else:
+        if feed_items and _review_budget_s <= 0:
+            _review_incomplete = "review_budget"
+        elif _build_quality != "complete" and not (
+            feed_items and (_is_sports_mode or my_teams_only)
+        ):
+            # #16613: only a page of games can go out without its questions. On
+            # Discover the few cards that are there already are not the feed, and
+            # most of them (single games) leave it below: the reader got an empty
+            # page and "You're all caught up". It ends like every other build
+            # that did not finish: last-good, or a truthful "unavailable".
+            _review_incomplete = _degraded_reason
+        elif _review_budget_s > 0:
             try:
                 async with asyncio.timeout(_review_budget_s):
                     await _apply_manual_review_decisions(
                         db,
                         feed_items,
                         share_inputs=not debug and not exclude_reviewed,
+                        capture_decision_maps=(
+                            _spb_review_maps
+                            if (_capture_spb and (feed_items or _spb_raw_futures))
+                            else None
+                        ),
                     )
             except TimeoutError:
                 _review_incomplete = "review_timeout"
@@ -7546,6 +7781,8 @@ async def get_feed(
             )
             if include_futures:
                 _live_size_scores = await _load_live_sports_size_scores(db, feed_items)
+                if _capture_spb and _live_size_scores:
+                    _spb_live_size_scores = dict(_live_size_scores)
                 feed_items = order_sports_all_feed(
                     feed_items,
                     now=now,
@@ -7914,6 +8151,17 @@ async def get_feed(
                     "Discover daily rotation: today snapshot write failed",
                     exc_info=True,
                 )
+        # #16621: rank the complete guest slate, never a page. Keep the raw
+        # order for the shared base and respect an already pinned edition.
+        if (
+            _is_sports_mode
+            and not ctx.is_authenticated
+            and _edition_status != EDITION_STATUS_PINNED
+        ):
+            from app.utils.feed_opening_explanations import order_guest_sports_opening
+
+            _served_items = order_guest_sports_opening(feed_items)
+
         total = len(_served_items)
         paginated = _served_items[offset : offset + limit]
 
@@ -8053,6 +8301,39 @@ async def get_feed(
         _previous_at = _record_feed_timing(
             _timings, _started_at, _previous_at, "venue_settlement"
         )
+
+        _spb_event_items_snapshot: list[dict] | None = None
+        if _capture_spb and _spb_event_pers_inputs is not None:
+            import copy as _spb_copy
+
+            _spb_snap: list[dict] = []
+            _spb_missing_pers = False
+            for _it in feed_items:
+                if _it.get("type") != "event":
+                    continue
+                _ev_data = _it.get("data") or {}
+                _ev_id = _ev_data.get("id")
+                _ev_p_in = (
+                    _spb_event_pers_inputs.get(int(_ev_id))
+                    if isinstance(_ev_id, int) and not isinstance(_ev_id, bool)
+                    else None
+                )
+                if _ev_p_in is None:
+                    _spb_missing_pers = True
+                    break
+                _cloned = _spb_copy.deepcopy(_it)
+                for _rk in (
+                    "_review_decision",
+                    "_review_decision_scope",
+                    "_review_decision_scope_key",
+                    "_review_decision_adj",
+                    "_review_decision_penalty",
+                ):
+                    _cloned.pop(_rk, None)
+                _cloned["_event_pers_inputs"] = dict(_ev_p_in)
+                _spb_snap.append(_cloned)
+            if not _spb_missing_pers:
+                _spb_event_items_snapshot = _spb_snap
 
         # Remove internal sort/debug keys.
         #
@@ -8417,7 +8698,7 @@ async def get_feed(
             ):
                 try:
                     _manifest = build_edition_manifest(
-                        feed_items,
+                        _served_items,
                         token=_edition,
                         policy=_edition_policy,
                         built_at=time.time(),
@@ -8602,6 +8883,75 @@ async def get_feed(
                         )
 
                     _rc.schedule_background(_publish_feed_page_base())
+                    if (
+                        _capture_spb
+                        and _spb_event_items_snapshot is not None
+                        and _spb_raw_futures is not None
+                        and _spb_review_maps is not None
+                        and (not _spb_raw_futures or "decisions" in _spb_review_maps)
+                    ):
+                        try:
+                            _spb_key = feed_sports_pers_base_cache_key(_page_base_key)
+                            _spb_decisions = _spb_review_maps.get("decisions") or {}
+                            _spb_scoped = _spb_review_maps.get("scoped_decisions") or {}
+                            _spb_body = {
+                                "v": 1,
+                                FEED_PAGE_BASE_BUILT_AT_FIELD: _age_origin,
+                                "event_items": _spb_event_items_snapshot,
+                                "tournament_items": _spb_raw_tournaments,
+                                "concept_items": _spb_raw_concepts,
+                                "futures_items": _spb_raw_futures,
+                                "review_decisions": [
+                                    [t, i, d]
+                                    for (t, i), d in _spb_decisions.items()
+                                ],
+                                "scoped_review_decisions": [
+                                    [t, k, d]
+                                    for (t, k), d in _spb_scoped.items()
+                                ],
+                                "live_size_scores": {
+                                    str(int(k)): float(v)
+                                    for k, v in _spb_live_size_scores.items()
+                                },
+                            }
+                            _spb_live = payload_contains_live_event(
+                                {"items": _spb_event_items_snapshot}
+                            )
+                            _spb_pub_fresh, _spb_pub_stale = feed_response_cache_ttls(
+                                my_teams_only=False,
+                                identified=False,
+                                live=_spb_live,
+                                oldest_artifact_age_s=_consumed_age_s,
+                                strict_artifact_age_s=_strict_age_s,
+                                live_stale_ceiling_s=live_stale_ceiling_seconds(
+                                    {"items": _spb_event_items_snapshot}
+                                ),
+                            )
+                            if _spb_pub_fresh > 0 and _spb_pub_stale > 0:
+                                _spb_json = dumps_feed_cache(_spb_body)
+
+                                async def _publish_sports_pers_base(
+                                    _client=_shared_redis,
+                                    _json=_spb_json,
+                                    _key=_spb_key,
+                                    _fresh_ttl=_spb_pub_fresh,
+                                    _stale_ttl=_spb_pub_stale,
+                                ):
+                                    await _rc.bounded_redis_call(
+                                        lambda: _client.setex(_key, _fresh_ttl, _json)
+                                    )
+                                    await _rc.bounded_redis_call(
+                                        lambda: _client.setex(
+                                            f"{_key}:stale", _stale_ttl, _json
+                                        )
+                                    )
+
+                                _rc.schedule_background(_publish_sports_pers_base())
+                        except Exception:
+                            logger.debug(
+                                "sports personalization base background publish failed",
+                                exc_info=True,
+                            )
                     if _prewarm_rebuild and request is not None and _cache_shape is not None:
                         request.scope[FEED_PREWARM_MACHINERY_BASE_SCOPE_KEY] = {
                             "page_base_key": _page_base_key,
@@ -8664,6 +9014,7 @@ async def get_feed(
                             _fresh_ttl=_mach_fresh_ttl,
                             _stale_ttl=_mach_stale_ttl,
                             _last_good_ttl=_mach_last_good_ttl,
+                            _origin=_age_origin,
                         ):
                             await _rc.bounded_redis_call(
                                 lambda: _client.setex(_key, _fresh_ttl, _json)
@@ -8671,12 +9022,13 @@ async def get_feed(
                             await _rc.bounded_redis_call(
                                 lambda: _client.setex(f"{_key}:stale", _stale_ttl, _json)
                             )
-                            _mach_lg_wire = encode_base_last_good(_lg_json)
                             await _rc.bounded_redis_call(
-                                lambda: _client.setex(
-                                    feed_page_base_last_good_key(_key),
-                                    _last_good_ttl,
-                                    _mach_lg_wire,
+                                lambda: keep_newer_spare(
+                                    _client,
+                                    _key,
+                                    _lg_json,
+                                    origin=_origin,
+                                    ttl_s=_last_good_ttl,
                                 )
                             )
 
@@ -9007,8 +9359,9 @@ async def _apply_manual_review_decisions(
     feed_items: list[dict],
     *,
     share_inputs: bool = False,
+    capture_decision_maps: dict[str, Any] | None = None,
 ) -> None:
-    if not feed_items:
+    if not feed_items and capture_decision_maps is None:
         return
 
     # #222 kill switch: one Redis flag zeroes ALL applied human steers at once.
@@ -9025,6 +9378,9 @@ async def _apply_manual_review_decisions(
         )
         if _kill_res.is_ok and not _eval_is_enabled_value(_kill_res.value):
             logger.info("eval_promote kill switch engaged — applying no review steers")
+            if capture_decision_maps is not None:
+                capture_decision_maps["decisions"] = {}
+                capture_decision_maps["scoped_decisions"] = {}
             return
     except Exception:
         logger.debug("eval_promote kill-switch read failed — failing open", exc_info=True)
@@ -9084,6 +9440,9 @@ async def _apply_manual_review_decisions(
             if scope_key not in scoped_decisions:
                 scoped_decisions[scope_key] = decision
     _apply_manual_review_decision_map(feed_items, decisions, scoped_decisions)
+    if capture_decision_maps is not None:
+        capture_decision_maps["decisions"] = decisions
+        capture_decision_maps["scoped_decisions"] = scoped_decisions
 
 
 async def _attach_missing_ground_truth_traces(
@@ -11417,10 +11776,7 @@ def _top_outcomes_for_trace(
     # reader hunting a row the feed no longer serves.
     sorted_outcomes = sorted(
         drop_duplicate_legs(market.outcomes, lambda o: o.external_id),
-        key=lambda o: (
-            float(o.current_probability) if o.current_probability is not None else 0
-        ),
-        reverse=True,
+        key=chance_order_key,
     )
     outcomes_data = []
     for outcome in sorted_outcomes[:10]:
@@ -14019,6 +14375,8 @@ async def _score_events(
     timing_started_at: Optional[float] = None,
     precomputed_unified_reads: Any | None = None,
     day_events: list | None = None,
+    capture_pers_inputs: dict[int, dict] | None = None,
+    preloaded_scored_items: list[dict] | None = None,
 ) -> list[dict]:
     """Score and format events for the feed.
 
@@ -14073,7 +14431,11 @@ async def _score_events(
     ):
         return []
     _from_shared_cache = False
-    if (
+    if preloaded_scored_items is not None:
+        scored_items = preloaded_scored_items
+        events = []
+        _from_shared_cache = True
+    elif (
         share_scored_events
         and not my_teams_only
         and price_refresh_events is None
@@ -14353,6 +14715,9 @@ async def _score_events(
                 )
             _mark_event_stage("query")
 
+        if events and price_refresh_events is None:
+            # A coming game whose team was put out in the round before (#16536).
+            events = await without_unplayable(db, events)
         if not events:
             return []
 
@@ -15471,6 +15836,23 @@ async def _score_events(
 
     from app.utils.feed_scoring import apply_completed_freshness_decay
 
+    # Ruling 645 (#14727): the main feed never offers a game from a league the
+    # product does not promote (AHL, Liiga, Mestis). The Discover deck, the
+    # Watch list and the phone's Daily Challenge all send this request shape:
+    # no sports mode and no sport, category or tag filter. A reader who follows
+    # a side or pinned the game keeps it, as with Hide (#14346). The Sports
+    # lists (267: A, Call 266), My Stuff, a browse and a price refresh are
+    # other requests and are not decided here.
+    _main_feed = (
+        not my_teams_only
+        and price_refresh_events is None
+        and not sports_mode
+        and not sport_filter
+        and not tag_filter
+        and not static_tag_filter
+    )
+    _standing_team_ids = followed_team_ids_from_ctx(ctx) if _main_feed else frozenset()
+
     _personalized_events: list[dict] = []
     for item in scored_items:
         try:
@@ -15478,6 +15860,8 @@ async def _score_events(
             if p_in is None:
                 _personalized_events.append(item)
                 continue
+            if capture_pers_inputs is not None:
+                capture_pers_inputs[int(p_in["event_id"])] = dict(p_in)
             item["_home_team_id"] = p_in.get("home_team_id")
             item["_away_team_id"] = p_in.get("away_team_id")
 
@@ -15488,6 +15872,15 @@ async def _score_events(
                     continue
                 if event_id in ctx.recent_seen_event_ids and event_status != "live":
                     continue
+            if (
+                _main_feed
+                and is_not_promoted_league(p_in["sport_key"])
+                and event_id not in ctx.pinned_event_ids
+                and not (
+                    {p_in["home_team_id"], p_in["away_team_id"]} & _standing_team_ids
+                )
+            ):
+                continue
 
             base_score = p_in["base_score"]
             sport_key = p_in["sport_key"]
@@ -15762,6 +16155,8 @@ async def _score_sports_mode_futures(
     defer_personalization: bool = False,
     timing_records: Optional[list[dict[str, float | str]]] = None,
     timing_started_at: Optional[float] = None,
+    capture_unpersonalized: list[dict] | None = None,
+    preloaded_scored_items: list[dict] | None = None,
 ) -> list[dict]:
     """Fast sports-mode futures: single query, no editorial pools.
 
@@ -15789,7 +16184,11 @@ async def _score_sports_mode_futures(
 
     _defer_pers = defer_personalization and not my_teams_only
     _from_shared_cache = False
-    if (
+    if preloaded_scored_items is not None:
+        scored_items = preloaded_scored_items
+        markets = []
+        _from_shared_cache = True
+    elif (
         share_inputs
         and not my_teams_only
         and not defer_personalization
@@ -16013,6 +16412,8 @@ async def _score_sports_mode_futures(
         # for the same reason — the two serializers print the same card, so the verb
         # has to be answerable in both or the fix lands on one surface only.
         team_names = await _team_names_by_id(db, [o for m in markets for o in m.outcomes])
+        # #13776 / #14888: the logo and colour each ranked team row shows.
+        team_art = await team_art_by_id(db, team_names)
         _mark_sf_stage("team_names")
 
         # #7632 / CERT-3330: THE DETAIL PAGE'S WITHHELD SET FOR THIS POOL TOO.
@@ -16081,14 +16482,11 @@ async def _score_sports_mode_futures(
         # all rendering 0% — the "No" is the `_yes`/`_no` leg of ONE of those
         # people's own sub-markets, duplicating a bare rung this market already
         # holds. Dropped before the sort, so it can never win the leader pick.
-        # #4679: this one stays truthy on purpose. It is a SORT KEY, and `0.0`
-        # and `0` sort identically, so the `is not None` sweep that fixed the ten
-        # `else None` reads below would change nothing here. Its twin in
-        # `_score_futures` is the same call for the same reason.
+        # #16369: options at the same chance stay in id order, the order the hook
+        # writer reads them in. `_score_futures` and the trace use the same key.
         sorted_outcomes = sorted(
             drop_duplicate_legs(market.outcomes, lambda o: o.external_id),
-            key=lambda o: float(o.current_probability) if o.current_probability else 0,
-            reverse=True,
+            key=chance_order_key,
         )
         # #11493: the twin of `_score_futures`' out-division drop.
         sorted_outcomes = drop_out_division_legs(
@@ -16833,6 +17231,8 @@ async def _score_sports_mode_futures(
         # are sorted. Canonical membership does not make this source a blend.
         for outcome, row in zip(card_outcomes, all_outcomes_for_card, strict=True):
             row["source_mark"] = futures_card_source_mark(market, outcome, row)
+            if (art := ranked_row_team_art(outcome, team_art)) is not None:
+                row["art"] = art
         _effective_llm_category = correct_rate_decision_category(
             market.name, market.llm_sport_category
         )
@@ -17050,6 +17450,11 @@ async def _score_sports_mode_futures(
     if _defer_pers:
         return scored_items
 
+    if capture_unpersonalized is not None:
+        import copy as _spb_copy
+
+        capture_unpersonalized.extend(_spb_copy.deepcopy(scored_items))
+
     _personalized_sports_futures: list[dict] = []
     for item in scored_items:
         p_in = item.pop("_sports_pers_inputs", None)
@@ -17104,6 +17509,190 @@ async def _score_sports_mode_futures(
     # see. Running it on the capped list also keeps its pairwise loop short.
     scored_items = fold_same_question_cards(scored_items)
     return scored_items
+
+
+async def _render_sports_mode_from_pers_base(
+    base: Any,
+    *,
+    ctx: PersonalizationContext,
+    limit: int,
+    offset: int,
+    event_pct: Optional[float],
+    include_events: bool,
+    include_futures: bool,
+    sport: Optional[str],
+    category: Optional[str],
+    tags: Optional[str],
+    sport_filter: Optional[str],
+    tag_filter: Optional[list[str]],
+    static_tag_filter: Optional[list[str]],
+    now: datetime,
+) -> tuple[dict, bool] | None:
+    """Personalize a stored `mode=sports` pre-personalization base in memory (#12886).
+
+    Pure over ``base`` (no DB, no Redis, no clock). Returns
+    ``(payload, base_contains_live)`` or ``None`` if the stored blob fails
+    structural validation (fail closed).
+    """
+    import copy as _spb_copy
+
+    if not isinstance(base, dict) or base.get("v") != 1:
+        return None
+    raw_events = base.get("event_items")
+    raw_tournaments = base.get("tournament_items")
+    raw_concepts = base.get("concept_items")
+    raw_futures = base.get("futures_items")
+    raw_decisions = base.get("review_decisions")
+    raw_scoped = base.get("scoped_review_decisions")
+    raw_size_scores = base.get("live_size_scores")
+    if not (
+        isinstance(raw_events, list)
+        and isinstance(raw_tournaments, list)
+        and isinstance(raw_concepts, list)
+        and isinstance(raw_futures, list)
+        and isinstance(raw_decisions, list)
+        and isinstance(raw_scoped, list)
+        and isinstance(raw_size_scores, dict)
+    ):
+        return None
+
+    try:
+        decisions: dict[tuple[str, str], str] = {
+            (str(row[0]), str(row[1])): str(row[2]) for row in raw_decisions
+        }
+        scoped_decisions: dict[tuple[str, str], str] = {
+            (str(row[0]), str(row[1])): str(row[2]) for row in raw_scoped
+        }
+        size_scores: dict[int, float] = {
+            int(k): float(v) for k, v in raw_size_scores.items()
+        }
+    except (TypeError, ValueError, IndexError):
+        return None
+
+    base_contains_live = payload_contains_live_event({"items": raw_events})
+    feed_items: list[dict] = []
+
+    if include_events and raw_events:
+        feed_items.extend(
+            await _score_events(
+                None,
+                now,
+                sport_filter,
+                ctx,
+                my_teams_only=False,
+                tag_filter=tag_filter,
+                static_tag_filter=static_tag_filter,
+                sports_mode=True,
+                preloaded_scored_items=_spb_copy.deepcopy(raw_events),
+            )
+        )
+
+    if include_events and raw_tournaments:
+        t_items = _spb_copy.deepcopy(raw_tournaments)
+        t_items = _drop_dismissed_keyed_items(t_items, ctx=ctx, my_teams_only=False)
+        t_items = _rank_keyed_items_by_sport_affinity(
+            t_items, ctx=ctx, my_teams_only=False
+        )
+        if t_items:
+            feed_items.extend(t_items)
+
+    if include_events and raw_concepts:
+        c_items = _spb_copy.deepcopy(raw_concepts)
+        c_items = _drop_dismissed_keyed_items(c_items, ctx=ctx, my_teams_only=False)
+        c_items = _rank_keyed_items_by_sport_affinity(
+            c_items, ctx=ctx, my_teams_only=False
+        )
+        if c_items:
+            feed_items.extend(c_items)
+
+    if include_futures and raw_futures:
+        f_items = await _score_sports_mode_futures(
+            None,
+            now,
+            sport_filter,
+            ctx,
+            my_teams_only=False,
+            preloaded_scored_items=_spb_copy.deepcopy(raw_futures),
+        )
+        feed_items.extend(_dedupe_futures_by_canonical(f_items))
+
+    _apply_manual_review_decision_map(feed_items, decisions, scoped_decisions)
+    feed_items, _ = _suppress_zero_probability_cards(feed_items)
+
+    feed_items, _chain_meta = apply_discover_display_chain(
+        feed_items,
+        limit=limit,
+        ctx=ctx,
+        event_pct=event_pct,
+        include_events=include_events,
+        include_futures=include_futures,
+        my_teams_only=False,
+        sports_mode=True,
+        reviewed_keys=None,
+        now=now,
+    )
+
+    if not sport and not category and not tags:
+        from app.utils.sports_all_order import (
+            mark_sports_all_tucked,
+            order_sports_all_feed,
+        )
+
+        followed_ids = (
+            {
+                tid
+                for tid, rels in ctx.team_relations.items()
+                if "follow" in rels or "local" in rels or "alma_mater" in rels
+            }
+            if ctx.team_relations
+            else None
+        )
+        if include_futures:
+            feed_items = order_sports_all_feed(
+                feed_items,
+                now=now,
+                followed_team_ids=followed_ids or None,
+                pinned_event_ids=(
+                    set(ctx.pinned_event_ids) if ctx.pinned_event_ids else None
+                ),
+                game_size_scores=size_scores or None,
+            )
+        else:
+            feed_items = mark_sports_all_tucked(
+                feed_items,
+                followed_team_ids=followed_ids or None,
+                pinned_event_ids=(
+                    set(ctx.pinned_event_ids) if ctx.pinned_event_ids else None
+                ),
+            )
+
+    feed_items = _filter_dismissed_bundle_items(feed_items, ctx, my_teams_only=False)
+
+    total = len(feed_items)
+    paginated = feed_items[offset : offset + limit]
+    for item in feed_items:
+        _publish_feed_item(item)
+
+    payload = _feed_page_payload(
+        feed_items,
+        paginated,
+        total=total,
+        limit=limit,
+        offset=offset,
+        edition_status=None,
+    )
+    if ctx.is_authenticated:
+        payload["personalized"] = True
+        payload["personalization"] = {
+            "team_count": len(ctx.team_relations),
+            "sport_affinities_count": len(ctx.sport_affinities),
+            "discover_category_affinities_count": len(
+                ctx.discover_category_affinities
+            ),
+            "pinned_events": len(ctx.pinned_event_ids),
+            "pinned_futures": len(ctx.pinned_futures_ids),
+        }
+    return payload, base_contains_live
 
 
 async def _discover_fun_admission_market_ids(
@@ -17937,6 +18526,8 @@ async def _score_futures(
     # `market.outcomes` on rebuilt snapshot rows exactly as the scoring loop
     # below does, so the cached and direct paths answer identically.
     team_names = await _team_names_by_id(db, [o for m in markets for o in m.outcomes])
+    # #13776 / #14888: the logo and colour each ranked team row shows.
+    team_art = await team_art_by_id(db, team_names)
     mark_timing("team_names")
 
     # #11493: the division legs the playoff grid has put out of the title, read
@@ -18105,12 +18696,10 @@ async def _score_futures(
             # Q480: one condition, one outcome — see the sibling call in the card
             # builder. This is the SCORING half of the same market, so the leg must
             # go here too or the card and its score disagree about what is on it.
-            # #4679: sort key — see the sibling in the sports-mode serializer.
-            # Truthy is correct here and only here.
+            # #16369: the same key as the sibling in the sports-mode serializer.
             sorted_outcomes = sorted(
                 drop_duplicate_legs(market.outcomes, lambda o: o.external_id),
-                key=lambda o: float(o.current_probability) if o.current_probability else 0,
-                reverse=True,
+                key=chance_order_key,
             )
             # #11493: a division the grid has put out leaves the card the way
             # the venue's graded divisions already do ("AL Central <1%" read as
@@ -18943,6 +19532,43 @@ async def _score_futures(
             if _effective_llm_score_adjustment:
                 rank_score = max(0.0, rank_score + _effective_llm_score_adjustment)
 
+            # Bridge 2: deterministic zero-LLM Discover junk penalty & non-fresh salience boost.
+            # Default-off behind DISCOVER_BRIDGE2_SCORING=1 until shadow/A-B flip so
+            # existing pinned Discover score contracts stay unchanged.
+            if os.getenv("DISCOVER_BRIDGE2_SCORING", "") == "1":
+                _v9_vol_24h = (
+                    float(market.volume_24h) if market.volume_24h is not None else None
+                )
+                _v9_outcome_labels = [o.name for o in market.outcomes if o.name]
+                _v9_is_junk = is_discover_junk_v9(
+                    market.name or "",
+                    effective_sport_category or "",
+                    volume_24h=_v9_vol_24h,
+                    outcome_labels=_v9_outcome_labels,
+                )
+                if _v9_is_junk and not price_refresh and not my_teams_only:
+                    _v9_junk_penalty = 20
+                    base_score = max(0, base_score - _v9_junk_penalty)
+                    rank_score = max(0.0, rank_score - _v9_junk_penalty)
+                    highlight_result.reasons.append("discover_junk_v9_penalty")
+                elif not _v9_is_junk:
+                    _v9_salience_boost = compute_non_fresh_salience_boost(
+                        market.name or "",
+                        effective_sport_category or "",
+                        volume_24h=_v9_vol_24h,
+                        top_prob=leader_prob,
+                        is_fun_flagged=(_admitted_fun_entry is not None),
+                        outcome_labels=_v9_outcome_labels,
+                    )
+                    if _v9_salience_boost > 0 and not _awards_gravity_deferred:
+                        _v9_boost_int = int(round(_v9_salience_boost))
+                        if _v9_boost_int > 0:
+                            base_score = max(0, min(98, base_score + _v9_boost_int))
+                        rank_score = max(0.0, rank_score + _v9_salience_boost)
+                        highlight_result.reasons.append(
+                            f"discover_non_fresh_salience:+{_v9_salience_boost:.1f}"
+                        )
+
             # === INTERESTINGNESS BLEND ===
             # Read precomputed interestingness from Redis and blend with base_score.
             # Weight is controllable via Redis key (default 0.2, kill switch at 0).
@@ -19300,6 +19926,8 @@ async def _score_futures(
             ]
             for outcome, row in zip(card_outcomes, all_outcomes_for_card, strict=True):
                 row["source_mark"] = futures_card_source_mark(market, outcome, row)
+                if (art := ranked_row_team_art(outcome, team_art)) is not None:
+                    row["art"] = art
             is_effectively_resolved = market.status == "resolved"
             effective_llm_category = correct_rate_decision_category(
                 market.name, effective_sport_category

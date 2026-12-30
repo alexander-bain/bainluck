@@ -12,6 +12,8 @@ Covers:
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from app.utils.hook_staleness import (
     CURRENT_HOOK_POLICY_VERSION,
     HOOK_POLICY_METADATA_KEY,
@@ -496,32 +498,36 @@ class TestTheWriterStampsThePolicy5461:
     wordless, and the feed's entire prose layer disappears with no error, no
     exception and no failing test — the hooks would simply never appear again.
 
-    The stamp and the sentence must therefore go into the SAME write. Asserted
-    over the task's source because the alternative is a live LLM call.
+    The stamp and the sentence must therefore go into the SAME write: a separate
+    UPDATE could fail on its own and leave a sentence with no stamp, which is the
+    retired state. Read off the statement the real task issues.
     """
 
-    def test_the_hook_write_stamps_the_current_policy_version(self):
-        import inspect
+    @pytest.mark.asyncio
+    async def test_the_sentence_and_its_stamp_are_one_write(self, monkeypatch):
+        from tests.test_enrich_market_hooks_requires_evidence_5461 import (
+            _OUTCOMES,
+            _FakeMarket,
+            _run_task,
+        )
 
-        from app.tasks import enrich_markets
+        now = datetime.now(timezone.utc)
+        kickoff = now + timedelta(days=2)
+        _stats, session, _client = await _run_task(
+            monkeypatch,
+            _FakeMarket(id=2, name="Gulls vs Owls", resolution_date=kickoff, event_id=7),
+            _OUTCOMES,
+            event_row=(kickoff, "Owls", "Gulls"),
+        )
 
-        src = inspect.getsource(enrich_markets)
-        start = src.index("next_metadata[HOOK_PROB_METADATA_KEY]")
-        block = src[start : src.index("hook_description=hook,", start)]
-        assert "HOOK_POLICY_METADATA_KEY" in block, (
+        (write,) = session.updates
+        assert write["hook_description"] == "A sentence."
+        stamps = [
+            value[HOOK_POLICY_METADATA_KEY]
+            for value in write.values()
+            if isinstance(value, dict) and HOOK_POLICY_METADATA_KEY in value
+        ]
+        assert stamps == [CURRENT_HOOK_POLICY_VERSION], (
             "the hook write must stamp the policy version, or every hook it "
             "writes is suppressed on its own first serve"
         )
-        assert "CURRENT_HOOK_POLICY_VERSION" in block
-
-    def test_the_stamp_is_in_the_same_metadata_dict_as_the_sentence(self):
-        """Not a separate UPDATE that could fail on its own and leave a
-        sentence with no stamp — which is the retired state."""
-        import inspect
-
-        from app.tasks import enrich_markets
-
-        src = inspect.getsource(enrich_markets)
-        write = src[src.index("hook_description=hook,") :]
-        write = write[: write.index(")\n")]
-        assert "market_metadata=next_metadata" in write

@@ -67,7 +67,7 @@ import asyncio
 import json
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Optional
 
 import httpx
@@ -76,19 +76,21 @@ from sqlalchemy import text
 from app.utils.polymarket_evidence import (
     PM_ADDRESSABLE_FROM,
     PM_BOUNDARY_MEASURED_ON,
+    PM_BOUNDARY_TRADE_LIST,
     PM_SWEEP_FLOOR,
+    PM_TRADE_LIST,
     PM_UNADDRESSABLE_THROUGH,
     PMEvidence,
     build_evidence_receipt,
     classify_pm_evidence,
     volume_to_write,
 )
+from app.utils.polymarket_fills import FillsUnavailable, read_fills
 
 logger = logging.getLogger(__name__)
 
 GAMMA = "https://gamma-api.polymarket.com"
 CLOB = "https://clob.polymarket.com"
-DATA = "https://data-api.polymarket.com"
 
 #: Markets touched per apply call. A module constant, deliberately: the operator
 #: re-invokes with the returned cursor, the operator does not raise the ceiling.
@@ -187,6 +189,7 @@ async def census(session, apply: bool = False, **_ignored) -> dict[str, Any]:
             "unaddressable_through": PM_UNADDRESSABLE_THROUGH.isoformat(),
             "addressable_from": PM_ADDRESSABLE_FROM.isoformat(),
             "measured_on": PM_BOUNDARY_MEASURED_ON.isoformat(),
+            "measured_with": PM_BOUNDARY_TRADE_LIST,
             "re_measure_with": "backend/scripts/probe_polymarket_retention.py",
             "rolls": "UNKNOWN — one observation cannot distinguish a fixed "
                      "boundary from a slow one. Re-run the probe.",
@@ -261,15 +264,11 @@ async def _probe_market(
         # a statement about Polymarket's index, not about this market.
         return status, None
 
-    trades: Optional[list] = None
     try:
-        t = await client.get(f"{DATA}/trades?market={condition_id}&limit=500", timeout=25)
-        if t.status_code == 200:
-            parsed = t.json()
-            trades = parsed if isinstance(parsed, list) else None
-    except (httpx.TimeoutException, httpx.TransportError, ValueError):
-        trades = None
-    return status, trades
+        return status, (await read_fills(client, condition_id)).fills
+    except FillsUnavailable as exc:
+        logger.warning("trades of %s could not be read: %s", condition_id, exc)
+        return status, None
 
 
 # ---------------------------------------------------------------------------
@@ -293,14 +292,28 @@ async def repair(
     (C-CERT-1852's finding, applied here at staging time rather than after a
     certification round).
     """
+    if apply and PM_BOUNDARY_TRADE_LIST != PM_TRADE_LIST:
+        # Every receipt quotes the boundary, and "no trades" would become a stored 0.
+        return {
+            "repair": "polymarket-evidence",
+            "applied": False,
+            "success": False,
+            "verdict": (
+                f"REFUSED: the boundary was measured with {PM_BOUNDARY_TRADE_LIST} and this reads "
+                f"{PM_TRADE_LIST}: run backend/scripts/probe_polymarket_retention.py first and "
+                "save its result in app/utils/polymarket_evidence.py (#15227)"
+            ),
+        }
+
     started = time.monotonic()
     cap = min(int(limit or APPLY_MARKET_CAP), APPLY_MARKET_CAP)
 
-    params: dict[str, Any] = {"floor": PM_SWEEP_FLOOR.isoformat(), "cap": cap}
+    # Dates, not text: the database driver refuses text where the statement casts to a date.
+    params: dict[str, Any] = {"floor": PM_SWEEP_FLOOR, "cap": cap}
     keyset = ""
     if after_date and after_id:
         keyset = "AND (fm.resolution_date, fm.id) > (CAST(:after_date AS date), :after_id)"
-        params["after_date"] = after_date
+        params["after_date"] = date.fromisoformat(after_date)
         params["after_id"] = int(after_id)
 
     # One row per MARKET: the fetch is addressed per market, so the unit of work

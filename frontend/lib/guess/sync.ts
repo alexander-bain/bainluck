@@ -110,6 +110,112 @@ export interface CarryInResponse {
 
 const CARRY_IN_PREFIX = "bainluck_guess_carry_in_v1:";
 const PENDING_SYNC_PREFIX = "bainluck_guess_pending_sync_v1:";
+const PENDING_GROUP_LINK_PREFIX = "bainluck_guess_pending_group_link_v1:";
+const FIVE_CARD_DAY_KEY = "bainluck_guess_five_card_day_v1";
+
+export interface PendingDailyGroupLink {
+  day: string;
+  groupCode: string;
+  entryId: number;
+  nickname: string;
+  answers: number[];
+  stepTimes: number[];
+  packVersion: string | null;
+}
+
+export function hasCompleteDailyGroupLink(game: SyncedGuessGame | null | undefined): boolean {
+  if (!game) return false;
+  const hasEntryId = typeof game.board_entry_id === "number" && game.board_entry_id > 0;
+  const hasGroupCode =
+    typeof game.meta_json?.group_code === "string" && game.meta_json.group_code.trim().length > 0;
+  return hasEntryId && hasGroupCode;
+}
+
+function pendingGroupLinkKey(userId: string): string {
+  return `${PENDING_GROUP_LINK_PREFIX}${userId}`;
+}
+
+export function loadPendingDailyGroupLink(userId: string, dayPt: string): PendingDailyGroupLink | null {
+  if (typeof window === "undefined" || !window.localStorage || !userId || !dayPt) return null;
+  try {
+    const raw = window.localStorage.getItem(pendingGroupLinkKey(userId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const entry = parsed?.[dayPt] as Partial<PendingDailyGroupLink> | undefined;
+    if (
+      !entry ||
+      entry.day !== dayPt ||
+      typeof entry.groupCode !== "string" ||
+      !entry.groupCode.trim() ||
+      typeof entry.entryId !== "number" ||
+      !Number.isInteger(entry.entryId) ||
+      entry.entryId <= 0 ||
+      typeof entry.nickname !== "string" ||
+      !Array.isArray(entry.answers) ||
+      !Array.isArray(entry.stepTimes)
+    ) {
+      return null;
+    }
+    return {
+      day: entry.day,
+      groupCode: entry.groupCode.trim(),
+      entryId: entry.entryId,
+      nickname: entry.nickname,
+      answers: entry.answers,
+      stepTimes: entry.stepTimes,
+      packVersion: typeof entry.packVersion === "string" ? entry.packVersion : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function savePendingDailyGroupLink(userId: string, link: PendingDailyGroupLink): void {
+  const cleanGroup = link.groupCode.trim();
+  if (
+    typeof window === "undefined" ||
+    !window.localStorage ||
+    !userId ||
+    !link.day ||
+    !cleanGroup ||
+    !Number.isInteger(link.entryId) ||
+    link.entryId <= 0
+  ) {
+    return;
+  }
+  try {
+    const raw = window.localStorage.getItem(pendingGroupLinkKey(userId));
+    const parsed = raw ? (JSON.parse(raw) as Record<string, PendingDailyGroupLink>) : {};
+    const store = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    // Preserve the first confirmed link for this account + day.
+    if (loadPendingDailyGroupLink(userId, link.day)) return;
+    store[link.day] = {
+      ...link,
+      groupCode: cleanGroup,
+    };
+    window.localStorage.setItem(pendingGroupLinkKey(userId), JSON.stringify(store));
+  } catch {
+    // Best-effort device storage; network/quota failures never throw.
+  }
+}
+
+export function clearPendingDailyGroupLink(userId: string, dayPt: string): void {
+  if (typeof window === "undefined" || !window.localStorage || !userId || !dayPt) return;
+  try {
+    const raw = window.localStorage.getItem(pendingGroupLinkKey(userId));
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, PendingDailyGroupLink>;
+    if (!parsed || typeof parsed !== "object" || !(dayPt in parsed)) return;
+    delete parsed[dayPt];
+    if (Object.keys(parsed).length === 0) {
+      window.localStorage.removeItem(pendingGroupLinkKey(userId));
+    } else {
+      window.localStorage.setItem(pendingGroupLinkKey(userId), JSON.stringify(parsed));
+    }
+  } catch {
+    // Ignore storage cleanup errors.
+  }
+}
 
 /** Call 248 / Call 259 copy shared with card-rating retries when an account write cannot save. */
 export const ACCOUNT_SAVE_RETRY_COPY = "Not saved. Tap again.";
@@ -123,11 +229,42 @@ function roundOneDecimal(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+/** A card the Rodeo bank serves: `srv-4501` is CARD 4501. Its number is not a market's. */
+const SERVED_CARD_ID_RE = /^srv-\d+$/i;
+
+/**
+ * The market a card id names outright (`m-77`, `market-77`), or null.
+ *
+ * #16675: a served card (`srv-4501`) is NOT read here any more. Its number is a row of
+ * the card bank; the market it is about is a different number, sent with the card.
+ * Saving the card number as the market made every signed-in Rodeo and Showdown answer
+ * name the wrong market.
+ */
 export function parseMarketIdFromCardId(cardId: string): number | null {
-  const m = /^(?:srv|m|market)-(\d+)(?:-|$)/i.exec(cardId.trim());
+  const m = /^(?:m|market)-(\d+)(?:-|$)/i.exec(cardId.trim());
   if (!m) return null;
   const parsed = Number.parseInt(m[1], 10);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/** A market id as the server sends it with a card (a number, or digits), or null. */
+export function readMarketId(raw: unknown): number | null {
+  const text = typeof raw === "number" ? String(raw) : typeof raw === "string" ? raw.trim() : "";
+  if (!/^[1-9]\d{0,9}$/.test(text)) return null;
+  const parsed = Number.parseInt(text, 10);
+  return parsed <= 2147483647 ? parsed : null;
+}
+
+/**
+ * The market to save with an answer.
+ *
+ * For a served card it is the market the server sent with that card, or nothing when
+ * the page does not have it (the server then fills it from the card bank by the card
+ * id). It is never the card's own number. Any other card names its market in its id.
+ */
+export function marketIdForSave(cardId: string, served: unknown): number | null {
+  if (SERVED_CARD_ID_RE.test(cardId.trim())) return readMarketId(served);
+  return parseMarketIdFromCardId(cardId);
 }
 
 function cardAnswerPercent(card: PackCard): number {
@@ -155,6 +292,7 @@ export function buildDailySyncPayload(
   player: PlayerEntry,
   options: {
     editionCode?: string | null;
+    packVersion?: string | null;
     boardEntryId?: number | null;
     groupCode?: string | null;
     source: "live" | "device";
@@ -247,6 +385,9 @@ export function buildDailySyncPayload(
   const metaJson: Record<string, unknown> = {
     source: options.source,
   };
+  if (typeof options.packVersion === "string" && options.packVersion.trim()) {
+    metaJson.pack_version = options.packVersion.trim();
+  }
   if (options.groupCode && options.groupCode.trim()) {
     metaJson.group_code = options.groupCode.trim();
   }
@@ -352,7 +493,7 @@ export function buildRodeoRunSyncPayload(
       card_index: idx,
       card_id: cardId,
       card_kind: "chance",
-      market_id: parseMarketIdFromCardId(cardId),
+      market_id: marketIdForSave(cardId, play.marketId),
       outcome_id: null,
       topic: (play.topic || "general").trim().slice(0, 40) || "general",
       categories_snapshot: [],
@@ -405,7 +546,7 @@ export function buildShowdownSyncPayload(
       card_index: idx,
       card_id: cardId,
       card_kind: "chance",
-      market_id: parseMarketIdFromCardId(cardId),
+      market_id: marketIdForSave(cardId, card.marketId ?? card.market_id),
       outcome_id: null,
       topic: (card.topic || "general").trim().slice(0, 40) || "general",
       categories_snapshot: [],
@@ -546,6 +687,23 @@ export async function fetchMyGuessGames(
   return (await resp.json()) as MyGuessGamesResponse;
 }
 
+/** The server takes this many answers per game (`GuessUserGameSaveIn` in guess_sync.py). */
+export const SAVED_ANSWERS_PER_GAME = 200;
+
+/**
+ * A Rodeo run can have more answers than are kept. It goes with its newest ones;
+ * its score, counts and average stay those of the whole run (#15396 row 36).
+ */
+function withNewestAnswers(payload: GuessUserGameSavePayload): GuessUserGameSavePayload {
+  if (payload.answers.length <= SAVED_ANSWERS_PER_GAME) return payload;
+  return {
+    ...payload,
+    answers: payload.answers
+      .slice(-SAVED_ANSWERS_PER_GAME)
+      .map((answer, index) => ({ ...answer, card_index: index })),
+  };
+}
+
 export async function saveMyGuessGame(
   payload: GuessUserGameSavePayload,
   options?: { getToken?: () => Promise<string | null> },
@@ -555,7 +713,7 @@ export async function saveMyGuessGame(
   const resp = await fetch(`${API_URL}/api/guess/me/games`, {
     method: "POST",
     headers,
-    body: JSON.stringify(payload),
+    body: JSON.stringify(withNewestAnswers(payload)),
   });
   if (!resp.ok) {
     return null;
@@ -573,12 +731,44 @@ export async function carryInMyGuessGames(
   const resp = await fetch(`${API_URL}/api/guess/me/games/carry-in`, {
     method: "POST",
     headers,
-    body: JSON.stringify({ games }),
+    body: JSON.stringify({ games: games.map(withNewestAnswers) }),
   });
   if (!resp.ok) {
     return null;
   }
   return (await resp.json()) as CarryInResponse;
+}
+
+/**
+ * Counts the first five Daily cards as playing `dayPt`, and answers the account's streak with
+ * that day in it (570: A, #15273). Null when nothing was kept.
+ *
+ * The first account to have the day on this browser keeps it, so signing in as somebody else
+ * does not give them a day they did not play.
+ */
+export async function saveFiveCardDay(
+  userId: string,
+  dayPt: string,
+  options?: { getToken?: () => Promise<string | null> },
+): Promise<number | null> {
+  const mine = `${dayPt}:${userId}`;
+  try {
+    const kept = window.localStorage.getItem(FIVE_CARD_DAY_KEY);
+    if (kept?.startsWith(`${dayPt}:`) && kept !== mine) return null;
+    const headers = await resolveSignedInHeaders(options?.getToken);
+    if (!headers) return null;
+    const resp = await fetch(`${API_URL}/api/guess/me/five-card-day`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ day_pt: dayPt }),
+    });
+    if (!resp.ok) return null;
+    const { streak } = (await resp.json()) as { streak?: unknown };
+    window.localStorage.setItem(FIVE_CARD_DAY_KEY, mine);
+    return typeof streak === "number" ? streak : null;
+  } catch {
+    return null;
+  }
 }
 
 function pendingSyncKey(userId: string): string {
@@ -625,6 +815,41 @@ export function clearPendingGuessSave(userId: string, clientGameId: string): voi
   if (!userId || !clientGameId) return;
   const next = loadPendingGuessSaves(userId).filter((item) => item.client_game_id !== clientGameId);
   writePendingGuessSaves(userId, next);
+}
+
+/**
+ * Enrich an unlinked pending Daily save with the confirmed group link so a
+ * later flush/retry carries both fields without overwriting an existing first link.
+ */
+export function attachConfirmedGroupToPendingDailySave(
+  userId: string,
+  dayPt: string,
+  boardEntryId: number,
+  groupCode: string,
+): void {
+  const cleanGroup = groupCode.trim();
+  if (!userId || !dayPt || !Number.isInteger(boardEntryId) || boardEntryId <= 0 || !cleanGroup) return;
+  const existing = loadPendingGuessSaves(userId);
+  let changed = false;
+  const updated = existing.map((item) => {
+    if (item.game_kind !== "daily" || item.day_pt !== dayPt) return item;
+    const hasEntryId = typeof item.board_entry_id === "number" && item.board_entry_id > 0;
+    const existingGroup =
+      typeof item.meta_json?.group_code === "string" ? item.meta_json.group_code.trim() : "";
+    if (hasEntryId || existingGroup) return item;
+    changed = true;
+    return {
+      ...item,
+      board_entry_id: boardEntryId,
+      meta_json: {
+        ...(item.meta_json ?? {}),
+        group_code: cleanGroup,
+      },
+    };
+  });
+  if (changed) {
+    writePendingGuessSaves(userId, updated);
+  }
 }
 
 export async function saveOrQueueGuessGame(

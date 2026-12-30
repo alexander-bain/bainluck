@@ -9,6 +9,7 @@
 // gap fill). Each chart still owns its own column shapes and domain derivation.
 
 import { format, parseISO } from "date-fns";
+import { withReaderZone } from "@/lib/readerClock";
 
 /** Base shape every per-minute chart datum shares. */
 export interface MinuteKeyed {
@@ -52,6 +53,21 @@ export function categoryLabelFormat(startMs: number, endMs: number): string {
   if (span >= 7 * DAY_MS) return CATEGORY_LABEL_FORMAT_DATE;
   if (span >= DAY_MS) return CATEGORY_LABEL_FORMAT_DAY;
   return CATEGORY_LABEL_FORMAT;
+}
+
+/**
+ * #14670 — the axis is one row of times, so its LAST label names the zone for the row:
+ * "7:05 PM · 8:00 PM · 10:05 PM PT". Only the words change: the category under the label
+ * keeps its key, which is what the ticks and period markers are matched by.
+ */
+export function zoneOnLastTick(
+  chartData: readonly MinuteKeyed[],
+  sharedTicks?: readonly string[],
+): (tick: string) => string {
+  const last = chartData[chartData.length - 1];
+  const lastLabel = sharedTicks?.[sharedTicks.length - 1] ?? last?.time;
+  return (tick) =>
+    last && tick === lastLabel ? withReaderZone(tick, parseISO(last.timestamp)) : tick;
 }
 
 /**

@@ -40,6 +40,7 @@
 import { format, parseISO } from "date-fns";
 import { trustedLiveClock } from "@/lib/gameTimeLabel";
 import { toMinuteKey } from "@/lib/chartTimeline";
+import { withReaderZone } from "@/lib/readerClock";
 
 export interface CarriedGameStateRow {
   timestamp: string;
@@ -286,7 +287,7 @@ export function carriedStateDisclosure(
     // Compare actual minute buckets: the same clock time on another day is old.
     if (Math.floor(observation.getTime() / 60000) === Math.floor(point.getTime() / 60000)) return null;
     const sameDay = format(observation, "yyyy-MM-dd") === format(point, "yyyy-MM-dd");
-    oldest = format(observation, sameDay ? "h:mm a" : "MMM d, h:mm a");
+    oldest = withReaderZone(format(observation, sameDay ? "h:mm a" : "MMM d, h:mm a"), observation);
   } catch {
     return null;
   }

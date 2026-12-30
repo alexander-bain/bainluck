@@ -1,4 +1,8 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+import Vision
+#endif
 import XCTest
 @testable import Bain_Luck
 
@@ -381,6 +385,183 @@ final class GolfFinishExpectationPresentation10868Tests: XCTestCase {
         XCTAssertEqual(GolfFinishAccessibilityID10868.result("bauchou.top10"), "golfFinish10868.result.bauchou.top10")
         XCTAssertEqual(GolfFinishAccessibilityID10868.source("64266833"), "golfFinish10868.source.64266833")
     }
+
+    #if os(iOS)
+    @MainActor
+    func testBarChartXAxisLabelsStayStrictlyAboveFootnoteAt390ptDefaultAndAX5() throws {
+        let env = ProcessInfo.processInfo.environment
+        let renderDir = env["GOLF_10868_RENDER_DIR"] ?? env["TEST_RUNNER_GOLF_10868_RENDER_DIR"]
+
+        let beforeInput = GolfFinishExpectationInput10868(
+            win: Self.slot("win", "Win", before: Self.obs(0.184, "18%")),
+            top5: Self.slot("top5", "Top 5"),
+            top10: Self.slot("top10", "Top 10"),
+            top20: Self.slot("top20", "Top 20"),
+            phase: .before,
+            title: "Finish expectations",
+            golferName: "Callum Reed",
+            context: "Pre-tournament expectations",
+            actualSummary: nil,
+            selected: nil
+        )
+        let recordedInput = GolfFinishExpectationInput10868(
+            win: Self.slot("win", "Win", recorded: Self.obs(0.244, "24%", Self.recordedDetail)),
+            top5: Self.slot("top5", "Top 5"),
+            top10: Self.slot("top10", "Top 10"),
+            top20: Self.slot("top20", "Top 20"),
+            phase: .recorded,
+            title: "Finish expectations",
+            golferName: "Callum Reed",
+            context: "In play · recorded estimates",
+            actualSummary: nil,
+            selected: nil
+        )
+
+        let cases: [(name: String, input: GolfFinishExpectationInput10868, size: DynamicTypeSize)] = [
+            ("before-default", beforeInput, .large),
+            ("recorded-default", recordedInput, .large),
+            ("before-ax5", beforeInput, .accessibility5),
+            ("recorded-ax5", recordedInput, .accessibility5),
+        ]
+
+        for c in cases {
+            let view = VStack(alignment: .leading, spacing: 0) {
+                GolfFinishExpectationPresentation10868(
+                    input: c.input,
+                    onSelectFinish: { _ in },
+                    onDetails: { _ in }
+                )
+                .padding(14)
+                .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 14))
+            }
+            .padding(16)
+            .frame(width: 390, alignment: .topLeading)
+            .background(Color(uiColor: .systemGroupedBackground))
+            .environment(\.colorScheme, .light)
+
+            let host = hostForMeasurement(view, at: c.size)
+            let measured = host.sizeThatFits(in: CGSize(width: 390, height: 3200))
+            XCTAssertLessThanOrEqual(measured.width, 390.5, "\(c.name): horizontal overflow \(measured.width)")
+
+            let frame = CGRect(x: 0, y: 0, width: 390, height: ceil(measured.height) + 16)
+            host.view.frame = frame
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: frame)
+            window.frame = frame
+            window.overrideUserInterfaceStyle = .light
+            window.rootViewController = host
+            window.isHidden = false
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            let until = Date().addingTimeInterval(0.3)
+            repeat {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            } while Date() < until
+
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 2.0
+            fmt.opaque = true
+            let img = UIGraphicsImageRenderer(size: frame.size, format: fmt).image { _ in
+                _ = host.view.drawHierarchy(in: frame, afterScreenUpdates: true)
+            }
+
+            if let renderDir, !renderDir.isEmpty, let png = img.pngData() {
+                let url = URL(fileURLWithPath: renderDir, isDirectory: true)
+                    .appendingPathComponent("golf-10868-\(c.name)-390.png")
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try png.write(to: url)
+            }
+
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.recognitionLanguages = ["en-US"]
+            req.automaticallyDetectsLanguage = false
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: XCTUnwrap(img.cgImage), options: [:]).perform([req])
+            let observations = (req.results ?? []).compactMap { obs -> (text: String, minX: CGFloat, maxX: CGFloat, minY: CGFloat, maxY: CGFloat)? in
+                guard let text = obs.topCandidates(1).first?.string else { return nil }
+                let leftX = obs.boundingBox.origin.x * frame.width
+                let rightX = (obs.boundingBox.origin.x + obs.boundingBox.size.width) * frame.width
+                let topY = (1.0 - (obs.boundingBox.origin.y + obs.boundingBox.size.height)) * frame.height
+                let bottomY = (1.0 - obs.boundingBox.origin.y) * frame.height
+                return (text, leftX, rightX, topY, bottomY)
+            }
+
+            let footnoteObs = observations.filter { $0.text.localizedCaseInsensitiveContains("Finishes overlap") }
+            XCTAssertFalse(footnoteObs.isEmpty, "\(c.name): footnote not found in OCR: \(observations.map(\.text))")
+            let footnoteMinY = try XCTUnwrap(footnoteObs.map(\.minY).min())
+
+            let expectedLabels = ["Win", "Top 5", "Top 10", "Top 20"]
+            let labelTokens = Set(expectedLabels)
+            let cyrillicHomoglyphs: [Character: Character] = [
+                "\u{0410}": "A", "\u{0430}": "a",
+                "\u{0412}": "B",
+                "\u{0421}": "C", "\u{0441}": "c",
+                "\u{0415}": "E", "\u{0435}": "e",
+                "\u{041D}": "H",
+                "\u{041A}": "K",
+                "\u{041C}": "M",
+                "\u{041E}": "O", "\u{043E}": "o",
+                "\u{0420}": "P", "\u{0440}": "p",
+                "\u{0422}": "T",
+                "\u{0425}": "X", "\u{0445}": "x",
+                "\u{0443}": "y",
+            ]
+            let normalizeLabelText: (String) -> String = { raw in
+                // Vision with usesLanguageCorrection=false occasionally emits Cyrillic homoglyphs (e.g. 'Т'/'р'/'о').
+                String(raw.trimmingCharacters(in: .whitespacesAndNewlines).map { cyrillicHomoglyphs[$0] ?? $0 })
+            }
+            let labelObs = observations.filter { obs in
+                labelTokens.contains(normalizeLabelText(obs.text))
+            }
+            for expected in expectedLabels {
+                XCTAssertTrue(
+                    labelObs.contains { normalizeLabelText($0.text) == expected },
+                    "\(c.name): missing x-axis label '\(expected)' in OCR: \(observations.map(\.text))"
+                )
+            }
+            let labelMaxY = try XCTUnwrap(labelObs.map(\.maxY).max())
+
+            XCTAssertLessThanOrEqual(
+                labelMaxY + 2.0,
+                footnoteMinY,
+                "\(c.name): x-axis label overlaps footnote (labelMaxY=\(labelMaxY), footnoteMinY=\(footnoteMinY))"
+            )
+
+            // Every missing-reading text line ("Not recorded before tournament" / "Not recorded during play")
+            // must keep at least 2 pt vertical separation from every x-axis label in an overlapping column.
+            let missingKeywords = ["not", "recorded", "before", "tourna", "ment", "during", "play"]
+            let missingObs = observations.filter { obs in
+                let lower = obs.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !labelTokens.contains(obs.text.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      !lower.contains("finishes overlap"),
+                      !lower.contains("expectations"),
+                      !lower.contains("pre-tournament") else {
+                    return false
+                }
+                return missingKeywords.contains { lower.contains($0) }
+            }
+            XCTAssertFalse(missingObs.isEmpty, "\(c.name): missing-reading overlay text not found in OCR: \(observations.map(\.text))")
+
+            for missing in missingObs {
+                for label in labelObs {
+                    let horizontalOverlap = min(missing.maxX, label.maxX) > max(missing.minX, label.minX)
+                    guard horizontalOverlap else { continue }
+                    let separated = (missing.maxY + 2.0 <= label.minY) || (label.maxY + 2.0 <= missing.minY)
+                    XCTAssertTrue(
+                        separated,
+                        "\(c.name): missing-reading '\(missing.text)' [\(missing.minY)...\(missing.maxY)] collides with x-axis label '\(label.text)' [\(label.minY)...\(label.maxY)]"
+                    )
+                }
+            }
+        }
+    }
+    #endif
 }
 
 // MARK: - Five finishes: the optional Make cut slot

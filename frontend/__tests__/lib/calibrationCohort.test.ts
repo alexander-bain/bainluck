@@ -383,7 +383,7 @@ describe("every cohort label names the predicate it actually selects", () => {
     const line = renderedLine(dflt);
     expect(line).toBe(
       "Showing traded outcomes (389,385) Of those, 40,075 are sportsbook lines. " +
-        "Excluded: 263,022 untraded outcomes, whose price never moved off its opening line."
+        "Excluded: 263,022 untraded outcomes, whose probability never moved off its opening line."
     );
     for (const n of ["389,385", "40,075", "263,022"]) {
       expect(line.split(n)).toHaveLength(2); // present, exactly once
@@ -501,7 +501,7 @@ describe("every cohort label names the predicate it actually selects", () => {
     // The count and the predicate both survive the rename — the short word is
     // ADDED in front of the description, it does not replace it.
     expect(dflt.detail).toContain(
-      "Excluded: 263,022 untraded outcomes, whose price never moved off its opening line."
+      "Excluded: 263,022 untraded outcomes, whose probability never moved off its opening line."
     );
     expect(dflt.toggleLabel).toBe("Include untraded (+263,022)");
   });
@@ -517,10 +517,10 @@ describe("every cohort label names the predicate it actually selects", () => {
   test("the activity note reconciles the two cards to the page total", () => {
     // Identical arithmetic, and identical shape, to native's partition note.
     expect(dflt.partitionNote).toBe(
-      "Sportsbook lines (40,075 outcomes) carry no price-moved flag and need none — " +
+      "Sportsbook lines (40,075 outcomes) carry no probability-moved flag and need none — " +
         // CERT-2290: was "a book"; notice 33 bans the word in any number.
         "a sportsbook moves its line with money — so they count as traded: " +
-        "349,310 price-moved + 40,075 sportsbook = 389,385 traded, plus " +
+        "349,310 probability-moved + 40,075 sportsbook = 389,385 traded, plus " +
         "263,022 untraded = 652,407 resolved outcomes."
     );
     expect(all.partitionNote).toBe(dflt.partitionNote);
@@ -533,7 +533,7 @@ describe("every cohort label names the predicate it actually selects", () => {
     expect(c.headline).toBe("Showing traded outcomes (200)");
     expect(c.detail).toBe(
       "Every traded outcome. " +
-        "Excluded: 100 untraded outcomes, whose price never moved off its opening line."
+        "Excluded: 100 untraded outcomes, whose probability never moved off its opening line."
     );
     expect(c.partitionNote).toBeNull();
     expect(c.shortLabel).toBe("Traded");
@@ -940,7 +940,7 @@ describe("no reader string calls the measured population the total (#7496)", () 
     expect(dflt.heroClause).toContain("389,385");
     expect(dflt.heroClause).toContain("263,022");
     expect(dflt.heroClause).toContain("652,407");
-    expect(dflt.heroClause).toContain("whose price never moved off its opening line");
+    expect(dflt.heroClause).toContain("whose probability never moved off its opening line");
     expect(dflt.statDetail).toContain("263,022");
     expect(all.statDetail).toContain("652,407");
   });

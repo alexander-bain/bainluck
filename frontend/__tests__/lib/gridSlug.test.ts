@@ -25,6 +25,11 @@ describe("sportKeyToGridSlug", () => {
     expect(sportKeyToGridSlug("cricket_ipl")).toBe("ipl");
   });
 
+  test("has no grid for a tennis tour, so a player's page asks for none (#11556)", () => {
+    expect(sportKeyToGridSlug("tennis_atp")).toBeNull();
+    expect(sportKeyToGridSlug("tennis_wta_us_open")).toBeNull();
+  });
+
   test("returns null for empty/nullish input", () => {
     expect(sportKeyToGridSlug(null)).toBeNull();
     expect(sportKeyToGridSlug(undefined)).toBeNull();

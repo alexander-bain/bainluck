@@ -25,8 +25,13 @@ export type SaveOwner = string | null;
 export interface PrincipalDebouncer<T> {
   /** Schedule `run` for `owner`, replacing any save already pending. */
   schedule(owner: SaveOwner, value: T, run: (value: T, owner: SaveOwner) => void): void;
-  /** Drop any pending save unconditionally (use on unmount). */
+  /** Drop any pending save unconditionally. */
   cancel(): void;
+  /**
+   * Send a pending save now instead of later (use on unmount, #16633). It still belongs to the
+   * current account: `retarget` has dropped every other one before the page can go away.
+   */
+  flush(): void;
   /**
    * Drop any pending save that does NOT belong to `owner`. Call this whenever
    * the current identity changes; it is the account-switch guard.
@@ -45,28 +50,32 @@ export function createPrincipalDebouncer<T>(
 ): PrincipalDebouncer<T> {
   let handle: unknown = null;
   let owner: SaveOwner | undefined;
+  let send: (() => void) | null = null;
 
   const clear = () => {
     if (handle !== null) timers.clearTimeout(handle as never);
     handle = null;
     owner = undefined;
+    send = null;
+  };
+  const sendNow = () => {
+    const pending = send;
+    clear();
+    pending?.();
   };
 
   return {
     schedule(nextOwner, value, run) {
       clear();
       owner = nextOwner;
-      handle = timers.setTimeout(() => {
-        // Read the owner before clearing so `run` is told who it is writing as,
-        // letting the caller add its own assertion at the call site.
-        const firingOwner = owner as SaveOwner;
-        handle = null;
-        owner = undefined;
-        run(value, firingOwner);
-      }, delayMs);
+      // `run` is told who it is writing as, so the caller can add its own assertion at the call site.
+      send = () => run(value, nextOwner);
+      handle = timers.setTimeout(sendNow, delayMs);
     },
 
     cancel: clear,
+
+    flush: sendNow,
 
     retarget(nextOwner) {
       if (owner !== undefined && owner !== nextOwner) clear();

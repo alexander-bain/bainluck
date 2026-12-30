@@ -581,6 +581,8 @@ class OurEvent:
     #: The FK teams' own ``teams.espn_id`` (#12083) — the club, by ESPN's id.
     home_fk_espn_id: Optional[str] = None
     away_fk_espn_id: Optional[str] = None
+    #: The event this row is already marked a copy of (``provenance:duplicate-of:``).
+    copy_of: int | None = None
 
     @property
     def individuated(self) -> bool:
@@ -842,8 +844,25 @@ def reconcile(truth: list[TruthGame], ours: list[OurEvent], spec: LeagueSpec,
     now = now or datetime.now(timezone.utc)
     out: list[dict] = []
     truth_id_attr = _TRUTH_ID_ATTR.get(spec.truth or "")
-    paired = pair_events(truth, ours, truth_id_attr, college=spec.college_names)
     L = spec.slug.upper()
+    # #15983: a row already marked as a copy is on no page, and its id opens the kept
+    # game. It is named under Explained and never paired, so it can neither take the
+    # kept row's pairing nor hold a ticket open for a game readers see once.
+    kept: list[OurEvent] = []
+    for o in ours:
+        try:  # gotcha #42
+            if o.copy_of is not None:
+                out.append(_finding(
+                    "schedule_known_copy", "info", f"{L} {o.label}", kind="DUPLICATE",
+                    event_id=o.id,
+                    explain_hint=f"already marked as a copy of event {o.copy_of}",
+                ))
+                continue
+        except Exception as exc:
+            logger.warning("schedule sentinel copy scan failed (%s): %s", L, exc)
+        kept.append(o)
+    ours = kept
+    paired = pair_events(truth, ours, truth_id_attr, college=spec.college_names)
 
     # --- Which pairs did we actually VERIFY? (ruling 042, Codex C-SEN-1/C-SEN-2) -
     # A pair made on names and a clock is a claim about the name-matcher. FIVE
@@ -1048,6 +1067,7 @@ def reconcile(truth: list[TruthGame], ours: list[OurEvent], spec: LeagueSpec,
             logger.warning("schedule sentinel MISSING classify failed (%s): %s", L, exc)
 
     # --- EXTRA / DUPLICATE: ours, not in truth. --------------------------------
+    row_of_game = {id(p["truth"]): p["ours"].id for p in paired["pairs"]}
     for o in paired["unmatched_ours"]:
         try:
             dup_of = paired["near_miss_ours"].get(o.id)
@@ -1059,7 +1079,8 @@ def reconcile(truth: list[TruthGame], ours: list[OurEvent], spec: LeagueSpec,
                 out.append(_finding(
                     "schedule_duplicate", "critical",
                     f"{L} {o.label} is a SECOND row for the single official game "
-                    f"{dup_of.label} — the authority has one game, we have two",
+                    f"{dup_of.label} — the authority has one game, we have two "
+                    f"(the other is event {row_of_game.get(id(dup_of), '?')})",
                     kind="DUPLICATE", event_id=o.id, truth_key=dup_of.key,
                 ))
             else:
@@ -1370,7 +1391,21 @@ def _schedule_title_prefix(league: str) -> str:
     return f"[Schedule Sentinel] {league.upper()} schedule has "
 
 
-def build_schedule_issue_body(result: dict) -> str:
+_REFRESHED_NOTE = (
+    "> This text was refreshed by a later run. It names what is wrong NOW, not what "
+    "the ticket was opened for; the comments are the history."
+)
+
+
+def _found_lines(real: list[dict], limit: int = 10) -> str:
+    """The defects themselves, event ids and team names included, for the comment."""
+    lines = [f"- {f['detail']}" for f in real[:limit]]
+    if len(real) > limit:
+        lines.append(f"- …and {len(real) - limit} more in the issue text above")
+    return "\n".join(lines)
+
+
+def build_schedule_issue_body(result: dict, *, refreshed: bool = False) -> str:
     classified = result["classified"]
     league = classified["league"]
     fp = schedule_fingerprint(league)
@@ -1383,6 +1418,7 @@ def build_schedule_issue_body(result: dict) -> str:
         "",
         f"`schedule-sentinel-fingerprint:{fp}`  (dedupe key — do not remove)",
         "",
+        *([_REFRESHED_NOTE, ""] if refreshed else []),
         f"**League:** `{league}` (phase: {classified['phase']})  ",
         f"**Window:** {result.get('window')}  ",
         f"**Truth source:** `{cov.get('truth')}` — "
@@ -1473,8 +1509,11 @@ def file_schedule_issue(result: dict, open_issues=None) -> dict:
         red_comment=(
             f"Schedule Sentinel re-observed {len(real)} real defect(s) on the "
             f"{league.upper()} schedule over {result.get('window')} "
-            f"(fingerprint `{fp}`). Still open."
+            f"(fingerprint `{fp}`). Still open.\n\n{_found_lines(real)}"
         ),
+        # #15983: without the refresh the ticket went on naming the first game it
+        # ever found, and each night's comment held a bare count nobody could act on.
+        red_body=build_schedule_issue_body(result, refreshed=True),
         open_issues=open_issues,
     )
     res["league"] = league
@@ -1514,6 +1553,7 @@ async def load_our_events(spec: LeagueSpec, days: list[_date]) -> list[OurEvent]
 
     from app.models.models import Event, Sport, Team
     from app.tasks.base import get_task_session
+    from app.utils.proven_duplicates import canonical_id_from_tags
 
     if not days:
         return []
@@ -1536,6 +1576,7 @@ async def load_our_events(spec: LeagueSpec, days: list[_date]) -> list[OurEvent]
             # than compare strings (ruling 042). Omitting them is what let an
             # id-less row consume authoritative truth and report GREEN.
             Event.espn_id, Event.statpal_fixture_id, Event.external_id,
+            Event.event_tags,
         )
         .join(Sport, Sport.id == Event.sport_id)
         .outerjoin(home_t, home_t.id == Event.home_team_id)
@@ -1566,6 +1607,7 @@ async def load_our_events(spec: LeagueSpec, days: list[_date]) -> list[OurEvent]
                 espn_id=r.espn_id, statpal_fixture_id=r.statpal_fixture_id,
                 external_id=r.external_id,
                 home_fk_espn_id=r.home_fk_espn_id, away_fk_espn_id=r.away_fk_espn_id,
+                copy_of=canonical_id_from_tags(r.event_tags),
             ))
         except Exception as exc:  # gotcha #42
             logger.warning("schedule sentinel row load failed: %s", exc)

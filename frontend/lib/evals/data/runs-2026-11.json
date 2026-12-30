@@ -115,6 +115,25 @@
         "label": "Matcher exam, second run results",
         "href": "https://github.com/alexander-bain/bainluck/pull/11951#issuecomment-6674874973"
       }
+    },
+    {
+      "id": "feed-order-trial",
+      "date": "2026-11-12",
+      "title": "Two new orders for Discover, against a person's grades",
+      "by": "by_hand",
+      "result": "fail",
+      "note": "Two new orders of the first ten cards were scored on two mornings neither had seen, the second with {cards} cards a person had graded. Neither beat the order readers see by enough, so nothing changed.",
+      "figures": {
+        "cards": {
+          "value": 30,
+          "format": "count"
+        }
+      },
+      "cost": null,
+      "receipt": {
+        "label": "Two new Discover orders, the verdict",
+        "href": "https://github.com/alexander-bain/bainluck/issues/11937#issuecomment-6829001188"
+      }
     }
   ]
 }

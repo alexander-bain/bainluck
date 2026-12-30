@@ -354,7 +354,7 @@ describe("#2764 CONTROLS — every other state of this card is untouched", () =>
     expect(html).not.toContain("Proj");
   });
 
-  it("says 'No price yet' on an unpriced pregame card, and not on a settled one", () => {
+  it("says 'No probability yet' on an unpriced pregame card, and not on a settled one", () => {
     // #2882's rule is a pregame statement. A settled card carries its own whole
     // statement (the score block), and must not also claim an absence.
     const pregame = render(
@@ -367,9 +367,9 @@ describe("#2764 CONTROLS — every other state of this card is untouched", () =>
         current_odds: undefined,
       } as Partial<Event>),
     );
-    expect(pregame).toContain("No price yet");
+    expect(pregame).toContain("No probability yet");
 
     const settled = render(makeEvent({ opening_odds: undefined }));
-    expect(settled).not.toContain("No price yet");
+    expect(settled).not.toContain("No probability yet");
   });
 });

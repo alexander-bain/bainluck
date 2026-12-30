@@ -956,7 +956,7 @@ def scale_consensus_point(
                 break
             fvals.append(fv)
             if not book_backed:
-                if is_venue_floor_price(val):
+                if abs(fv - _VENUE_FLOOR_PRICE) < 1e-9:
                     any_floor = True
                 else:
                     floor_sum += fv
@@ -991,20 +991,24 @@ def scale_consensus_point(
     out: dict[int, float] = {}
     if divisor is not None:
         floor_cap = nextafter(_VENUE_FLOOR_PRICE, 0.0)
-        for key, val in priced_items:
-            if val is None:
-                continue
-            fv = float(val)
-            if not math.isfinite(fv) or not 0 <= fv <= 1:
-                continue
-            scaled_val = round(fv / divisor, 8)
-            if not book_backed and is_venue_floor_price(val):
-                scaled_val = min(scaled_val, floor_cap)
-            out[key] = (
-                round(scaled_val / incomplete_board_divisor, 8)
-                if scale_incomplete
-                else scaled_val
-            )
+        if book_backed:
+            for (key, _), fv in zip(priced_items, fvals):
+                scaled_val = round(fv / divisor, 8)
+                out[key] = (
+                    round(scaled_val / incomplete_board_divisor, 8)
+                    if scale_incomplete
+                    else scaled_val
+                )
+        else:
+            for (key, _), fv in zip(priced_items, fvals):
+                scaled_val = round(fv / divisor, 8)
+                if abs(fv - _VENUE_FLOOR_PRICE) < 1e-9:
+                    scaled_val = min(scaled_val, floor_cap)
+                out[key] = (
+                    round(scaled_val / incomplete_board_divisor, 8)
+                    if scale_incomplete
+                    else scaled_val
+                )
     else:
         for key, val in priced_items:
             if val is None:
@@ -1611,6 +1615,20 @@ def drop_incoherent_ladder_outcomes(
         return list(items)
     kept = [item for index, item in enumerate(items) if index not in incoherent]
     return kept if kept else list(items)
+
+
+def chance_order_key(outcome: Any) -> tuple[float, int]:
+    """Sort key: highest chance first, and options at the same chance in id order (#16369).
+
+    The same tie-break the stored-copy writers read by (`rank ASC, id ASC` in
+    `tasks/enrich_markets.py`). Options at one price share a rank on purpose
+    (`futures_rank.py`) and the database hands them back in any order, so without
+    it the option a card leads with could change between two loads, and a hook
+    written about one tied option was hidden (`is_hook_stale`) whenever the card
+    happened to pick the other. A missing or zero price sorts last.
+    """
+    chance = outcome.current_probability
+    return (-float(chance) if chance else 0.0, getattr(outcome, "id", None) or 0)
 
 
 def display_rank_order(

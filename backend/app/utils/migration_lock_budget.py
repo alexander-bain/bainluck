@@ -69,6 +69,16 @@ the version has moved, and the failure is re-raised for a human instead. A guard
 written against the invariant ("nothing was committed") outlives one written
 against the migrations that existed when it was written.
 
+A DEADLOCK IS THE SAME BAD LUCK (#2782)
+
+On 2026-09-03 a migration held ``market_match_receipts`` and waited for
+``futures_markets`` while the matcher held the second and asked for the first.
+Postgres ended the migration (``40P01``), nothing retried it, and the site ran old
+code for about 50 minutes. Postgres has rolled the whole attempt back by then and the
+other side has moved on, so it is retried under the same two checks as a lock timeout.
+The order that avoids it, ``futures_markets`` first, is kept by
+``tests/test_migration_lock_order_2782.py``.
+
 THE BUDGET HAS TO FIT THE RELEASE PHASE
 
 Heroku's release phase is where this runs, and gotcha #31 already records that
@@ -81,11 +91,12 @@ window would trade a seven-minute outage for a deploy that can never land.
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from typing import Callable, Iterable, Mapping, Optional, TypeVar
 
-from app.utils.repair_lock_budget import is_lock_timeout
+from app.utils.repair_lock_budget import is_deadlock, is_lock_timeout
 
 T = TypeVar("T")
 
@@ -288,14 +299,14 @@ def should_retry(
     Every clause is a reason NOT to retry, and each one is separately load
     bearing:
 
-    * not a lock timeout — a genuine migration bug must surface on attempt one,
-      not four times over;
+    * neither a lock timeout nor a deadlock — a genuine migration bug must surface
+      on attempt one, not four times over;
     * no attempts left;
     * ``alembic_version`` moved — part of the batch committed, so re-running it
       would replay committed work. See the module docstring for the three
       migrations that make this reachable.
     """
-    if not is_lock_timeout(exc):
+    if not (is_lock_timeout(exc) or is_deadlock(exc)):
         return False
     if attempt >= settings.attempts:
         return False
@@ -309,7 +320,7 @@ def run_with_lock_retry(
     sleep: Callable[[float], None] = time.sleep,
     on_retry: Optional[Callable[[int, Optional[str]], None]] = None,
 ) -> T:
-    """Run ``attempt_once``, retrying only a lock timeout that committed nothing.
+    """Run ``attempt_once``, retrying only a lost lock that committed nothing.
 
     ``read_version`` must open its OWN connection: it is called after a failure,
     when the migration's connection is in an aborted transaction and cannot
@@ -329,6 +340,14 @@ def run_with_lock_retry(
             version_after = read_version()
             if not should_retry(exc, attempt, settings, version_before, version_after):
                 raise
+            if is_deadlock(exc):
+                # Alembic's own logger: its config silences loggers made before it.
+                logging.getLogger("alembic.runtime.migration").warning(
+                    "#2782 migration attempt %s/%s was ended by a deadlock with another "
+                    "transaction; nothing of it was committed",
+                    attempt,
+                    settings.attempts,
+                )
             if on_retry is not None:
                 on_retry(attempt, version_after)
             sleep(settings.backoff_s)

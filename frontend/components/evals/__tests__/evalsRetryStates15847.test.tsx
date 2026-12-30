@@ -133,7 +133,7 @@ describe("/evals live-read retry vs empty state (#15847)", () => {
     expect(host.querySelector('[data-testid="evals-search-retry"]')).toBeNull();
     expect(host.querySelector('[data-testid="evals-groupings-retry"]')).toBeNull();
     expect(host.querySelector('[data-testid="evals-ladder-cell-search-humanGrades"]')?.textContent).toContain("Right result first");
-    expect(host.querySelector('[data-evals-needs-list]')?.textContent).toContain("36 kept of 40");
+    expect(host.querySelector('[data-evals-needs-list]')?.textContent).toContain("36 of 40 groups kept");
   });
 
   it("omits Retry buttons when payloads return 200 without dated live totals", async () => {
@@ -209,7 +209,7 @@ describe("/evals live-read retry vs empty state (#15847)", () => {
     expect(host.querySelector('[data-testid="evals-search-retry"]')).toBeNull();
     expect(host.querySelector('[data-testid="evals-groupings-retry"]')).toBeNull();
     expect(host.querySelector('[data-testid="evals-ladder-cell-search-humanGrades"]')?.textContent).toContain("Right result first");
-    expect(host.querySelector('[data-evals-needs-list]')?.textContent).toContain("36 kept of 40");
+    expect(host.querySelector('[data-evals-needs-list]')?.textContent).toContain("36 of 40 groups kept");
   });
 
   it("preserves previously loaded values with LAST RUN downgrade and inline retry when refresh fails", async () => {
@@ -267,7 +267,7 @@ describe("/evals live-read retry vs empty state (#15847)", () => {
     // Retained data stays visible AND truth scopes downgrade from live -> last_run with inline 44px Retry notices.
     expect(host.querySelector('[data-testid="evals-forward-proof"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="evals-ladder-cell-search-humanGrades"]')?.textContent).toContain("Right result first");
-    expect(host.querySelector('[data-evals-needs-list]')?.textContent).toContain("36 kept of 40");
+    expect(host.querySelector('[data-evals-needs-list]')?.textContent).toContain("36 of 40 groups kept");
 
     expect(host.querySelector('[data-evals-top-card="truth"]')?.getAttribute("data-truth-scope")).toBe("last_run");
     expect(host.querySelector('[data-testid="evals-ladder-cell-search-humanGrades"]')?.getAttribute("data-truth-scope")).toBe("last_run");

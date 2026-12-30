@@ -48,7 +48,7 @@ import { leaderFirst, leaderFirstSlice, printsAPercent } from "./leaderOrder";
 import { numericalScaleOrderIndices } from "@/lib/numericalScaleOrder";
 import { renderedRaceBoardPercents } from "@/lib/renderedPercent";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
-import type { FilmPosterArt } from "@/lib/discover/filmPosterArt";
+import type { RankedRowArt } from "@/lib/discover/rankedRowArt";
 import type { FeedFuturesData } from "@/lib/types";
 
 /** One row of `discover_card.distribution_outcomes` as a card renders it. */
@@ -60,8 +60,8 @@ export type FuturesBoardRow = {
   /** #10374 — the row's calendar day (`YYYY-MM-DD`) on a date board; `null` on
    *  its "No release by…" residual. Absent on every other board. */
   date?: string | null;
-  /** Vetted TMDB poster art attached by server (#15083). */
-  art?: FilmPosterArt | null;
+  /** The row's picture as served: a vetted film poster (#15083) or the team's logo (#13776). */
+  art?: RankedRowArt | null;
 };
 
 export type FuturesBoard = {
@@ -130,6 +130,28 @@ function boardRowDay(row: FuturesBoardRow): string | null {
 }
 
 /**
+ * #14071 — THE WHOLE PERCENT SERVED WITH AN ANSWER, FOR A ROW THAT CAME WITHOUT ONE.
+ *
+ * A ladder's rungs and a date board's rows arrive with a chance only. The same answer
+ * in `top_outcomes` also carries the percent that its own page prints. A half per cent
+ * rounded here a second time is another number: 80% on the card, 79% on the page it
+ * opens. Only the three highest answers are served this way. A row at the same price as
+ * one of them prints the same number, or four rungs at 98.5% would read 98, 98, 98, 99.
+ * Any other row still rounds its own chance (`null`).
+ *
+ * Not for a race: its rows share one hundred, and come with their own shares.
+ */
+export function servedPercentFor(
+  data: Pick<FeedFuturesData, "top_outcomes">,
+  row: { label: string; probability: number | null },
+): number | null {
+  const label = row.label.trim().toLowerCase();
+  const atThisPrice = (data.top_outcomes ?? []).filter((o) => o.probability === row.probability);
+  const same = atThisPrice.find((o) => o.name.trim().toLowerCase() === label) ?? atThisPrice[0];
+  return same?.rendered_percent ?? null;
+}
+
+/**
  * The board this payload earns, or `null` when it does not clear the bar and the
  * card should render its ordinary leader treatment instead.
  */
@@ -157,9 +179,13 @@ export function futuresDistributionBoard(data: FeedFuturesData): FuturesBoard | 
     leaderFirstRows.map((row) => row.probability),
     card.field_is_a_race === true,
   );
-  const leaderFirstPercents = leaderFirstRows.every(row => row.rendered_percent != null)
-    ? leaderFirstRows.map(row => row.rendered_percent ?? null)
-    : fallbackPercents;
+  let leaderFirstPercents = fallbackPercents;
+  if (card.field_is_a_race !== true) {
+    leaderFirstPercents = leaderFirstRows.map((row) => row.rendered_percent ?? servedPercentFor(data, row));
+  } else if (leaderFirstRows.every((row) => row.rendered_percent != null)) {
+    // A race's percents share one hundred, so they are taken together or not at all.
+    leaderFirstPercents = leaderFirstRows.map((row) => row.rendered_percent ?? null);
+  }
   // #10374 — Alex, rage shake 170: a date question lists its days in date order.
   // The SAME four rows (the leader-first cut above, so the favourite can never
   // fall off for being late in the month), re-listed earliest first with the

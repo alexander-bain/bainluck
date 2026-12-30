@@ -14,6 +14,10 @@ enum DailyGameAppOpenCatchUpCall211 {
         store: DailyGameGroupStore12619 = .shared,
         tracker: DailyGameReturnPing12619 = .shared,
         sender: DailyGameBoardAutoSenderCall211? = nil,
+        isSignedIn: Bool = false,
+        accountUserID: String? = nil,
+        signedInDisplayName: String? = nil,
+        isAuthPending: Bool = false,
         packLoader: @escaping PackLoader = { targetDay in
             try await APIClient.shared.fetchDailyGameToday12619(day: targetDay)
         }
@@ -30,15 +34,20 @@ enum DailyGameAppOpenCatchUpCall211 {
             }
         }
         if let keptCode = store.keptGroupCode,
-           store.hasSubmitted(groupCode: keptCode, dayPT: targetDay) {
+           store.hasSubmitted(groupCode: keptCode, dayPT: targetDay, packVersion: saved.packVersion) {
             let existingNickname = store.submittedNickname(groupCode: keptCode, dayPT: targetDay)
                 ?? store.effectiveBoardName()
             return .alreadySent(groupCode: keptCode, nickname: existingNickname)
         }
-        if let submittedCode = store.submittedGroupCodes(dayPT: targetDay).last {
+        if let submittedCode = store.submittedGroupCodes(dayPT: targetDay).last(where: {
+            store.hasSubmitted(groupCode: $0, dayPT: targetDay, packVersion: saved.packVersion)
+        }) {
             let existingNickname = store.submittedNickname(groupCode: submittedCode, dayPT: targetDay)
                 ?? store.effectiveBoardName()
             return .alreadySent(groupCode: submittedCode, nickname: existingNickname)
+        }
+        if isAuthPending && saved.accountUserID != nil && !store.hasExplicitBoardName {
+            return .staleIgnored
         }
 
         let edition: DailyGameEdition12619
@@ -48,10 +57,25 @@ enum DailyGameAppOpenCatchUpCall211 {
             return .failed("Could not load today's Daily pack.")
         }
 
+        let inferredSignedInName: String? = {
+            guard isSignedIn,
+                  !store.hasExplicitBoardName,
+                  let activeID = accountUserID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !activeID.isEmpty,
+                  saved.accountUserID == activeID else {
+                return nil
+            }
+            let candidate = store.prefilledChangeName(signedInGivenName: signedInDisplayName)
+            return candidate.isEmpty ? nil : candidate
+        }()
+
         let resolvedSender = sender ?? DailyGameBoardAutoSenderCall211(store: store, tracker: tracker)
         return await resolvedSender.catchUpTodayIfNeeded(
             pack: edition.pack,
-            dayPT: edition.day ?? edition.pack.id
+            dayPT: edition.day ?? edition.pack.id,
+            preferredNickname: inferredSignedInName,
+            persistPreferredNickname: false,
+            expectedPackVersion: edition.packVersion
         )
     }
 }

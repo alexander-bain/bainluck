@@ -87,7 +87,8 @@ def _market_ref(market: Any) -> MarketRef:
 class MarketOutcomes:
     """One linked market plus the outcomes already loaded for it.
 
-    ``market`` must expose ``id``, ``source``, ``external_id`` and ``name``.
+    ``market`` must expose ``id``, ``source``, ``external_id`` and ``name``, and
+    should expose ``llm_sport_category`` (:func:`market_prices_a_draw`).
     ``outcomes`` items must expose ``rank``, ``name`` and ``current_probability``
     (``find_moneyline_outcome`` reads the latter two).
 
@@ -346,12 +347,28 @@ def _is_named_two_way_devig(
     return len(suffixes) == 2 and sides == {"home", "away"}
 
 
+#: ``llm_sport_category`` values of the sports whose game can end in a draw.
+_DRAW_SPORT_CATEGORIES = frozenset({"soccer", "cricket"})
+
+
+def market_prices_a_draw(market: Any) -> bool:
+    """Whether this market's own sport can end in a draw (#8814).
+
+    Read off the market row, because that is what every caller of this module
+    holds. A row that carries no category answers False: the old behaviour.
+    """
+    category = getattr(market, "llm_sport_category", None)
+    return isinstance(category, str) and category.lower() in _DRAW_SPORT_CATEGORIES
+
+
 def away_leg_complement_is_not_home(
     outcomes: Sequence[Any],
     outcome: Any,
     yes_is_home: bool,
     home_team_name: str,
     away_team_name: str,
+    *,
+    prices_a_draw: bool = False,
 ) -> bool:
     """True when ``1 - P(outcome)`` would be read as home and is NOT home.
 
@@ -370,9 +387,22 @@ def away_leg_complement_is_not_home(
     patched resolver patches this guard too. On the linker's narrower rule,
     ``Los Angeles G`` (the LA Galaxy row the resolver selects) named no side
     here, and P(home) + P(Tie) was published as home (#10090).
+
+    ``prices_a_draw`` says the game can end in a draw (#8814). There the draw is
+    missing mass even when the market does not list it: a soccer market holding
+    only the away team at 27.5% gave the home team 72.5%, the draw counted as a
+    home win. So the complement needs an outcome that names the home team; a
+    market that lists both teams and no draw is two-way and keeps its reading.
     """
     if yes_is_home:
         return False
+    if prices_a_draw and not any(
+        candidate.name
+        and _pmm._outcome_names_team(candidate.name, home_team_name)
+        and not _pmm._outcome_names_team(candidate.name, away_team_name)
+        for candidate in outcomes
+    ):
+        return True
     if not (
         _pmm._outcome_names_team(outcome.name, away_team_name)
         and not _pmm._outcome_names_team(outcome.name, home_team_name)
@@ -409,7 +439,8 @@ def _home_probability_for_market(
 
     outcome, yes_is_home = ml_result
     if away_leg_complement_is_not_home(
-        ordered, outcome, yes_is_home, home_team_name, away_team_name
+        ordered, outcome, yes_is_home, home_team_name, away_team_name,
+        prices_a_draw=market_prices_a_draw(entry.market),
     ):
         return None
     if outcome.current_probability is None:

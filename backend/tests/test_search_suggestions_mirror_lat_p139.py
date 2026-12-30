@@ -47,6 +47,8 @@ contains an `if`.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 import ast
 import json
 import pathlib
@@ -171,7 +173,7 @@ class TestTheCountdownIsNoLongerBaked:
         an explanation from a regression. Only string CONSTANTS reachable from
         the build are checked; comments are not in the tree.
         """
-        tree = ast.parse(pathlib.Path(events_routes.__file__).read_text())
+        tree = ast.parse(events_and_search_source())
         build = next(
             n
             for n in ast.walk(tree)
@@ -195,7 +197,7 @@ class TestTheCountdownIsNoLongerBaked:
 
     async def test_the_build_and_the_renderer_are_the_same_function(self):
         """AST, not grep: section 2 must CALL `countdown_label`, not re-derive it."""
-        tree = ast.parse(pathlib.Path(events_routes.__file__).read_text())
+        tree = ast.parse(events_and_search_source())
         build = next(
             n
             for n in tree.body
@@ -606,7 +608,7 @@ class TestTheRoutesServeDecision:
         """🔴 LAT-P001's DEFECT, PINNED. A build reached through the request path
         and one reached through the stale-refresh path must publish through the
         same function, or the two paths drift into two payloads."""
-        tree = ast.parse(pathlib.Path(events_routes.__file__).read_text())
+        tree = ast.parse(events_and_search_source())
         writers = [
             n
             for n in ast.walk(tree)
@@ -635,7 +637,7 @@ class TestTheRoutesServeDecision:
         """The request's `AsyncSession` is not ours to hold past the response —
         `_serve_stale_and_refresh`'s contract, and how a background task ends up
         writing into a closed session."""
-        tree = ast.parse(pathlib.Path(events_routes.__file__).read_text())
+        tree = ast.parse(events_and_search_source())
         rebuild = next(
             n
             for n in ast.walk(tree)

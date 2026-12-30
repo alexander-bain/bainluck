@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from starlette.requests import Request
 
 from app.services import base_api
 from app.services.datagolf_api import redact_api_key
@@ -88,12 +89,17 @@ async def test_poll_datagolf_debug_errors_hold_no_key(datagolf_403, no_db, caplo
     assert SENTINEL_KEY not in caplog.text
 
 
-async def test_public_leaderboard_debug_route_returns_no_error_text(datagolf_403, caplog):
-    """Public route: the caller gets a fixed string, the log gets the redacted detail."""
+async def test_leaderboard_debug_route_returns_no_error_text(datagolf_403, caplog, monkeypatch):
+    """The caller gets a fixed string, the log gets the redacted detail."""
     from app.routes import golf
     caplog.set_level(logging.WARNING, logger=golf.logger.name)
+    monkeypatch.setenv("ADMIN_TOKEN", "test-admin-token")
+    admin = Request({
+        "type": "http", "method": "GET", "path": "/api/golf/leaderboard/debug",
+        "query_string": b"", "headers": [(b"authorization", b"Bearer test-admin-token")],
+    })
 
-    body = await golf.get_golf_leaderboard_debug()
+    body = await golf.get_golf_leaderboard_debug(admin)
 
     assert body == {"error": "datagolf_request_failed"}
     assert "403" in caplog.text

@@ -246,6 +246,31 @@ body {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* #11476: the header's sizes are in rem, the `md` breakpoint is 768 CSS px. A reader
+   whose browser default font is larger than 16px reaches `md` before the header's one
+   line has room, and the search box lay on top of "My Stuff". From `md` up to 48rem
+   (48 times THEIR default size) the tabs take a line of their own. At 16px this range
+   is empty, so nothing changes there. */
+@media (min-width: 768px) and (max-width: 47.9375rem) {
+  header div:has(> nav[aria-label="Main navigation"]) {
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
+  }
+  nav[aria-label="Main navigation"] {
+    order: 1;
+    flex-basis: 100%;
+    flex-wrap: wrap;
+  }
+  nav[aria-label="Main navigation"] ~ :last-child {
+    flex: 1 1 0%;
+  }
+  /* What sticks right under the header stays below its second line. */
+  .sticky.top-14,
+  .sticky.top-16 {
+    top: 6rem;
+  }
+}
+
 /* Gold shimmer animation (Oscars frontrunners) */
 @keyframes gold-shimmer {
   0% { background-position: -200% 0; }

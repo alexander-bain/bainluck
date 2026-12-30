@@ -135,6 +135,10 @@ export interface PairedMetricSet {
     name: string;
   };
   never_blend: true;
+  /** #13772: the two columns are one award at two shows, not a nomination and a win. */
+  compares_shows?: boolean;
+  /** Every market behind the card, when the two columns have more than two. */
+  market_links?: { id: number; label: string }[];
   blend_authority?: "server:futures_source_merge.blend_with_verdict";
   as_of: string;
   entries: PairedSubjectEntry[];

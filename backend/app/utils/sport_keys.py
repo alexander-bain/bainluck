@@ -1885,10 +1885,19 @@ KALSHI_FUTURES_TICKER_TO_SPORT_KEY: dict[str, str] = {
     # taken those 75 correct links with it. `kxnbapts` (player points props)
     # already covers the family on the game side; this is a deletion, not a move.
     "kxncaab": "basketball_ncaab",
+    # "BB" is baseball at the venue: KXNCAABB is the College Baseball Champion,
+    # and its conference, regional, playoff and home run boards start the same
+    # way. All six were filed under college basketball (#11234). The conferences
+    # named "Big …" share the two letters and are basketball ("NCAAB" + "Big").
+    "kxncaabb": "baseball_ncaa",
+    "kxncaabbig": "basketball_ncaab",
     "kxncaabff": "basketball_ncaab",
     "kxncaabe8": "basketball_ncaab",
     "kxncaabs16": "basketball_ncaab",
-    "kxncaaw": "basketball_wncaab",
+    # The hyphen is load-bearing (see `kxsb-`). Women's basketball is
+    # `kxncaawb…`, registered above; the three series that reached basketball
+    # only through the bare stem are college volleyball and soccer (#11234).
+    "kxncaaw-": "basketball_wncaab",
     # Football Super Bowl + divisions + awards + props
     "kxnflsb": "americanfootball_nfl",
     "kxnflafc": "americanfootball_nfl",
@@ -1963,6 +1972,7 @@ KALSHI_FUTURES_TICKER_TO_SPORT_KEY: dict[str, str] = {
     "kxeplrel": "soccer_epl",
     "kxeplgb": "soccer_epl",
     "kxucl": "soccer_uefa_champions_league",
+    "kxuclacoach": "americanfootball_ncaaf",          # UCLA's next coach (#11234)
     "kxlaliga": "soccer_spain_la_liga",
     # ── #5982: LaLiga 2 is a DIFFERENT COMPETITION, not a La Liga prop ────────
     # `kxlaliga` above is eight characters and every Kalshi Spanish ticker starts
@@ -2040,13 +2050,15 @@ KALSHI_FUTURES_TICKER_TO_SPORT_KEY: dict[str, str] = {
     "kxesports": "esports",
     "kxlolworlds": "esports",
     "kxcs2major": "esports",
-    # Legacy Valorant stem from the April 2026 catalog import (b348c7f4a2); every
-    # Valorant series we can name is `kxvalorant*` and registered on its own.
-    # Kept rather than deleted because which venue series still reach esports
-    # ONLY through it is unmeasured, and deleting a stem drops those to the name
-    # rules (#7042's reason for keeping `kxpga`). Non-esports series it claims
-    # are carved out in KALSHI_TICKER_PREFIXES_NOT_A_SPORT (#11234).
-    "kxval": "esports",
+    # `kxval` alone is NOT Valorant (#11234). It is also how Valladolid, Valencia
+    # and "valuation" start, and it filed two Spanish council elections under
+    # esports. Read against all 4,489 sports series of the venue on 2026-12-23,
+    # only these two families still reached esports through the bare stem; every
+    # other Valorant series is `kxvalorant*`. A new name falls through to the
+    # venue's own tag instead of to a guess.
+    "kxval-": "esports",
+    "kxvalpl": "esports",                            # Valorant Predator League
+    "kxvalgc": "esports",                            # Valorant Game Changers
     "kxdota2ti": "esports",
     # Cricket
     "kxcricket": "cricket",
@@ -2114,20 +2126,22 @@ KALSHI_FUTURES_TICKER_TO_SPORT_KEY: dict[str, str] = {
 # hits (announcer *MENTION, NBA 2K cover, MLB CBA/strike, ticket prices) are
 # genuinely about the sport and stay claimed.
 #
-# #11234 added two Spanish municipal-election series claimed by the esports
-# stem `kxval`: KXVALLADOLIDCOUNCIL and KXVALENCIACOUNCIL ("Valladolid / Valencia
-# municipal election winner?"). Both were served under "More Esports" on a
-# Valorant market's page, ids taken from the served `group_id`s
-# (`kalshi:KXVALLADOLIDCOUNCIL-27MAY23`). The stem itself stays (see its line in
-# the futures map); naming the two series is the narrow form, same as #8497.
+# #11234 compared all 4,489 sports series of the venue with the venue's own tag
+# (2026-12-23). `kxow` (Overwatch) claimed KXOWGRRANK, golf's world ranking;
+# `kxmlb` claimed KXMLBBGAME, the esports title Mobile Legends: Bang Bang; and
+# `kxwta` claimed KXWTABLETENNISMATCH. They answer None here, so the venue's tag
+# decides. The other wrong claims are settled in the maps above: by a longer
+# prefix with the right sport, or by a stem that ends at the hyphen. (The two
+# council elections that opened the issue are no longer reached by any stem.)
 KALSHI_TICKER_PREFIXES_NOT_A_SPORT: frozenset[str] = frozenset(
     {
         "kxpgaawards",
         "kxcodeai",
         "kxcodingmodel",
         "kxwtax",
-        "kxvalladolidcouncil",
-        "kxvalenciacouncil",
+        "kxowgr",
+        "kxmlbbgame",
+        "kxwtabletennis",
     }
 )
 

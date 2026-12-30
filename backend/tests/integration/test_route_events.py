@@ -175,7 +175,22 @@ class TestEventEiRankings:
 
 
 class TestLiveOdds:
-    """GET /api/events/live-odds/{sport_key} — direct live odds fetch."""
+    """GET /api/events/live-odds/{sport_key} — direct live odds fetch, admin only (#13984)."""
+
+    ADMIN = {"Authorization": "Bearer test-admin-token-0123456789abcdef"}
+
+    @pytest.fixture(autouse=True)
+    def _admin_token(self, monkeypatch):
+        monkeypatch.setenv("ADMIN_TOKEN", "test-admin-token-0123456789abcdef")
+
+    async def test_no_admin_token_is_refused_before_any_provider_call(self, client, monkeypatch):
+        async def _never(sport_key):
+            raise AssertionError("a refused caller must not spend provider quota")
+
+        monkeypatch.setattr("app.routes.events.fetch_current_odds", _never)
+
+        resp = await client.get("/api/events/live-odds/basketball_nba")
+        assert resp.status_code == 403
 
     async def test_empty_fetch_returns_envelope(self, client, monkeypatch):
         async def _mock_fetch_current_odds(sport_key):
@@ -187,7 +202,7 @@ class TestLiveOdds:
             _mock_fetch_current_odds,
         )
 
-        resp = await client.get("/api/events/live-odds/basketball_nba")
+        resp = await client.get("/api/events/live-odds/basketball_nba", headers=self.ADMIN)
         assert resp.status_code == 200
         assert resp.json() == {
             "sport": "basketball_nba",
@@ -204,7 +219,7 @@ class TestLiveOdds:
             _mock_fetch_current_odds,
         )
 
-        resp = await client.get("/api/events/live-odds/basketball_nba")
+        resp = await client.get("/api/events/live-odds/basketball_nba", headers=self.ADMIN)
         body = resp.json()
         assert resp.status_code == 503
         assert body["detail"] == "Unable to fetch odds: provider unavailable"

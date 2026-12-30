@@ -176,19 +176,23 @@ majors:
     end: 2027-02-07
     archetype: ceremony
     marquee: true
-    date_confidence: approximate
+    date_confidence: confirmed
+    notes: "The 69th Grammys, Los Angeles. grammy.com, May 12 2026: 'will air live on
+      Sunday, Feb. 7'."
 
   - name: "Super Bowl LXI"
     slug: super-bowl-61
     competition: super-bowl
     concept_key: null
     domain: nfl
-    start: 2027-02-07
-    end: 2027-02-07
+    start: 2027-02-14
+    end: 2027-02-14
     archetype: single_event
     marquee: true
-    date_confidence: approximate
-    notes: "Feb 2027. Concept adapter TBD; tracked as marquee single event."
+    date_confidence: confirmed
+    notes: "SoFi Stadium, Inglewood. sofistadium.com, Feb 9 2026: 'will be played at
+      SoFi Stadium on February 14, 2027'. Was dated a week early here until #12431.
+      Concept adapter TBD; tracked as marquee single event."
 
   - name: "Academy Awards 2027 (Oscars)"
     slug: oscars-2027
@@ -199,19 +203,22 @@ majors:
     end: 2027-03-14
     archetype: ceremony
     marquee: true
-    date_confidence: approximate
+    date_confidence: confirmed
+    notes: "The 99th Oscars. Academy press release, Apr 7 2026: 'on Sunday, March 14,
+      2027'."
 
   - name: "WrestleMania 43"
     slug: wrestlemania-43
     competition: wrestlemania
     concept_key: null
     domain: wwe
-    start: 2027-04-03
-    end: 2027-04-04
+    start: 2027-04-10
+    end: 2027-04-11
     archetype: card
     marquee: true
-    date_confidence: approximate
-    notes: "Late March / early April. No adapter yet."
+    date_confidence: confirmed
+    notes: "Riyadh. wwe.com: 'will take place on Saturday, April 10 and Sunday, April
+      11, 2027'. No adapter yet."
 
   - name: "NCAA March Madness 2027 (Men's)"
     slug: march-madness-2027
@@ -233,7 +240,9 @@ majors:
     end: 2027-04-11
     archetype: winner_field
     marquee: true
-    date_confidence: approximate
+    date_confidence: confirmed
+    notes: "Golf News Net, Apr 7 2026: April 8-11, from the dates Augusta National has
+      announced through 2031."
 
   - name: "Giro d'Italia 2027"
     slug: giro-2027
@@ -361,6 +370,93 @@ majors:
     notes: "Round 24, the final round, with a sprint. formula1.com 2027 calendar:
       '10 - 12 Dec'. Dated by race day, as the 2026 entry is. Reporting notes a Middle
       East contingency plan, so it can still move."
+
+  # ============================ 2028 (annual anchors) ============================
+  # #12430 #12431 #15752: the next edition of the Grammys, the Super Bowl and the
+  # Oscars, and of the three competitions that would have run out next (WrestleMania,
+  # March Madness, the Masters). Read on 2026-12-23 from the source named in each
+  # note. Not yet announced => approximate, as above.
+  - name: "Grammy Awards 2028"
+    slug: grammys-2028
+    competition: grammy-awards
+    concept_key: "event:awards:grammys-2028"
+    domain: awards
+    start: 2028-02-06
+    end: 2028-02-06
+    archetype: ceremony
+    marquee: true
+    date_confidence: approximate
+    notes: "The 70th Grammys. Not announced. Conventional: the first Sunday of
+      February (2026: Feb 1, 2027: Feb 7). The day is a placeholder for the horizon
+      checks, and readers see February 2028."
+
+  - name: "Super Bowl LXII"
+    slug: super-bowl-62
+    competition: super-bowl
+    concept_key: null
+    domain: nfl
+    start: 2028-02-13
+    end: 2028-02-13
+    archetype: single_event
+    marquee: true
+    date_confidence: confirmed
+    notes: "Mercedes-Benz Stadium, Atlanta. Atlanta News First on the NFL's
+      announcement, Jul 24 2026: 'will be played on Feb. 13, 2028'."
+
+  - name: "Academy Awards 2028 (Oscars)"
+    slug: oscars-2028
+    competition: academy-awards
+    concept_key: "event:awards:oscars-2028"
+    domain: awards
+    start: 2028-03-05
+    end: 2028-03-05
+    archetype: ceremony
+    marquee: true
+    date_confidence: confirmed
+    notes: "The 100th Oscars. Academy press release, Apr 7 2026: 'on Sunday, March 5,
+      2028'."
+
+  - name: "NCAA March Madness 2028 (Men's)"
+    slug: march-madness-2028
+    competition: march-madness
+    concept_key: null
+    domain: ncaab
+    start: 2028-03-14
+    end: 2028-04-03
+    archetype: bracket
+    marquee: true
+    date_confidence: approximate
+    notes: "Final Four on April 1 and 3, 2028, Allegiant Stadium, Las Vegas (LVCVA
+      press release, Nov 22 2022). The first round is not dated yet: the Tuesday after
+      Selection Sunday, as in 2027."
+
+  - name: "The Masters 2028"
+    slug: masters-2028
+    competition: the-masters
+    concept_key: null
+    domain: golf
+    start: 2028-04-06
+    end: 2028-04-09
+    archetype: winner_field
+    marquee: true
+    date_confidence: confirmed
+    notes: "Golf News Net, Apr 7 2026: April 6-9, from the dates Augusta National has
+      announced through 2031. No key yet on purpose: the page lives at
+      event:golf:the-masters, not at a year key (see the register note below), and the
+      last row on a key owns it, so naming it here would take it from the 2027 edition."
+
+  - name: "WrestleMania 44"
+    slug: wrestlemania-44
+    competition: wrestlemania
+    concept_key: null
+    domain: wwe
+    start: 2028-04-08
+    end: 2028-04-09
+    archetype: card
+    marquee: true
+    date_confidence: approximate
+    notes: "Not announced. Conventional: a Saturday and Sunday in April (2025: Apr
+      19-20, 2026: Apr 18-19, 2027: Apr 10-11). Readers see April 2028. No adapter yet."
 
   # ============================ QUADRENNIAL ANCHORS (2028-2030) ============================
   - name: "2028 Summer Olympics (Los Angeles)"

@@ -66,6 +66,9 @@ nonisolated enum EvolutionFullRange {
     static let servedPartial = "partial"
     /// The one caption a partial read earns. Plain, and no count (notice 34).
     static let partialNote = "Some older readings aren't shown"
+    /// #14007 — the caption of a shorter chart sent in place of the one asked for: the rest exists
+    /// and has not come, so "Readings only go back 7d" would be untrue.
+    static let shorterNote = "Older readings haven't loaded yet"
     /// Bases at which the drawn span begins on a venue's record rather than on our
     /// own captures or the requested hours.
     static let recoveredRecordBases: Set<String> = ["archive_first_interval", "venue_first_observation"]
@@ -98,5 +101,13 @@ nonisolated enum EvolutionFullRange {
     /// True when a served full read withheld older points it could not place.
     static func servedPartially(_ block: FuturesHistoryRange?) -> Bool {
         served(block)?.servedHistory == servedPartial
+    }
+
+    /// #14007 — whether a full ask came back with the whole history. A server that cannot finish it
+    /// in time answers with a week or less and says so in `served_hours`; that is not an answer the
+    /// chart may draw as "All". No `served_hours` is an ordinary answer, from an older server too.
+    static func broughtTheWholeHistory(_ response: ProbabilityTimelineResponse) -> Bool {
+        guard served(response.historyRange) == nil, let hours = response.servedHours else { return true }
+        return hours > 168
     }
 }

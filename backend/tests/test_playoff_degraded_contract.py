@@ -197,8 +197,8 @@ class TestBothLayersAreStillWired:
         assert "Failed to load championship grid" in page
 
     def test_the_page_pins_a_timezone_on_the_stamp_it_renders(self):
-        # An unpinned toLocaleString is invisible under CI's TZ=UTC. The
-        # frontend suite drives the real render under three zones; this asserts
-        # the pin exists at all, where a reviewer will look for it.
+        # An unpinned clock is invisible under CI's TZ=UTC. The frontend suite
+        # reads the real render; this asserts the pin exists at all, where a
+        # reviewer will look for it. Pacific time since #14670 (it was UTC).
         page = PAGE_SRC.read_text()
-        assert 'timeZone: "UTC"' in page
+        assert 'readerStamp(d, "America/Los_Angeles")' in page

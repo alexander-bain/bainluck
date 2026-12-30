@@ -79,6 +79,11 @@ DRAW_SLUGS: dict[str, str] = {
 #: half-pair.
 SINGLES_SLUGS = ("mens-singles", "womens-singles")
 
+#: The three draws whose competitions name PAIRS. The anchor pass reads them
+#: beside the singles draws (#12450) and keeps the two apart, row by row: see
+#: :func:`app.utils.espn_tennis_anchor.same_kind_competitions`.
+DOUBLES_SLUGS = ("mens-doubles", "womens-doubles", "mixed-doubles")
+
 #: ESPN's own word for a competitor that is a doubles pair rather than a person.
 #:
 #: ═══ #4124: WHY EVERY DOUBLES READ WAS SILENT ═══
@@ -606,7 +611,9 @@ def sets_with_play(competition: dict[str, Any]) -> int:
     return played
 
 
-def competition_sides(competition: dict[str, Any]) -> list[dict[str, Any]]:
+def competition_sides(
+    competition: dict[str, Any], *, include_athlete_ids: bool = False,
+) -> list[dict[str, Any]]:
     """Each side of a competition as ``{name, sets_won, games, winner}``.
 
     ═══ ``sets_won`` IS COUNTED OFF ESPN'S OWN PER-SET WINNER FLAG ═══
@@ -629,13 +636,14 @@ def competition_sides(competition: dict[str, Any]) -> list[dict[str, Any]]:
     ``games`` carries the raw per-set line so a caller can print ``6-3, 7-6``
     without re-reading the payload.  ``winner`` is ``None`` — not ``False`` —
     when ESPN states nothing, because a scheduled match has no loser either.
+
+    ``name`` comes from :func:`competitor_name`, so a doubles pair has one. It
+    was read off ``athlete`` alone, which a pair does not have, and a side with
+    no name can never be told from the other one (#12450).
     """
     sides: list[dict[str, Any]] = []
     for competitor in competition.get("competitors") or []:
-        athlete = competitor.get("athlete") or {}
-        name = str(
-            athlete.get("displayName") or competitor.get("name") or ""
-        ).strip()
+        name = competitor_name(competitor)
         games: list[int] = []
         sets_won = 0
         for line in competitor.get("linescores") or []:
@@ -652,12 +660,23 @@ def competition_sides(competition: dict[str, Any]) -> list[dict[str, Any]]:
             except (TypeError, ValueError):
                 continue
         won = competitor.get("winner")
-        sides.append({
+        side = {
             "name": name,
             "sets_won": sets_won,
             "games": games,
             "winner": None if won is None else bool(won),
-        })
+        }
+        # The match anchor asks for ESPN's athlete ids, to link a singles player
+        # to their page (#11556). A pair is two people and has none.
+        if (
+            include_athlete_ids
+            and competitor.get("athlete")
+            and competitor.get("type") != PAIR_COMPETITOR_TYPE
+        ):
+            identity = _competitor_view(competitor).get("espn_athlete_id")
+            if identity is not None:
+                side["espn_athlete_id"] = identity
+        sides.append(side)
     return sides
 
 
@@ -1325,7 +1344,7 @@ def scoreboard_competitions(
                         # state: a score fetched separately could describe a
                         # different moment of the same match than the status
                         # that authorises writing it.
-                        "sides": competition_sides(competition),
+                        "sides": competition_sides(competition, include_athlete_ids=True),
                     })
 
     return competitions

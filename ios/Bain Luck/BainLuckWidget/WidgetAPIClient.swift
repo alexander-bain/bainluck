@@ -43,7 +43,9 @@ actor WidgetAPIClient {
                   // trap in a widget timeline is a blank widget with no log.
                   // JSONDecoder refuses NaN literals by default, so this is a
                   // belt on a closed door; it costs one clause.
-                  homeProbability.isFinite else {
+                  homeProbability.isFinite,
+                  // #14352 — and a chance outside 0 to 1 is no chance to draw.
+                  (0...1).contains(homeProbability) else {
                 return nil
             }
 
@@ -125,8 +127,8 @@ actor WidgetAPIClient {
             )
             let derivedHomePct = leaderIsHome ? leaderPct : 100 - leaderPct
             let derivedAwayPct = leaderIsHome ? 100 - leaderPct : leaderPct
-            let servedHomePct = event.currentOdds?.homeRenderedPercent
-            let servedAwayPct = event.currentOdds?.awayRenderedPercent
+            let servedHomePct = WidgetSafeNumbers14352.percent(event.currentOdds?.homeRenderedPercent)
+            let servedAwayPct = WidgetSafeNumbers14352.percent(event.currentOdds?.awayRenderedPercent)
             let bothServed = servedHomePct != nil && servedAwayPct != nil
 
             let resolvedHexes = TeamTextContrast.cardColorHexes(
@@ -188,7 +190,9 @@ actor WidgetAPIClient {
                   // admitted here outlives every other surface's view of it.
                   !WidgetLifecycle.isSettled(futures),
                   let leader = futures.topOutcomes?.first,
-                  let probability = leader.probability else {
+                  let probability = leader.probability,
+                  // #14352 — `Int(_:)` below traps on a number that is not finite.
+                  (0...1).contains(probability) else {
                 return nil
             }
 
@@ -207,7 +211,7 @@ actor WidgetAPIClient {
                     category: futures.llmSportCategory ?? futures.sport ?? "Prediction",
                     leader: ordered.0.name,
                     probability: ordered.0.renderedPercent,
-                    movement: firstOutcome.movement.map { Int(($0 * 100.0).rounded()) },
+                    movement: WidgetSafeNumbers14352.wholePoints(firstOutcome.movement),
                     hookDescription: futures.hookDescription,
                     headline: item.headline,
                     rawProbability: ordered.0.probability,
@@ -224,10 +228,7 @@ actor WidgetAPIClient {
                 category: futures.llmSportCategory ?? futures.sport ?? "Prediction",
                 leader: leader.name,
                 probability: pct,
-                movement: leader.movement.map {
-                    let delta = $0 * 100.0
-                    return Int(delta.rounded())
-                },
+                movement: WidgetSafeNumbers14352.wholePoints(leader.movement),
                 hookDescription: futures.hookDescription,
                 headline: item.headline,
                 rawProbability: probability

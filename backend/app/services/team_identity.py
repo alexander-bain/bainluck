@@ -14,7 +14,12 @@ Resolution priority:
 Auto-registration: when fuzzy matching succeeds, the mapping is registered
 so subsequent lookups are O(1). That cache is why steps 3 and 4 refuse a tie
 rather than break it: a guess written here is read back at step 2 as an exact
-match forever after.
+match.
+
+Not forever (#12534): a stored link is asked, before it answers, whether another
+club in the league carries exactly that name while its own club does not. If so it
+is passed over, the search goes on without that club, and finding the right one
+moves the stored link. So a wrong link corrects itself the next time it is used.
 
 Both fuzzy steps score twice — first under ``_strict_name``, which keeps a
 trailing initial, and only then under ``normalize_name``, which strips it as a
@@ -26,6 +31,8 @@ sides it was written for.
 
 import logging
 import re
+import time
+from collections.abc import Collection
 from typing import Optional
 
 from sqlalchemy import select, or_, func
@@ -73,6 +80,14 @@ _MATCH_FLOOR = 40
 # Name-only venue identities have no provider team ID to corroborate a fuzzy
 # hit. The futures caller is another entrance for the same venue names.
 _VENUE_NAME_SOURCES = frozenset({"kalshi", "polymarket", "futures"})
+#: Every source whose stored link rests on a NAME alone (#12534). StatPal's and the
+#: Odds API's links are no better proved than a venue's, so they answer to the same
+#: "does another club in this league carry exactly this name?" check.
+_NAME_ONLY_SOURCES = _VENUE_NAME_SOURCES | {"statpal", "odds_api"}
+#: How long the answer to that check is kept, so that a feed that asks about the same
+#: stored link every minute does not read the league's team list every minute.
+_LINK_CHECK_TTL_S = 3600.0
+_LINK_CHECK_LIMIT = 4096
 _ESPN_SCHOOL_LOCATION_LEAGUES = frozenset({"baseball_ncaa", "lacrosse_ncaa"})
 _NAME_WITNESS_LIMIT = 2048
 _WOMENS_TEAM_SUFFIX = re.compile(r"\(\s*(?:w|women(?:['’]s)?)\s*\)\s*$", re.IGNORECASE)
@@ -143,6 +158,23 @@ def _fuzzy_score(candidate: str, target: str) -> int:
             return _SCORE_LAST_WORD
 
     return 0
+
+
+def _own_names(team: Team) -> list[str]:
+    """A club's name and its aliases."""
+    return [n for n in (team.name, *(team.alternate_names or [])) if isinstance(n, str)]
+
+
+def _explains(names: list[str], source_name: str) -> bool:
+    """Does one of these names account for the WHOLE of what the source said?
+
+    "Wolves" is explained by "Wolves"; "Wynnum Wolves" is not.
+    """
+    wanted = _strict_name(source_name)
+    return any(
+        _fuzzy_score(wanted, _strict_name(name)) >= _SCORE_CANDIDATE_WITHIN_TARGET
+        for name in names
+    )
 
 
 def _sole_best_team(
@@ -240,6 +272,11 @@ def _resolve_scored(
 class TeamIdentityService:
     """Resolves team identities across external data sources."""
 
+    def __init__(self) -> None:
+        #: ``(team id, its name, source, sport, name asked) -> (when, another club?)``.
+        #: Plain values only, never a Team row (gotcha #6).
+        self._link_checks: dict[tuple, tuple[float, bool]] = {}
+
     async def resolve_team(
         self,
         session: AsyncSession,
@@ -260,7 +297,11 @@ class TeamIdentityService:
         5. Return None
 
         When step 3 or 4 succeeds, auto-registers the mapping for future lookups.
+        A stored link that names another club is passed over (#12534), and that
+        club takes no further part in the search.
         """
+        passed_over: set[int] = set()
+
         # Step 1: Exact source_id match
         if source_id:
             team = await self._lookup_by_source_id(session, source, source_id, sport_key)
@@ -274,12 +315,38 @@ class TeamIdentityService:
         if source_name:
             team = await self._lookup_by_source_name(session, source, source_name, sport_key)
             if team:
-                return team
+                if not await self._stored_link_names_another_club(
+                    session, team, source, sport_key, source_name
+                ):
+                    return team
+                passed_over.add(team.id)
+                team = await self._sole_club_with_this_name(
+                    session, sport_key, source_name, exclude=passed_over
+                )
+                if team and await self.register_team_identity(
+                    session, team.id, source, sport_key,
+                    source_id=source_id,
+                    source_name=source_name,
+                    source_abbreviation=source_abbreviation,
+                ):
+                    logger.info(
+                        "Team link corrected (#12534): source=%r name=%r sport=%r "
+                        "now team_id=%s", source, source_name, sport_key, team.id,
+                    )
+                    return team
+
+        # StatPal lists reserve, youth and other-city sides our leagues do not
+        # hold: "West Ham U21", "Wynnum Wolves", "HEBC Hamburg". A club whose name
+        # is only PART of what StatPal said is not that side (#12534).
+        whole_name = source == "statpal"
 
         # Step 3: Fuzzy match on mapping table (any source)
         name_to_match = source_name or source_abbreviation
         if name_to_match:
-            team = await self._fuzzy_match_mappings(session, name_to_match, sport_key)
+            team = await self._fuzzy_match_mappings(
+                session, name_to_match, sport_key,
+                exclude=passed_over, whole_name=whole_name,
+            )
             if team:
                 admitted = await self.register_team_identity(
                     session, team.id, source, sport_key,
@@ -291,7 +358,10 @@ class TeamIdentityService:
 
         # Step 4: Fuzzy match on teams table
         if name_to_match:
-            team = await self._fuzzy_match_teams(session, name_to_match, sport_key)
+            team = await self._fuzzy_match_teams(
+                session, name_to_match, sport_key,
+                exclude=passed_over, whole_name=whole_name,
+            )
             if team:
                 admitted = await self.register_team_identity(
                     session, team.id, source, sport_key,
@@ -326,7 +396,7 @@ class TeamIdentityService:
             return False
 
         if await self._espn_mapping_names_another_club(
-            session, team_id, source, source_id, source_name
+            session, team_id, source, source_id, source_name, sport_key=sport_key
         ):
             return False
 
@@ -377,6 +447,65 @@ class TeamIdentityService:
 
         return True
 
+    async def _stored_link_names_another_club(
+        self,
+        session: AsyncSession,
+        team: Team,
+        source: str,
+        sport_key: str,
+        source_name: str,
+    ) -> bool:
+        """The write guard below, asked of a link that is already stored (#12534).
+
+        An ordinary link costs nothing: the club's own names explain it. Only an
+        unexplained one reads the league's list, and that answer is kept an hour.
+        """
+        names = _own_names(team)
+        if source not in _NAME_ONLY_SOURCES or not names or _explains(names, source_name):
+            return False
+        key = (team.id, team.name, source, sport_key, source_name)
+        held, now = self._link_checks.get(key), time.monotonic()
+        if held is not None and now - held[0] < _LINK_CHECK_TTL_S:
+            return held[1]
+        answer = await self._venue_mapping_names_another_club(
+            session, team.id, source, sport_key, source_name
+        )
+        if len(self._link_checks) >= _LINK_CHECK_LIMIT:
+            self._link_checks.clear()
+        self._link_checks[key] = (now, answer)
+        return answer
+
+    async def _sole_club_with_this_name(
+        self,
+        session: AsyncSession,
+        sport_key: str,
+        source_name: str,
+        *,
+        exclude: Collection[int],
+    ) -> Optional[Team]:
+        """The one club in this LEAGUE that carries exactly this name, or None.
+
+        Asked only once a stored link has been passed over. The fuzzy steps look
+        across the whole sport, where a school's men's and women's sides carry one
+        name and tie; the link is for one league, and there the name has one owner.
+        """
+        wanted = _strict_name(source_name)
+        teams = (
+            await session.execute(
+                select(Team)
+                .join(Sport, Sport.id == Team.sport_id)
+                .where(Sport.key == sport_key)
+                .limit(_NAME_WITNESS_LIMIT + 1)
+            )
+        ).scalars().all()
+        if not wanted or len(teams) > _NAME_WITNESS_LIMIT:
+            return None
+        holders = [
+            t for t in teams
+            if t.id not in exclude and wanted in {_strict_name(n) for n in _own_names(t)}
+        ]
+        return holders[0] if len(holders) == 1 else None
+
     async def _venue_mapping_names_another_club(
         self,
         session: AsyncSession,
@@ -401,7 +530,7 @@ class TeamIdentityService:
         location can also corroborate a contradiction. This field names the
         school in these leagues. It never elects a replacement team.
         """
-        if source not in _VENUE_NAME_SOURCES or not source_name or not sport_key:
+        if source not in _NAME_ONLY_SOURCES or not source_name or not sport_key:
             return False
 
         team = await session.get(Team, team_id)
@@ -518,6 +647,8 @@ class TeamIdentityService:
         source: str,
         source_id: Optional[str],
         source_name: Optional[str],
+        *,
+        sport_key: str = "",
     ) -> bool:
         """Would this ESPN registration file one club's id under another club's row?
 
@@ -562,12 +693,21 @@ class TeamIdentityService:
 
         A refusal writes nothing. The registration result also prevents the
         fuzzy resolver from returning the refused candidate (#12534).
+
+        A target with NO stored id has no id to disagree with. If its own names
+        do not explain the payload either, the witness is the club that does hold
+        this id: another team in the same league, whose names do. That is how
+        Paris Saint-Germain's 160 kept being filed under Paris FC (#12534).
         """
         if source != "espn" or not source_id:
             return False
 
         team = await session.get(Team, team_id)
         stored = (getattr(team, "espn_id", None) or "").strip() if team else ""
+        if team is not None and not stored:
+            return await self._espn_id_is_another_clubs(
+                session, team, sport_key, str(source_id).strip(), source_name
+            )
         if not stored or stored == str(source_id).strip():
             return False
 
@@ -585,6 +725,39 @@ class TeamIdentityService:
             stored,
         )
         return True
+
+    async def _espn_id_is_another_clubs(
+        self,
+        session: AsyncSession,
+        team: Team,
+        sport_key: str,
+        espn_id: str,
+        source_name: Optional[str],
+    ) -> bool:
+        """Does another club in this league hold ``espn_id`` AND answer to this name?
+
+        Both, for the reason the caller gives: a row can wear a foreign id (#7419),
+        and then its names do not explain the payload and nothing is refused.
+        """
+        if not source_name or not sport_key or _explains(_own_names(team), source_name):
+            return False
+        others = (
+            await session.execute(
+                select(Team)
+                .join(Sport, Sport.id == Team.sport_id)
+                .where(Sport.key == sport_key, Team.espn_id == espn_id, Team.id != team.id)
+                .limit(5)
+            )
+        ).scalars().all()
+        for other in others:
+            if _explains(_own_names(other), source_name):
+                logger.warning(
+                    "ESPN identity registration refused (#12534): source_id=%r names "
+                    "%r, which is team_id=%s (%r), not team_id=%s (%r)",
+                    espn_id, source_name, other.id, other.name, team.id, team.name,
+                )
+                return True
+        return False
 
     async def resolve_from_kalshi_ticker(
         self,
@@ -715,10 +888,17 @@ class TeamIdentityService:
         session: AsyncSession,
         name: str,
         sport_key: str,
+        *,
+        exclude: Collection[int] = (),
+        whole_name: bool = False,
     ) -> Optional[Team]:
-        """Step 3: fuzzy match against mapping table source_name (any source)."""
+        """Step 3: fuzzy match against mapping table source_name (any source).
+
+        ``whole_name``: a match must account for every word of ``name``, squad mark
+        included, so the loose form that drops one ("U21", "II") is not consulted.
+        """
         name_strict = _strict_name(name)
-        name_loose = normalize_name(name)
+        name_loose = "" if whole_name else normalize_name(name)
         if not name_strict and not name_loose:
             return None
 
@@ -743,7 +923,7 @@ class TeamIdentityService:
         literal: list[tuple[int, list[str]]] = []
 
         for mapping in mappings:
-            if mapping.team_id is None:
+            if mapping.team_id is None or mapping.team_id in exclude:
                 continue
             source_name = str(mapping.source_name)
             literal.append((mapping.team_id, [source_name]))
@@ -774,10 +954,17 @@ class TeamIdentityService:
         session: AsyncSession,
         name: str,
         sport_key: str,
+        *,
+        exclude: Collection[int] = (),
+        whole_name: bool = False,
     ) -> Optional[Team]:
-        """Step 4: fuzzy match on teams.name / teams.alternate_names."""
+        """Step 4: fuzzy match on teams.name / teams.alternate_names.
+
+        ``whole_name`` as in step 3, and a club named by only part of ``name`` is
+        not a match.
+        """
         name_strict = _strict_name(name)
-        name_loose = normalize_name(name)
+        name_loose = "" if whole_name else normalize_name(name)
         if not name_strict and not name_loose:
             return None
 
@@ -800,6 +987,8 @@ class TeamIdentityService:
         by_id: dict[int, Team] = {}
 
         for team in teams:
+            if team.id in exclude:
+                continue
             by_id[team.id] = team
             candidate_names = [team.name] + [str(alt) for alt in (team.alternate_names or [])]
             literal.append((team.id, candidate_names))
@@ -813,7 +1002,8 @@ class TeamIdentityService:
             ))
 
         best_team_id = _sole_literal_match(name, literal) or _resolve_scored(
-            strict_scored, loose_scored
+            strict_scored, loose_scored,
+            floor=_SCORE_CANDIDATE_WITHIN_TARGET if whole_name else _MATCH_FLOOR,
         )
 
         if best_team_id is not None:

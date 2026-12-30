@@ -122,6 +122,7 @@ class RedisResult:
 
 # --- Shared async client (one connection pool per process) --------------------
 _shared_client: Any = None
+_shared_client_loop: Any = None  # the event loop that made it (#14798)
 _client_lock = asyncio.Lock()
 
 
@@ -130,22 +131,36 @@ async def get_shared_async_redis() -> Any:
 
     One pool per process, reused across requests — never construct/close a pool
     per request (#1197). Callers must NOT ``aclose()`` the returned client.
+
+    #14798: a connection only works in the event loop that made it. The website
+    has one loop for its whole life, so nothing changes there. A background
+    worker gives every job a loop of its own, so a client left by an earlier
+    job (or by the parent process, before a fork) is never handed on.
     """
-    global _shared_client
-    if _shared_client is None:
+    global _shared_client, _shared_client_loop
+    loop = asyncio.get_running_loop()
+    client = _shared_client
+    if client is None or _shared_client_loop is not loop:
         async with _client_lock:
-            if _shared_client is None:
+            client = _shared_client
+            if client is None or _shared_client_loop is not loop:
                 from app.tasks.redis_state import get_async_redis_client
 
-                _shared_client = get_async_redis_client()
-    return _shared_client
+                client = get_async_redis_client()
+                _shared_client, _shared_client_loop = client, loop
+    return client
 
 
 async def close_shared_async_redis() -> None:
-    """Close and drop the shared client (lifespan shutdown)."""
-    global _shared_client
+    """Close and drop the shared client (lifespan shutdown, or the end of a job).
+
+    Only from the loop that made it: closing it from another one fails too.
+    """
+    global _shared_client, _shared_client_loop
+    if _shared_client_loop is not asyncio.get_running_loop():
+        return
     client = _shared_client
-    _shared_client = None
+    _shared_client = _shared_client_loop = None
     if client is not None:
         try:
             await client.aclose()
@@ -159,8 +174,8 @@ def _reset_shared_client_for_tests() -> None:
     Sync + reference-drop only (no await) — the cached client in tests is either a
     fake or an unconnected pool, so there is nothing to close.
     """
-    global _shared_client
-    _shared_client = None
+    global _shared_client, _shared_client_loop
+    _shared_client = _shared_client_loop = None
 
 
 # --- Bounded operation wrapper ------------------------------------------------

@@ -2572,7 +2572,10 @@ def _capture_prompt(tmp_path, lane, directive_name, body, notices="# NOTICES\n1.
     stub.write_text(
         "#!/bin/bash\n"
         "while [ $# -gt 0 ]; do\n"
-        '  if [ "$1" = "-p" ]; then printf %s "$2" > ' + f'"{capture}"' + "; break; fi\n"
+        # Written aside and moved into place: the reader below takes the file the moment
+        # it exists, and on Dec 23 it twice read one that was empty or one line long (#992).
+        '  if [ "$1" = "-p" ]; then printf %s "$2" > ' + f'"{capture}.part" && '
+        f'mv "{capture}.part" "{capture}"' + "; break; fi\n"
         "  shift\n"
         "done\n"
         "exit 0\n"

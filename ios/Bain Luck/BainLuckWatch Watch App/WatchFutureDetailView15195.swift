@@ -178,11 +178,11 @@ struct WatchFutureDetailView15195: View {
                 }
                 return WatchRectangularReading.spokenAge(observedAt: obs, now: now).map { "Observed \($0)" } ?? ageLine
             }()
-            Text("Blended chance · \(ageLine)")
+            Text("Combined chance · \(ageLine)")
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(crispLightInk)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel("Blended chance, \(spokenClock)")
+                .accessibilityLabel("Combined chance, \(spokenClock)")
                 .accessibilityIdentifier("watch.pins.selected.future.clock")
         }
     }

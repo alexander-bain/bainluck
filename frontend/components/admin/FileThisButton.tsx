@@ -76,7 +76,7 @@ export default function FileThisButton({
         href={filed.url}
         target="_blank"
         rel="noopener noreferrer"
-        className="inline-flex items-center gap-1 shrink-0 text-micro font-medium text-green-600 hover:underline"
+        className="inline-flex items-center gap-1 shrink-0 text-micro font-medium text-kit-accent hover:underline"
         title="Issue filed on the project board Inbox"
       >
         filed #{filed.number} → handled

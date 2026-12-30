@@ -37,6 +37,10 @@
  *    match would lose a results slot to a regular-season ballgame;
  *  - a tournament or event-concept card flagged `is_major` or `is_marquee`.
  *
+ * Never a game the server folds away (`sports_all_tucked`, #14727): a small
+ * league's playoff is still a small league's game, so it is not lifted into Top
+ * Games and does not take a results slot from a league people follow.
+ *
  * A quiet slate has no headline and the page reads exactly as before — this
  * never invents prominence the supply does not have.
  */
@@ -48,6 +52,7 @@ import type {
   FeedTournamentData,
 } from "@/lib/types";
 import { countCards, type FeedSection } from "@/lib/feedSections";
+import { isTuckedGame } from "@/lib/sports/tuckedGames";
 
 /** Is this game, tournament or event concept a headline? See the module docblock. */
 export function isHeadlineCard(item: FeedItem): boolean {
@@ -59,7 +64,7 @@ export function isHeadlineCard(item: FeedItem): boolean {
     const cd = item.data as unknown as FeedConceptData;
     return !!(cd.is_major || cd.is_marquee);
   }
-  if (item.type !== "event") return false;
+  if (item.type !== "event" || isTuckedGame(item)) return false;
   const tags = new Set((item.data as FeedEventData).event_tags ?? []);
   if (tags.has("importance:exhibition")) return false;
   if (tags.has("importance:playoff") || tags.has("importance:championship")) return true;
@@ -69,7 +74,7 @@ export function isHeadlineCard(item: FeedItem): boolean {
 
 /**
  * A card's headline band, for Finished AND Top Games: 0 a postseason headline (playoff/championship),
- * 1 any other headline, 2 everything else. Lower is shown first.
+ * 1 any other headline, 2 everything else, 3 a game the server folds away (#14727). Lower is shown first.
  *
  * Why postseason gets its own band among results: on 2026-10-02 two early-
  * October NHL games tagged `importance:regular_season` ended after the
@@ -82,7 +87,8 @@ export function isHeadlineCard(item: FeedItem): boolean {
  * production led it with a Rangers–Red Wings regular-season game while two MLB
  * postseason games, Padres–Brewers and Braves–Dodgers, sat below in Upcoming.
  */
-export function headlineBand(item: FeedItem): 0 | 1 | 2 {
+export function headlineBand(item: FeedItem): 0 | 1 | 2 | 3 {
+  if (isTuckedGame(item)) return 3;
   if (!isHeadlineCard(item)) return 2;
   if (item.type !== "event") return 1;
   const tags = (item.data as FeedEventData).event_tags ?? [];

@@ -57,7 +57,8 @@ def test_mark_memory_never_raises():
 
 def test_the_matcher_marks_every_phase_in_order():
     src = inspect.getsource(pmm._match_prediction_markets)
-    assert "from app.tasks.heavy_memory_turns import mark_memory as _mem" in src
+    assert "from app.tasks.heavy_memory_turns import mark_memory" in src
+    assert "mark_memory(into, phase, started=_task_start)" in src
     positions = [src.index(f'_mem(stats, "{name}")') for name in PHASES]
     assert positions == sorted(positions), "the marks must follow the phases"
     # Each phase is marked once, so a peak can be attributed to one span.

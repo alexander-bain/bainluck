@@ -39,7 +39,7 @@ export default function Image() {
             Probability, not betting.
           </div>
           <div style={{ fontSize: 30, color: "#475569", lineHeight: 1.3, maxWidth: 900 }}>
-            Every game, election, and premiere has a number. We find it, blend six sources into one,
+            Every game, election, and premiere has a number. We find it, combine six sources into one,
             and show it clean.
           </div>
         </div>

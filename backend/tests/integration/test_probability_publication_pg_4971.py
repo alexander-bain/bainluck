@@ -780,3 +780,121 @@ async def test_an_ingest_that_writes_nothing_publishes_nothing(
     bag, rev, _ = await _row(engine, event_id)
     assert bag == SEEDED and rev == 0
     assert await _publications(engine, event_id) == []
+
+
+@pytest.fixture
+def empty_cache():
+    from tests.test_calibration_availability_envelope_324 import _fresh_process
+
+    yield from _fresh_process.__wrapped__()
+
+
+@pytest.mark.asyncio
+async def test_settled_publication_to_redis_and_cached_http(
+    monkeypatch, empty_cache, healthy_staged_bank
+):
+    """#12517/#11850: the stamped price through the publisher and both GETs."""
+    import json
+    from contextlib import asynccontextmanager
+
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from app.main import app
+    from app.services.database import get_db
+    from tests.integration.test_live_blend_concurrent_stamp_pg import DB_URL
+    from tests.test_calibration_availability_envelope_324 import (
+        _FakeRedis,
+        _no_compute,
+        _payload,
+        _use,
+    )
+
+    from app.tasks import base
+    from app.tasks.calibration_paired_publication import _with_settled_fields
+    from app.utils.probability_eligibility import ineligible_record
+
+    as_of = datetime.now(timezone.utc)
+    engine = create_async_engine(DB_URL, poolclass=NullPool)
+    async with engine.connect() as conn:
+        # Temporary tables only. Disconnect drops all fixtures.
+        for statement in (
+            "CREATE TEMP TABLE sports AS SELECT 1 AS id, 'sport'::text AS key",
+            """CREATE TEMP TABLE events AS
+            SELECT n AS id, 1 AS sport_id, 'completed' AS status,
+                   2 AS home_score, (CASE WHEN n=51 THEN 2 ELSE 1 END) AS away_score,
+                   now()-interval '4 hours' AS commence_time,
+                   now()-interval '2 hours' AS completed_at
+            FROM generate_series(1,51) n""",
+            """CREATE TEMP TABLE probability_publications AS
+            SELECT e.id AS event_id, rev, t AS recorded_at,
+                   'scheduled' AS event_status,
+                   (CASE WHEN rev=6 THEN 0.99 ELSE 0.6 END)::float8 AS blend_probability,
+                   jsonb_build_object('betting', jsonb_build_object('value',0.7,'updated_at',t))
+                     || CASE WHEN e.id < 50 THEN jsonb_build_object(
+                       'espn',jsonb_build_object('value',0.55,'updated_at',t)) ELSE '{}'::jsonb END AS sources,
+                   jsonb_build_object('betting', t) ||
+                     CASE WHEN e.id < 50 THEN jsonb_build_object('espn',t) ELSE '{}'::jsonb END AS source_clocks
+            FROM events e CROSS JOIN (VALUES (1,720),(2,168),(3,24),(4,18),(5,3),(6,0)) v(rev,lead_h)
+            CROSS JOIN LATERAL (SELECT completed_at - lead_h * interval '1 hour' AS t) stamp""",
+        ):
+            await conn.execute(text(statement))
+        # All 50 games carry an ESPN quote. The latest one on game 50 was
+        # explicitly refused even though its optional price read is absent.
+        await conn.execute(
+            text("""
+                UPDATE pg_temp.probability_publications
+                   SET sources = sources || jsonb_build_object(
+                        'espn', jsonb_build_object('value', 0.55, 'updated_at', recorded_at,
+                                                   'eligibility', CAST(:refusal AS jsonb))),
+                       source_clocks = source_clocks || jsonb_build_object('espn', recorded_at)
+                 WHERE event_id = 50 AND rev = 5
+            """),
+            {"refusal": json.dumps(ineligible_record(rule="invented").to_entry())},
+        )
+        await conn.commit()
+
+        @asynccontextmanager
+        async def session(**kwargs):
+            async with AsyncSession(bind=conn) as db:
+                yield db
+
+        monkeypatch.setattr(base, "get_task_session", session)
+        payload = _payload()
+        prior = {
+            "status": "available",
+            "published_with_generated_at": payload["generated_at"],
+        }
+        payload["paired_accuracy"] = await _with_settled_fields(prior, as_of, 5)
+        await conn.execute(text("DROP TABLE pg_temp.probability_publications, pg_temp.events, pg_temp.sports"))
+        await conn.commit()
+    await engine.dispose()
+
+    def refuse(**_):
+        raise AssertionError("GET cannot open a replay session")
+
+    monkeypatch.setattr(base, "get_task_session", refuse)
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: object())
+    _use(monkeypatch, _FakeRedis(main=json.dumps(payload)))
+    _no_compute(monkeypatch)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as http:
+        for _ in range(2):
+            response = await http.get("/api/calibration")
+            assert response.status_code == 200
+            data = response.json()
+            assert data["paired_accuracy"] == prior
+            assert data["total_outcomes"] == payload["total_outcomes"]
+            cells = data["by_horizon"]["cells"]
+            assert set(cells) == {"30d+", "7–30d", "1–7d", "<24h"}
+            for cell in cells.values():
+                assert cell["n"] == 50
+                assert cell["brier"] == pytest.approx(0.16)
+            paired = data["blended_vs_sources"]["sources"]
+            assert paired["betting"]["n"] == 50
+            assert paired["betting"]["brier"]["delta"] == pytest.approx(0.07)
+            assert paired["espn"]["n"] == 49
+            assert paired["espn"]["status"] == "withheld_low_n"
+            assert paired["espn"]["brier"]["delta"] is None

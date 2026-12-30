@@ -914,6 +914,12 @@ async def _relink_contradicted_in_league(
     answer 3b would move back across a conference is skipped, so no pass undoes
     another.
 
+    A PLAYER'S NAME IS ONE THE MATCHER CANNOT READ, SO THE ROSTERS ANSWER FOR IT
+    (#11593). A player's leg was linked to the club they were on that day, and
+    nothing asked again: after a move, the old club's page kept listing them in this
+    season's award races. The stored rosters are refreshed by ``roster_sync``;
+    `players_club_now` reads a move out of them, and only when both clubs agree on it.
+
     Polymarket links are re-decided the same way (#9952 after-check, 2026-10-01):
     with the Kalshi legs moved, UNC's page still printed NC State's playoff, title,
     quarter, semi and top-4-seed odds from five Polymarket "North Carolina St."
@@ -924,7 +930,11 @@ async def _relink_contradicted_in_league(
     """
     from app.models import FuturesMarket, FuturesOutcome, Sport, Team
     from app.utils.market_team_sport import link_crosses_conference, link_crosses_league
-    from app.utils.team_linking import match_outcome_to_league_team
+    from app.utils.team_linking import (
+        league_rosters,
+        match_outcome_to_league_team,
+        players_club_now,
+    )
     from app.utils.venue_competition import POLYMARKET_EVENT_SLUG_KEY
 
     slug = FuturesMarket.market_metadata[POLYMARKET_EVENT_SLUG_KEY].as_string()
@@ -953,18 +963,25 @@ async def _relink_contradicted_in_league(
     ).all()
 
     league_teams: dict[str, list[dict]] = {}
+    rosters: dict[str, dict[int, set[str]]] = {}
     answers: dict[tuple[str, str], Optional[int]] = {}
     decisions: dict[int, int] = {}
+    moved: set[int] = set()
     for row in rows:
         if link_crosses_league(row.source, row.external_id, row.key, row.event_slug):
             continue  # Phase 3's row
         if row.key not in league_teams:
             league_teams[row.key] = await _load_teams_by_sport(session, [row.key])
+            rosters[row.key] = league_rosters(league_teams[row.key])
         if (row.name, row.key) not in answers:
             answers[(row.name, row.key)] = match_outcome_to_league_team(
                 row.name, league_teams[row.key]
             )
         new_team_id = answers[(row.name, row.key)]
+        if not new_team_id:
+            new_team_id = players_club_now(row.name, row.team_id, rosters[row.key])
+            if new_team_id:
+                moved.add(row.id)
         if not new_team_id or new_team_id == row.team_id:
             continue
         new_name = next(t["name"] for t in league_teams[row.key] if t["id"] == new_team_id)
@@ -985,6 +1002,8 @@ async def _relink_contradicted_in_league(
     for outcome in outcomes:
         outcome.team_id = chosen[outcome.id]
         stats["outcomes_relinked_in_league"] += 1
+        if outcome.id in moved:
+            stats["outcomes_relinked_to_players_new_club"] += 1
 
 
 async def link_outcome_to_team(
@@ -1131,6 +1150,7 @@ async def _backfill_team_links(limit: int = 200, use_llm: bool = True):
         "outcomes_unlinked_outside_market_conference": 0,
         "outcomes_unlinked_given_name_city_alias": 0,
         "outcomes_relinked_in_league": 0,
+        "outcomes_relinked_to_players_new_club": 0,
         "markets_tiered": 0,
         "units_rolled_back": [],
         "errors": [],

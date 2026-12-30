@@ -49,6 +49,21 @@ _SURFACE_EXPECTED_STATUSES: dict[str, tuple[str, frozenset[str]]] = {
     "GET /api/events?status=scheduled": ("scheduled", _SCHEDULED_EVENT_STATUSES),
 }
 
+#: Two copies of a live game made further apart than this were read at two different
+#: moments (#13893). That says why a difference is there. It is still a difference a
+#: reader can see, so it is counted and fails the check like any other.
+SAME_AGE_SECONDS = 15.0
+COPIES_OF_DIFFERENT_AGES = "copies_of_different_ages"
+
+#: The oldest each list may serve a live game's numbers. Past this, the age of the
+#: copy is the fault and not the explanation. Pinned to the app's own limits by
+#: `test_live_copy_ages_match_the_app_13893`. A list that does not say when its copy
+#: was made is judged by its newest price reading instead.
+LIVE_COPY_MAX_AGE_SECONDS: dict[str, float] = {
+    "GET /api/leagues/": 45.0,
+    "GET /api/feed": 60.0,
+}
+
 
 def _parse_iso_utc(raw: Any) -> datetime | None:
     if not isinstance(raw, str) or not raw.strip():
@@ -121,6 +136,10 @@ def _extract_envelope_meta(body: Any, response_meta: dict[str, Any] | None) -> d
         if parsed is not None:
             merged["envelope_built_at"] = parsed.isoformat()
             break
+    # A league page keeps its games in play newer than the page around them.
+    in_play = _parse_iso_utc(body.get("in_play_read_at"))
+    if in_play is not None:
+        merged["in_play_read_at"] = in_play.isoformat()
     if not merged.get("cache_header") and isinstance(cache_block, dict):
         hit_status = cache_block.get("status")
         if isinstance(hit_status, str) and hit_status.strip():
@@ -176,6 +195,11 @@ def extract_copy_age(
         payload.get("state_read_not_before")
     )
     envelope_built = _parse_timestamp_utc(meta.get("envelope_built_at"))
+    envelope_source = "envelope_built_at"
+    if str(payload.get("status") or "").lower() in _LIVE_EVENT_STATUSES:
+        in_play_read = _parse_iso_utc(meta.get("in_play_read_at"))
+        if in_play_read is not None:
+            envelope_built, envelope_source = in_play_read, "in_play_read_at"
     card_built = None
     for k in ("built_at", "cached_at", "generated_at", "computed_at"):
         card_built = _parse_timestamp_utc(payload.get(k))
@@ -196,7 +220,7 @@ def extract_copy_age(
         copy_age_source = "state_read"
     elif envelope_built is not None and ref_now is not None:
         copy_age_s = round(max(0.0, (ref_now - envelope_built).total_seconds()), 1)
-        copy_age_source = "envelope_built_at"
+        copy_age_source = envelope_source
     elif card_built is not None and ref_now is not None:
         copy_age_s = round(max(0.0, (ref_now - card_built).total_seconds()), 1)
         copy_age_source = "payload_built_at"
@@ -212,6 +236,11 @@ def extract_copy_age(
     info: dict[str, Any] = {
         "copy_age_seconds": copy_age_s,
         "copy_age_source": copy_age_source,
+        "copy_made_at": (
+            (ref_now - timedelta(seconds=copy_age_s)).isoformat()
+            if copy_age_s is not None and ref_now is not None
+            else None
+        ),
         "cache_status": cache_status,
         "reading_age_seconds": reading_age_s,
         "reading_age_source": reading_src,
@@ -251,6 +280,29 @@ def _fetch_gap_seconds(card_age: dict[str, Any] | None, detail_age: dict[str, An
     if t_card is None or t_detail is None:
         return None
     return round(abs((t_detail - t_card).total_seconds()), 1)
+
+
+def live_difference_is_only_age(
+    surface: str, card_age: dict[str, Any], detail_age: dict[str, Any]
+) -> bool:
+    """True when a LIVE game's two numbers were read at two different moments (#13893).
+
+    It only names the reason. False when the list copy is past its own age limit, when
+    both copies are of the same age and still disagree, or when neither says when it
+    was made.
+    """
+    copy_age = card_age.get("copy_age_seconds")
+    limit = next(
+        (v for k, v in LIVE_COPY_MAX_AGE_SECONDS.items() if surface.startswith(k)), None
+    )
+    if limit is not None and copy_age is not None and copy_age > limit:
+        return False
+    for clock in ("copy_made_at", "reading_observed_at"):
+        ours = _parse_iso_utc(card_age.get(clock))
+        theirs = _parse_iso_utc(detail_age.get(clock))
+        if ours is not None and theirs is not None:
+            return abs((ours - theirs).total_seconds()) > SAME_AGE_SECONDS
+    return False
 
 
 def _matchup_label(ev: dict[str, Any]) -> str:
@@ -1176,6 +1228,12 @@ def run_standing_scores(
                         }
                     )
                     continue
+                # Still different when read again, so a reader can see it: always a finding.
+                if is_live_detail and live_difference_is_only_age(
+                    surface, re_card_age, re_detail_age
+                ):
+                    for diff in re_diffs:
+                        diff["reason"] = COPIES_OF_DIFFERENT_AGES
                 card_diffs = re_diffs
                 disagreements.extend(card_diffs)
 
@@ -1232,8 +1290,13 @@ def run_standing_scores(
             "sports_covered": sports_covered,
             "surface_comparisons": surface_comparisons,
             "disagreements_count": len(disagreements),
+            "disagreements_at_different_ages_count": sum(
+                d.get("reason") == COPIES_OF_DIFFERENT_AGES for d in disagreements
+            ),
             "disagreements": disagreements,
             "live_tick_drifts_count": len(live_tick_drifts),
+            # A drift with a reason is a game that left the list, not one that matched.
+            "rechecks_matched_count": sum("reason" not in d for d in live_tick_drifts),
             "live_tick_drifts": live_tick_drifts,
             "unconfirmed_disagreements_count": len(unconfirmed_disagreements),
             "unconfirmed_disagreements": unconfirmed_disagreements,
@@ -1247,6 +1310,8 @@ def run_standing_scores(
 def render_markdown_report(result: dict[str, Any]) -> str:
     lvp = result["list_vs_page"]
     census = result["stale_sportsbook_census"]
+    drifts = lvp.get("live_tick_drifts_count", 0)
+    matched = lvp.get("rechecks_matched_count", drifts)
     lines = [
         f"# Nightly Standing Scores — {result['date']}",
         "",
@@ -1261,7 +1326,9 @@ def render_markdown_report(result: dict[str, Any]) -> str:
         f"- **Games Checked:** `{lvp['games_verified']}/{lvp['games_selected']}` across `{len(lvp['sports_covered'])}` sport(s)",
         f"- **Surface Comparisons:** `{lvp['surface_comparisons']}`",
         f"- **List vs Page Disagreements:** `{lvp['disagreements_count']}`",
-        f"- **Live Tick Drifts (re-verified equal):** `{lvp.get('live_tick_drifts_count', 0)}`",
+        f"- **Of those, a live game read at two different moments:** `{lvp.get('disagreements_at_different_ages_count', 0)}`",
+        f"- **Live Tick Drifts (re-verified equal):** `{matched}`",
+        f"- **Left the list before the recheck (status changed):** `{drifts - matched}`",
         f"- **Unconfirmed Initial Diffs (re-read failed):** `{lvp.get('unconfirmed_disagreements_count', 0)}`",
         (
             f"- **Scheduled > {census['stale_threshold_hours']:.0f}h Sportsbook Census:** "
@@ -1277,8 +1344,8 @@ def render_markdown_report(result: dict[str, Any]) -> str:
             [
                 "## List vs Page Disagreements",
                 "",
-                "| Event | Sport | Matchup | Surface | Field | Surface Val | Detail Val | List Copy Age | Page Copy Age |",
-                "|---|---|---|---|---|---|---|---|---|",
+                "| Event | Sport | Matchup | Surface | Field | Surface Val | Detail Val | List Copy Age | Page Copy Age | Note |",
+                "|---|---|---|---|---|---|---|---|---|---|",
             ]
         )
         for d in lvp["disagreements"][:50]:
@@ -1290,7 +1357,8 @@ def render_markdown_report(result: dict[str, Any]) -> str:
             lines.append(
                 f"| `{d['event_id']}` | `{d['sport_key']}` | {d['matchup']} | `{d['surface']}` | "
                 f"`{d['field']}` | `{d['surface_value']}` | `{d['detail_value']}` | "
-                f"`{list_age_str}` | `{page_age_str}` |"
+                f"`{list_age_str}` | `{page_age_str}` | "
+                f"{'read at two different moments' if d.get('reason') == COPIES_OF_DIFFERENT_AGES else ''} |"
             )
         lines.append("")
 

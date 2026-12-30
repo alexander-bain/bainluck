@@ -106,8 +106,12 @@ final class FooterRefreshSaysWhatItIsDoing1472Tests: XCTestCase {
             "the failed phase does not announce the failure, and the visible status line is hidden from VoiceOver"
         )
         XCTAssertTrue(
-            NativeFeedEndCard.refreshPresentation(.refreshed).accessibilityLabel.lowercased().contains("checked"),
+            NativeFeedEndCard.refreshPresentation(.refreshed).accessibilityLabel.lowercased().contains("up to date"),
             "the finished phase does not announce that it finished"
+        )
+        XCTAssertFalse(
+            NativeFeedEndCard.refreshPresentation(.failed).accessibilityLabel.lowercased().contains("up to date"),
+            "a refresh that failed must not say that the feed is up to date"
         )
     }
 
@@ -162,7 +166,7 @@ final class FooterRefreshSaysWhatItIsDoing1472Tests: XCTestCase {
     /// support, and would read as a failure on every honest no-change refresh.
     func testSuccessConfirmsTheCheckAndPromisesNoNewContent() {
         let shown = NativeFeedEndCard.refreshPresentation(.refreshed)
-        XCTAssertEqual(shown.status, "Checked just now")
+        XCTAssertEqual(shown.status, "Up to date")
         XCTAssertTrue(shown.isEnabled, "the reader may check again immediately")
 
         let claimsContent = ["new", "found", "added", "more markets"]
@@ -179,7 +183,7 @@ final class FooterRefreshSaysWhatItIsDoing1472Tests: XCTestCase {
         XCTAssertGreaterThan(DiscoverView.refreshConfirmationWindow, 0)
         XCTAssertLessThanOrEqual(
             DiscoverView.refreshConfirmationWindow, 10,
-            "\"Checked just now\" stops being true long before this; it is a confirmation, not a status field"
+            "\"Up to date\" stops being true long before this; it is a confirmation, not a status field"
         )
     }
 

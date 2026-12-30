@@ -16,7 +16,9 @@ const focus = "focus-visible:outline-none focus-visible:ring-2 focus-visible:rin
 
 // Only the collection's already-priced, ungraded branch reaches this renderer.
 // The caller retains its settled/unpriced handling, including #11872's count.
-export default function MidtermsMarketCard({ market, presentation }: { market: FeedFuturesData; presentation: string }) {
+// `cornerRoom` keeps the title clear of the source mark the caller draws in the top right corner (#11920).
+export default function MidtermsMarketCard({ market, presentation, cornerRoom = false }: { market: FeedFuturesData; presentation: string; cornerRoom?: boolean }) {
+  const header = `mb-3 flex items-start justify-between gap-3${cornerRoom ? " pr-8" : ""}`;
   const row = {
     q: market.name, market_id: market.id, src: market.source ?? "",
     prob: market.top_outcomes[0].probability! * 100, outcome_count: market.outcome_count,
@@ -29,7 +31,7 @@ export default function MidtermsMarketCard({ market, presentation }: { market: F
     balance.sort((a, b) => (a.parties!.senate === "R" ? 2 : 0) + (a.parties!.house === "R" ? 1 : 0)
       - (b.parties!.senate === "R" ? 2 : 0) - (b.parties!.house === "R" ? 1 : 0));
     return <Link href={`/futures/${market.id}`} data-midterms-card="balance" className={`block rounded-card border border-surface-border bg-surface-card p-4 ${focus}`}>
-      <div className="mb-3 flex items-start justify-between gap-3">
+      <div className={header}>
         <h3 className="text-sm font-semibold text-text-primary">{market.name}</h3>
       </div>
       <div className="grid grid-cols-2 gap-2">
@@ -50,7 +52,10 @@ export default function MidtermsMarketCard({ market, presentation }: { market: F
   }
 
   const pair = twoLegCardPair(row);
-  if (presentation === "field" || !pair.second) return <MarketCard market={{ ...row, top_outcomes: row.top_outcomes.slice(0, 5) }} theme="congressional" forceField={presentation === "field"} forceDuel={presentation === "duel"} showLeaderHeadshot showSourceBadge={false} />;
+  if (presentation === "field" || !pair.second) {
+    const field = <MarketCard market={{ ...row, top_outcomes: row.top_outcomes.slice(0, 5) }} theme="congressional" forceField={presentation === "field"} forceDuel={presentation === "duel"} showLeaderHeadshot showSourceBadge={false} />;
+    return cornerRoom ? <div className="[&>a>div>div>*:first-child]:pr-8">{field}</div> : field;
+  }
   const percentages = renderedOutcomeRowPercents([pair.first.prob / 100, pair.second.prob / 100]);
   const legs = [pair.first, pair.second].map((leg, index) => {
     const source = market.top_outcomes.find(outcome => outcome.name === leg.name);
@@ -60,7 +65,7 @@ export default function MidtermsMarketCard({ market, presentation }: { market: F
   if (legs[0].party === "R" && legs[1].party === "D") legs.reverse();
   const compact = presentation === "duel";
   return <Link href={`/futures/${market.id}`} data-midterms-card={compact ? "race" : "governor"} className={`block p-4 hover:bg-surface-elevated ${compact ? "" : "rounded-card border border-surface-border bg-surface-card"} ${focus}`}>
-    <div className="mb-3 flex items-start justify-between gap-3">
+    <div className={header}>
       <h3 className="text-sm font-semibold leading-snug text-text-primary">{market.name}</h3>
     </div>
     <div className="grid grid-cols-2 gap-4">

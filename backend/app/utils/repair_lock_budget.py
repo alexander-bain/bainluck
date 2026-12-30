@@ -60,6 +60,9 @@ from sqlalchemy import text
 #: localised and version-dependent, the code is contractual.
 LOCK_NOT_AVAILABLE_SQLSTATE = "55P03"
 
+#: ``deadlock_detected`` — each of two transactions held what the other waited for.
+DEADLOCK_DETECTED_SQLSTATE = "40P01"
+
 #: ``query_canceled`` — what ``statement_timeout`` raises.
 QUERY_CANCELED_SQLSTATE = "57014"
 
@@ -144,6 +147,15 @@ def is_lock_timeout(exc: BaseException) -> bool:
     the gotcha-#36 shape one table over.
     """
     return _carries_sqlstate(exc, LOCK_NOT_AVAILABLE_SQLSTATE)
+
+
+def is_deadlock(exc: BaseException) -> bool:
+    """True iff Postgres ended this transaction to free another one (``40P01``).
+
+    Two transactions each held what the other waited for; Postgres picks one and rolls it
+    back whole. Nothing of it was committed, and the circle is gone.
+    """
+    return _carries_sqlstate(exc, DEADLOCK_DETECTED_SQLSTATE)
 
 
 def is_query_canceled(exc: BaseException) -> bool:

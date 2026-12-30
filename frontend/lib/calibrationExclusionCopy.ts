@@ -32,8 +32,8 @@ export function exclusionCellLabel(cell: string, sourceLabel: (src: string) => s
  */
 const TEMPORARY_CELL_CONDITIONS: Readonly<Record<string, string>> = {
   "polymarket/baseball":
-    "we fix the bug that saved these player-prop prices as a stand-in near 50% " +
-    "instead of the price the market actually traded at",
+    "we fix the bug that saved these player-prop probabilities as a stand-in near 50% " +
+    "instead of where the market actually traded",
 };
 
 export function temporaryCellCondition(cell: string): string {

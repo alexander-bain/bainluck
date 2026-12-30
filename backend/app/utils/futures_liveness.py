@@ -154,6 +154,15 @@ MARKET_SHAPE_METADATA_KEY = "shape"
 #: arrives fresh from the poll.
 OUTCOME_TOKEN_METADATA_KEY = "clob_yes_token_by_outcome"
 
+#: #13903. Where the offline link backfill records which registry entities a
+#: market's title and options name: ``{"batch", "title": [ids], "options": [ids]}``.
+#: Defined here, not in ``services/entity_link_backfill`` (which imports it), so
+#: this module keeps its zero-model-imports property. The polls build a market's
+#: metadata fresh and never write this key, so carrying it back cannot override a
+#: fresh venue value; without it the next Kalshi or Polymarket parent refresh
+#: would erase the ties AND the batch tag that undo finds them by.
+ENTITY_LINKS_METADATA_KEY = "cu_entity_links"
+
 CARRIED_METADATA_KEYS = (
     VENUE_SETTLED_KEY,
     # 198-B: the poll REPLACES the blob hourly; without these it would erase the
@@ -165,6 +174,7 @@ CARRIED_METADATA_KEYS = (
     HOOK_PROB_METADATA_KEY,  # #5531
     MARKET_SHAPE_METADATA_KEY,  # #8265
     OUTCOME_TOKEN_METADATA_KEY,  # #10090
+    ENTITY_LINKS_METADATA_KEY,  # #13903
 )
 
 
@@ -560,6 +570,49 @@ SETTLED_EXCLUSION_REASON_SQL = f"""
 #: this population and its reasons alongside its verdict, so "zero dark" always
 #: arrives with "and here is what I ruled out, and why".
 SETTLED_ONLY_SQL = f"NOT ({SETTLED_PREDICATE_SQL.strip()})"
+
+
+def served_market_status(market) -> str | None:
+    """The state a reader is told: over, once the venue's winner is recorded. (#8022)
+
+    "Iowa Democratic Governor nominee?" printed 99%, "Resolves Nov 3, 2027" and
+    "Prices update every 1-2 hours" above its own row reading "Won". The grader
+    writes the winner on the leg. The market's ``status`` is written by another
+    task, later or never. Every page and card that serves a market's status asks
+    here, so none of them can call a decided market live.
+
+    Read side of #8615's housekeeping rule, on the venue's own flag instead of the
+    classifier's reading of it: an open market that can have only ONE winner and
+    has exactly one leg the VENUE graded a winner. Everything else keeps the stored
+    word, above all these:
+
+    * a board whose legs are independent. "Golfers to win a major before 2030"
+      settles one leg and trades on. 363 of the 707 open markets holding a winner
+      on Sep 23 were that shape, and none of them had closed.
+    * a market tied to a game. The event graph decides those (#8586).
+    """
+    status = getattr(market, "status", None)
+    if (
+        status != "open"
+        or getattr(market, "mutually_exclusive", None) is not True
+        or getattr(market, "event_id", None) is not None
+    ):
+        return status
+    metadata = getattr(market, "market_metadata", None)
+    shape = metadata.get("shape") if isinstance(metadata, dict) else None
+    if isinstance(shape, dict) and shape.get("expected_winners") not in (None, 1):
+        return status
+    winners = [
+        o
+        for o in getattr(market, "outcomes", None) or ()
+        if getattr(o, "is_winner", None) is True
+    ]
+    if (
+        len(winners) == 1
+        and getattr(winners[0], "resolution_source", None) == SETTLEMENT_SOURCE
+    ):
+        return "resolved"
+    return status
 
 
 def market_reads_settled(market, *, now=None) -> bool:

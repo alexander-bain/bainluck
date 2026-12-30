@@ -1,0 +1,143 @@
+{
+ "what": "The order Discover shows a served list in: collection cards lifted out, the rest spaced twice, each collection put back in front of the card it was served before. The website (spacedOrder.ts, collectionFeed.ts, the page's getItemCategory) and the server's seat check for round-ups (_page_order in roundup_containers.py) are both tested against these lists. grouped_cards_touch: two grouped cards, at least one of them a round-up, are side by side in the shown order.",
+ "decks": [
+  {
+   "name": "three games of one sport served in a row",
+   "served": [
+    {"id": "game-a", "type": "event", "data": {"sport": "basketball_nba"}},
+    {"id": "game-b", "type": "event", "data": {"sport": "basketball_ncaab"}},
+    {"id": "game-c", "type": "event", "data": {"sport": "basketball_nba"}},
+    {"id": "market-a", "type": "futures", "data": {"llm_sport_category": "politics"}},
+    {"id": "market-b", "type": "futures", "data": {"llm_sport_category": "weather"}},
+    {"id": "game-d", "type": "event", "data": {"sport": "icehockey_nhl"}},
+    {"id": "market-c", "type": "futures", "data": {"llm_sport_category": "economics"}},
+    {"id": "market-d", "type": "futures", "data": {"llm_sport_category": "entertainment"}}
+   ],
+   "shown": ["game-a", "market-a", "game-b", "market-b", "game-c", "game-d", "market-c", "market-d"],
+   "grouped_cards_touch": false
+  },
+  {
+   "name": "only two cards are never moved",
+   "served": [
+    {"id": "game-a", "type": "event", "data": {"sport": "basketball_nba"}},
+    {"id": "game-b", "type": "event", "data": {"sport": "basketball_nba"}}
+   ],
+   "shown": ["game-a", "game-b"],
+   "grouped_cards_touch": false
+  },
+  {
+   "name": "a deck of one sport keeps its order",
+   "served": [
+    {"id": "game-a", "type": "event", "data": {"sport": "tennis_atp"}},
+    {"id": "game-b", "type": "event", "data": {"sport": "tennis_wta"}},
+    {"id": "game-c", "type": "event", "data": {"sport": "tennis_atp"}},
+    {"id": "game-d", "type": "event", "data": {"sport": "tennis_wta"}}
+   ],
+   "shown": ["game-a", "game-b", "game-c", "game-d"],
+   "grouped_cards_touch": false
+  },
+  {
+   "name": "a grouped card takes the sport of its first member",
+   "served": [
+    {"id": "game-a", "type": "event", "data": {"sport": "basketball_nba"}},
+    {"id": "round-up-a", "type": "bundle", "data": {"kind": "roundup", "items": [{"type": "event", "data": {"sport": "basketball_nba"}}]}},
+    {"id": "theme-a", "type": "bundle", "data": {"items": [{"type": "futures", "data": {"llm_sport_category": "golf"}}]}},
+    {"id": "golf-tournament", "type": "tournament", "data": {}},
+    {"id": "market-a", "type": "futures", "data": {"llm_sport_category": "politics"}},
+    {"id": "round-up-b", "type": "bundle", "data": {"kind": "roundup", "items": [{"type": "futures", "data": {"llm_sport_category": "entertainment"}}]}},
+    {"id": "market-b", "type": "futures", "data": {"llm_sport_category": "tech"}}
+   ],
+   "shown": ["game-a", "theme-a", "round-up-a", "market-a", "golf-tournament", "round-up-b", "market-b"],
+   "grouped_cards_touch": true
+  },
+  {
+   "name": "a race weekend and a stage race are sports of their own",
+   "served": [
+    {"id": "race-weekend", "type": "concept", "data": {"domain": "f1"}},
+    {"id": "race-market", "type": "event", "data": {"sport": "motorsports_f1"}},
+    {"id": "stage-race", "type": "concept", "data": {"domain": "cycling"}},
+    {"id": "market-a", "type": "futures", "data": {"llm_sport_category": "politics"}},
+    {"id": "golf-tournament", "type": "tournament", "data": {}},
+    {"id": "market-b", "type": "futures", "data": {"llm_sport_category": "economics"}},
+    {"id": "market-c", "type": "futures", "data": {"llm_sport_category": "weather"}},
+    {"id": "market-d", "type": "futures", "data": {"llm_sport_category": "tech"}}
+   ],
+   "shown": ["race-weekend", "stage-race", "market-a", "race-market", "golf-tournament", "market-b", "market-c", "market-d"],
+   "grouped_cards_touch": false
+  },
+  {
+   "name": "a fight night is a fight, not golf: the round-ups touch",
+   "served": [
+    {"id": "football-game-a", "type": "event", "data": {"sport": "americanfootball_nfl"}},
+    {"id": "bout-a", "type": "event", "data": {"sport": "mma_mixed_martial_arts"}},
+    {"id": "fight-night", "type": "concept", "data": {"domain": "ufc"}},
+    {"id": "bout-b", "type": "event", "data": {"sport": "mma_mixed_martial_arts"}},
+    {"id": "round-up-b", "type": "bundle", "data": {"kind": "roundup", "items": [{"type": "event", "data": {"sport": "americanfootball_nfl"}}]}},
+    {"id": "football-game-b", "type": "event", "data": {"sport": "americanfootball_nfl"}},
+    {"id": "hockey-game", "type": "event", "data": {"sport": "icehockey_nhl"}},
+    {"id": "round-up-a", "type": "bundle", "data": {"kind": "roundup", "items": [{"type": "futures", "data": {"llm_sport_category": "politics"}}]}}
+   ],
+   "shown": ["football-game-a", "bout-a", "round-up-b", "round-up-a", "fight-night", "football-game-b", "bout-b", "hockey-game"],
+   "grouped_cards_touch": true
+  },
+  {
+   "name": "a fight night is a fight, not golf: one seat further they do not",
+   "served": [
+    {"id": "football-game-a", "type": "event", "data": {"sport": "americanfootball_nfl"}},
+    {"id": "bout-a", "type": "event", "data": {"sport": "mma_mixed_martial_arts"}},
+    {"id": "fight-night", "type": "concept", "data": {"domain": "ufc"}},
+    {"id": "bout-b", "type": "event", "data": {"sport": "mma_mixed_martial_arts"}},
+    {"id": "football-game-b", "type": "event", "data": {"sport": "americanfootball_nfl"}},
+    {"id": "round-up-b", "type": "bundle", "data": {"kind": "roundup", "items": [{"type": "event", "data": {"sport": "americanfootball_nfl"}}]}},
+    {"id": "hockey-game", "type": "event", "data": {"sport": "icehockey_nhl"}},
+    {"id": "round-up-a", "type": "bundle", "data": {"kind": "roundup", "items": [{"type": "futures", "data": {"llm_sport_category": "politics"}}]}}
+   ],
+   "shown": ["football-game-a", "bout-a", "football-game-b", "round-up-a", "fight-night", "round-up-b", "bout-b", "hockey-game"],
+   "grouped_cards_touch": false
+  },
+  {
+   "name": "a collection goes back in front of the card it was served before: it touches a round-up",
+   "served": [
+    {"id": "market-a", "type": "futures", "data": {"llm_sport_category": "politics"}},
+    {"id": "round-up-a", "type": "bundle", "data": {"kind": "roundup", "items": [{"type": "futures", "data": {"llm_sport_category": "politics"}}]}},
+    {"id": "hockey-game", "type": "event", "data": {"sport": "icehockey_nhl"}},
+    {"id": "round-up-b", "type": "bundle", "data": {"kind": "roundup", "items": [{"type": "event", "data": {"sport": "americanfootball_nfl"}}]}},
+    {"id": "football-game", "type": "event", "data": {"sport": "americanfootball_nfl"}},
+    {"id": "collection", "type": "collection", "data": {"id": 16, "revision": 1, "state": "published", "name": "NFL Week 16", "slug": "nfl-2026-week-16", "edition": {"kind": "nfl_week", "league": "nfl", "season": 2026, "stage": "Regular Season", "week": 16}, "destination": {"kind": "container", "slug": "nfl-2026-week-16", "web": "/containers/nfl-2026-week-16"}, "game_count": 3, "question_count": 2}},
+    {"id": "market-b", "type": "futures", "data": {"llm_sport_category": "economics"}},
+    {"id": "market-c", "type": "futures", "data": {"llm_sport_category": "politics"}}
+   ],
+   "shown": ["market-a", "round-up-a", "hockey-game", "round-up-b", "collection", "market-b", "football-game", "market-c"],
+   "grouped_cards_touch": true
+  },
+  {
+   "name": "a collection goes back in front of the card it was served before: apart",
+   "served": [
+    {"id": "market-a", "type": "futures", "data": {"llm_sport_category": "politics"}},
+    {"id": "round-up-a", "type": "bundle", "data": {"kind": "roundup", "items": [{"type": "futures", "data": {"llm_sport_category": "politics"}}]}},
+    {"id": "hockey-game", "type": "event", "data": {"sport": "icehockey_nhl"}},
+    {"id": "football-game", "type": "event", "data": {"sport": "americanfootball_nfl"}},
+    {"id": "collection", "type": "collection", "data": {"id": 16, "revision": 1, "state": "published", "name": "NFL Week 16", "slug": "nfl-2026-week-16", "edition": {"kind": "nfl_week", "league": "nfl", "season": 2026, "stage": "Regular Season", "week": 16}, "destination": {"kind": "container", "slug": "nfl-2026-week-16", "web": "/containers/nfl-2026-week-16"}, "game_count": 3, "question_count": 2}},
+    {"id": "market-b", "type": "futures", "data": {"llm_sport_category": "economics"}},
+    {"id": "round-up-b", "type": "bundle", "data": {"kind": "roundup", "items": [{"type": "event", "data": {"sport": "americanfootball_nfl"}}]}},
+    {"id": "market-c", "type": "futures", "data": {"llm_sport_category": "politics"}}
+   ],
+   "shown": ["market-a", "round-up-a", "hockey-game", "football-game", "collection", "market-b", "round-up-b", "market-c"],
+   "grouped_cards_touch": false
+  },
+  {
+   "name": "two collections before one card, and one after the last card",
+   "served": [
+    {"id": "game-a", "type": "event", "data": {"sport": "americanfootball_nfl"}},
+    {"id": "collection-a", "type": "collection", "data": {"id": 16, "revision": 1, "state": "published", "name": "NFL Week 16", "slug": "nfl-2026-week-16", "edition": {"kind": "nfl_week", "league": "nfl", "season": 2026, "stage": "Regular Season", "week": 16}, "destination": {"kind": "container", "slug": "nfl-2026-week-16", "web": "/containers/nfl-2026-week-16"}, "game_count": 3, "question_count": 2}},
+    {"id": "collection-b", "type": "collection", "data": {"id": 17, "revision": 1, "state": "published", "name": "NFL Week 17", "slug": "nfl-2026-week-17", "edition": {"kind": "nfl_week", "league": "nfl", "season": 2026, "stage": "Regular Season", "week": 17}, "destination": {"kind": "container", "slug": "nfl-2026-week-17", "web": "/containers/nfl-2026-week-17"}, "game_count": 3, "question_count": 2}},
+    {"id": "game-b", "type": "event", "data": {"sport": "americanfootball_nfl"}},
+    {"id": "game-c", "type": "event", "data": {"sport": "basketball_nba"}},
+    {"id": "market-a", "type": "futures", "data": {"llm_sport_category": "politics"}},
+    {"id": "collection-c", "type": "collection", "data": {"id": 18, "revision": 1, "state": "published", "name": "NFL Week 18", "slug": "nfl-2026-week-18", "edition": {"kind": "nfl_week", "league": "nfl", "season": 2026, "stage": "Regular Season", "week": 18}, "destination": {"kind": "container", "slug": "nfl-2026-week-18", "web": "/containers/nfl-2026-week-18"}, "game_count": 3, "question_count": 2}}
+   ],
+   "shown": ["game-a", "game-c", "collection-a", "collection-b", "game-b", "market-a", "collection-c"],
+   "grouped_cards_touch": false
+  }
+ ]
+}

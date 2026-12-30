@@ -1078,7 +1078,7 @@ extension EventAtlasSoccerCards11666 {
         let resolvedSource = leg.source ?? card.source
         let sourceLabel: String?
         if resolvedSource == nil && card.sourceCount > 1 {
-            sourceLabel = "\(card.sourceCount) sources, not blended"
+            sourceLabel = "\(card.sourceCount) sources, not combined"
         } else {
             sourceLabel = EventAtlasHeadline11666.sourceAttribution(source: resolvedSource, sourceCount: nil)
         }
@@ -1124,7 +1124,7 @@ extension EventAtlasSoccerCards11666 {
         let resolvedSource = leg.source ?? card.source
         let sourceLabel: String?
         if resolvedSource == nil && card.sourceCount > 1 {
-            sourceLabel = "\(card.sourceCount) sources, not blended"
+            sourceLabel = "\(card.sourceCount) sources, not combined"
         } else {
             sourceLabel = EventAtlasHeadline11666.sourceAttribution(source: resolvedSource, sourceCount: nil)
         }
@@ -1170,7 +1170,7 @@ extension EventAtlasSoccerCards11666 {
         let resolvedSource = leg.source ?? section.source
         let sourceLabel: String?
         if resolvedSource == nil && section.sourceCount > 1 {
-            sourceLabel = "\(section.sourceCount) sources, not blended"
+            sourceLabel = "\(section.sourceCount) sources, not combined"
         } else {
             sourceLabel = EventAtlasHeadline11666.sourceAttribution(source: resolvedSource, sourceCount: nil)
         }

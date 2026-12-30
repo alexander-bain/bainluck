@@ -929,8 +929,9 @@ def build_labels(
 # #975 (#885 follow-up): cross-report dedup. A stable fingerprint of
 # page + category + estimated diagnosis. Two DIFFERENT reports of the SAME
 # underlying problem share a fingerprint, so the second accretes evidence on the
-# first's issue instead of filing a duplicate. The diagnosis (compute_root_cause)
-# is included so two unrelated bugs on the same page+category do NOT false-collapse.
+# first's issue instead of filing a duplicate. A shared fingerprint is only the
+# first step: the caller also asks same_report_words (#15863), because two
+# unrelated bugs on one page often get the same guessed diagnosis.
 def compute_fingerprint(
     app_state: dict | None, category: str | None, description: str | None
 ) -> str:
@@ -946,6 +947,49 @@ def compute_fingerprint(
     if state.get("source") == "testflight" and state.get("testflight_submission_id"):
         raw = f"testflight|{state['testflight_submission_id']}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+
+
+# #15863: the fingerprint above is a guess from the screen, the category and a
+# keyword diagnosis, and most reports get the same default diagnosis. On its own
+# it folded four different reports from one tab into one old issue.
+_SAME_REPORT_SHARED_WORDS = 0.6
+_REPORT_WORD_RE = re.compile(r"[^\W_]+")
+# Words that carry no meaning of their own. "after", "before" and every number stay:
+# a report about question 3 is not one about question 4.
+_REPORT_FILLER_WORDS = frozenset(
+    "a an the this that these those it its is are was were be been am i im ive me my we our us "
+    "you your he she they them their and or but so if when while then than of to in on at by for "
+    "from with as do does did doing has have had just very really please again still also there "
+    "here can could would should will".split()
+)
+_REPORT_NEGATIONS = frozenset(
+    "no not never none cant cannot dont doesnt didnt isnt arent wasnt wont".split()
+)
+
+
+def _report_words(text: str | None) -> set[str]:
+    plain = re.sub(r"['’]", "", (text or "").lower())
+    return set(_REPORT_WORD_RE.findall(plain)) - _REPORT_FILLER_WORDS
+
+
+def same_report_words(a: str | None, b: str | None) -> bool:
+    """Whether two reports say the same thing in the same words, whatever their order.
+
+    One report may add detail to the other, and that is all. When each has a word
+    the other lacks ("the save button", "the share button"), or only one of them
+    says "not", they are two reports. The words they share must also be at least
+    60% of all the words used, and a report with fewer than two words that carry
+    meaning is never folded into another one. A wrong split costs a person one
+    look; a wrong fold hides a fault.
+    """
+    words_a, words_b = _report_words(a), _report_words(b)
+    if len(words_a) < 2 or len(words_b) < 2:
+        return False
+    if not (words_a.issubset(words_b) or words_b.issubset(words_a)):
+        return False
+    if (words_a ^ words_b) & _REPORT_NEGATIONS:
+        return False
+    return len(words_a & words_b) >= _SAME_REPORT_SHARED_WORDS * len(words_a | words_b)
 
 
 def comment_on_issue(issue_number: int, body: str) -> None:

@@ -67,9 +67,10 @@ class TestTheRule:
             (0.9999, ">99"),
             (0.004, "<1"),
             (0.0001, "<1"),
-            # Controls: the boundaries themselves, and their neighbours inside.
-            (1.0, "100"),
-            (0.0, "0"),
+            # The two ends themselves: open, so still a bound (#14703).
+            (1.0, ">99"),
+            (0.0, "<1"),
+            # Controls: their neighbours inside.
             (0.994, "99"),
             (0.006, "1"),
             (0.5, "50"),

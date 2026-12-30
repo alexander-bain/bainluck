@@ -892,19 +892,28 @@ class TestTheRealRoute:
 
         assert curves == {"polymarket": [0.60, 0.62, SETTLED]}
 
-    def test_a_swapped_ghost_reaches_the_real_route_not_at_all(self):
-        """Orientation, through the route. An inverted ghost must contribute no
-        point to any series — a smooth, confident, exactly-backwards curve is
-        the one failure mode nothing downstream would catch."""
+    def _curves_beside(self, home, away):
         session = _RouteSession(
             _route_event(),
-            [
-                (CANON_ID, "Ben Shelton", "Stefanos Tsitsipas"),
-                (GHOST_ID, "Tsitsipas", "Shelton"),
-            ],
+            [(CANON_ID, "Ben Shelton", "Stefanos Tsitsipas"), (GHOST_ID, home, away)],
             _production_shape(),
         )
-        curves = _curves(asyncio.run(_real_history(session)))
+        return _curves(asyncio.run(_real_history(session)))
+
+    def test_a_swapped_ghost_reaches_the_real_route_turned_round(self):
+        """Orientation, through the route. The ghost lists the same two players the
+        other way round, so its 71% is Tsitsipas's and Shelton's line is 29%
+        (#16534; until then the ghost was left out). Drawn as it stands it would be a
+        smooth, confident, exactly-backwards curve, the one failure mode nothing
+        downstream would catch."""
+        curves = self._curves_beside("Tsitsipas", "Shelton")
+
+        assert curves["kalshi"] == [0.29, 0.27, 0.25, SETTLED]
+        assert curves["polymarket"] == [0.60, 0.62, SETTLED]
+
+    def test_a_swapped_ghost_with_one_name_proven_reaches_it_not_at_all(self):
+        """Both names must say so. One is a guess, and a guess can be backwards."""
+        curves = self._curves_beside("Tsitsipas", "B. Shelton")
 
         assert "kalshi" not in curves, "the swapped ghost's curve was drawn"
         assert curves["polymarket"] == [0.60, 0.62, SETTLED]

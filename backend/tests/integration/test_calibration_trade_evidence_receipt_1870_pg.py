@@ -256,3 +256,12 @@ async def test_the_census_reads_an_unfetched_cohort_as_cannot_say(session):
     assert poly["unknown"] == COHORT_N
     assert poly["evidenced_n"] == 0
     assert poly["traded_share_of_evidenced_pct"] is None
+
+
+async def test_the_recovery_repair_can_ask_a_real_database(session):
+    """Its floor and its cursor are dates: the driver refuses text where the statement casts."""
+    from app.tasks.repair_polymarket_evidence import repair
+
+    # Past every market, so the venue is not asked.
+    out = await repair(session, apply=False, after_date="2999-01-01", after_id=1)
+    assert out["success"] is True and out["counts"]["markets_examined"] == 0

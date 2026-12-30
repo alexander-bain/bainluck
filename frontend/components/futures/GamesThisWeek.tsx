@@ -3,6 +3,7 @@
 import Link from "next/link";
 import type { RelatedEvent, RelatedEventLinkedTeam } from "@/lib/types";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { withReaderZone } from "@/lib/readerClock";
 import {
   SUSPENDED_DESCRIPTION,
   SUSPENDED_LABEL,
@@ -141,7 +142,7 @@ export function RelatedEventRow({
     const tomorrow = new Date(nowDate);
     tomorrow.setDate(tomorrow.getDate() + 1);
     const isTomorrow = d.toDateString() === tomorrow.toDateString();
-    const timeStr = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const timeStr = withReaderZone(d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), d);
     if (isToday) {
       timeLabel = `Today ${timeStr}`;
     } else if (isTomorrow) {

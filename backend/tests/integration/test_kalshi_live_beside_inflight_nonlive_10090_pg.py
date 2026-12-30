@@ -224,6 +224,9 @@ class _Receipts:
     def stage(self, _marks):
         return None
 
+    def note_commit_ack(self, _marks, _wall):
+        return None
+
 
 class _Pool:
     """A Redis pool whose PUBLISH is a callback (`publish_committed_market_changes`)."""

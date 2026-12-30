@@ -33,7 +33,7 @@ from app.utils.odds_math import (
 )
 from app.utils.book_consensus import BETTING_BOOK_FLOOR, median_invents_its_answer
 from app.utils.odds_filtering import LIVE_LINE_CURRENT_SECONDS, live_line_is_current
-from app.utils.name_normalization import names_match, normalize_name
+from app.utils.name_normalization import names_match_one_team, normalize_name
 from app.utils.polling_config import compute_effective_interval
 from app.utils.score_observation import (
     SCORE_SOURCE_ODDS,
@@ -514,9 +514,9 @@ def _orient_feed_to_row(
 
     The outcome lookup is by NAME, so swapping the two names is the whole fix —
     the prices then land under the fighter or team they belong to. Exact
-    normalized equality decides first because `names_match` is loose enough to
-    pair same-city rivals ("Los Angeles Lakers" ~ "Los Angeles Clippers"), and
-    the fuzzy fallback swaps only when the row's own orientation does NOT match.
+    normalized equality decides first. The fuzzy fallback refuses same-city rivals
+    ("LA Lakers" is not the row's "Los Angeles Clippers", #2046), and it swaps only
+    when the row's own orientation does NOT match.
     Anything else is left exactly as it was.
     """
     feed_home = event_data.get("home_team")
@@ -530,8 +530,12 @@ def _orient_feed_to_row(
         return event_data
     swapped = (fh, fa) == (ra, rh)
     if not swapped:
-        direct_ok = names_match(feed_home, row_home) and names_match(feed_away, row_away)
-        swapped_ok = names_match(feed_home, row_away) and names_match(feed_away, row_home)
+        direct_ok = names_match_one_team(feed_home, row_home) and names_match_one_team(
+            feed_away, row_away
+        )
+        swapped_ok = names_match_one_team(feed_home, row_away) and names_match_one_team(
+            feed_away, row_home
+        )
         swapped = swapped_ok and not direct_ok
     if not swapped:
         return event_data

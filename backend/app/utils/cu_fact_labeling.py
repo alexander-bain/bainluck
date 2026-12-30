@@ -18,7 +18,7 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 from urllib.parse import quote, quote_plus
 from zoneinfo import ZoneInfo
 
@@ -931,10 +931,17 @@ def compute_changed_fields(
     *,
     market_title: str | None = None,
 ) -> list[str]:
-    """Return field names whose answer changed between the first save and a revision."""
+    """Return field names whose answer changed between the first save and a revision.
+
+    This compares one person with themselves, so the exact cleaned answers must be
+    equal. The looser name rule two people are compared by would hide an edit that
+    drops a party or swaps a long name for a shared word.
+    """
     changed: list[str] = []
     for field in FACT_FIELDS:
-        if not _fact_fields_agree(first_sub, current_sub, field, market_title=market_title):
+        if _canonical_fact_value(first_sub, field, market_title=market_title) != _canonical_fact_value(
+            current_sub, field, market_title=market_title
+        ):
             changed.append(field)
     for field in TASTE_FIELDS:
         if first_sub.get(field) != current_sub.get(field):
@@ -1060,12 +1067,61 @@ def _contains_token_subsequence(seq: tuple[str, ...], sub: tuple[str, ...]) -> b
 
 
 def _subjects_match(name_a: str, name_b: str) -> bool:
-    """Exact same whole-word containment rule used by cu_eval_scorecard."""
+    """True when either name holds the other as whole words in a row ("Otters", "Northfield Otters").
+
+    cu_eval_scorecard imports this and the pairing below, so the labeling page and
+    the scorecard keep one rule.
+    """
     ta = _subject_tokens(name_a)
     tb = _subject_tokens(name_b)
     if not ta or not tb:
         return False
     return _contains_token_subsequence(ta, tb) or _contains_token_subsequence(tb, ta)
+
+
+# One suggestion or one typed name can hold two parties ("Avaland and Bexland").
+_PARTY_JOINER_RE = re.compile(r"\s+(?:and|&|at|vs?\.?|versus)\s+", re.IGNORECASE)
+
+
+def named_parties(names: Iterable[Any]) -> list[str]:
+    """The separate parties an answer names, each listed once.
+
+    A country whose own name has an "and" in it (Trinidad and Tobago) stays whole.
+    """
+    parties: dict[tuple[str, ...], str] = {}
+    for raw in names:
+        name = " ".join(str(raw or "").split())
+        whole = name.lower() in _COUNTRY_NAME_ALIASES
+        for piece in [name] if whole else _PARTY_JOINER_RE.split(name):
+            tokens = _subject_tokens(piece)
+            if tokens:
+                parties.setdefault(tokens, piece)
+    return list(parties.values())
+
+
+def count_paired_names(names_a: list[str], names_b: list[str]) -> int:
+    """The most names that can be paired off when each name is used only once (#13900)."""
+    partner_of: dict[int, int] = {}
+
+    def _place(idx: int, tried: set[int]) -> bool:
+        for other, name in enumerate(names_b):
+            if other in tried or not _subjects_match(names_a[idx], name):
+                continue
+            tried.add(other)
+            # Take a free name, or one whose partner can move to another.
+            if other not in partner_of or _place(partner_of[other], tried):
+                partner_of[other] = idx
+                return True
+        return False
+
+    return sum(1 for idx in range(len(names_a)) if _place(idx, set()))
+
+
+def _names_pair_one_to_one(names_a: Iterable[Any], names_b: Iterable[Any]) -> bool:
+    """Both answers name the same number of parties and every one has its own partner."""
+    parties_a = named_parties(names_a)
+    parties_b = named_parties(names_b)
+    return len(parties_a) == len(parties_b) == count_paired_names(parties_a, parties_b)
 
 
 def _cleaned_claim_for_compare(
@@ -1146,13 +1202,7 @@ def _fact_fields_agree(
         mode_b = str(subj_b.get("selection_kind") or "").strip().lower()
         if mode_a in {"none_of_these", "not_sure"} or mode_b in {"none_of_these", "not_sure"}:
             return mode_a == mode_b
-        names_a = [str(x).strip() for x in (subj_a.get("selected") or []) if str(x).strip()]
-        names_b = [str(x).strip() for x in (subj_b.get("selected") or []) if str(x).strip()]
-        if not names_a or not names_b:
-            return names_a == names_b
-        return all(any(_subjects_match(na, nb) for nb in names_b) for na in names_a) and all(
-            any(_subjects_match(na, nb) for na in names_a) for nb in names_b
-        )
+        return _names_pair_one_to_one(subj_a.get("selected") or [], subj_b.get("selected") or [])
     return _canonical_fact_value(row_a, field, market_title=market_title) == _canonical_fact_value(
         row_b, field, market_title=market_title
     )
@@ -2215,19 +2265,8 @@ def evaluate_practice_submission(
     user_subj = submission.get("subjects_answer") or {}
     accepted_sets = spec.get("accepted_subject_sets") or ()
     if accepted_sets and user_subj.get("selection_kind") in {"candidate", "custom"}:
-        user_row_tokens = sorted(
-            _subject_tokens(str(x))
-            for x in (user_subj.get("selected") or [])
-            if str(x).strip()
-        )
         subjects_ok = any(
-            sorted(_subject_tokens(name) for name in allowed) == user_row_tokens
-            or (
-                len(allowed) == len(user_subj.get("selected") or [])
-                and all(any(_subjects_match(u, g) for g in allowed) for u in (user_subj.get("selected") or []))
-                and all(any(_subjects_match(u, g) for u in (user_subj.get("selected") or [])) for g in allowed)
-            )
-            for allowed in accepted_sets
+            _names_pair_one_to_one(user_subj.get("selected") or [], allowed) for allowed in accepted_sets
         )
     else:
         subjects_ok = _fact_fields_agree(

@@ -111,7 +111,7 @@ BAD_LINKS = [
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["kalshi", "polymarket", "futures"])
+@pytest.mark.parametrize("source", ["kalshi", "polymarket", "futures", "statpal", "odds_api"])
 @pytest.mark.parametrize("name,target,aliases,other,other_aliases,sport", BAD_LINKS)
 async def test_wrong_club_writes_nothing(
     source, name, target, aliases, other, other_aliases, sport
@@ -336,8 +336,6 @@ async def test_read_failure_cannot_become_an_admission():
     [
         ("kalshi", "id-only", None, "soccer_france_ligue_one"),
         ("kalshi", None, "PSG", ""),
-        ("odds_api", None, "PSG", "soccer_france_ligue_one"),
-        ("statpal", None, "PSG", "soccer_france_ligue_one"),
     ],
 )
 async def test_other_registration_contracts_are_preserved(

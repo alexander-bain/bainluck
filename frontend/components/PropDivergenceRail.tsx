@@ -112,7 +112,7 @@ export default function PropDivergenceRail({ playerProps, status, defaultExpande
         {result.emptyReason === "structural" && (
           <p className="text-[12px] leading-snug text-text-secondary">
             The only near-certain props here are rungs of a bigger ladder —
-            &ldquo;5+&rdquo; when &ldquo;3+&rdquo; is already priced — so the market
+            &ldquo;5+&rdquo; when &ldquo;3+&rdquo; is already listed — so the market
             isn&rsquo;t really making a call. All {result.eligible} are listed below.
           </p>
         )}

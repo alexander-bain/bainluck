@@ -45,7 +45,7 @@ def _array_on_sqlite(type_, compiler, **kw):  # pragma: no cover - DDL shim
     return "JSON"
 
 
-from app.models.models import Base, FuturesMarket  # noqa: E402
+from app.models.models import Base, FuturesMarket, FuturesOutcome  # noqa: E402
 from app.routes.futures import (  # noqa: E402
     _UNCLASSIFIED_CATEGORY,
     _build_futures_categories,
@@ -80,7 +80,9 @@ _CORPUS = (
 @pytest.fixture()
 def session():
     engine = create_engine("sqlite://")
-    Base.metadata.create_all(engine, tables=[FuturesMarket.__table__])
+    Base.metadata.create_all(
+        engine, tables=[FuturesMarket.__table__, FuturesOutcome.__table__]
+    )
     s = Session(engine, expire_on_commit=False)
     mid = 0
     for category, n in _CORPUS:
@@ -96,6 +98,12 @@ def session():
                     event_id=None,
                     resolution_date=None,
                     llm_sport_category=category,
+                )
+            )
+            # #13916: the census counts only markets that hold an option.
+            s.add(
+                FuturesOutcome(
+                    id=mid, market_id=mid, external_id=f"LEG-{mid}", name="Someone"
                 )
             )
     s.commit()
@@ -127,6 +135,23 @@ def test_an_unclassified_market_is_counted_under_other_and_not_beside_it(session
     assert cats == {"politics": 3, _UNCLASSIFIED_CATEGORY: 6}, (
         "the four NULL rows and the two literal `other` rows are one tile of six"
     )
+
+
+def test_a_market_with_no_options_is_not_counted(session):
+    """#13916: `/browse` leaves it out, so the tile must not promise it."""
+    session.add(
+        FuturesMarket(
+            id=99,
+            source="kalshi",
+            external_id="MKT-99",
+            name="Who wins thing 99?",
+            status="open",
+            llm_sport_category="politics",
+        )
+    )
+    session.commit()
+    cats = {c["key"]: c["count"] for c in _census(session)["categories"]}
+    assert cats["politics"] == 3
 
 
 def test_the_total_still_counts_every_market_exactly_once(session):

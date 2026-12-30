@@ -27,9 +27,9 @@ from app.utils.external_curator_ground_truth import (  # noqa: E402
 from app.utils.feed_quality_debug import (  # noqa: E402
     build_feed_quality_debug,
     load_default_ground_truth_items,
-    served_window_quality,
     why_now_coverage,
 )
+from app.utils.served_window_quality import served_window_quality  # noqa: E402
 from app.utils.served_six_topic_mix import (  # noqa: E402
     ALEX_SIX_TOPICS,
     served_six_topic_mix,
@@ -363,8 +363,9 @@ def _load_gold_set_labels(base_url: str) -> dict:
     try:
         resp = httpx.get(
             export_url,
-            params={"secret": admin_token, "days": "90", "limit": "10000"},
-            timeout=30, headers=tagged(export_url),
+            params={"days": "90", "limit": "10000"},
+            timeout=30,
+            headers=tagged(export_url, {"Authorization": f"Bearer {admin_token}"}),
         )
         if resp.status_code != 200:
             return {"loaded": False, "reason": f"HTTP {resp.status_code}"}

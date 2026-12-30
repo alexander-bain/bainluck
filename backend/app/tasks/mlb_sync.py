@@ -315,7 +315,7 @@ def _match_mlb_game_to_event(mlb_game, our_events, event_lookup):
     Rangers, who were the recorded home team). ESPN/stat_model don't have this bug
     because their match is orientation-locked (home-to-home only).
     """
-    from app.services.mlb_api import _name_matches
+    from app.services.mlb_api import is_same_team
 
     mlb_home = mlb_game.home_team.lower()
     mlb_away = mlb_game.away_team.lower()
@@ -329,10 +329,10 @@ def _match_mlb_game_to_event(mlb_game, our_events, event_lookup):
         our_away = ev.away_team_name.lower()
 
         # Check name match (either orientation)
-        home_home = _name_matches(our_home, mlb_home)
-        away_away = _name_matches(our_away, mlb_away)
-        home_away = _name_matches(our_home, mlb_away)
-        away_home = _name_matches(our_away, mlb_home)
+        home_home = is_same_team(our_home, mlb_home)
+        away_away = is_same_team(our_away, mlb_away)
+        home_away = is_same_team(our_home, mlb_away)
+        away_home = is_same_team(our_away, mlb_home)
 
         aligned = home_home and away_away
         flipped = home_away and away_home

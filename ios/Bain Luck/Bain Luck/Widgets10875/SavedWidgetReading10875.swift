@@ -63,6 +63,13 @@ nonisolated struct SavedWidgetReading10875: Equatable, Sendable {
     let status: String
     /// The rows a medium widget lists. Away first, as every card does.
     let rows: [Row]
+    /// The first two rows, a game's away and home side. A reading can hold fewer (a market that is no
+    /// longer listed holds none), and taking a row that is not there quits the widget (#14352), so a
+    /// missing one is blank.
+    var firstTwoRows: (away: Row, home: Row) {
+        let blank = Row(label: "", shortLabel: "", figure: nil, verdict: nil, emphasized: false)
+        return (away: rows.first ?? blank, home: rows.count > 1 ? rows[1] : blank)
+    }
     /// The one thing a small or circular widget shows.
     let headline: Row?
     /// What the price is, in the hero's words, when there is a price.

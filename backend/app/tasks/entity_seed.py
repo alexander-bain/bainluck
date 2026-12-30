@@ -143,6 +143,171 @@ async def canonicalize_entities_impl(dry_run: bool = False) -> dict:
         return result
 
 
+def catalog_path(name: str) -> str:
+    """The catalog file ``name`` under ``backend/data``, and nowhere else.
+
+    The task takes a file name from its caller. It must not become a way to
+    read an arbitrary file on the dyno, so the name is resolved inside
+    ``backend/data`` and anything that lands outside it is refused."""
+    from pathlib import Path
+
+    root = (Path(__file__).resolve().parents[2] / "data").resolve()
+    target = (root / name).resolve()
+    if root != target and root not in target.parents:
+        raise ValueError("a catalog file must sit under backend/data")
+    if target.suffix not in {".jsonl", ".gz"}:
+        raise ValueError("a catalog file is .jsonl or .jsonl.gz")
+    return str(target)
+
+
+async def seed_catalog_impl(
+    name: str, batch: str, dry_run: bool = True, write_marker: bool = True
+) -> dict:
+    """Load a catalog file into the entity registry (#13903). Dry run by default.
+
+    Wraps :func:`entity_registry.seed_from_catalog`, which holds the guards: a
+    name an entity already carries is not loaded, a must-not name is never
+    loaded, and every row carries the batch's undo tag. A dry run reads the
+    registry and returns what a load WOULD do; the only row it writes is its
+    own ``seed_diag:catalog`` result marker (dyno stdout is unreachable, so the
+    marker is how the counts are read back). Pass ``write_marker=False`` for a
+    run that must write nothing at all.
+
+    Not scheduled and not exposed by a route: it runs only when someone calls
+    it, and a real load (``dry_run=False``) is the owner's line."""
+    from app.services.entity_registry import registry_counts, seed_from_catalog
+
+    path = catalog_path(name)
+    async with get_task_session() as session:
+        result: dict = {"file": name, "before": await registry_counts(session)}
+        try:
+            result.update(
+                await seed_from_catalog(session, path, batch=batch, dry_run=dry_run)
+            )
+            result["after"] = await registry_counts(session)
+            result["ok"] = True
+        except Exception:
+            await session.rollback()
+            result["ok"] = False
+            result["error"] = traceback.format_exc()[-4000:]
+            if write_marker:
+                await _write_seed_marker(session, "seed_diag:catalog", result)
+            raise
+        if write_marker:
+            await _write_seed_marker(session, "seed_diag:catalog", result)
+        return result
+
+
+async def backfill_entity_links_impl(
+    name: str, batch: str, dry_run: bool = True, write_marker: bool = True
+) -> dict:
+    """Write a file of graded market-and-entity ties onto their markets (#13903, step 5).
+
+    Wraps :func:`entity_link_backfill.backfill_entity_links`: ids only, under one
+    key of ``market_metadata`` that carries the batch's tag, ``updated_at``
+    untouched, nothing overwritten. Dry run by default. Like the catalog task it
+    writes one ``seed_diag:entity_links`` result marker by default, even on a dry
+    run (a detached run's output cannot be read back); ``write_marker=False``
+    makes a run that writes nothing at all.
+
+    Not scheduled and not exposed by a route. A real run is the owner's line."""
+    from app.services.entity_link_backfill import backfill_entity_links
+
+    path = catalog_path(name)
+    async with get_task_session() as session:
+        result: dict = {"file": name}
+        try:
+            result.update(
+                await backfill_entity_links(session, path, batch=batch, dry_run=dry_run)
+            )
+            result["ok"] = True
+        except Exception:
+            await session.rollback()
+            result["ok"] = False
+            result["error"] = traceback.format_exc()[-4000:]
+            if write_marker:
+                await _write_seed_marker(session, "seed_diag:entity_links", result)
+            raise
+        if write_marker:
+            await _write_seed_marker(session, "seed_diag:entity_links", result)
+        return result
+
+
+async def join_catalog_copies_impl(
+    name: str, batch: str, dry_run: bool = True, write_marker: bool = True
+) -> dict:
+    """Join a graded list of catalog copies into the older rows beside them (#13903).
+
+    A catalog load made "Manchester City F.C." beside the older "Manchester City": the copy
+    holds the public id and the market ties, the older row the name people type. Wraps
+    :func:`entity_registry.join_catalog_copies`, which holds the guards: each pair is joined
+    only as it was graded (both ids, both names, the kind, the public id), the older row
+    keeps its id, and what the copy was is written on it so the batch can be taken back
+    (``undo_catalog_join_impl``). The file is ``.jsonl`` under ``backend/data``, one pair a
+    line: ``keep_id``, ``copy_id``, ``ref``, ``kind``, ``keep_name``, ``copy_name``.
+
+    Dry run by default. Market ties are held by entity id, so after a real run the link file
+    is run once more (``backfill_entity_links_impl``) and each tie follows its ref to the
+    older row. Like the other tasks here it writes one ``seed_diag:catalog_join`` result
+    marker unless ``write_marker=False``.
+
+    Not scheduled and not exposed by a route. A real run is the owner's line."""
+    from app.services.entity_registry import (
+        join_catalog_copies,
+        read_catalog,
+        registry_counts,
+    )
+
+    path = catalog_path(name)
+    async with get_task_session() as session:
+        result: dict = {"file": name, "before": await registry_counts(session)}
+        try:
+            result.update(
+                await join_catalog_copies(
+                    session, read_catalog(path), batch=batch, dry_run=dry_run
+                )
+            )
+            result["after"] = await registry_counts(session)
+            result["ok"] = True
+        except Exception:
+            await session.rollback()
+            result["ok"] = False
+            result["error"] = traceback.format_exc()[-4000:]
+            if write_marker:
+                await _write_seed_marker(session, "seed_diag:catalog_join", result)
+            raise
+        if write_marker:
+            await _write_seed_marker(session, "seed_diag:catalog_join", result)
+        return result
+
+
+async def undo_catalog_join_impl(
+    batch: str, dry_run: bool = True, write_marker: bool = True
+) -> dict:
+    """Take one join batch back (#13903): every copy made again under its own id.
+
+    Wraps :func:`entity_registry.undo_catalog_join`. Dry run by default; afterwards the link
+    file is run once more, as after the join. A real run is the owner's line."""
+    from app.services.entity_registry import registry_counts, undo_catalog_join
+
+    async with get_task_session() as session:
+        result: dict = {"before": await registry_counts(session)}
+        try:
+            result.update(await undo_catalog_join(session, batch=batch, dry_run=dry_run))
+            result["after"] = await registry_counts(session)
+            result["ok"] = True
+        except Exception:
+            await session.rollback()
+            result["ok"] = False
+            result["error"] = traceback.format_exc()[-4000:]
+            if write_marker:
+                await _write_seed_marker(session, "seed_diag:catalog_join_undo", result)
+            raise
+        if write_marker:
+            await _write_seed_marker(session, "seed_diag:catalog_join_undo", result)
+        return result
+
+
 # #12042: the matchup backfill walks Polymarket groups in `group_id` order, a
 # bounded batch at a time, and stops on a time budget. It used to load every
 # Polymarket row (1.72M on Nov 11) into one Python list through OFFSET pages and

@@ -44,6 +44,8 @@ findable at all, so a rename cannot turn this suite green by making it vacuous.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 import ast
 import inspect
 import pathlib
@@ -53,7 +55,7 @@ import pytest
 ROUTE = pathlib.Path(
     inspect.getsourcefile(__import__("app.routes.events", fromlist=["x"]))
 )
-TREE = ast.parse(ROUTE.read_text())
+TREE = ast.parse(events_and_search_source())
 
 SHED_FLAG = "_ta_outcome_arm_shed"
 STAGE_FLAG = "_ta_degraded"

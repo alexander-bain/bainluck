@@ -1997,7 +1997,8 @@ final class FirstRunChecklist364ATests: XCTestCase {
         }
         """
         let items = try makeDecoder().decode(FeedResponse.self, from: Data(json.utf8)).items
-        let content = FirstRunChecklistExtractor364A.buildContent(from: items, now: Self.fixtureNow)
+        // The games start at 8:00 and 8:30 in the evening in New York, which is the next day in UTC.
+        let content = FirstRunChecklistExtractor364A.buildContent(from: items, now: Self.fixtureNow, calendar: Self.easternCalendar)
         let row1Sub = content.lookupRowPreview?.subtitle ?? ""
         let row2Sub = content.followRowPreview?.subtitle ?? ""
         XCTAssertTrue(row1Sub.hasPrefix("No account needed \u{00B7} Celtics tonight 68%"), "Row 1 must lead with NBA/NFL ahead of Wofford and say 'No account needed': \(row1Sub)")

@@ -1,6 +1,6 @@
 /**
  * Decision 386: A (#12221 Item 9) — Frontend unit & SSR checks for KitContainerPageView
- * and /admin/containers-kit-preview.
+ * and the admin's Containers screen.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn() }),
-  usePathname: () => "/admin/containers-kit-preview",
+  usePathname: () => "/admin/discover-quality",
   useSearchParams: () => new URLSearchParams(),
 }));
 
@@ -35,7 +35,7 @@ import {
   KitContainerPageView,
   type KitContainerPageSpec,
 } from "@/components/collections/KitContainerPageView";
-import AdminContainersKitPreviewPage from "@/app/admin/containers-kit-preview/page";
+import ContainersView from "@/app/admin/_views/ContainersView";
 
 const SAMPLE_PAGE: KitContainerPageSpec = {
   kit_page_version: 1,
@@ -195,15 +195,15 @@ describe("Item 9 KitContainerPageView & preview page", () => {
       "utf-8",
     );
     const pageSrc = fs.readFileSync(
-      path.join(process.cwd(), "app", "admin", "containers-kit-preview", "page.tsx"),
+      path.join(process.cwd(), "app", "admin", "_views", "ContainersView.tsx"),
       "utf-8",
     );
     for (const src of [compSrc, pageSrc]) {
       expect(src).not.toMatch(/\bdark:/);
       expect(src).not.toMatch(/#[0-9A-Fa-f]{6}/);
     }
-    const pageHtml = renderToStaticMarkup(<AdminContainersKitPreviewPage />);
-    expect(pageHtml).toContain("Kit Container Pages Preview (#12221 Item 9)");
+    const pageHtml = renderToStaticMarkup(<ContainersView />);
+    expect(pageHtml).toContain("Pages for sets of markets that have none yet");
     expect(compSrc).toContain("page_fingerprint");
     expect(pageSrc).toContain("not_built_yet");
     const themeCss = fs.readFileSync(
@@ -241,6 +241,6 @@ describe("Item 9 KitContainerPageView & preview page", () => {
       "utf-8",
     );
     expect(gradeSrc).toContain('previewRes.status === "error"');
-    expect(fs.readFileSync(path.join(process.cwd(), "app", "admin", "containers-kit-preview", "page.tsx"), "utf-8")).toContain('res.status === "error"');
+    expect(fs.readFileSync(path.join(process.cwd(), "app", "admin", "_views", "ContainersView.tsx"), "utf-8")).toContain('res.status === "error"');
   });
 });

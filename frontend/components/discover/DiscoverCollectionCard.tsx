@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import type { DiscoverCollectionEntry } from "@/lib/discover/collectionFeed";
+import { KIT_WAITING_CLASS, useKitWaiting } from "./kit/KitPreviewSlot";
 
 /**
  * #9905 — a published hub among the ordinary Discover cards. The tap is a
@@ -12,12 +13,13 @@ import type { DiscoverCollectionEntry } from "@/lib/discover/collectionFeed";
  * personalization of their own.
  */
 export default function DiscoverCollectionCard({ entry }: { entry: DiscoverCollectionEntry }) {
+  const kitWaiting = useKitWaiting();
   return (
     <Link
       href={entry.href}
       data-testid="discover-collection-card"
       data-collection-slug={entry.slug}
-      className="group block rounded-2xl border border-surface-border bg-surface-card px-4 py-4 shadow-sm hover:shadow-md transition-shadow"
+      className={`group block rounded-2xl border border-surface-border bg-surface-card px-4 py-4 shadow-sm hover:shadow-md transition-shadow${kitWaiting ? KIT_WAITING_CLASS : ""}`}
     >
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">

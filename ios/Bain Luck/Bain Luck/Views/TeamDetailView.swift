@@ -66,8 +66,14 @@ final class TeamFuturesRetryController13604: ObservableObject {
 enum TeamDetailTeamColour {
     static let fallbackHex = "#6B7280"
 
-    static func logoTileHex(_ storedHex: String?) -> String {
-        TeamTextContrast.textHexOnCard(storedHex, fallback: fallbackHex)
+    /// The tile's letters are white, so the white-card floor comes first in both appearances. In
+    /// dark appearance the fill is then lifted off the dark page as well (#13764).
+    static func logoTileHex(_ storedHex: String?, colorScheme: ColorScheme = .light) -> String {
+        TeamTextContrast.textHexOnSurface(
+            TeamTextContrast.usableForText(storedHex),
+            fallback: fallbackHex,
+            colorScheme: colorScheme
+        )
     }
 }
 
@@ -89,6 +95,7 @@ enum TeamPageLoadError14911: Equatable {
 
 struct TeamDetailView: View {
     let slug: String
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var data: TeamPageResponse?
@@ -418,7 +425,7 @@ struct TeamDetailView: View {
                     image.resizable().scaledToFit()
                 } placeholder: {
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(Color(hex: TeamDetailTeamColour.logoTileHex(team.primaryColor)))
+                        .fill(Color(hex: TeamDetailTeamColour.logoTileHex(team.primaryColor, colorScheme: colorScheme)))
                         // #4720 — the served abbreviation still wins; the
                         // FALLBACK was one raw character ("1" for
                         // "1. FC Heidenheim 1846") and is now the app's badge.
@@ -1007,7 +1014,7 @@ struct TeamDetailView: View {
 
     @ViewBuilder
     private func teamFutureCrestBadge12823(url: URL?, abbreviation: String, primaryHex: String?) -> some View {
-        let tileHex = TeamDetailTeamColour.logoTileHex(primaryHex)
+        let tileHex = TeamDetailTeamColour.logoTileHex(primaryHex, colorScheme: colorScheme)
         if let url, let preloaded = preloadedAvatarImages[url] {
             ZStack {
                 Circle().fill(Color(red: 248.0 / 255.0, green: 250.0 / 255.0, blue: 252.0 / 255.0))

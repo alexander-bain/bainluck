@@ -7,6 +7,7 @@ the build actually wrote to Redis at both of its publish seams: the response
 cache (fresh + :stale) and the page base (fresh + :stale).
 """
 
+import math
 import time as time_module
 from datetime import datetime, timedelta, timezone
 
@@ -115,7 +116,11 @@ async def _publish(monkeypatch, status, **seed):
     _seed(monkeypatch, **seed)
     _stub_enrichment(monkeypatch)
     redis = _SeededRedis()
+    started = time_module.monotonic()
     resp = await _drive_feed(redis=redis, monkeypatch=monkeypatch, events=[_row(status)])
+    # The build ages its own reading, by a slow test machine's seconds too. A window
+    # may lose that much and no more, so it is measured here and never guessed.
+    took_s = math.ceil(time_module.monotonic() - started)
     assert resp.status_code == 200
     body = resp.json()
     # Not vacuous: the page carries the game, and is live exactly when asked.
@@ -126,16 +131,16 @@ async def _publish(monkeypatch, status, **seed):
     assert {"fresh", "stale"} <= set(ttls), (
         f"the build did not publish the response cache: {redis.setex_calls!r}"
     )
-    return ttls
+    return ttls, took_s
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("opening_seating_off")
 async def test_a_non_live_page_from_an_aged_reading_publishes_inside_300(monkeypatch):
-    ttls = await _publish(monkeypatch, "scheduled", strict_age_s=30.0)
+    ttls, took_s = await _publish(monkeypatch, "scheduled", strict_age_s=30.0)
     # 30 s spent (rounded up, plus however long the build took).
     assert ttls["stale"] <= FEED_RESPONSE_STALE_TTL_SECONDS - 30
-    assert ttls["stale"] >= FEED_RESPONSE_STALE_TTL_SECONDS - 35
+    assert ttls["stale"] >= FEED_RESPONSE_STALE_TTL_SECONDS - 30 - took_s
     assert ttls["fresh"] <= ttls["stale"]
     for kind in ("base_fresh", "base_stale"):
         if kind in ttls:
@@ -145,7 +150,7 @@ async def test_a_non_live_page_from_an_aged_reading_publishes_inside_300(monkeyp
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("opening_seating_off")
 async def test_the_page_base_publication_also_spends_the_strict_age(monkeypatch):
-    ttls = await _publish(monkeypatch, "scheduled", strict_age_s=30.0)
+    ttls, _ = await _publish(monkeypatch, "scheduled", strict_age_s=30.0)
     assert "base_stale" in ttls, "this rig no longer publishes a page base"
     assert ttls["base_stale"] <= FEED_RESPONSE_STALE_TTL_SECONDS - 30
 
@@ -154,16 +159,16 @@ async def test_the_page_base_publication_also_spends_the_strict_age(monkeypatch)
 @pytest.mark.usefixtures("opening_seating_off")
 async def test_a_non_live_page_from_a_fresh_build_keeps_the_full_window(monkeypatch):
     """Control: nothing aged consumed -> the old TTLs exactly."""
-    ttls = await _publish(monkeypatch, "scheduled", strict_age_s=0.0)
+    ttls, took_s = await _publish(monkeypatch, "scheduled", strict_age_s=0.0)
     assert ttls["fresh"] == FEED_RESPONSE_TTL_ANON_SECONDS
-    assert ttls["stale"] >= FEED_RESPONSE_STALE_TTL_SECONDS - 2
+    assert ttls["stale"] >= FEED_RESPONSE_STALE_TTL_SECONDS - took_s
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("opening_seating_off")
 async def test_a_non_live_page_from_an_aged_concepts_artifact_is_unchanged(monkeypatch):
     """Control: the live-only rule for `concepts`/`canonical_counts` is untouched."""
-    ttls = await _publish(monkeypatch, "scheduled", counted_age_s=30.0)
+    ttls, _ = await _publish(monkeypatch, "scheduled", counted_age_s=30.0)
     assert ttls["fresh"] == FEED_RESPONSE_TTL_ANON_SECONDS
     assert ttls["stale"] == FEED_RESPONSE_STALE_TTL_SECONDS
 
@@ -171,6 +176,6 @@ async def test_a_non_live_page_from_an_aged_concepts_artifact_is_unchanged(monke
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("opening_seating_off")
 async def test_a_live_page_from_an_aged_reading_stays_under_sixty(monkeypatch):
-    ttls = await _publish(monkeypatch, "live", strict_age_s=30.0)
+    ttls, _ = await _publish(monkeypatch, "live", strict_age_s=30.0)
     assert ttls["stale"] <= FEED_RESPONSE_STALE_TTL_LIVE_SECONDS - 30
     assert ttls["fresh"] <= ttls["stale"]

@@ -14,7 +14,17 @@
 import type { ChampionshipPathEntry, TeamDecidedState, TeamFutureItem } from "./api";
 
 // Tier preference for the single journey line. Lower array index = preferred.
+//
+// #11634: and the whole list. These three are the only tiers that ask about the
+// TEAM's season. An award (3), a prop (5) or a row filed under no tier is some
+// other question: a baseball club with nothing else left led its page with
+// `CHAMPIONSHIP 27%`, one player's price for a fielding award.
 const JOURNEY_TIER_PRIORITY = [1, 2, 4];
+
+/** The tier a row is SHOWN at: the server's `display_tier` (#10078), else the stored one. */
+export function shownTier(future: TeamFutureItem): number | null {
+  return future.display_tier ?? future.market_tier;
+}
 
 // #9113: a player's destination market ("Neymar: Next Club", "Kevin Durant's
 // Next Team", Polymarket's "Where will Cristiano Ronaldo go next?") lists teams
@@ -37,10 +47,10 @@ function isDeclaredAward(future: TeamFutureItem): boolean {
   // team's season. Honor the served classification on this shared picker;
   // Prop Races and standalone award links keep their original rows/prices.
   // This is a refusal of declared award inventory, not title-based proof
-  // that every other market is a championship. Unknown classifications
-  // retain their existing behavior and still need the semantic contract.
+  // that every other market is a championship. An award the server files as a
+  // prop, or files nowhere, is kept off the fallback by its tier (#11634).
   const category = (future.category ?? "").trim().toLowerCase();
-  return (future.display_tier ?? future.market_tier) === 3 ||
+  return shownTier(future) === 3 ||
     category === "award" || category === "awards";
 }
 
@@ -96,6 +106,10 @@ export interface JourneyPick {
  * tie-break below. The path never admitted it (its key is a prior season), so
  * the chart follows the path's market and prints the path's number. The tier
  * rule is the fallback for pages with no path.
+ *
+ * That fallback answers with a season market or not at all (#11634): a team
+ * whose only rows are awards and props has no season line to draw. Those rows
+ * keep their place, under their own names, in the page's Season Futures list.
  */
 export function pickJourneyFuture(
   futures: TeamFutureItem[] | null | undefined,
@@ -153,15 +167,13 @@ export function pickJourneyFuture(
     };
   }
 
-  const rank =(tier: number | null): number => {
-    const idx = tier == null ? -1 : JOURNEY_TIER_PRIORITY.indexOf(tier);
-    // Unknown/other tiers rank after the known preference order.
-    return idx === -1 ? JOURNEY_TIER_PRIORITY.length : idx;
-  };
+  // -1 is "not a season tier" (#11634), and those rows never reach the sort.
+  const rank = (f: TeamFutureItem): number =>
+    JOURNEY_TIER_PRIORITY.indexOf(shownTier(f) ?? -1);
 
-  const best = [...eligible].sort((a, b) => {
-    const ra = rank(a.market_tier);
-    const rb = rank(b.market_tier);
+  const best = eligible.filter((f) => rank(f) !== -1).sort((a, b) => {
+    const ra = rank(a);
+    const rb = rank(b);
     if (ra !== rb) return ra - rb;
     // #11493: within a tier, a row the grid has decided outranks one it has
     // not. The verdict is only ever stamped on a grid column's own market, so
@@ -173,6 +185,7 @@ export function pickJourneyFuture(
     // Tie-break: higher probability wins (the more relevant line for the team).
     return (b.probability ?? 0) - (a.probability ?? 0);
   })[0];
+  if (!best) return null;
 
   return {
     marketId: best.market_id,

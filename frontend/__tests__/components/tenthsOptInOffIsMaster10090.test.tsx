@@ -116,8 +116,12 @@ const HERO_STYLE = { homeColor: "#111827", awayColor: "#94A3B8" };
  * recharts numbers its ids from module counters (`recharts12-clip`,
  * `clipPath-recharts-line-3`), so they depend on how many charts rendered
  * before this one; the count is not the render.
+ *
+ * #14670: the last time under the chart now names its zone ("10:05 PM UTC" here).
+ * Taking those four characters off again must leave master's bytes.
  */
-const normalise = (html: string) => html.replace(/recharts(-[a-z]+)*-?\d+/g, (m) => m.replace(/\d+$/, "N"));
+const normalise = (html: string) =>
+  html.replace(/recharts(-[a-z]+)*-?\d+/g, (m) => m.replace(/\d+$/, "N")).replace(/ UTC(?=<\/tspan>)/, "");
 const digest = (html: string) => {
   const n = normalise(html);
   return `${createHash("sha256").update(n).digest("hex").slice(0, 16)}:${n.length}`;

@@ -28,6 +28,13 @@ QUARANTINE is read by CI, not written here: ``ci.yml``'s change-scope lists the 
 ``flaky-quarantine`` issues, the required jobs stop failing on those tests (conftest), and
 the non-required ``flaky-canary`` job runs them for real.
 
+ONE BAD ANSWER COSTS ONE RUN (#15549). From Dec 15 the job failed on all eight of its
+runs, two on an expired log and six on one CI run whose job list GitHub answered with 502,
+and each time threw away the whole week, so nothing was filed about Dec 16 either. A run,
+a log or an artifact that cannot be read is now named as unread and the rest is filed.
+The job still ends red when it could read fewer than half of the runs it had to: a week
+mostly unread is not a quiet week.
+
   python3 scripts/flake_sentinel.py --dry-run   # report only (no issue writes)
   python3 scripts/flake_sentinel.py             # report + file/reopen/comment
 """
@@ -131,6 +138,10 @@ class Api:
         self.token = token
         self.calls = 0
         self.remaining: int | None = None
+        #: What GitHub would not give us, in words, for the report; and of how many CI
+        #: runs the job list was asked for and how many gave it, whole or in part.
+        self.unread: list[str] = []
+        self.runs_asked = self.runs_read = 0
 
     def _fetch(self, url: str, method: str = "GET", data: dict | None = None) -> bytes:
         if self.remaining is not None and self.remaining < RATE_FLOOR:
@@ -289,6 +300,20 @@ def rig_fingerprint(job: str, day_utc: str) -> str:
     return hashlib.sha256(f"{job}|{day_utc}".encode()).hexdigest()[:12]
 
 
+def whole_run_groups(rig_bursts: list[dict]) -> tuple[list[list[dict]], list[dict]]:
+    """Split bursts into (runs in which several jobs fell over together, the single ones).
+
+    When the database never starts, every shard of that run fails. That is one event: on
+    Dec 23, 2026 it was filed as nine issues for one run of Dec 16 (#16518).
+    """
+    by_run: dict[tuple, list[dict]] = defaultdict(list)
+    for b in rig_bursts:
+        by_run[(b.get("run_id"), b.get("attempt"))].append(b)
+    runs = [g for g in by_run.values() if len({b.get("job") for b in g}) > 1]
+    single = [b for g in by_run.values() if len({b.get("job") for b in g}) == 1 for b in g]
+    return runs, single
+
+
 def _rig_burst_tests_and_count(bursts: list[dict]) -> tuple[list[str], int]:
     unique_tests: set[str] = set()
     max_count = 0
@@ -327,6 +352,34 @@ def rig_issue_body(job: str, day_utc: str, bursts: list[dict]) -> str:
     )
 
 
+def whole_run_issue(bursts: list[dict]) -> dict[str, str]:
+    """Title, body, comment and fingerprint for one run that lost several jobs at once."""
+    bursts = sorted(bursts, key=lambda b: str(b.get("job") or ""))
+    first = bursts[0]
+    run = f"run {first.get('run_id')}, attempt {first.get('attempt')}"
+    rows = "\n".join(f"- `{b.get('job')}`: {b.get('test_count')} tests" for b in bursts)
+    mark = hashlib.sha256(f"run|{first.get('run_id')}|{first.get('attempt')}".encode()).hexdigest()[:12]
+    what = (
+        f"{len(bursts)} jobs of [{run}]({first.get('link')}) lost their tests together "
+        f"({str(first.get('at') or '')[:16].replace('T', ' ')}Z, `{str(first.get('sha') or '')[:10]}`):\n\n{rows}"
+    )
+    return {
+        "title": f"{RIG_TITLE_PREFIX}{len(bursts)} jobs lost their tests together in one run",
+        "fingerprint": mark,
+        "comment": f"Flake sentinel: {what}",
+        "body": (
+            "PILLAR: TRUTH. **Ship:** a run that loses its database or its machine is one ticket, "
+            "and no healthy test is blamed for it.\n\n"
+            f"{what}\n\nEach of these jobs passed later on the same commit. "
+            "**No test was quarantined.** Open one of the jobs and read its first error: with "
+            "several jobs at once it is the shared machine, the database or the network. "
+            "Close this issue when the cause is known or the runs since then are clean.\n\n"
+            "Filed by `backend/scripts/flake_sentinel.py` (#12252 follow-up), daily.\n\n"
+            f"<sub>`{RIG_MARKER_KEY}:{mark}`  (dedupe key — do not remove)</sub>"
+        ),
+    }
+
+
 def rig_evidence_comment(job: str, day_utc: str, bursts: list[dict]) -> str:
     _, test_count = _rig_burst_tests_and_count(bursts)
     rows = "\n".join(
@@ -363,21 +416,59 @@ def list_runs(api: Api, now: dt.datetime) -> list[dict]:
     return runs
 
 
+def _why(exc: Exception) -> str:
+    return f"GitHub answered {exc.code}" if isinstance(exc, urllib.error.HTTPError) else type(exc).__name__
+
+
+#: A read that failed for good (`Api._fetch` has already tried three times). `RateLimited`
+#: is not here: a spent budget ends the reading, and the report says so.
+READ_ERRORS = (OSError, http.client.HTTPException, ValueError)
+
+
+def _job_pages(api: Api, path: str) -> list[dict]:
+    jobs, page = [], 1
+    while True:
+        b = api.get(f"{path}per_page=100&page={page}")
+        jobs += b.get("jobs", [])
+        if len(b.get("jobs", [])) < 100:
+            return jobs
+        page += 1
+
+
+def run_jobs(api: Api, run: dict) -> list[dict]:
+    """Every job of every attempt of one run. When GitHub cannot build the whole list (a
+    run with eight attempts answered 502 for six days), it is read attempt by attempt."""
+    base = f"/repos/{REPO}/actions/runs/{run['id']}"
+    api.runs_asked += 1
+    try:
+        jobs, read = _job_pages(api, f"{base}/jobs?filter=all&"), True
+    except READ_ERRORS as exc:
+        whole, jobs, read = _why(exc), [], False
+        for attempt in range(1, (run.get("run_attempt") or 1) + 1):
+            try:
+                jobs += _job_pages(api, f"{base}/attempts/{attempt}/jobs?")
+                read = True
+            except READ_ERRORS as again:
+                api.unread.append(f"run {run['id']}, attempt {attempt}: "
+                                  f"job list ({whole}, then {_why(again)})")
+    api.runs_read += read
+    return jobs
+
+
 def rerun_events(api: Api, runs: list[dict]) -> tuple[list[Event], list[dict]]:
-    sha_of = {r["id"]: r["head_sha"] for r in runs}
+    run_of = {r["id"]: r for r in runs}
     jobs_by_sha: dict[str, list[dict]] = defaultdict(list)
     for rid in sorted(candidate_run_ids(runs)):
-        page = 1
-        while True:
-            b = api.get(f"/repos/{REPO}/actions/runs/{rid}/jobs?filter=all&per_page=100&page={page}")
-            jobs_by_sha[sha_of[rid]] += b.get("jobs", [])
-            if len(b.get("jobs", [])) < 100:
-                break
-            page += 1
+        jobs_by_sha[run_of[rid]["head_sha"]] += run_jobs(api, run_of[rid])
     events, job_level = [], []
     for sha, jobs in jobs_by_sha.items():
         for j in failed_then_passed(jobs):
-            log = api.raw(f"/repos/{REPO}/actions/jobs/{j['id']}/logs").decode("utf-8", "replace")
+            try:
+                log = api.raw(f"/repos/{REPO}/actions/jobs/{j['id']}/logs").decode("utf-8", "replace")
+            except READ_ERRORS as exc:
+                api.unread.append(f"run {j['run_id']}, attempt {j.get('run_attempt') or 1}: "
+                                  f"log of {j['name']} ({_why(exc)})")
+                continue
             tests = failed_test_ids(log)
             if not tests:
                 job_level.append(j)
@@ -387,26 +478,36 @@ def rerun_events(api: Api, runs: list[dict]) -> tuple[list[Event], list[dict]]:
     return events, job_level
 
 
+def _retried_tests(api: Api, artifact: dict) -> list[str]:
+    blob = api.raw(artifact["archive_download_url"])
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        lines = [line.strip() for name in z.namelist()
+                 for line in z.read(name).decode("utf-8", "replace").splitlines()]
+    return [line for line in lines if re.fullmatch(r"tests/[\w/.-]+\.py::\S+", line)]
+
+
 def retry_events(api: Api, since: str) -> list[Event]:
     events = []
     for (artifact, job_name), attempt in ((a, n) for a in RETRY_ARTIFACTS for n in RETRY_ATTEMPTS):
-        page = 1
+        name, page = artifact.format(attempt=attempt), 1
         while True:
-            b = api.get(f"/repos/{REPO}/actions/artifacts?name={artifact.format(attempt=attempt)}"
-                        f"&per_page=100&page={page}")
+            try:
+                b = api.get(f"/repos/{REPO}/actions/artifacts?name={name}&per_page=100&page={page}")
+            except READ_ERRORS as exc:
+                api.unread.append(f"list of {name} ({_why(exc)})")
+                break
             arts = b.get("artifacts", [])
             for a in arts:
                 if a.get("expired") or (a.get("created_at") or "") < since:
                     continue
                 run = a.get("workflow_run") or {}
-                blob = api.raw(a["archive_download_url"])
-                with zipfile.ZipFile(io.BytesIO(blob)) as z:
-                    for name in z.namelist():
-                        for line in z.read(name).decode("utf-8", "replace").splitlines():
-                            if re.fullmatch(r"tests/[\w/.-]+\.py::\S+", line.strip()):
-                                events.append(Event(line.strip(), run.get("head_sha") or "", run.get("id") or 0,
-                                                    attempt, job_name,
-                                                    a.get("created_at") or "", "retry"))
+                try:
+                    retried = _retried_tests(api, a)
+                except (*READ_ERRORS, zipfile.BadZipFile) as exc:
+                    api.unread.append(f"run {run.get('id')}: {name} ({_why(exc)})")
+                    continue
+                events += [Event(t, run.get("head_sha") or "", run.get("id") or 0, attempt, job_name,
+                                 a.get("created_at") or "", "retry") for t in retried]
             if len(arts) < 100:
                 break
             page += 1
@@ -477,40 +578,53 @@ def file_flakes(api: Api, events: list[Event], now: dt.datetime, dry: bool) -> l
 
 
 def file_rig_bursts(rig_bursts: list[dict], now: dt.datetime, dry: bool) -> list[str]:
-    """File or update one ``Rig: N tests failed together in <job>`` issue per job per UTC day."""
+    """File or update one ``Rig:`` issue per run that lost several jobs at once, and one per
+    job per UTC day for the rest.
+
+    Only bursts since the last daily run are filed. Each one passed on a later attempt, so
+    an older one is history: the report names it, but nobody is asked to look (#16518).
+    """
     from app.tasks.sentinel_filing import reconcile_issue
 
-    window = _iso(now - dt.timedelta(days=WINDOW_DAYS))
-    grouped: dict[tuple[str, str], list[dict]] = defaultdict(list)
-    for b in rig_bursts:
-        at = str(b.get("at") or "")
-        if at and at < window:
-            continue
-        day_utc = (at or _iso(now))[:10]
-        grouped[(str(b.get("job") or "unknown"), day_utc)].append(b)
+    since = _iso(now - dt.timedelta(hours=NEW_EVIDENCE_HOURS))
+    recent = [b for b in rig_bursts if not b.get("at") or str(b["at"]) >= since]
+    runs, single = whole_run_groups(recent)
 
     lines: list[str] = []
-    for (job, day_utc), day_bursts in sorted(grouped.items(), key=lambda kv: (kv[0][1], kv[0][0])):
-        title = rig_issue_title(job, day_bursts)
+
+    def _file(when: str, count: int, *, title: str, fingerprint: str, body: str, comment: str) -> None:
+        said = f"- `{title}` ({when}): {count} burst run(s) — "
         if dry:
-            lines.append(f"- `{title}` ({day_utc}): {len(day_bursts)} burst run(s) — would file/update")
-            continue
-        body = rig_issue_body(job, day_utc, day_bursts)
+            lines.append(said + "would file/update")
+            return
         result = reconcile_issue(
             red=True,
-            fingerprint=rig_fingerprint(job, day_utc),
+            fingerprint=fingerprint,
             marker_key=RIG_MARKER_KEY,
             labels=["alert-intake", "needs-agent", "area:infra", "type:bug", "priority:p2"],
             title=title,
             body=body,
             title_prefix=None,
             red_body=body,
-            red_comment=rig_evidence_comment(job, day_utc, day_bursts),
+            red_comment=comment,
             add_to_board=False,
         )
-        lines.append(
-            f"- `{title}` ({day_utc}): {len(day_bursts)} burst run(s) — "
-            f"{result.get('action')} #{result.get('issue')}"
+        lines.append(said + f"{result.get('action')} #{result.get('issue')}")
+
+    for bursts in sorted(runs, key=lambda g: str(g[0].get("at") or "")):
+        _file(str(bursts[0].get("at") or _iso(now))[:10], len(bursts), **whole_run_issue(bursts))
+
+    grouped: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for b in single:
+        grouped[(str(b.get("job") or "unknown"), str(b.get("at") or _iso(now))[:10])].append(b)
+    for (job, day_utc), day_bursts in sorted(grouped.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+        _file(
+            day_utc,
+            len(day_bursts),
+            title=rig_issue_title(job, day_bursts),
+            fingerprint=rig_fingerprint(job, day_utc),
+            body=rig_issue_body(job, day_utc, day_bursts),
+            comment=rig_evidence_comment(job, day_utc, day_bursts),
         )
     return lines
 
@@ -533,6 +647,13 @@ def report(
     out = [f"## Flake sentinel — last {WINDOW_DAYS} days ({api.calls} GitHub calls)"]
     if partial:
         out.append(f"\n**PARTIAL — {partial}. Tests below are a lower bound; nothing is reported as clean.**")
+    unread = getattr(api, "unread", [])
+    if unread:
+        out.append(f"\n**Not read ({len(unread)}): GitHub would not give these, so the tests below are "
+                   f"a lower bound.**")
+        out += [f"- {what}" for what in unread[:30]]
+        if len(unread) > 30:
+            out.append(f"- ... and {len(unread) - 30} more")
     out.append(f"\n**{THRESHOLD}+ fail-then-pass events (filed or kept):**")
     out += filed or ["- none"]
     once = [(t, es) for t, es in seen if len(es) < THRESHOLD]
@@ -546,7 +667,7 @@ def report(
         for b in bursts
     ]
     if rig_filed:
-        out.append("\n**Rig burst issues (one per job per day, never quarantined):**")
+        out.append("\n**Rig burst issues (one per run that lost several jobs, else one per job per day; never quarantined):**")
         out += rig_filed
     out.append(f"\n**Jobs that failed then passed with no test named** (setup step or cascade, never filed): "
                f"{len(job_level)}")
@@ -576,8 +697,10 @@ def main(argv: list[str] | None = None) -> int:
         rig_filed = file_rig_bursts(rig_bursts, now, args.dry_run)
     except RateLimited as exc:
         partial = str(exc)
-    except urllib.error.HTTPError as exc:
-        partial = f"GitHub returned {exc.code} on {_where(exc.url or '')}"
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError) as exc:
+        partial = f"{_why(exc)} on {_where(getattr(exc, 'url', None) or 'a read this job cannot do without')}"
+    if not partial and api.runs_read * 2 < api.runs_asked:
+        partial = f"only {api.runs_read} of {api.runs_asked} CI runs could be read"
     text = report(events, job_level, filed, api, partial, rig_bursts=rig_bursts, rig_filed=rig_filed)
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

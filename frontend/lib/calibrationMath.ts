@@ -247,7 +247,7 @@ export function describeActivityComparison(
       `${COHORT_NOUNS.unchanged.inline} at ${unchangedText}pp. ` +
       `These are two different sets of outcomes, not the same forecasts ` +
       `measured twice, so the gap between them does not tell you whether ` +
-      `trading moved a price closer to the truth.`,
+      `trading moved a probability closer to the truth.`,
   };
 }
 
@@ -463,7 +463,7 @@ export function compareMatchedBuckets(
   const wm = widest.moved as MatchedBucketSide;
   const wu = widest.unchanged as MatchedBucketSide;
   const sentence =
-    `In ${closeCount} of ${comparable.length} matched buckets the two cohorts land within ` +
+    `In ${closeCount} of ${comparable.length} matched buckets the two groups land within ` +
     `${MATCHED_BUCKET_CLOSE_BAND_PP}pp of each other. The widest matched gap is the ` +
     `${widest.label} band, where ${COHORT_NOUNS.moved.inline} outcomes run ` +
     `${signedPp(wm.errorPp)}pp against ${signedPp(wu.errorPp)}pp for ` +

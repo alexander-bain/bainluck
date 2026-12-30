@@ -281,8 +281,11 @@ def _market_details_for_sample(now: datetime, base_mid: int = 900000) -> dict[in
             ),
             description="Two wins separate the top three teams in the East.",
         ),
-        base_mid + 2: _detail_for(
-            base_mid + 2, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="Will Dune sweep best sound?"
+        base_mid + 2: dict(
+            _detail_for(
+                base_mid + 2, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="Will Dune sweep best sound?"
+            ),
+            description="Both ceremonies open voting next month.",
         ),
         base_mid + 3: _detail_for(
             base_mid + 3, [("Yes", 0.29), ("No", 0.71)], stamp=stamp, name="Will Severance win best drama series?"
@@ -306,8 +309,11 @@ def _market_details_for_sample(now: datetime, base_mid: int = 900000) -> dict[in
             ),
             description="Clubs sit near the top of their divisions.",
         ),
-        base_mid + 7: _detail_for(
-            base_mid + 7, [("Yes", 0.74), ("No", 0.26)], stamp=stamp, name="Will Taylor Swift announce stadium shows?"
+        base_mid + 7: dict(
+            _detail_for(
+                base_mid + 7, [("Yes", 0.74), ("No", 0.26)], stamp=stamp, name="Will Taylor Swift announce stadium shows?"
+            ),
+            description="Tour stops come ahead of the summer festivals.",
         ),
         base_mid + 11: _detail_for(
             base_mid + 11,
@@ -331,11 +337,14 @@ def _market_details_for_sample(now: datetime, base_mid: int = 900000) -> dict[in
             ),
             description="Cell makers post annual cost-per-kWh benchmarks in Q2.",
         ),
-        base_mid + 21: _detail_for(
-            base_mid + 21,
-            [("FilmOne", 0.25), ("FilmTwo", 0.46), ("FilmThree", 0.15), ("FilmFour", 0.08)],
-            stamp=stamp,
-            name="Best picture frontrunner",
+        base_mid + 21: dict(
+            _detail_for(
+                base_mid + 21,
+                [("FilmOne", 0.25), ("FilmTwo", 0.46), ("FilmThree", 0.15), ("FilmFour", 0.08)],
+                stamp=stamp,
+                name="Best picture frontrunner",
+            ),
+            description="Critics groups announce festival picks this month.",
         ),
     }
     hard_names = [

@@ -799,6 +799,43 @@ MARKET_BORN_COMMENCE_SOURCES = frozenset(
     }
 )
 
+#: ═══ #14432: ESPN'S START ON A ROW ESPN NEVER NAMED ═════════════════════════
+#:
+#: "Losing it is correct" above has one exception. ESPN's passes wrote their
+#: start onto a second copy they had matched by NAME, and were then refused the
+#: game's id because the real row holds it. Nothing rescued that row: it is the
+#: same copy, made by the same market, with its birth mark painted over, so its
+#: page stayed a dead end while the real game had the score.
+#:
+#: Such a row is told apart by what it was BORN with, never by its names: the
+#: registry's own birth tag (`event_registry._tag_source`) says a venue's market
+#: made it, and no schedule provider's id has ever reached it. It is the same
+#: test `prediction_market_matching._is_kalshi_self_mint` (#6720) uses. Every
+#: other refusal still applies, so its page moves only when the venue's market
+#: now sits on exactly one other game.
+_ESPN_COMMENCE_SOURCE = "espn"
+_MARKET_BIRTH_TAGS = (
+    f"provenance:source:{SOURCE_KALSHI}",
+    f"provenance:source:{SOURCE_POLYMARKET}",
+)
+
+
+def _start_came_from_a_market(
+    commence_time_source: Optional[str],
+    *,
+    born_from_market: bool,
+    has_schedule_id: bool,
+) -> bool:
+    """Refusal 2, in one place for the gate and the verdict (#14432)."""
+    if commence_time_source in MARKET_BORN_COMMENCE_SOURCES:
+        return True
+    return (
+        commence_time_source == _ESPN_COMMENCE_SOURCE
+        and born_from_market
+        and not has_schedule_id
+    )
+
+
 #: One statement, one round trip: every fact the drain verdict turns on, for
 #: EVERY id asked about at once.
 #:
@@ -827,7 +864,12 @@ WITH cand AS (
            e.commence_time_source AS provenance,
            s.key AS sport_key,
            (e.home_score IS NOT NULL OR e.away_score IS NOT NULL
-            OR e.completed_at IS NOT NULL) AS carries_truth
+            OR e.completed_at IS NOT NULL) AS carries_truth,
+           (CAST(e.event_tags AS TEXT) LIKE :kalshi_birth
+            OR CAST(e.event_tags AS TEXT) LIKE :polymarket_birth)
+               AS born_from_market,
+           (e.espn_id IS NOT NULL OR e.external_id IS NOT NULL
+            OR e.statpal_fixture_id IS NOT NULL) AS has_schedule_id
       FROM events e
       LEFT JOIN sports s ON s.id = e.sport_id
      WHERE e.id IN :event_ids
@@ -850,6 +892,8 @@ SELECT
     cand.provenance,
     cand.sport_key,
     cand.carries_truth,
+    cand.born_from_market,
+    cand.has_schedule_id,
     (SELECT count(DISTINCT mkt.market_id) FROM mkt
       WHERE mkt.event_id = cand.event_id) AS market_ids,
     (SELECT min(mkt.market_id) FROM mkt
@@ -926,6 +970,10 @@ def is_drain_candidate_row(
     home_score: Optional[int],
     away_score: Optional[int],
     completed_at=None,
+    event_tags: Optional[Sequence[str]] = None,
+    espn_id: Optional[str] = None,
+    external_id: Optional[str] = None,
+    statpal_fixture_id: Optional[str] = None,
 ) -> bool:
     """Cheap, pure gate: could this row POSSIBLY be a market-born duplicate?
 
@@ -940,6 +988,9 @@ def is_drain_candidate_row(
     verdict would have drained (a ghost renders, which is today's behaviour),
     never admit one it would not (a reader served the wrong match). Only one of
     those two directions is recoverable, and this is the one.
+
+    ``event_tags`` and the three ids are read only for a row whose start says
+    ESPN (#14432). A caller that leaves them out gets the refusal.
     """
     if (
         home_score is not None
@@ -947,7 +998,13 @@ def is_drain_candidate_row(
         or completed_at is not None
     ):
         return False
-    return commence_time_source in MARKET_BORN_COMMENCE_SOURCES
+    return _start_came_from_a_market(
+        commence_time_source,
+        born_from_market=any(tag in _MARKET_BIRTH_TAGS for tag in event_tags or ()),
+        has_schedule_id=any(
+            i is not None for i in (espn_id, external_id, statpal_fixture_id)
+        ),
+    )
 
 
 async def resolve_market_born_duplicate(
@@ -1016,7 +1073,8 @@ async def resolve_market_born_duplicates(
     1. **No `game` anchor.** A game anchor is a real schedule provider naming
        this row; that row is a fixture, whatever its markets did. (0 of 505.)
     2. **`commence_time_source` is market-born** — see
-       :data:`MARKET_BORN_COMMENCE_SOURCES`. This is the guard that stops a real
+       :data:`MARKET_BORN_COMMENCE_SOURCES`, and the note under it for the one
+       row whose ESPN start still counts (#14432). This is the guard that stops a real
        Odds API fixture which merely *acquired* a Kalshi market anchor from being
        read as a ghost: `_record_claim_anchor` fires on the ATTACH path too for
        the column-less providers, so a market anchor alone is not a birth record.
@@ -1170,6 +1228,8 @@ async def resolve_market_born_duplicates(
         "event_ids": ids,
         "market_kind": ANCHOR_KIND_MARKET,
         "game_kind": ANCHOR_KIND_GAME,
+        "kalshi_birth": f'%"{_MARKET_BIRTH_TAGS[0]}"%',
+        "polymarket_birth": f'%"{_MARKET_BIRTH_TAGS[1]}"%',
     }
     try:
         rows = (await session.execute(_DRAIN_VERDICT, params)).fetchall()
@@ -1187,9 +1247,17 @@ async def resolve_market_born_duplicates(
     for row in rows:
         verdict = row._mapping
         candidate = verdict["candidate_id"]
+        # The two birth facts matter only when the start says ESPN (#14432), so
+        # they are read with `.get` and a missing one answers "no". A row whose
+        # start a market wrote is decided without them, and a row that lacks them
+        # cannot raise, which would put every ghost on the page back (#6231).
         if (
             verdict["game_anchors"]
-            or verdict["provenance"] not in MARKET_BORN_COMMENCE_SOURCES
+            or not _start_came_from_a_market(
+                verdict["provenance"],
+                born_from_market=bool(verdict.get("born_from_market")),
+                has_schedule_id=bool(verdict.get("has_schedule_id", True)),
+            )
             or not verdict["market_anchors"]
             or verdict["unresolved"]
             or verdict["other_targets"] != 1
@@ -1312,6 +1380,10 @@ async def market_born_duplicates_on_page(
             home_score=getattr(e, "home_score", None),
             away_score=getattr(e, "away_score", None),
             completed_at=getattr(e, "completed_at", None),
+            event_tags=getattr(e, "event_tags", None),
+            espn_id=getattr(e, "espn_id", None),
+            external_id=getattr(e, "external_id", None),
+            statpal_fixture_id=getattr(e, "statpal_fixture_id", None),
         )
     ]
     if not candidates:

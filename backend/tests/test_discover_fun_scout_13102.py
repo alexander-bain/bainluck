@@ -111,17 +111,19 @@ class TestClaudeModelRegistryAndKeys:
         assert MODELS[CLAUDE_OPUS_MODEL].input_per_m == 4.0
         assert MODELS[CLAUDE_OPUS_MODEL].output_per_m == 20.0
 
-        assert resolve_model("fun_scout_tag") == LEGACY_MODEL
-        assert resolve_model("fun_scout_sets") == CLAUDE_SONNET_MODEL
+        # A fixed day: the old text model is retired by date (#11042).
+        day = FROZEN_NOW.date()
+        assert resolve_model("fun_scout_tag", today=day) == LEGACY_MODEL
+        assert resolve_model("fun_scout_sets", today=day) == CLAUDE_SONNET_MODEL
 
         # Global OpenAI migration override must NOT break Anthropic task
         monkeypatch.setenv("LLM_MODEL", REPLACEMENT_MODEL)
-        assert resolve_model("fun_scout_tag") == REPLACEMENT_MODEL
-        assert resolve_model("fun_scout_sets") == CLAUDE_SONNET_MODEL
+        assert resolve_model("fun_scout_tag", today=day) == REPLACEMENT_MODEL
+        assert resolve_model("fun_scout_sets", today=day) == CLAUDE_SONNET_MODEL
 
         # Task-scoped override switches cleanly to Opus
         monkeypatch.setenv("LLM_MODEL_FUN_SCOUT_SETS", CLAUDE_OPUS_MODEL)
-        assert resolve_model("fun_scout_sets") == CLAUDE_OPUS_MODEL
+        assert resolve_model("fun_scout_sets", today=day) == CLAUDE_OPUS_MODEL
 
     def test_anthropic_usage_cost_estimation(self):
         usage = SimpleNamespace(input_tokens=50_000, output_tokens=4_000)
@@ -451,7 +453,7 @@ class TestRuleFilesLicenceAndEndToEnd:
             now=FROZEN_NOW,
         )
 
-        assert len(openai_calls) == 1 and openai_calls[0]["model"] == LEGACY_MODEL
+        assert len(openai_calls) == 1 and openai_calls[0]["model"] == resolve_model("fun_scout_tag")
         assert len(anthropic_calls) == 1 and anthropic_calls[0]["model"] == CLAUDE_SONNET_MODEL
         assert "system" in anthropic_calls[0]
         assert "temperature" not in anthropic_calls[0]

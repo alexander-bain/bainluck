@@ -500,4 +500,76 @@ final class PriceAgeMarkTests: XCTestCase {
         let when = try XCTUnwrap(Liquidity.preciseObservedAt(stamp(hoursAgo: 77.7).asDate))
         XCTAssertEqual(mark.sentence, "Last number: \(when)")
     }
+
+    // MARK: - #9470: the game page's chance before kickoff
+
+    /// A game two days ahead of `now`. The odds and the sport are the caller's.
+    private func headline(
+        sport: String = "basketball_nba", status: String = "scheduled", startsInHours: Double = 48,
+        odds: String = #"{"home_probability": 0.52, "away_probability": 0.48}"#,
+        source: String = "blend", markets: String? = nil
+    ) throws -> EventSportHeadlines12472.Model {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let event = try decoder.decode(EventDetail.self, from: Data("""
+        {"id": 94700, "sport": "\(sport)", "home_team": "Harbor Lanterns", "away_team": "Ridge Foxes",
+         "commence_time": "\(stamp(hoursAgo: -startsInHours))", "status": "\(status)",
+         "hero_probability": 0.52, "hero_probability_source": "\(source)", "current_odds": \(odds)}
+        """.utf8))
+        let gameMarkets = try markets.map {
+            try decoder.decode(GameMarketsResponse.self, from: Data($0.utf8))
+        }
+        return EventSportHeadlines12472.resolve(
+            event: event, awayFullName: event.awayTeam, homeFullName: event.homeTeam,
+            liveStatusText: nil, hasScore: false, numberStreams: false,
+            gameMarkets: gameMarkets, now: now)
+    }
+
+    @MainActor
+    func testAGameThatHasNotStartedSaysHowOldItsChanceIsAfterADay() throws {
+        let game = try headline()
+        func age(_ hours: Double) -> String? {
+            game.scheduledPriceAgeMark(observedAt: stamp(hoursAgo: hours), now: now)?.age
+        }
+        XCTAssertEqual(age(80 * 24), "80d ago")
+        XCTAssertEqual(age(25), "yesterday")
+        XCTAssertNil(age(24), "exactly a day is not yet past it")
+        XCTAssertNil(age(23))
+        XCTAssertNil(age(3))
+        XCTAssertNil(game.scheduledPriceAgeMark(observedAt: nil, now: now), "no reading time, no age")
+    }
+
+    @MainActor
+    func testOnlyAChanceThatIsPrintedBeforeKickoffIsDated() throws {
+        let old = stamp(hoursAgo: 80 * 24)
+        XCTAssertNil(try headline(status: "live", startsInHours: -1).scheduledPriceAgeMark(observedAt: old, now: now))
+        XCTAssertNil(try headline(status: "completed", startsInHours: -4).scheduledPriceAgeMark(observedAt: old, now: now))
+        XCTAssertNil(try headline(source: "opening").scheduledPriceAgeMark(observedAt: old, now: now),
+                     "an opening line prints no chance here")
+    }
+
+    /// The reading time is the event's own number's. Soccer chances read off the
+    /// game's win market are printed only when that market was read within hours, so
+    /// the event's age would be false under them.
+    @MainActor
+    func testSoccerChancesFromTheWinMarketDoNotTakeTheEventsAge() throws {
+        let old = stamp(hoursAgo: 80 * 24)
+        let own = try headline(
+            sport: "soccer_epl",
+            odds: #"{"home_probability": 0.47, "draw_probability": 0.28, "away_probability": 0.25}"#)
+        XCTAssertEqual(own.rows.count, 3)
+        XCTAssertEqual(own.scheduledPriceAgeMark(observedAt: old, now: now)?.age, "80d ago")
+
+        let legs = [("Harbor Lanterns", 0.47), ("Draw", 0.28), ("Ridge Foxes", 0.25)].map { name, chance in
+            """
+            {"_market_id": 7, "market_name": "Match Winner", "outcome_name": "\(name)", "probability": \(chance),
+             "source": "kalshi", "observed_at": "\(stamp(hoursAgo: 0.05))"}
+            """
+        }.joined(separator: ",")
+        let fromMarket = try headline(
+            sport: "soccer_epl",
+            markets: #"{"event_id": 94700, "player_props": [], "period_markets": [], "other": [\#(legs)]}"#)
+        XCTAssertEqual(fromMarket.rows.count, 3)
+        XCTAssertNil(fromMarket.scheduledPriceAgeMark(observedAt: old, now: now))
+    }
 }

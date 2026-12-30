@@ -2,6 +2,7 @@
 
 import { formatProbabilityPercent, probabilityParts } from "@/lib/probabilityDisplay";
 import { renderedPercent } from "@/lib/renderedPercent";
+import { noResultLabel } from "@/lib/settledResultDisplay";
 import {
   ATLAS_STATE_COPY,
   formatAtlasMarketHeading,
@@ -57,6 +58,9 @@ interface FuturesHeroProps {
    *  price on both legs). The lifecycle chip stays RESOLVED and one neutral
    *  "Result unknown" sits beside it; nobody is crowned and no live % returns. */
   resultUnknown?: boolean;
+  /** #12656 (175: A) — with `resultUnknown`: the venue voided the market, so the
+   *  words are "Voided · neither side won". */
+  voided?: boolean;
   /** #883 Step F1 — opt into the Nov 3 futures atlas headline (`?atlas=1`). */
   atlas?: boolean;
   /** The outcomes disclosure may supply the missing-probability label. */
@@ -91,6 +95,7 @@ export function FuturesHero({
   resolvedWon,
   resolvedLost = false,
   resultUnknown = false,
+  voided = false,
   atlas = false,
   showMissingProbability = true,
   openingProbability = null,
@@ -189,7 +194,7 @@ export function FuturesHero({
                 data-testid="hero-result-unknown"
                 className="text-[13px] text-text-secondary"
               >
-                Result unknown
+                {noResultLabel(voided)}
               </span>
             )}
           </div>
@@ -355,7 +360,7 @@ export function FuturesHero({
                 data-testid="hero-result-unknown"
                 className="text-[13px] text-text-secondary"
               >
-                Result unknown
+                {noResultLabel(voided)}
               </span>
             )}
           </div>

@@ -53,6 +53,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models import Event, FuturesMarket
+from app.routes import moved_games
 from app.services.database import async_session_maker
 from app.utils.blend_preview import is_preview_frame, preview_route_events
 from app.utils.fold_base_trace import fold_base_trace
@@ -63,6 +64,9 @@ from app.utils.live_push import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+# #15307: `/api/events/{id}/moved`. A plain read on the same prefix; it shares
+# nothing with the stream below.
+router.include_router(moved_games.router)
 
 #: Heroku's router closes a connection idle for ~55 s. Two heartbeats inside
 #: that window means one can be lost to a hiccup without killing the stream.

@@ -287,37 +287,10 @@
   align-items: center;
 }
 
-/* Source toggle */
-.sourceToggle {
-  display: inline-flex;
-  background: #F0F0F2;
-  border-radius: 8px;
-  padding: 2px;
-}
-
-.sourceToggleBtn {
-  background: transparent;
-  border: none;
-  padding: 4px 10px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 500;
-  color: #6B7280;
-  cursor: pointer;
-  transition: all 0.12s;
-}
-
-.sourceToggleBtnActive {
-  composes: sourceToggleBtn;
-  background: #fff;
-  color: #111827;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-}
-
 /* Bar race rows */
 .barRaceHeader {
   display: grid;
-  grid-template-columns: 18px 18px 130px 1fr 60px 56px 42px;
+  grid-template-columns: 18px 18px 160px 1fr 60px 84px 42px;
   gap: 10px;
   font-size: 10px;
   color: #9CA3AF;
@@ -330,7 +303,7 @@
 
 .barRaceRow {
   display: grid;
-  grid-template-columns: 18px 18px 130px 1fr 60px 56px 42px;
+  grid-template-columns: 18px 18px 160px 1fr 60px 84px 42px;
   align-items: center;
   gap: 10px;
   padding: 7px 0;
@@ -384,23 +357,6 @@
   transition: width 0.5s cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
-.barStack {
-  display: flex;
-  height: 100%;
-}
-
-.barKalshi {
-  composes: barFill;
-  background: #22C55E;
-  opacity: 0.6;
-}
-
-.barPoly {
-  composes: barFill;
-  background: #3B82F6;
-  opacity: 0.6;
-}
-
 .pct {
   font-family: var(--font-mono, 'JetBrains Mono', monospace);
   font-variant-numeric: tabular-nums;
@@ -410,7 +366,7 @@
   color: #111827;
 }
 
-/* Source legend */
+/* The trend note under the ranking */
 .sourceLegend {
   margin-top: 10px;
   font-size: 10px;
@@ -418,13 +374,6 @@
   display: flex;
   gap: 14px;
   align-items: center;
-}
-
-.legendDot {
-  width: 10px;
-  height: 6px;
-  border-radius: 3px;
-  opacity: 0.6;
 }
 
 /* ── Side markets ── */
@@ -790,7 +739,10 @@
      What must NOT wrap is either segmented control itself: `.sourceToggle` and
      `.heroVariantToggle` are single objects whose shared track is the affordance,
      and a `Polymarket` that fell to a second line INSIDE the grey pill would be a
-     worse defect than the spill. They stay nowrap, and the guard pins that. */
+     worse defect than the spill. They stay nowrap, and the guard pins that.
+
+     (#11949 retired the Merged/Kalshi/Polymarket toggle: a candidate has one
+     number. Both wraps stay for Rankings/Trends, the control that is left.) */
   .presHeroActions {
     flex-wrap: wrap;
   }

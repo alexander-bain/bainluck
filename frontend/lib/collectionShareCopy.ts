@@ -1,4 +1,5 @@
 import type { CollectionHub, CollectionMember } from "@/lib/collections";
+import { renderedLeaderPercent } from "@/lib/renderedPercent";
 import { endShareSentence, formatOpenShareProbability } from "@/lib/share";
 import type { FeedFuturesData } from "@/lib/types";
 
@@ -53,7 +54,9 @@ function findLeadingMarketSummary(
     );
     const leader = topOutcomes[0];
     if (!leader?.name?.trim()) continue;
-    const percent = formatOpenShareProbability(leader.probability);
+    const percent = formatOpenShareProbability(leader.probability, {
+      rendered: renderedLeaderPercent(card.top_outcomes, leader),
+    });
     if (!percent) continue;
     return {
       leaderName: leader.name.trim(),
@@ -101,7 +104,9 @@ export function buildCollectionShareDescription(
     count > 0
       ? `${count} ${count === 1 ? "market" : "markets"}, each one clear percentage.`
       : "";
-  const leading = findLeadingMarketSummary(hub);
+  // #13103: a picture prints a chance only beside the time it was read, so its
+  // sentence, which is drawn when there are no dated rows, never carries one.
+  const leading = opts.isCardImage ? null : findLeadingMarketSummary(hub);
 
   const parts = [endShareSentence(setName)];
   if (leading) {

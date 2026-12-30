@@ -635,7 +635,7 @@ def _precheck_event_window_eligibility(
     ineligible before hitting ``OddsSnapshot`` hydration (#11259).
     """
     from app.routes.events import _team_for_event
-    from app.utils.league_classification import get_league_class
+    from app.utils.league_classification import get_league_class, is_not_promoted_league
 
     sport_key = _extract_event_or_card_sport_key(ev)
     if _prices_a_draw(ev):
@@ -644,6 +644,9 @@ def _precheck_event_window_eligibility(
         if not _matches_league_filter(sport_key, league):
             return None
         if get_league_class(sport_key) == "pro_minor":
+            return None
+        # Ruling 645 (#14727), as in `tonights_games._is_eligible`.
+        if is_not_promoted_league(sport_key):
             return None
     elif league:
         return None

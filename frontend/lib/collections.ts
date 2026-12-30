@@ -1,6 +1,15 @@
 import { API_URL } from "@/lib/api";
+import { isEventHubSlug, MACHINERY_SLUG_PREFIX, publicContainerSlug, safeCollectionSlug } from "@/lib/containerSlugs";
+import { parsePublishedEventKit, type PublishedEventKit } from "@/lib/liveCollections";
 import type { FeedEventData, FeedFuturesData, FeedItem } from "@/lib/types";
 import { priceKey } from "@/lib/discover/priceRefresh";
+import { parseHubStoryFields } from "@/lib/hubStoryComposer";
+import type {
+  GroundedCommentaryPayload,
+  StoryRankedModulesPayload,
+} from "@/lib/storyComposerModules";
+
+export { isEventHubSlug, MACHINERY_SLUG_PREFIX, publicContainerSlug, safeCollectionSlug };
 
 export type CollectionState = "published" | "unpublished" | "withdrawn" | "empty" | "unavailable";
 export interface CollectionMember {
@@ -103,6 +112,8 @@ export interface CollectionCaption {
   commentary: string;
   noNumberVerified: boolean;
   figures: CollectionCaptionFigure[];
+  order?: import("@/lib/discover/collectionExplanation").FeedCollectionExplanationOrder | null;
+  factsAsOf?: string | null;
 }
 export interface CollectionParent {
   slug: string;
@@ -123,6 +134,7 @@ export interface CollectionMoreSet {
 }
 export interface CollectionHub {
   slug: string;
+  eventKit?: PublishedEventKit;
   storedSlug?: string;
   revision: number | null;
   state: CollectionState;
@@ -145,6 +157,8 @@ export interface CollectionHub {
   theme: { totalCount: number; nextCursor: string | null; inventoryComplete: boolean; revisionMoved: boolean } | null;
   subtitle?: string | null;
   caption?: CollectionCaption | null;
+  storyRankedModules?: StoryRankedModulesPayload | null;
+  storyCommentary?: GroundedCommentaryPayload | null;
   pin?: CollectionPin | null;
   pairedMetricSet?: import("@/lib/discover/visualForms").PairedMetricSet | null;
   relatedSummary?: { count: number; unclassifiedCount: number };
@@ -162,10 +176,6 @@ const object = (value: unknown): ObjectValue | null => value !== null && typeof 
 const text = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-export const MACHINERY_SLUG_PREFIX = "machinery-";
-export const publicContainerSlug = (slug: string): string =>
-  slug.startsWith(MACHINERY_SLUG_PREFIX) ? slug.slice(MACHINERY_SLUG_PREFIX.length) : slug;
-export const safeCollectionSlug = (value: unknown): value is string => typeof value === "string" && value.length <= 200 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
 export const isNflWeekCollectionSlug = (slug: string): boolean => /^nfl-\d{4}-(?:preseason-|postseason-)?week-[1-9]\d?$/.test(slug);
 export const containerPath = (slug: string): string | null => {
   if (!safeCollectionSlug(slug)) return null;
@@ -334,7 +344,7 @@ const familySections: Record<string, Record<string, { title: string; note: strin
   departure: {
     departure_announced: { title: "An announced exit counts", note: "An announced resignation or removal counts, even if it takes effect later. Each date covers everything up to that date." },
     departure_vacated: { title: "Only an actual departure counts", note: "Only actually leaving the job counts. An announcement alone doesn't. Each date covers everything up to that date." },
-    departure_rules_unread: { title: "Leaving the job · rules not checked yet", note: "How each of these settles hasn't been checked, so their numbers may not be comparable." },
+    departure_rules_unread: { title: "Leaving the job · rules not compared yet", note: "We haven't compared how each of these settles, so their numbers may not be comparable." },
     departure_left_administration: { title: "Leaving the administration", note: "About leaving the administration altogether, not only this job." },
     after_role: { title: "What comes next", note: "About the next job, not about whether or when this one ends." },
     side_question: { title: "About the job", note: "Not about leaving it." },
@@ -392,6 +402,11 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
     const notes = { unpublished: "This collection isn't available yet.", withdrawn: "This collection is no longer available.",
       empty: isRoundup ? "There are no markets in this collection right now." : "There are no games or markets in this collection right now.", unavailable: "Nothing on this list right now." };
     return { ...base, note: notes[state] };
+  }
+  if (isEventHubSlug(canonicalSlug) || row.kind === "event_hub") {
+    const eventKit = parsePublishedEventKit(row, slug);
+    if (!base.revision || !eventKit) throw new Error("This collection isn't available right now.");
+    return { ...base, eventKit, title: eventKit.title, subtitle: eventKit.caption };
   }
   if (!base.revision || (!base.edition && !isRoundup) || !title || !Array.isArray(row.sections)) throw new Error("This collection isn't available right now.");
   let relatedSummary: CollectionHub["relatedSummary"];
@@ -492,7 +507,11 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
     : null;
   const rawCaption = object(row.caption) ?? object(header?.caption);
   let admittedCaption: CollectionCaption | null = null;
-  if (rawCaption && rawCaption.no_number_verified === true && text(rawCaption.commentary) && !/\d/.test(rawCaption.commentary)) {
+  // Field readings are specific to the Discover bars. Never strip their
+  // binding and show the words alone over a different collection projection.
+  const fieldBound = "readings" in (object(rawCaption?.order) ?? {});
+  if (rawCaption && !fieldBound && rawCaption.no_number_verified === true &&
+      text(rawCaption.commentary) && !/\d/.test(rawCaption.commentary)) {
     const rawFigs = Array.isArray(rawCaption.figures) ? rawCaption.figures : [];
     const parsedFigs: CollectionCaptionFigure[] = [];
     for (const f of rawFigs) {
@@ -509,10 +528,28 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
         });
       }
     }
+    const rawOrder = object(rawCaption.order);
+    const parsedOrder =
+      rawOrder && Array.isArray(rawOrder.leaders) && Array.isArray(rawOrder.last)
+        ? {
+            leaders: rawOrder.leaders.filter((v): v is string | number => typeof v === "string" || typeof v === "number"),
+            last: rawOrder.last.filter((v): v is string | number => typeof v === "string" || typeof v === "number"),
+            only: Array.isArray(rawOrder.only)
+              ? rawOrder.only.filter((v): v is string | number => typeof v === "string" || typeof v === "number")
+              : null,
+            holds_over: typeof rawOrder.holds_over === "number" && Number.isInteger(rawOrder.holds_over)
+              ? rawOrder.holds_over
+              : null,
+            facts_as_of: text(rawOrder.facts_as_of) ? rawOrder.facts_as_of.trim() : null,
+          }
+        : null;
+    const factsAsOf = text(rawCaption.facts_as_of) ? rawCaption.facts_as_of.trim() : parsedOrder?.facts_as_of ?? null;
     admittedCaption = {
       commentary: rawCaption.commentary.trim(),
       noNumberVerified: true,
       figures: parsedFigs,
+      order: parsedOrder,
+      factsAsOf,
     };
   }
   const rawParent = object(row.parent);
@@ -593,12 +630,14 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
     ? (row.paired_metric_set as unknown as CollectionHub["pairedMetricSet"])
     : null;
   const weekLeaders = parseWeekLeadersStatus(row.week_leaders);
+  const hubStory = parseHubStoryFields(row);
   const keptSections = sections
     .map((section) => ({ ...section, members: section.members.filter((m) => !relatedKeys.has(m.key)) }))
     .filter((s) => s.members.length > 0 || s.visualBlock?.form_id === "leader_bars");
   return { ...base, members, related, children, parent: admittedParent, moreSets: admittedMoreSets, theme, family, relatedSummary, dek: family ? familyDek[family] ?? null : null,
     subtitle: text(row.subtitle) ? row.subtitle : null, caption: admittedCaption, pin: admittedPin, pairedMetricSet: admittedPairedSet,
     ...(weekLeaders ? { weekLeaders } : {}),
+    ...hubStory,
     sections: keptSections,
     note: partial ? (slug === "midterms-2026" || isRoundup ? "Some markets aren't available right now." : "Some games or markets aren't available right now.") : !members.length && !children.length && !keptSections.some((s) => s.visualBlock?.form_id === "leader_bars") ? "No markets are available right now." : null };
 }
@@ -645,6 +684,7 @@ async function resolveMachineryAdminHeaders(slug: string): Promise<Record<string
   }
 }
 const isKnownNonMachinerySlug = (slug: string): boolean =>
+  isEventHubSlug(slug) ||
   slug === "ai" ||
   slug === "midterms-2026" ||
   slug === "oscars-2027" ||
@@ -666,6 +706,7 @@ function buildContainerUrl(apiSlug: string, page?: CollectionPageRequest): strin
 }
 export async function fetchCollection(slug: string, signal?: AbortSignal, page?: CollectionPageRequest): Promise<CollectionHub> {
   if (!safeCollectionSlug(slug)) throw new Error("This collection isn't available right now.");
+  if (slug !== publicContainerSlug(slug) && isEventHubSlug(publicContainerSlug(slug))) throw new Error("This collection isn't available right now.");
   const url = buildContainerUrl(slug, page);
   const adminHeaders = slug.startsWith(MACHINERY_SLUG_PREFIX)
     ? await resolveMachineryAdminHeaders(slug)
@@ -708,6 +749,9 @@ export const forgetAcceptedCollections = (): void => { acceptedHubs.clear(); clo
 const accept = (slug: string, hub: CollectionHub): CollectionHub => {
   acceptedHubs.delete(slug);
   if (hub.slug === slug && hub.state === "published") {
+    // Generated pages expire as a unit. Back and failed refreshes must never
+    // reopen a locally retained page after the server gate closes.
+    if (hub.eventKit) return hub;
     acceptedHubs.set(slug, hub);
     for (const oldest of acceptedHubs.keys()) { if (acceptedHubs.size <= ACCEPTED_HUB_LIMIT) break; acceptedHubs.delete(oldest); }
   } else closedBelow.set(slug, readsIssued + 1);
@@ -786,12 +830,14 @@ export function settleCollectionRead(slug: string, read: { hub: CollectionHub } 
 export function reconcileCollectionContext(context: CollectionReadingContext | null, hub: CollectionHub): CollectionReadingContext | null {
   if (!context || context.slug !== hub.slug || hub.state !== "published" || !Number.isFinite(context.offset) || !Array.isArray(context.expanded)) return null;
   const keys = new Set(hub.members.map((m) => m.key).concat(hub.children.map((c) => c.key)));
+  hub.eventKit?.members?.forEach((m) => keys.add(`market:${m.id}`));
   return { ...context, memberKey: context.memberKey && keys.has(context.memberKey) ? context.memberKey : null,
     expanded: context.expanded.filter((key) => keys.has(key) && (hub.related[key]?.length ?? 0) > 0) };
 }
 
 export function collectionRefreshInterval(hub: CollectionHub | null, now = Date.now()): number {
   if (hub?.state !== "published") return 0;
+  if (hub.eventKit) return 60000;
   if (hub.slug === "midterms-2026") return hub.members.some(m => !(m.item.data as FeedFuturesData & { settled_winner?: string }).settled_winner) ? 30000 : 0;
   const games = hub.members.filter((m) => m.type === "event").map((m) => m.item.data as FeedEventData);
   if (games.some((e) => e.status === "live")) return 30000;

@@ -48,9 +48,9 @@ describe("SpecialEventMarkets — the wrong number never reaches the screen", ()
   });
 
   test("the rows we can attribute still render", () => {
-    expect(html).toContain("Aaron Judge O/U 0.5");
-    expect(html).toContain("Matt Olson O/U 0.5");
-    expect(html).toContain("Max Fried O/U 5.5");
+    expect(html).toContain("Aaron Judge: at least 1");
+    expect(html).toContain("Matt Olson: at least 1");
+    expect(html).toContain("Max Fried: at least 6");
     expect(html).toContain("21%");
   });
 });
@@ -73,9 +73,9 @@ describe("SpecialEventMarkets — grouping and honest counts", () => {
   // them in a sentence: the sentence could always disagree with the grid.
   test("the bars group without announcing how many there are", () => {
     // 6 rows, 3 of them one conflicting label -> 3 bars render.
-    expect(html).toContain("Aaron Judge O/U 0.5");
-    expect(html).toContain("Matt Olson O/U 0.5");
-    expect(html).toContain("Max Fried O/U 5.5");
+    expect(html).toContain("Aaron Judge: at least 1");
+    expect(html).toContain("Matt Olson: at least 1");
+    expect(html).toContain("Max Fried: at least 6");
     expect(html).not.toContain("grouped by category");
     expect(html).not.toMatch(/\d+ markets? grouped/);
   });
@@ -94,7 +94,7 @@ describe("SpecialEventMarkets — grouping and honest counts", () => {
     );
     // The bar is there; the sentence about it is not. Asserted in that order so
     // this cannot pass by rendering nothing at all (the empty-render trap).
-    expect(single).toContain("A O/U 0.5");
+    expect(single).toContain("A: at least 1");
     expect(single).not.toMatch(/\d+ markets? grouped/);
   });
 });
@@ -114,7 +114,7 @@ describe("SpecialEventMarkets — the wall collapses, both directions", () => {
 
   test("but every mark is still reachable in the disclosure", () => {
     for (let i = 0; i < MAX_OUTCOMES_PER_CARD + 10; i += 1) {
-      expect(html).toContain(`Player${i} O/U 0.5`);
+      expect(html).toContain(`Player${i}: at least 1`);
     }
   });
 

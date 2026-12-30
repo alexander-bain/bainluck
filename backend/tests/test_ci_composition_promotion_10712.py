@@ -376,7 +376,18 @@ def _validate_current_composed_promotion(
     assert backend["steps"].index(_step(backend, "Install dependencies")) < backend[
         "steps"
     ].index(command)
-    assert len(backend["steps"]) == 14, "new source preparation needs review"  # #12797 + #15349
+    # The research tests need both numerical packages on every shard.
+    # Keep the separate, wheel-only install exact, including its condition.
+    assert len(backend["steps"]) == 15, "new source preparation needs review"
+    math_deps = _step(backend, "Install offline research test dependencies")
+    assert math_deps == {
+        "name": "Install offline research test dependencies",
+        "if": RUNS,
+        "run": "python -m pip install --only-binary=:all: --no-deps numpy==2.2.6 scipy==1.15.3",
+    }
+    assert backend["steps"].index(_step(backend, "Install dependencies")) < backend[
+        "steps"
+    ].index(math_deps) < backend["steps"].index(command)
     # #3497 (Nov 16), the second reviewed addition: the newest master shard
     # timings. It rewrites only `scripts/ci_shard_durations.json`, the balance
     # hints; the partition is total and disjoint whatever the weights say

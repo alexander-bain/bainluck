@@ -130,7 +130,7 @@ async def create_event_manually(
         "commence_time": ct.isoformat(),
         "event_status": status,
         "url": f"https://bainluck.com/events/{event.id}",
-        "next_step": f"Link prediction markets: POST /api/admin/prediction-markets/link?market_id=XXX&event_id={event.id}&secret=...",
+        "next_step": f"Link prediction markets: POST /api/admin/prediction-markets/link?market_id=XXX&event_id={event.id}, with the same Authorization header",
     }
 
 

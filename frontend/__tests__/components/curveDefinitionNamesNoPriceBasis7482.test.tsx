@@ -134,7 +134,9 @@ const BASIS_PHRASES = [
   "opening probability",
   "opening price",
   "closing line",
+  "closing probability",
   "closing price",
+  "last traded probability",
   "last traded price",
 ];
 
@@ -273,8 +275,8 @@ describe("#7482 — the curve definition names no price basis", () => {
     const html = render();
     const page = toText(html);
     expect(page).toContain("Which probability do we use?");
-    expect(page).toContain("closing line prices");
-    expect(page).toContain("opening price after initial trading settles");
+    expect(page).toContain("closing line probabilities");
+    expect(page).toContain("opening probability after initial trading settles");
   });
 
   test("the basis vocabulary lives OUTSIDE the definition, not nowhere", () => {

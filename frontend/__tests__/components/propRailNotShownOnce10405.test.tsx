@@ -4,8 +4,8 @@
  * Production, /events/15322539 (Rays 1–0 Yankees, Final), 2026-10-04 03:03Z:
  * "See all 14 questions" ended with
  *
- *     Also not shown: 2 with conflicting prices.
- *     Also not shown: 2 with conflicting prices.
+ *     Also not shown: 2 with conflicting probabilities.
+ *     Also not shown: 2 with conflicting probabilities.
  *
  * because PropDivergenceDetail (the expanded list) carries the line and the
  * rail printed its own under it. Rendered from the same real slice #10397 pins
@@ -30,7 +30,7 @@ function text(node: React.ReactElement): string {
 }
 
 const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
-const NOT_SHOWN = /Also not shown: 2 with conflicting prices\./g;
+const NOT_SHOWN = /Also not shown: 2 with conflicting probabilities\./g;
 
 describe("#10405 — the rail's 'not shown' line appears once", () => {
   it("collapsed: the rail prints it once", () => {

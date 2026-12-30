@@ -102,6 +102,11 @@ class LeagueConfig:
     # last_season_4441.py` now fails when the two-calendar-year leagues stop
     # agreeing with each other, which is the tell that one was forgotten.
     season_pattern: str = "2026-27"  # For filtering to current season markets
+    # Clubs whose venues spell them too differently for the grid's name arms to
+    # join (#11454): the name a reader sees -> the exact other spellings. Per
+    # league on purpose: "Saint Louis" is an MLS club here and a college in
+    # every NCAA grid. Whole names only, never a pattern.
+    club_spellings: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -762,6 +767,13 @@ MLS_CONFIG = LeagueConfig(
     trend_hours=168,
     max_teams=30,  # #11452: 30 clubs since San Diego FC joined in 2025
     season_pattern="2026",
+    # Kalshi writes the city, or the city and an initial; Polymarket the club.
+    club_spellings={
+        "St. Louis City SC": ("Saint Louis",),
+        "New York Red Bulls": ("New York RB",),
+        "LA Galaxy": ("Los Angeles G", "Los Angeles Galaxy"),
+        "Columbus Crew SC": ("Columbus Crew", "Columbus"),
+    },
 )
 
 NCAA_FOOTBALL_CONFIG = LeagueConfig(

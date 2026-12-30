@@ -12,6 +12,7 @@ import type {
 } from "@/lib/types";
 import { TOURNAMENT_EMOJI } from "@/lib/golfData";
 import { groupRelatedMarkets } from "@/lib/golfRelatedSections";
+import { withReaderZone } from "@/lib/readerClock";
 import { GolfOverflowRows } from "@/components/golf/GolferRow";
 import { EvolutionView } from "@/components/EvolutionView";
 import type { PositionOption } from "@/components/EvolutionView";
@@ -497,7 +498,7 @@ export default function GolfTournamentPage() {
               )}
               {isLive && lastRefresh && (
                 <p className="text-[10px] text-gray-400 mt-1">
-                  Updated {lastRefresh.toLocaleTimeString()}
+                  Updated {withReaderZone(lastRefresh.toLocaleTimeString("en-US"), lastRefresh)}
                 </p>
               )}
             </div>
@@ -562,7 +563,7 @@ export default function GolfTournamentPage() {
             ? "Leaderboard probabilities from DataGolf in-play model; market cards labeled by source."
             : "Leaderboard probabilities from sportsbook consensus; market cards labeled by source."}
           {isLive && " Auto-refreshes every 60s."}
-          {isLive && lastRefresh && <> Last: {lastRefresh.toLocaleTimeString()}</>}
+          {isLive && lastRefresh && <> Last: {withReaderZone(lastRefresh.toLocaleTimeString("en-US"), lastRefresh)}</>}
         </p>
       </div>
     </main>

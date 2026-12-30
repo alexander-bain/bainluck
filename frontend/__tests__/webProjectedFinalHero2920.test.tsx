@@ -187,15 +187,66 @@ describe("the format rule reaches the headline's sportsbook pair", () => {
     expect(heroStamp(page(nhl))).toBeNull();
   });
 
-  // lane1 R1 on 614c4e7b86: the format gate must withhold hockey's forecast
-  // before play, not hand the headline the Kalshi ladders' pair instead.
-  it("hockey before play prints nothing even with BOTH a sportsbook pair and a ladder pair", () => {
-    const nhl = specimen(
-      { sport: "icehockey_nhl", home_team: "Boston Bruins", away_team: "Buffalo Sabres", home_team_data: undefined, away_team_data: undefined } as Partial<Event>,
-      { spread: -1.5, over_under: 5.5, projected_home_score: 3.5, projected_away_score: 2.0 },
-    );
-    // 3.6 / 2.4 rounds to 4 – 2: printable on every other gate, so only R1 withholds it.
-    expect(heroStamp(page(nhl, { home_score: 3.6, away_score: 2.4 }))).toBeNull();
+  // Ruling 266: A (#13007): a scheduled hockey game's projected final comes from
+  // the prediction markets' lines, never from the sportsbooks' pinned 1.5 goals.
+  describe("scheduled hockey reads the markets' pair, to one decimal", () => {
+    const hockey = (patch: Partial<Event> = {}) =>
+      specimen(
+        { sport: "icehockey_nhl", home_team: "Harbor City Gulls", away_team: "Lakeside Owls", home_team_data: undefined, away_team_data: undefined, ...patch } as Partial<Event>,
+        // The home side is the 77% favorite; the books' pair is the pinned handicap's.
+        { spread: -1.5, over_under: 5.5, projected_home_score: 3.5, projected_away_score: 2.0 },
+      );
+    const fromKalshi = (home_score: number, away_score: number) => ({
+      home_score,
+      away_score,
+      spread_source: "kalshi",
+      total_source: "kalshi",
+      spread_sources: ["kalshi"],
+      total_sources: ["kalshi"],
+    });
+    const cells = (html: string) =>
+      ["home", "away"].map((side) => html.match(new RegExp(`data-projected-cell="${side}"[^>]*>([^<]+)</span>`))?.[1] ?? null);
+
+    it("a Kalshi pair prints in the Proj. column, beside each team's chance", () => {
+      const html = page(hockey(), fromKalshi(3.6, 2.4));
+      expect(cells(html)).toEqual(["3.6", "2.4"]);
+      expect(html).toContain(">Proj.<");
+    });
+
+    it("so does a pair blended from two markets, whatever the total was made from", () => {
+      const pair = { ...fromKalshi(3.4, 3.1), spread_source: "blend", spread_sources: ["kalshi", "polymarket"], total_source: "sportsbook", total_sources: ["sportsbook"] };
+      expect(cells(page(hockey(), pair))).toEqual(["3.4", "3.1"]);
+    });
+
+    it("a pair whose spread came from the sportsbooks prints nothing", () => {
+      for (const spread of [
+        { spread_source: "sportsbook", spread_sources: ["sportsbook"] },
+        { spread_source: "blend", spread_sources: ["sportsbook", "kalshi"] },
+        // Not saying where it came from is not an answer either.
+        { spread_source: undefined, spread_sources: undefined },
+      ]) {
+        expect(cells(page(hockey(), { ...fromKalshi(3.6, 2.4), ...spread }))).toEqual([null, null]);
+      }
+    });
+
+    it("a pair that favors the other team prints nothing, even when whole numbers would call it level", () => {
+      expect(cells(page(hockey(), fromKalshi(2.4, 3.6)))).toEqual([null, null]);
+      expect(cells(page(hockey(), fromKalshi(3.1, 3.4)))).toEqual([null, null]);
+    });
+
+    it("live hockey prints nothing, even with a pair left over from before the start", () => {
+      const live = hockey({
+        status: "live",
+        commence_time: new Date(Date.now() - 30 * 60_000).toISOString(),
+        home_score: 1,
+        away_score: 0,
+      } as Partial<Event>);
+      expect(cells(page(live, fromKalshi(3.6, 2.4)))).toEqual([null, null]);
+    });
+
+    it("the card one tap back still prints no projection: it is not sent this pair", () => {
+      expect(stamp(card(hockey()), "event-card-projected-final")).toBeNull();
+    });
   });
 
   it("control: baseball before play keeps its ladder pair (the run line is not a margin)", () => {

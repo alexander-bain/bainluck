@@ -205,7 +205,7 @@ describe("#6064 the hero clamps the ends the rest of the site clamps", () => {
     // Read the TEXT, not the markup: `>` closes every tag in the document, so
     // asserting against the raw HTML is a test that can never pass and proves
     // nothing about what a reader sees.
-    expect(heroText(html)).toBe("Nopriceyet");
+    expect(heroText(html)).toBe("Noprobabilityyet");
   });
 
   test("one side known and the other not still prints the em dash beside a number", () => {

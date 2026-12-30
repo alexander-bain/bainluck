@@ -17,6 +17,7 @@ import httpx
 from app.services.base_api import BaseAPIClient
 from app.utils.kalshi_candle_price import candle_yes_price
 from app.utils.kalshi_event_envelope import kalshi_event_envelope
+from app.utils.kalshi_resolution_window import venue_backstop
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -3433,7 +3434,7 @@ class KalshiAPIService(BaseAPIClient):
             # Parse timestamps
             open_time = self._parse_timestamp(market_data.get("open_time"))
             close_time = self._parse_timestamp(market_data.get("close_time"))
-            expiration_time = self._parse_timestamp(market_data.get("expiration_time"))
+            expiration_time = self._parse_timestamp(venue_backstop(market_data))
             # #2644. Absent on some series, so it stays Optional and the
             # derivation treats absence as "no opinion", never as a date.
             expected_expiration_time = self._parse_timestamp(

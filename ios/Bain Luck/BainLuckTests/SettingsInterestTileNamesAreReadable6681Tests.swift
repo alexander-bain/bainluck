@@ -4,11 +4,10 @@ import XCTest
 @testable import Bain_Luck
 
 /// #6681 + Decision 530: A (#14221) — every Settings → Your Interests card
-/// name AND all four spelled-out choices ("Love it", "Big moments",
-/// "If wild", "Nah") remain readable without truncation.
+/// name AND all four spelled-out choices ("More", "Normal", "Less", "Hide",
+/// Decision 548: A, #14346) remain readable without truncation.
 ///
-/// Under Decision 530: A (#14221), spelling out all four choices instead of
-/// 1-word abbreviations makes the four-capsule block ~256pt wide, so each card
+/// Four spelled-out choices make the capsule block ~210pt wide, so each card
 /// places `[emoji | name]` on its own top row (`AffinityRowMetrics.nameRowBudget`)
 /// above the capsules (`AffinityRowMetrics.cardContentWidth`).
 ///
@@ -75,7 +74,7 @@ final class SettingsInterestTileNamesAreReadable6681Tests: XCTestCase {
         }
     }
 
-    /// All four spelled-out capsules ("Love it", "Big moments", "If wild", "Nah")
+    /// All four spelled-out capsules ("More", "Normal", "Less", "Hide")
     /// fit on a single row at 390pt and wider phones.
     func testAllFourSpelledOutCapsulesFitOnOneRowAt390AndAbove() {
         let block = spelledOutCapsuleBlockWidth

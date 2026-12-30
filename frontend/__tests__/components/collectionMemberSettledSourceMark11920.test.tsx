@@ -19,6 +19,11 @@ jest.mock("next/link", () => ({
   ),
 }));
 
+jest.mock("@/components/Analytics", () => ({
+  __esModule: true,
+  useAnalyticsContext: () => ({ track: jest.fn() }),
+}));
+
 type DomNode = {
   nodeType: number;
   tagName?: string;
@@ -104,6 +109,10 @@ function findByAttr(
   value: unknown,
 ): DomNode | undefined {
   return walk(root).find((node) => node[attr] === value);
+}
+
+function classesOf(node: DomNode): string[] {
+  return String(node.className ?? node.class ?? "").split(/\s+/);
 }
 
 function invokeClick(node: DomNode, eventArg?: Record<string, unknown>): void {
@@ -294,6 +303,89 @@ describe("#11920 settled collection card carries quiet info mark and source shee
 
     expect(findByAttr(host, "role", "dialog")).toBeUndefined();
     expect(doc.activeElement).toBe(trigger);
+  });
+
+  it("draws its sheet one layer above the first-visit consent banner", () => {
+    act(() => {
+      root.render(<CollectionMemberCard member={makeSettledMember(true)} presentation="duel" />);
+    });
+    act(() => {
+      invokeClick(findByAttr(host, "data-testid", "settled-source-mark-trigger")!);
+    });
+    expect(classesOf(findByAttr(host, "data-testid", "settled-source-mark-backdrop")!)).toContain("z-[110]");
+  });
+
+  describe("an open card explains the number it leads with", () => {
+    type Source = NonNullable<FeedFuturesData["source_mark"]>["sources"][number];
+    const kalshi: Source = { key: "kalshi", name: "Kalshi", probability: 0.61, observed_at: "2020-01-07T14:05:00Z" };
+    const polymarket: Source = { key: "polymarket", name: "Polymarket", probability: 0.57, observed_at: null };
+
+    function makeOpenMember(sources: Source[], method?: string): CollectionMember {
+      const mark = sources.length
+        ? { source_mark: { state: sources.length > 1 ? ("blend" as const) : ("single" as const), sources, ...(method ? { method } : {}) } }
+        : {};
+      const data = {
+        id: 501,
+        name: "Who wins the Harbor Cup?",
+        sport: null,
+        sport_name: null,
+        llm_sport_category: "entertainment",
+        source: "kalshi",
+        source_count: 1,
+        market_tier: 1,
+        status: "open",
+        resolution_date: null,
+        outcome_count: 2,
+        canonical_market_key: null,
+        top_outcomes: [
+          { id: 1, name: "Blue Heron", probability: 0.59, rendered_percent: 59, rank: 1, movement: null, ...mark },
+          { id: 2, name: "Red Kite", probability: 0.41, rendered_percent: 41, rank: 2, movement: null },
+        ],
+      } as FeedFuturesData;
+      return {
+        key: "market:501", id: 501, type: "market", href: "/futures/501", eventId: null, questionIds: [],
+        item: { type: "futures", score: 0, reason: "", headline: null, data },
+      };
+    }
+
+    const linesOf = (dialog: DomNode) =>
+      walk(dialog).filter((node) => node["data-source-mark-line"] !== undefined).map((node) => node.textContent);
+
+    // The ordinary collection card, and the two shapes the Midterms page draws.
+    it.each([undefined, "duel", "field"])("with one source or a blend, it lists exactly those (presentation %s)", (presentation) => {
+      for (const [sources, method, lines] of [
+        [[kalshi], undefined, ["Blue Heron59%", "Kalshi61%As of Jan 7, 2020, 6:05 AM PT"]],
+        [[kalshi, polymarket], "The average of these sources", ["Blue Heron59%The average of these sources", "Kalshi61%As of Jan 7, 2020, 6:05 AM PT", "Polymarket57%"]],
+      ] as const) {
+        act(() => {
+          root.render(<CollectionMemberCard key={sources.length} member={makeOpenMember([...sources], method)} presentation={presentation} />);
+        });
+        // The card itself names no source (ruling 141).
+        expect(host.textContent).not.toMatch(/Kalshi|Polymarket/);
+        const trigger = findByAttr(host, "data-testid", "open-source-mark-trigger")!;
+        expect(trigger["aria-label"]).toBe("Where this number comes from");
+        // Beside the card's link, not inside it: a press can never follow the link.
+        for (let node = trigger.parentNode; node; node = node.parentNode) {
+          expect(String(node.tagName ?? "").toLowerCase()).not.toBe("a");
+        }
+        act(() => invokeClick(trigger));
+        const dialog = findByAttr(host, "role", "dialog")!;
+        expect(dialog.textContent).toContain("Where this number comes from");
+        expect(dialog.textContent).toContain("Who wins the Harbor Cup?");
+        expect(linesOf(dialog)).toEqual(lines);
+        expect(classesOf(findByAttr(host, "data-testid", "open-source-mark-backdrop")!)).toContain("z-[110]");
+        act(() => invokeClick(findByAttr(dialog, "aria-label", "Close")!));
+        expect(findByAttr(host, "role", "dialog")).toBeUndefined();
+      }
+    });
+
+    it.each([undefined, "duel"])("with no served source it draws no button (presentation %s)", (presentation) => {
+      act(() => {
+        root.render(<CollectionMemberCard member={makeOpenMember([])} presentation={presentation} />);
+      });
+      expect(host.textContent).toContain("Blue Heron");
+      expect(findByAttr(host, "aria-label", "Where this number comes from")).toBeUndefined();
+    });
   });
 
   it("renders no info control when server source_mark is absent (ruling 137: A)", () => {

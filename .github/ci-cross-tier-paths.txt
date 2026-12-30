@@ -153,6 +153,7 @@ frontend/lib/evals/data/twin-confusion-2026-11-05.json
 frontend/lib/evals/data/sibling-family-exam-2026-11.json
 frontend/lib/evals/data/new-kinds-exam-2026-11.json
 frontend/lib/evals/data/gap-targets.json
+frontend/lib/evals/data/cu-fault-library.json
 
 # Read by test_mutation_guard.py through the mutation scanner: these are TARGETS
 # of backend/scripts/evals/*_mutations.py harnesses (event_hero_duel_percent,
@@ -164,3 +165,7 @@ frontend/components/FeedCard.tsx
 frontend/components/discover/EventCard.tsx
 frontend/lib/eventKeyStats.ts
 frontend/lib/servedDuelPercents.ts
+
+# #16771. `test_pga_golfer_portraits_16771.py` reads the web mirror to enforce
+# byte-for-byte parity with `backend/data/discover/verified_discover_art.json`.
+frontend/lib/discover/verifiedDiscoverArt.json

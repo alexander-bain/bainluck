@@ -19,6 +19,7 @@ Usage:
 import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
@@ -37,6 +38,79 @@ logger = logging.getLogger(__name__)
 
 LEAGUE_CONTEXT_TTL = 300  # 5 minutes
 LEAGUE_CONTEXT_WARM_TTL = 3900  # 65 minutes (exceeds hourly precompute beat)
+LEAGUE_CONTEXT_MEMO_TTL = 60.0  # In-process positive memo (per DB bind)
+LEAGUE_CONTEXT_MEMO_MISS_TTL = 30.0  # In-process empty/miss memo (per DB bind)
+
+_LEAGUE_CONTEXT_MEMO: dict[tuple[int, str], tuple[float, Optional["LeagueContext"]]] = {}
+_LEAGUE_CONTEXT_MEMO_FROM_STALE: set[tuple[int, str]] = set()
+_INFLIGHT_LEAGUE_CONTEXT: dict[tuple[int, str], asyncio.Task] = {}
+_BG_REFRESH_TASKS: dict[str, asyncio.Task] = {}
+
+
+def _reset_league_context_cache_for_tests() -> None:
+    """Clear in-process memo and single-flight registries (tests only)."""
+    _LEAGUE_CONTEXT_MEMO.clear()
+    _LEAGUE_CONTEXT_MEMO_FROM_STALE.clear()
+    _INFLIGHT_LEAGUE_CONTEXT.clear()
+    for task in list(_BG_REFRESH_TASKS.values()):
+        if not task.done():
+            task.cancel()
+    _BG_REFRESH_TASKS.clear()
+
+
+def _refresh_memo_entries_for_slug(league_slug: str, ctx: "LeagueContext") -> None:
+    """Update every in-process memo entry for ``league_slug`` after a fresh build."""
+    expires_at = time.monotonic() + LEAGUE_CONTEXT_MEMO_TTL
+    for key in list(_LEAGUE_CONTEXT_MEMO):
+        if key[1] == league_slug:
+            _LEAGUE_CONTEXT_MEMO[key] = (expires_at, ctx)
+            _LEAGUE_CONTEXT_MEMO_FROM_STALE.discard(key)
+
+
+def _schedule_league_context_refresh(league_slug: str) -> None:
+    """Refresh ``league_context`` in the background after serving from ``:stale``."""
+    existing = _BG_REFRESH_TASKS.get(league_slug)
+    if existing is not None and not existing.done():
+        return
+
+    async def _run() -> None:
+        from app.services.database import async_session_maker
+        from app.tasks.redis_state import get_redis_client
+
+        try:
+            async with async_session_maker() as refresh_db:
+                ctx = await _compute_league_context(league_slug, refresh_db)
+            if ctx is not None:
+                payload = ctx.to_json()
+                cache_key = f"bainluck:league_context:{league_slug}"
+
+                def _write() -> None:
+                    get_redis_client(fast_fail=True).setex(
+                        cache_key, LEAGUE_CONTEXT_TTL, payload
+                    )
+
+                try:
+                    await asyncio.to_thread(_write)
+                except Exception:
+                    logger.debug(
+                        "league_context background refresh Redis write skipped slug=%s",
+                        league_slug,
+                    )
+                _refresh_memo_entries_for_slug(league_slug, ctx)
+        except Exception:
+            logger.debug(
+                "league_context background refresh failed slug=%s",
+                league_slug,
+                exc_info=True,
+            )
+        finally:
+            _BG_REFRESH_TASKS.pop(league_slug, None)
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    _BG_REFRESH_TASKS[league_slug] = loop.create_task(_run())
 
 
 @dataclass
@@ -280,39 +354,116 @@ async def get_league_context(
     league_slug: str,
     db: AsyncSession,
 ) -> Optional[LeagueContext]:
-    """Get cached league context, computing if stale (>5 min)."""
+    """Get cached league context, serving ``:stale`` immediately with SWR refresh."""
     from app.tasks.redis_state import get_redis_client
+    from app.utils.unified_game_read import _session_bind_token
 
     cache_key = f"bainluck:league_context:{league_slug}"
+    grid_key = f"bainluck:category:playoffs:{league_slug}"
+    bind_token = _session_bind_token(db)
+    memo_key = (bind_token, league_slug)
+    now_mono = time.monotonic()
 
+    if bind_token != 0:
+        memo_entry = _LEAGUE_CONTEXT_MEMO.get(memo_key)
+        if memo_entry is not None and now_mono < memo_entry[0]:
+            if memo_key not in _LEAGUE_CONTEXT_MEMO_FROM_STALE:
+                return memo_entry[1]
+            # When the local memo came from a `:stale` mirror, check whether the
+            # shared cache has been populated so we switch to fresh context at
+            # once instead of serving stale data for the rest of the 60s memo TTL.
+            try:
+                def _read_shared_only() -> Optional[LeagueContext]:
+                    cached = get_redis_client(fast_fail=True).get(cache_key)
+                    if not cached:
+                        return None
+                    raw = cached.decode() if isinstance(cached, bytes) else cached
+                    return LeagueContext.from_json(raw)
+
+                refreshed_ctx = await asyncio.to_thread(_read_shared_only)
+                if refreshed_ctx is not None:
+                    _LEAGUE_CONTEXT_MEMO[memo_key] = (
+                        time.monotonic() + LEAGUE_CONTEXT_MEMO_TTL,
+                        refreshed_ctx,
+                    )
+                    _LEAGUE_CONTEXT_MEMO_FROM_STALE.discard(memo_key)
+                    return refreshed_ctx
+            except Exception:
+                # Best-effort shared cache check during stale-memo serve; keep returning memoized context if Redis is unavailable.
+                pass
+            return memo_entry[1]
+
+    served_from_stale = False
     try:
-        def _read_cached_or_primary_grid() -> Optional[LeagueContext]:
+        def _read_cached_or_primary_grid() -> tuple[Optional[LeagueContext], bool]:
             r = get_redis_client(fast_fail=True)
             cached = r.get(cache_key)
             if cached:
                 raw = cached.decode() if isinstance(cached, bytes) else cached
-                return LeagueContext.from_json(raw)
-            grid_raw = r.get(f"bainluck:category:playoffs:{league_slug}")
-            if not grid_raw:
-                return None
-            grid_txt = grid_raw.decode() if isinstance(grid_raw, bytes) else str(grid_raw)
-            grid_payload = json.loads(grid_txt)
-            ctx_from_grid = _context_from_valid_grid_payload(league_slug, grid_payload)
-            if ctx_from_grid is not None:
-                try:
-                    if hasattr(r, "setex"):
-                        r.setex(cache_key, LEAGUE_CONTEXT_TTL, ctx_from_grid.to_json())
-                except Exception:
-                    # Derived context in memory stays valid even when best-effort Redis backfill fails.
-                    logger.debug("league_context grid cache backfill skipped slug=%s", league_slug)
-                return ctx_from_grid
-            return None
+                return LeagueContext.from_json(raw), False
+            for is_stale, candidate_key in ((False, grid_key), (True, f"{grid_key}:stale")):
+                grid_raw = r.get(candidate_key)
+                if not grid_raw:
+                    continue
+                grid_txt = grid_raw.decode() if isinstance(grid_raw, bytes) else str(grid_raw)
+                grid_payload = json.loads(grid_txt)
+                ctx_from_grid = _context_from_valid_grid_payload(league_slug, grid_payload)
+                if ctx_from_grid is not None:
+                    if not is_stale:
+                        try:
+                            if hasattr(r, "setex"):
+                                r.setex(cache_key, LEAGUE_CONTEXT_TTL, ctx_from_grid.to_json())
+                        except Exception:
+                            # Derived context in memory stays valid even when best-effort Redis backfill fails.
+                            logger.debug("league_context grid cache backfill skipped slug=%s", league_slug)
+                    return ctx_from_grid, is_stale
+            return None, False
 
-        cached_ctx = await asyncio.to_thread(_read_cached_or_primary_grid)
+        cached_ctx, served_from_stale = await asyncio.to_thread(_read_cached_or_primary_grid)
         if cached_ctx is not None:
+            if bind_token != 0:
+                _LEAGUE_CONTEXT_MEMO[memo_key] = (
+                    time.monotonic() + LEAGUE_CONTEXT_MEMO_TTL,
+                    cached_ctx,
+                )
+                if served_from_stale:
+                    _LEAGUE_CONTEXT_MEMO_FROM_STALE.add(memo_key)
+                else:
+                    _LEAGUE_CONTEXT_MEMO_FROM_STALE.discard(memo_key)
+            if served_from_stale:
+                _schedule_league_context_refresh(league_slug)
             return cached_ctx
     except Exception:
         pass  # Redis unavailable — compute fresh
+
+    if bind_token != 0:
+        inflight = _INFLIGHT_LEAGUE_CONTEXT.get(memo_key)
+        if inflight is not None and not inflight.done():
+            return await asyncio.shield(inflight)
+
+        async def _compute_and_store() -> Optional[LeagueContext]:
+            try:
+                computed = await _compute_league_context(league_slug, db)
+                if computed is not None:
+                    try:
+                        payload = computed.to_json()
+                        await asyncio.to_thread(
+                            lambda: get_redis_client(fast_fail=True).setex(
+                                cache_key, LEAGUE_CONTEXT_TTL, payload
+                            )
+                        )
+                    except Exception:
+                        pass  # Cache write failed — still return computed result
+                ttl = LEAGUE_CONTEXT_MEMO_TTL if computed is not None else LEAGUE_CONTEXT_MEMO_MISS_TTL
+                _LEAGUE_CONTEXT_MEMO[memo_key] = (time.monotonic() + ttl, computed)
+                _LEAGUE_CONTEXT_MEMO_FROM_STALE.discard(memo_key)
+                return computed
+            finally:
+                _INFLIGHT_LEAGUE_CONTEXT.pop(memo_key, None)
+
+        task = asyncio.get_running_loop().create_task(_compute_and_store())
+        _INFLIGHT_LEAGUE_CONTEXT[memo_key] = task
+        return await asyncio.shield(task)
 
     ctx = await _compute_league_context(league_slug, db)
     if ctx:
@@ -363,13 +514,22 @@ async def get_team_context(
 def _context_from_valid_grid_payload(
     league_slug: str, grid_payload: Any
 ) -> Optional[LeagueContext]:
-    if (
+    if not (
         isinstance(grid_payload, Mapping)
         and not grid_payload.get("error")
         and ("teams" in grid_payload or "grouped_teams" in grid_payload)
     ):
-        return build_league_context_from_grid(league_slug, grid_payload)
-    return None
+        return None
+    from app.routes.playoffs import (
+        _effective_grid_season,
+        _grid_payload_matches_season,
+    )
+
+    config = LEAGUE_CONFIGS.get(league_slug)
+    expected_season = _effective_grid_season(config)
+    if not _grid_payload_matches_season(dict(grid_payload), expected_season):
+        return None
+    return build_league_context_from_grid(league_slug, grid_payload)
 
 
 def read_cached_league_context(league_slug: str) -> Optional[LeagueContext]:

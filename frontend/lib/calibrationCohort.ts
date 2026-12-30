@@ -235,13 +235,13 @@ export function describeCohort(
   // the sentence it reconciles is worse than none: it is the page arguing with
   // itself in small print, on the surface whose only job is credibility.
   const partitionNote = hasNotApplicable
-    ? `Sportsbook lines (${fmt(notApplicableN)} outcomes) carry no price-moved flag and ` +
+    ? `Sportsbook lines (${fmt(notApplicableN)} outcomes) carry no probability-moved flag and ` +
       // #4067 repair (CERT-2290): "a book" was the last reader-facing singular
       // on this page. Notice 33 bans the word whatever its number, and the
       // sentence loses nothing — it is already about sportsbook lines, named
       // in its own first clause.
       `need none — a sportsbook moves its line with money — so they count as traded: ` +
-      `${fmt(movedN)} price-moved + ${fmt(notApplicableN)} sportsbook = ` +
+      `${fmt(movedN)} probability-moved + ${fmt(notApplicableN)} sportsbook = ` +
       `${fmt(defaultCohortN)} traded, plus ${fmt(unchangedN)} untraded ` +
       `= ${fmt(fullN)} resolved outcomes.`
     : null;
@@ -332,7 +332,7 @@ export function describeCohort(
   // clause it caught is not), which is the whole argument for writing an
   // assertion over the emitted strings rather than over the branch.
   const excluded = unchangedN > 0
-    ? ` Excluded: ${fmt(unchangedN)} untraded outcomes, whose price never moved off its opening line.`
+    ? ` Excluded: ${fmt(unchangedN)} untraded outcomes, whose probability never moved off its opening line.`
     : "";
   // #7330 — `headline` and `detail` are rendered as ONE sentence flow
   // (`{cohort.headline} {cohort.detail}`, page.tsx), so this clause is read
@@ -388,7 +388,7 @@ export function describeCohort(
     // only works when the whole sentence is read is not a scoping word.
     heroClause: unchangedN > 0
       ? `${fmt(defaultCohortN)} resolved predictions — every outcome we measured except ` +
-        `the ${fmt(unchangedN)} untraded ones, whose price never moved off its ` +
+        `the ${fmt(unchangedN)} untraded ones, whose probability never moved off its ` +
         `opening line (${fmt(fullN)} measured in all)`
       : `${fmt(defaultCohortN)} resolved predictions`,
     // "traded" is this module's ratified word for the default cohort, and it
@@ -466,18 +466,18 @@ export function describeActivityScope(
     // missing for a reason that is not "we don't count them". The arithmetic is
     // a method note and folds.
     caption:
-      `Both columns are the price-moved test, so the ${fmt(notApplicableN)} ` +
+      `Both columns are the probability-moved test, so the ${fmt(notApplicableN)} ` +
       `sportsbook lines — traded, but never put to that test — are in neither.`,
     // The reconciliation states the page's OWN traded total beside the column's,
     // because the reader's question is not "how many are missing" but "is this
     // the Traded I was reading about two screens up". It is not, and saying the
     // two numbers next to each other is the only answer that settles it.
     reconciliation:
-      `Here that makes two columns: ${fmt(movedN)} outcomes whose price moved ` +
-      `and ${fmt(unchangedN)} whose price never did. The ` +
+      `Here that makes two columns: ${fmt(movedN)} outcomes whose probability moved ` +
+      `and ${fmt(unchangedN)} whose probability never did. The ` +
       `${fmt(notApplicableN)} sportsbook lines are counted as traded ` +
       `everywhere else on this page — a sportsbook moves its line with money — ` +
-      `but there is no price move to test on them, so they sit outside this ` +
+      `but there is no probability move to test on them, so they sit outside this ` +
       `comparison rather than on one side of it. The page's traded total of ` +
       `${fmt(movedN + notApplicableN)} includes them; the Traded column here ` +
       `does not.`,

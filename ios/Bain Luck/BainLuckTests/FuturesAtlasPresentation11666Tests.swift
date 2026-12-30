@@ -320,6 +320,153 @@ final class FuturesAtlasPresentation11666Tests: XCTestCase {
         )
     }
 
+    // MARK: - 2b. #15366: a finished ladder whose rows start with a name
+
+    /// Invented cutoffs, served out of order as the venue sends them. `won` says which came true.
+    private func makeFinishedCutoffs15366(_ rows: [(name: String, won: Bool)]) -> FuturesMarketDetail {
+        let outcomes = rows.enumerated().map { index, row in
+            makeOutcomeDict(
+                id: index + 1,
+                name: row.name,
+                probability: row.won ? 1.0 : 0.0,
+                isWinner: row.won,
+                resolutionSource: "api_settlement"
+            )
+        }
+        return makeMarket(
+            id: 9153661,
+            name: "Points in the Harbor Cup final",
+            category: "basketball",
+            status: "resolved",
+            mutuallyExclusive: false,
+            outcomes: outcomes
+        )
+    }
+
+    @MainActor
+    func testAFinishedLadderWithANameOnEveryRowNamesTheHighestCutoffReached15366() {
+        let market = makeFinishedCutoffs15366([
+            (name: "Mara Quill, 38+ pts", won: true),
+            (name: "Mara Quill, 26+ pts", won: true),
+            (name: "Mara Quill, 29+ pts", won: true),
+            (name: "Mara Quill, 35+ pts", won: true),
+            (name: "Mara Quill, 41+ pts", won: true),
+            (name: "Mara Quill, 32+ pts", won: true),
+            (name: "Mara Quill, 44+ pts", won: true),
+            (name: "Mara Quill, 47+ pts", won: false),
+            (name: "Mara Quill, 50+ pts", won: false),
+        ])
+        let page = FuturesAtlasPresentation11666.build(market: market, now: referenceNow)
+        XCTAssertEqual(page.body.shape, .quantityLadder)
+        XCTAssertEqual(page.header.selectedOutcomeName, "Mara Quill, 44+ pts")
+        XCTAssertEqual(page.header.primaryDisplay, .won)
+        XCTAssertEqual(page.body.allRows.compactMap(\.thresholdValue), [26, 29, 32, 35, 38, 41, 44, 47, 50])
+
+        let firstRows = FuturesAtlasPresentation11666.firstScreenHeadlineRows192A(for: page.body)
+        XCTAssertEqual(
+            firstRows.map(\.name),
+            ["Mara Quill, 41+ pts", "Mara Quill, 44+ pts", "Mara Quill, 47+ pts", "Mara Quill, 50+ pts"]
+        )
+        XCTAssertEqual(firstRows.map(\.displayValue), [.won, .won, .lost, .lost])
+        XCTAssertEqual(
+            FuturesAtlasPresentation11666.chartFooterCaption192A(market: market, shape: page.body.shape),
+            "Each threshold has its own probability"
+        )
+        XCTAssertEqual(
+            FuturesAtlasPresentation11666.allFieldLinkLabel192A(market: market, body: page.body),
+            "All 9 thresholds ›"
+        )
+        XCTAssertTrue(futuresDetailShareMessage(market).contains("Mara Quill, 44+ pts won"))
+
+        // A row the reader picks still leads the header.
+        let picked = FuturesAtlasPresentation11666.build(market: market, selectedOutcomeId: 2, now: referenceNow)
+        XCTAssertEqual(picked.header.selectedOutcomeName, "Mara Quill, 26+ pts")
+    }
+
+    func testAFinishedUnderLadderNamesTheLowestCutoffReached15366() {
+        let market = makeFinishedCutoffs15366([
+            (name: "Under 115 points", won: true),
+            (name: "Under 105 points", won: true),
+            (name: "Under 95 points", won: false),
+            (name: "Under 110 points", won: true),
+            (name: "Under 100 points", won: false),
+        ])
+        let page = FuturesAtlasPresentation11666.build(market: market, now: referenceNow)
+        XCTAssertEqual(page.header.selectedOutcomeName, "Under 105 points")
+        XCTAssertEqual(
+            FuturesAtlasPresentation11666.firstScreenHeadlineRows192A(for: page.body).map(\.name),
+            ["Under 95 points", "Under 100 points", "Under 105 points", "Under 110 points"]
+        )
+    }
+
+    func testRowsForDifferentPlayersAreNotOneLadder15366() {
+        let names = ["Mara Quill, 26+ pts", "Dana Marsh, 20+ pts", "Mara Quill, 18+ pts"]
+        XCTAssertNil(FuturesAtlasPresentation11666.sharedLeadIn15366(names))
+        let market = makeFinishedCutoffs15366(names.map { (name: $0, won: true) })
+        let page = FuturesAtlasPresentation11666.build(market: market, now: referenceNow)
+        XCTAssertEqual(page.body.shape, .participationField)
+        XCTAssertNil(page.body.resultRowId)
+
+        // A comma inside a number is not a lead-in, and won rows that count different things have no
+        // single result.
+        XCTAssertNil(FuturesAtlasPresentation11666.sharedLeadIn15366(["Above 1,000", "Above 1,500"]))
+        let mixed = makeFinishedCutoffs15366([
+            (name: "Mara Quill, 2+ goals", won: true),
+            (name: "Mara Quill, 3+ points", won: true),
+            (name: "Mara Quill, 4+ points", won: false),
+        ])
+        XCTAssertNil(FuturesAtlasPresentation11666.finishedLadderResult15366(mixed, shape: .quantityLadder))
+    }
+
+    func testAnOpenLadderWithANameOnEveryRowKeepsItsOrderAndPrices15366() {
+        let market = makeMarket(
+            id: 9153662,
+            name: "Points in the Harbor Cup final",
+            category: "basketball",
+            mutuallyExclusive: false,
+            outcomes: [
+                makeOutcomeDict(id: 1, name: "Mara Quill, 35+ pts", probability: 0.12),
+                makeOutcomeDict(id: 2, name: "Mara Quill, 20+ pts", probability: 0.91),
+                makeOutcomeDict(id: 3, name: "Mara Quill, 30+ pts", probability: 0.34),
+                makeOutcomeDict(id: 4, name: "Mara Quill, 25+ pts", probability: 0.66),
+            ]
+        )
+        let page = FuturesAtlasPresentation11666.build(market: market, now: referenceNow)
+        XCTAssertEqual(page.body.shape, .quantityLadder)
+        XCTAssertNil(page.body.resultRowId)
+        XCTAssertEqual(page.body.allRows.map(\.id), [2, 4, 3, 1])
+        XCTAssertEqual(page.body.allRows.map { $0.displayValue.primaryLabel }, ["91%", "66%", "34%", "12%"])
+        XCTAssertEqual(page.header.selectedOutcomeName, "Mara Quill, 20+ pts")
+    }
+
+    /// The same first screen on a finished market with one winning range: the winner is on it.
+    func testAFinishedRangeMarketShowsItsWinningRangeOnTheFirstScreen15366() {
+        let ranges = ["0-9", "10-19", "20-29", "30-39", "40-49", "50-59", "60-69"]
+        let outcomes = ranges.enumerated().map { index, name in
+            makeOutcomeDict(
+                id: index + 1,
+                name: name,
+                probability: name == "50-59" ? 1.0 : 0.0,
+                isWinner: name == "50-59",
+                resolutionSource: "api_settlement"
+            )
+        }
+        let market = makeMarket(
+            id: 9153663,
+            name: "Goals in the Harbor Cup",
+            category: "soccer",
+            status: "resolved",
+            outcomes: outcomes
+        )
+        let page = FuturesAtlasPresentation11666.build(market: market, now: referenceNow)
+        XCTAssertEqual(page.body.shape, .numericalScale)
+        XCTAssertEqual(page.header.selectedOutcomeName, "50-59")
+        XCTAssertEqual(
+            FuturesAtlasPresentation11666.firstScreenHeadlineRows192A(for: page.body).map(\.name),
+            ["30-39", "40-49", "50-59", "60-69"]
+        )
+    }
+
     // MARK: - 3. Independent Participation / Qualification Field (227 — CFP Qualifiers)
 
     func testParticipationFieldShowsIndependentBadgeAndRespectsDecide80ASettlement() {
@@ -493,7 +640,7 @@ final class FuturesAtlasPresentation11666Tests: XCTestCase {
         )
         let agedPage = FuturesAtlasPresentation11666.build(market: agedOneLeg, now: referenceNow, timeZone: ptZone)
         XCTAssertEqual(agedPage.header.primaryDisplay.primaryLabel, "58%")
-        XCTAssertEqual(agedPage.header.primaryDisplay.asOfText, "As of 5:00 PM")
+        XCTAssertEqual(agedPage.header.primaryDisplay.asOfText, "As of 5:00 PM PT")
 
         let unpricedOneLeg = makeMarket(
             id: 109918,
@@ -576,7 +723,7 @@ final class FuturesAtlasPresentation11666Tests: XCTestCase {
             timeZone: ptZone
         )
         XCTAssertEqual(agedPickedPresentation.header.primaryDisplay.primaryLabel, "16%")
-        XCTAssertEqual(agedPickedPresentation.header.primaryDisplay.asOfText, "As of 5:00 PM")
+        XCTAssertEqual(agedPickedPresentation.header.primaryDisplay.asOfText, "As of 5:00 PM PT")
         let agedExpectation = try XCTUnwrap(
             FuturesAtlasPresentation11666.chartExpectation(
                 market: market,
@@ -660,7 +807,7 @@ final class FuturesAtlasPresentation11666Tests: XCTestCase {
         let presentation = FuturesAtlasPresentation11666.build(market: market, now: referenceNow, timeZone: ptZone)
         XCTAssertEqual(presentation.header.selectedOutcomeId, 1594085)
         XCTAssertEqual(presentation.header.primaryDisplay.primaryLabel, "92%")
-        XCTAssertEqual(presentation.header.primaryDisplay.asOfText, "As of 4:35 PM")
+        XCTAssertEqual(presentation.header.primaryDisplay.asOfText, "As of 4:35 PM PT")
         XCTAssertNil(presentation.header.recordedAtText)
 
         let withheldIds = FuturesAtlasPresentation11666.withheldCurrentOutcomeIds(presentation: presentation)

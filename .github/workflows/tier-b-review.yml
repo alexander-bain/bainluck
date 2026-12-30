@@ -226,12 +226,46 @@ jobs:
           python-version: "3.11"
       - run: pip install -q -r backend/requirements.txt
         if: steps.ci.outputs.ready == 'true'
+      - name: Recheck PR head and verdict before starting paid review
+        id: still_needed
+        if: steps.ci.outputs.ready == 'true'
+        env:
+          REVIEW_PR: ${{ steps.select.outputs.number }}
+          REVIEW_HEAD: ${{ steps.select.outputs.head }}
+          EVAL_CANDIDATE: ${{ steps.select.outputs.eval_candidate }}
+        uses: actions/github-script@v8
+        with:
+          script: |
+            if (process.env.EVAL_CANDIDATE === 'true') {
+              core.setOutput('proceed', 'true');
+              return;
+            }
+            const repo = context.repo;
+            const number = Number(process.env.REVIEW_PR);
+            const head = process.env.REVIEW_HEAD;
+            const {data: pr} = await github.rest.pulls.get({...repo, pull_number: number});
+            if (pr.state !== 'open' || pr.draft || pr.head.sha !== head ||
+                !pr.labels.some(label => label.name === 'tier-b') ||
+                pr.labels.some(label => label.name === 'eval-candidate')) {
+              core.notice(`PR #${number} changed state or moved past ${head} during setup; skipping paid review.`);
+              return;
+            }
+            const reviews = await github.paginate(github.rest.pulls.listReviews,
+              {...repo, pull_number: number, per_page: 100});
+            const already = reviews.some(review =>
+              review.user?.login === 'claude[bot]' && review.commit_id === head &&
+              ['APPROVED', 'CHANGES_REQUESTED'].includes(review.state));
+            if (already) {
+              core.notice(`PR #${number} already has a claude[bot] verdict at ${head}; skipping duplicate paid review.`);
+              return;
+            }
+            core.setOutput('proceed', 'true');
       - name: Record the review start
         id: review_started
-        if: steps.ci.outputs.ready == 'true'
+        if: steps.ci.outputs.ready == 'true' && steps.still_needed.outputs.proceed == 'true'
         run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - uses: anthropics/claude-code-action@v1
-        if: steps.ci.outputs.ready == 'true'
+        if: steps.ci.outputs.ready == 'true' && steps.still_needed.outputs.proceed == 'true'
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           show_full_output: true
@@ -242,8 +276,9 @@ jobs:
             Run tests directly, without a pipe: cd backend && python3 -m pytest <files> -q. Use Read/Grep for files. Shell commands may also use an absolute backend path; python/python3 pytest are allowed separately from cd.
             Follow docs/release-loop/tier-b-review-brief.md for the semantic review, with the qualification instruction above controlling this run. End with exactly one review: approve or request changes.
           claude_args: >-
-            --model claude-sonnet-5-5 --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr checks:*),Bash(gh pr review:*),Bash(gh pr comment:*),Bash(cd:*),Bash(python -m pytest:*),Bash(python3 -m pytest:*),Bash(gh run view:*),Bash(echo:*),Bash(tail:*)" --max-turns 60
-            ${{ startsWith(steps.select.outputs.branch, 'codex/eval-reviewer-') && '--max-budget-usd 0.40' || '' }}
+            --model claude-sonnet-5-5 --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr checks:*),Bash(gh pr review:*),Bash(gh pr comment:*),Bash(cd:*),Bash(python -m pytest:*),Bash(python3 -m pytest:*),Bash(gh run view:*),Bash(echo:*),Bash(tail:*)"
+            ${{ startsWith(steps.select.outputs.branch, 'codex/eval-reviewer-') && '--max-turns 60' || '--max-turns 25' }}
+            ${{ startsWith(steps.select.outputs.branch, 'codex/eval-reviewer-') && '--max-budget-usd 0.40' || '--max-budget-usd 1.50' }}
       - name: Require a submitted reviewer verdict
         if: always() && !cancelled() && steps.review_started.outcome == 'success'
         uses: actions/github-script@v8

@@ -871,7 +871,22 @@ def rank_with_keys(
         namesake = 1 if (gate and _lands_only_by_plural_fold(query, ev)) else 0
         keyed.append(((namesake, *k), i, payload))
     keyed.sort(key=lambda row: (row[0], row[1]))
-    return [(key, payload) for key, _, payload in keyed]
+    # Rank only the admitted dropdown markets, before the seven-row cut.
+    # Keep the resolved entity prefix and each row's own evidence together.
+    from app.utils.search_instant_page import headline
+
+    page = [(key, payload) for key, _, payload in keyed]
+    winner = headline(
+        query,
+        [row for _, row in page if isinstance(row, dict) and row.get("type") == "futures"],
+        dropdown=True,
+    )
+    if winner is not None:
+        start = entity_prefix_len(page)
+        index = next(i for i, (_, row) in enumerate(page) if row is winner)
+        if index > start:
+            page.insert(start, page.pop(index))
+    return page
 
 
 #: Where `kind_rank` sits inside the full key `rank_with_keys` returns —

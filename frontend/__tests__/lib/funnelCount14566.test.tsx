@@ -12,6 +12,15 @@ jest.mock("swr", () => ({
 import useSWR from "swr";
 import { AdminFunnelSummarySection } from "@/components/admin/AdminEvalsStrip";
 import {
+  trackGuessBoardOpen,
+  trackGuessDailyPrompt,
+  trackGuessShowdownFinish,
+  trackGuessShowdownStart,
+  trackGuessSignInGateTap,
+  trackGuessStartDoorTap,
+} from "@/lib/guess/analytics";
+import { DAILY_CHECK_INS } from "@/lib/guess/dailyCheckIn";
+import {
   _resetFunnelQueueForTest,
   checkAndRecordFunnelReturn,
   flushFunnelCounts,
@@ -455,6 +464,78 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
       "tell_email",
       "tell_none",
     ]);
+  });
+
+  describe("the sixteen game taps are counted for everyone (#15588, 779)", () => {
+    const day = { guess_day: "2020-01-07", has_group: false, is_legacy_pack: false };
+    const answered = (prompt_topic: "length" | "difficulty" | "notify_channel", prompt_answer: string) =>
+      trackGuessDailyPrompt({ ...day, prompt_topic, prompt_answer });
+    const TAPS: Array<[string, () => void]> = [
+      ["start_door_today", () => trackGuessStartDoorTap({ door: "today", played_today: false })],
+      ["start_door_rodeo", () => trackGuessStartDoorTap({ door: "rodeo", played_today: false })],
+      ["start_door_showdown", () => trackGuessStartDoorTap({ door: "showdown", played_today: false })],
+      ["more_ways_door_rodeo", () => trackGuessStartDoorTap({ door: "rodeo", played_today: true }, "more_ways")],
+      ["more_ways_door_showdown", () => trackGuessStartDoorTap({ door: "showdown", played_today: true }, "more_ways")],
+      ["sign_in_gate_apple", () => trackGuessSignInGateTap({ game: "daily", action: "apple" })],
+      ["sign_in_gate_google", () => trackGuessSignInGateTap({ game: "daily", action: "google" })],
+      ["board_open", () => trackGuessBoardOpen({ ...day, board_surface: "start", board_trigger: "toggle" })],
+      ["showdown_start", () => trackGuessShowdownStart({ player_count: 2 })],
+      ["showdown_finish", () => trackGuessShowdownFinish({ player_count: 2, pure_luck_won: false })],
+      ["check_in_length_shorter", () => answered("length", "too_short")],
+      ["check_in_length_right", () => answered("length", "about_right")],
+      ["check_in_length_longer", () => answered("length", "too_long")],
+      ["check_in_difficulty_easier", () => answered("difficulty", "too_easy")],
+      ["check_in_difficulty_right", () => answered("difficulty", "about_right")],
+      ["check_in_difficulty_harder", () => answered("difficulty", "too_hard")],
+    ];
+
+    async function sentSteps(): Promise<Array<{ step: string; door: string }>> {
+      await flushFunnelCounts();
+      const calls = (global.fetch as jest.Mock).mock.calls as Array<[string, RequestInit]>;
+      return calls.flatMap(([, init]) => {
+        const body = JSON.parse(String(init.body));
+        return (body.items ?? [body]) as Array<{ step: string; door: string }>;
+      });
+    }
+
+    beforeEach(() => {
+      // This person said no to analytics: no named event leaves the page.
+      window.localStorage.setItem("bainluck_telemetry_consent_v1", "denied");
+      (global.fetch as jest.Mock).mockClear();
+    });
+
+    it.each(TAPS)("%s is sent by its own tap, with the six closed fields and nothing more", async (step, tap) => {
+      tap();
+      const sent = await sentSteps();
+      expect(sent.map((item) => [item.step, item.door])).toEqual([[step, "G"]]);
+      expect(Object.keys(sent[0]).sort()).toEqual(["app_version", "campaign", "count", "day_pt", "door", "step"]);
+      expect((window as { gtag?: unknown }).gtag).toBeUndefined();
+    });
+
+    it("no name on the closed list for these taps is left without a sender", () => {
+      const listed = FUNNEL_STEPS.filter((step) => /^(start_door|more_ways_door|sign_in_gate|board_open|showdown|check_in)/.test(step));
+      expect(TAPS.map(([step]) => step).sort()).toEqual([...listed].sort());
+    });
+
+    it("every answer the two check-ins offer has a step", async () => {
+      for (const { topic, options } of DAILY_CHECK_INS.filter((c) => c.topic !== "notify_channel")) {
+        for (const option of options) answered(topic, option.value);
+      }
+      expect(await sentSteps()).toHaveLength(6);
+    });
+
+    it("\"Today's game, together\" counts as today's game, and the come-back ask keeps its own steps", async () => {
+      trackGuessStartDoorTap({ door: "together", played_today: true });
+      answered("notify_channel", "email");
+      expect((await sentSteps()).map((item) => item.step)).toEqual(["start_door_today"]);
+    });
+
+    it("a second tap on the same browser adds nothing", async () => {
+      trackGuessShowdownStart({ player_count: 2 });
+      await flushFunnelCounts();
+      trackGuessShowdownStart({ player_count: 4 });
+      expect(await sentSteps()).toHaveLength(1);
+    });
   });
 
   it("marks a step sent only after the server accepts it, keeping refused or failed steps retriable (Call 306)", async () => {

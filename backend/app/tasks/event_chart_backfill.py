@@ -559,6 +559,7 @@ def _orient_one_market(
         admissible_as_blend_speaker,
         away_leg_complement_is_not_home,
         is_game_winner_market,
+        market_prices_a_draw,
     )
     from app.utils.prediction_market_matching import (
         extract_matchup_with_ticker_fallback,
@@ -626,7 +627,8 @@ def _orient_one_market(
     # "whatever the hero refuses, the curve refuses" — the next run, home leg
     # priced, draws the true series.
     if away_leg_complement_is_not_home(
-        ordered, outcome, yes_is_home, home_team_name, away_team_name
+        ordered, outcome, yes_is_home, home_team_name, away_team_name,
+        prices_a_draw=market_prices_a_draw(entry.market),
     ):
         return None
     # Unwrap the proxy so callers get the real ORM row back — they stamp

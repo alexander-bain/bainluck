@@ -95,6 +95,7 @@ struct Bain_LuckApp: App {
         // previous grant. Everything after this line is gated; nothing before
         // it may touch Firebase.
         TelemetryConsent.shared.initialize()
+        AnalyticsService.flushMessagesShowdownEventsIfConsented()
         AnonymousFunnelCounts608A.shared.handleAppLaunch()
         AnonymousLifecycleCounts424A.shared.handleAppLaunch()
         #if os(iOS)
@@ -379,7 +380,22 @@ struct Bain_LuckApp: App {
                     )
                     await DailyGameMorningReminder14725.shared.syncFromDeviceState()
                     await PlayDoorExamplesStore14966.shared.prefetch()
-                    await DailyGameAppOpenCatchUpCall211.runIfNeeded()
+                    await runDailyCatchUpIfNeeded()
+                }
+            }
+            .onChange(of: authManager.isLoading) { _, loading in
+                if !loading {
+                    Task { await runDailyCatchUpIfNeeded() }
+                }
+            }
+            .onChange(of: authManager.user?.id) { _, id in
+                if id != nil {
+                    Task { await runDailyCatchUpIfNeeded() }
+                }
+            }
+            .onChange(of: authManager.activeFeedUserId) { _, id in
+                if id == nil && !authManager.isLoading {
+                    Task { await runDailyCatchUpIfNeeded() }
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
@@ -417,18 +433,20 @@ struct Bain_LuckApp: App {
                 if url.scheme?.contains("googleusercontent") == true {
                     GIDSignIn.sharedInstance.handle(url)
                 } else {
-                    _ = navCoordinator.handleURL(url)
+                    // #12482: every door below opens in front of the reader, not behind a sheet
+                    // or full-screen view they left open.
+                    LinkInFront12482.open(url, with: navCoordinator)
                 }
             }
             .onContinueUserActivity(GameContinuation.activityType) { activity in
-                _ = navCoordinator.handleGameContinuation(activity)
+                LinkInFront12482.closingWhatIsOpen { _ = navCoordinator.handleGameContinuation(activity) }
             }
             .onContinueUserActivity(StoryContinuation.activityType) { activity in
-                _ = navCoordinator.handleStoryContinuation(activity)
+                LinkInFront12482.closingWhatIsOpen { _ = navCoordinator.handleStoryContinuation(activity) }
             }
             .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
                 if let url = activity.webpageURL {
-                    _ = navCoordinator.handleURL(url)
+                    LinkInFront12482.open(url, with: navCoordinator)
                 }
             }
             // #10874 — saved/recent Spotlight index + opening a tapped result.
@@ -436,6 +454,19 @@ struct Bain_LuckApp: App {
             // #12304 — an App Store rating, asked once at a calm moment.
             .reviewPrompt12304(navigation: navCoordinator)
     }
+
+    #if os(iOS)
+    @MainActor
+    private func runDailyCatchUpIfNeeded() async {
+        let isAuthPending = authManager.isLoading || (!authManager.isAuthenticated && authManager.activeFeedUserId != nil)
+        await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+            isSignedIn: authManager.isAuthenticated,
+            accountUserID: authManager.user.map { String($0.id) },
+            signedInDisplayName: authManager.user?.displayName,
+            isAuthPending: isAuthPending
+        )
+    }
+    #endif
 
     #if os(macOS)
     /// Keep external notification routing on the eligible focused main scene,

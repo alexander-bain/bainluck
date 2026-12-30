@@ -11,6 +11,25 @@ import XCTest
 @MainActor
 final class DiscoverAndSportsRetryBannerHoldStill14341Tests: XCTestCase {
 
+    // SwiftUI builds its accessibility tree only while a reader such as VoiceOver, or automation, is
+    // on. The switch belongs to the whole simulator and stays as the class before this one left it.
+    override class func setUp() {
+        super.setUp()
+        setAutomation(true)
+    }
+
+    override class func tearDown() {
+        setAutomation(false)
+        super.tearDown()
+    }
+
+    private static func setAutomation(_ enabled: Bool) {
+        guard let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let symbol = dlsym(lib, "_AXSSetAutomationEnabled") else { return }
+        typealias SetEnabled = @convention(c) (Int32) -> Void
+        unsafeBitCast(symbol, to: SetEnabled.self)(enabled ? 1 : 0)
+    }
+
     // MARK: - Helpers
 
     private struct TextObservation14341 {

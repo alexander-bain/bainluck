@@ -29,6 +29,7 @@ The guard therefore has to reproduce the WINDOW: a completed event whose markets
 are still open and still priced. A test that settles the markets first passes
 against the unfixed code and proves nothing.
 """
+from tests.events_search_patches import events_and_search_source
 import inspect
 
 
@@ -36,7 +37,7 @@ class TestNoProjectionAfterTheWhistle:
 
     def _src(self):
         import app.routes.events as ev
-        src = inspect.getsource(ev)
+        src = events_and_search_source()
         start = src.index("else select_projected_final(implied_spreads")
         return src[start - 3000:start + 500]
 

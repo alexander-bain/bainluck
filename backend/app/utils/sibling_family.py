@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from app.utils.container_member_rendered_percent import yes_percent_on_its_page
 from app.utils.container_presentation import MEMBER_MARKET, market_destination
 from app.utils.futures_liveness import leg_is_graded
 from app.utils.futures_source_mark import futures_outcome_source_mark
@@ -877,11 +878,6 @@ def _subjects_overlap(members: Sequence[_SiblingMember]) -> bool:
     return False
 
 
-def _half_up_percent(prob: float) -> int:
-    """Round ``prob * 100`` half-up to match ``Math.round(prob * 100)`` on the client."""
-    return int(math.floor(prob * 100.0 + 0.5))
-
-
 def _build_member_card(member: _SiblingMember) -> dict[str, Any]:
     """Build the container member card for a numbered, unnumbered, or graded settled sibling market."""
     base = member.raw_market
@@ -896,7 +892,7 @@ def _build_member_card(member: _SiblingMember) -> dict[str, Any]:
     )
 
     if member.is_open and member.probability is not None:
-        yes_pct = _half_up_percent(member.probability)
+        yes_pct = yes_percent_on_its_page(member.probability, member.no_probability)
         no_prob = (
             member.no_probability
             if member.no_probability is not None
@@ -1555,14 +1551,15 @@ def select_sibling_family(
             or m.get("price_observed_at")
             or m.get("updated_at")
         )
-        obs = (
-            _iso_utc(
-                target_outcome.get("observed_at")
-                or target_outcome.get("last_updated")
-                or target_outcome.get("updated_at")
-            )
-            or market_observed
+        obs = _iso_utc(
+            target_outcome.get("observed_at")
+            or target_outcome.get("last_updated")
+            or target_outcome.get("updated_at")
         )
+        # #12562: a stored row says when its own price was seen. The market's stamp
+        # also moves when only its text is edited, so it never stands in for one.
+        if obs is None and "observed_at" not in target_outcome:
+            obs = market_observed
 
         prior_prob: Optional[float] = prob
         if prior_prob is None and is_open:
@@ -1912,7 +1909,9 @@ def select_sibling_family(
                         "label": pm.subject,
                         "probability": pm.probability,
                         "source_mark": pm.source_mark,
-                        "rendered_percent": _half_up_percent(pm.probability),
+                        "rendered_percent": yes_percent_on_its_page(
+                            pm.probability, pm.no_probability
+                        ),
                         "observed_at": pm.observed_at,
                     }
                 )

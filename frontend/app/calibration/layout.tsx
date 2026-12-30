@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   // descriptions keep the term where it does search-result work in a sentence.
   title: "Accuracy",
   description:
-    "How accurate are prediction markets? Calibration analysis across hundreds of thousands of resolved outcomes from Kalshi, Polymarket, and sportsbooks.",
+    "How accurate are prediction markets? Calibration analysis across hundreds of thousands of resolved outcomes.",
   alternates: { canonical: "/calibration" },
   openGraph: {
     title: "Accuracy — Bain Luck",

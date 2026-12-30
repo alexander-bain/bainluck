@@ -59,6 +59,7 @@ import {
 } from "@/lib/eventState";
 import { shippableCrestBadge, teamShortNames } from "@/lib/teamShortName";
 import { cleanDiscoverGameReason } from "@/lib/gameCard183AFlag";
+import { withReaderZone } from "@/lib/readerClock";
 import { PinIcon, pinTitle } from "@/components/PinButton";
 import { FirstTapActionNote, useFirstTapNote } from "@/components/FirstTapActionNote";
 
@@ -138,6 +139,7 @@ export interface EventCard183AProps {
   pinDisabled?: boolean;
   onPinToggle?: () => void;
   onCardClick?: () => void;
+  hideSportLabel?: boolean;
 }
 
 /**
@@ -841,10 +843,10 @@ export function formatPregameKickoff(
     nowDate.getDate(),
   ).getTime();
   const dayDiff = Math.round((startDay - todayDay) / 86_400_000);
-  const timeStr = dt.toLocaleTimeString("en-US", {
+  const timeStr = withReaderZone(dt.toLocaleTimeString("en-US", {
     hour: "numeric",
     minute: "2-digit",
-  });
+  }), dt);
   if (dayDiff === 0) {
     return `Today ${timeStr}`;
   }
@@ -1708,6 +1710,7 @@ export default function EventCard183A({
   pinDisabled = false,
   onPinToggle,
   onCardClick,
+  hideSportLabel = false,
 }: EventCard183AProps) {
   const pinNote = useFirstTapNote("pin");
   const rawSuspended =
@@ -2108,14 +2111,24 @@ export default function EventCard183A({
       href={`/events/${card.id}`}
       onClick={onCardClick}
       data-testid={`event-card-183a-${surface}`}
-      className="block rounded-xl border border-surface-border bg-surface-card p-4 transition-shadow hover:shadow-sm"
+      data-live-card={isLive && !isSuspended ? "true" : undefined}
+      className={`block rounded-xl border bg-surface-card p-4 transition-shadow hover:shadow-sm ${
+        isLive && !isSuspended
+          ? "border-accent-danger/35 border-l-[3px] border-l-accent-danger"
+          : "border-surface-border"
+      }`}
     >
       {/* Top header: League · State / Clock · EKG feed pulse · Shared Bookmark pin */}
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2 text-xs">
-          <span className="font-semibold uppercase tracking-wide text-text-secondary">
-            {sportLabel}
-          </span>
+          {!hideSportLabel && (
+            <span
+              data-testid="event-card-sport-label"
+              className="font-semibold uppercase tracking-wide text-text-secondary"
+            >
+              {sportLabel}
+            </span>
+          )}
           {isLive ? (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-danger/10 px-2 py-0.5 font-semibold text-accent-danger">
               <span className="h-1.5 w-1.5 rounded-full bg-accent-danger" />

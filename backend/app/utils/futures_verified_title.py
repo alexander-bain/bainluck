@@ -24,6 +24,15 @@ The sportsbook anchor is CURRENT-QUOTES-ONLY: it was observed alongside one
 poll batch (`futures_quote_identity`), so only an outcome refreshed at or after
 that poll may use it. An older leg never inherits a newly observed edition.
 
+THE REVIEWED GAME (#12540). Two of those dates moved while the season was being
+played: the sportsbook's event came to be dated in 2026, and Kalshi's row fell
+back to its last legal expiry in 2029. Each venue then looked like another
+edition, so all three pages printed one source. `TitleQuestion.games` writes each
+edition's season and kickoff down once, by hand. A sportsbook date inside that
+season is that edition. A Kalshi row is the edition its TICKER names, and a
+stored date that is only the backstop gives way to the reviewed kickoff. Any
+other date that disagrees still refuses, and so does an edition nobody reviewed.
+
 SETTLEMENT. Polymarket resolves to `Other` if nobody wins by its cutoff;
 Kalshi's latest expiration is a tail date years out. For the NAMED teams the
 question is the same only while the title game falls inside Polymarket's
@@ -65,6 +74,7 @@ __all__ = [
     "VERIFIED_TITLE",
     "CONTRIBUTOR_SOURCES",
     "ANCHOR_MAX_AGE",
+    "TitleGame",
     "TitleQuestion",
     "NFL_TITLE",
     "TITLE_QUESTIONS",
@@ -76,6 +86,7 @@ __all__ = [
     "OutcomeOverlay",
     "Composition",
     "parse_aware",
+    "read_odds_api_edition",
     "question_for",
     "member_of",
     "compose_members",
@@ -102,6 +113,16 @@ _FUTURE_SKEW = timedelta(minutes=5)
 
 
 @dataclass(frozen=True)
+class TitleGame:
+    """One edition of a title, reviewed by hand: its season and its kickoff."""
+
+    edition: str
+    #: After the previous edition's game, so no provider date is in two seasons.
+    opens: datetime
+    game_at: datetime
+
+
+@dataclass(frozen=True)
 class TitleQuestion:
     """One title question, named by every venue's own structure."""
 
@@ -116,6 +137,23 @@ class TitleQuestion:
     polymarket_slug_prefix: str
     #: How far apart two venues' dated instants for the title game may be.
     instant_tolerance: timedelta = timedelta(hours=6)
+    #: The reviewed editions, one line per season (#12540). A season with no line
+    #: here is decided by the venues' own dates alone.
+    games: tuple[TitleGame, ...] = ()
+
+    def game_for(self, edition: str) -> TitleGame | None:
+        return next((g for g in self.games if g.edition == edition), None)
+
+    def game_in_season(self, instant: datetime) -> TitleGame | None:
+        """The reviewed edition whose season holds ``instant``, if one does."""
+        return next(
+            (
+                g
+                for g in self.games
+                if g.opens <= instant <= g.game_at + self.instant_tolerance
+            ),
+            None,
+        )
 
     def kalshi_event_ticker(self, edition: str) -> str:
         return f"{self.kalshi_series}-{edition[-2:]}"
@@ -146,6 +184,14 @@ NFL_TITLE = TitleQuestion(
     odds_api_sport_key="americanfootball_nfl_super_bowl_winner",
     kalshi_series="KXSB",
     polymarket_slug_prefix="pro-football",
+    games=(
+        TitleGame(
+            edition="2027",
+            # The morning after the 2026 game, which kicked off on Feb 8.
+            opens=datetime(2026, 2, 9, 12, tzinfo=timezone.utc),
+            game_at=datetime(2027, 2, 14, 23, 30, tzinfo=timezone.utc),
+        ),
+    ),
 )
 
 #: Bounded on purpose: a question enters only with its own venue identities
@@ -169,6 +215,8 @@ class MarketFacts:
     mutually_exclusive: Optional[bool]
     resolution_date: Optional[datetime]
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    #: Kalshi's last legal expiry, where the row kept one. Never a game date.
+    expiration_time: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -238,6 +286,47 @@ def read_odds_api_anchor(
     return commence, polled
 
 
+def read_odds_api_edition(
+    metadata: Any, external_id: str | None, now: datetime
+) -> tuple[str, datetime, datetime] | Refusal:
+    """``(edition, title instant, polled_at)`` of an odds_api row's current event.
+
+    A provider date inside a reviewed season IS that edition and takes its
+    kickoff: the provider re-dates an open board while the season is played, so
+    the year alone put the 2027 board under 2026 (#12540). A date in a reviewed
+    year but outside its season is another edition's (after the game the board is
+    already next season's) and refuses. Every other board keeps the provider's
+    own year. The page's edition label and ``member_of`` both read this.
+    """
+    read = read_odds_api_anchor(metadata, external_id, now)
+    if isinstance(read, Refusal):
+        return read
+    commence, polled = read
+    year = str(commence.year)
+    for spec in TITLE_QUESTIONS:
+        if spec.odds_api_sport_key != external_id:
+            continue
+        game = spec.game_in_season(commence)
+        if game is not None:
+            return game.edition, game.game_at, polled
+        if spec.game_for(year) is not None:
+            return Refusal("edition_mismatch")
+    return year, commence, polled
+
+
+def _is_only_the_backstop(
+    stored: datetime, facts: MarketFacts, game: TitleGame
+) -> bool:
+    """Is a Kalshi row's stored date just its last legal expiry?
+
+    The date sweep's own test (``kalshi_resolution_sweep.SELECT_SQL``): at or past
+    the backstop the row kept, or no backstop kept to compare with. A backstop is
+    always later than the game, so an earlier date is a claim, and refuses.
+    """
+    backstop = parse_aware(facts.expiration_time)
+    return stored > game.game_at and (backstop is None or stored >= backstop)
+
+
 def question_for(facts: MarketFacts) -> Optional[TitleQuestion]:
     """The title question this row's own venue identity names, if any."""
     source = (facts.source or "").lower()
@@ -267,13 +356,13 @@ def member_of(
     if source == "odds_api":
         if facts.external_id != spec.odds_api_sport_key:
             return Refusal("not_this_question")
-        read = read_odds_api_anchor(meta, facts.external_id, now)
+        read = read_odds_api_edition(meta, facts.external_id, now)
         if isinstance(read, Refusal):
             return read
-        commence, polled = read
+        edition, instant, polled = read
         return Member(
-            "odds_api", facts.market_id, str(commence.year),
-            instant=commence, support_since=polled,
+            "odds_api", facts.market_id, edition,
+            instant=instant, support_since=polled,
         )
 
     if source == "kalshi":
@@ -289,7 +378,10 @@ def member_of(
         if instant is None:
             return Refusal("edition_instant_missing")
         if str(instant.year) != edition:
-            return Refusal("edition_mismatch")
+            game = spec.game_for(edition)
+            if game is None or not _is_only_the_backstop(instant, facts, game):
+                return Refusal("edition_mismatch")
+            instant = game.game_at
         return Member("kalshi", facts.market_id, edition, instant=instant)
 
     if source == "polymarket":

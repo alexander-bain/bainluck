@@ -3327,6 +3327,67 @@ def _extract_response_text(response: Any) -> str:
     return ""
 
 
+_SCOUT_BLOCK_TYPE_RE = re.compile(r"^[a-z_]{1,32}$")
+
+
+def _non_neg_int_or_none(value: Any) -> Optional[int]:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def _summarize_response_diagnostics(response: Any) -> dict[str, Any]:
+    """Return non-payload shape counts for a scout LLM response (#14644).
+
+    Never returns prompt, reply, or thinking text — only block type names,
+    thinking character count, and provider token counts so an empty reply can
+    be distinguished from a cut-off or thinking-only reply on the next run.
+    """
+    content_blocks = getattr(response, "content", None)
+    block_types: list[str] = []
+    seen_types: set[str] = set()
+    thinking_chars = 0
+    if isinstance(content_blocks, (list, tuple)):
+        for block in content_blocks:
+            raw_type = (
+                block.get("type")
+                if isinstance(block, Mapping)
+                else getattr(block, "type", None)
+            )
+            btype = (
+                raw_type
+                if isinstance(raw_type, str) and _SCOUT_BLOCK_TYPE_RE.fullmatch(raw_type)
+                else "other"
+            )
+            if btype not in seen_types and len(block_types) < 8:
+                seen_types.add(btype)
+                block_types.append(btype)
+            raw_thinking = (
+                block.get("thinking")
+                if isinstance(block, Mapping)
+                else getattr(block, "thinking", None)
+            )
+            if isinstance(raw_thinking, str):
+                thinking_chars += len(raw_thinking)
+    usage = getattr(response, "usage", None)
+    input_tokens = _non_neg_int_or_none(
+        usage.get("input_tokens")
+        if isinstance(usage, Mapping)
+        else getattr(usage, "input_tokens", None)
+    )
+    output_tokens = _non_neg_int_or_none(
+        usage.get("output_tokens")
+        if isinstance(usage, Mapping)
+        else getattr(usage, "output_tokens", None)
+    )
+    return {
+        "content_block_types": block_types,
+        "thinking_chars": thinking_chars,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+    }
+
+
 def _parse_json_object(raw_text: str) -> dict[str, Any]:
     text = (raw_text or "").strip()
     if text.startswith("```"):
@@ -3341,6 +3402,35 @@ def _parse_json_object(raw_text: str) -> dict[str, Any]:
     except json.JSONDecodeError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+_SCOUT_SET_START_RE = re.compile(r'\{\s*"slug"\s*:')
+
+
+def _read_proposed_sets(raw_text: str) -> tuple[list[Any], bool, int]:
+    """Read a set-writing reply as `(sets, whole, broken)`.
+
+    A reply that is not one whole JSON object (cut off at the length limit, or with one
+    bad set in it) used to cost the whole night: 8 of the 9 nights to Dec 23 staged
+    nothing (#14644). Each set is now read by itself. Complete ones are kept, a broken or
+    unfinished one is skipped and counted, and `whole` is False so the report says so.
+    """
+    sets = _parse_json_object(raw_text).get("sets")
+    if isinstance(sets, list):
+        return sets, True, 0
+    text = str(raw_text or "")
+    decoder = json.JSONDecoder()
+    kept: list[Any] = []
+    broken = pos = 0
+    while (match := _SCOUT_SET_START_RE.search(text, pos)) is not None:
+        try:
+            found, pos = decoder.raw_decode(text, match.start())
+        except json.JSONDecodeError:
+            broken += 1
+            pos = match.end()
+        else:
+            kept.append(found)
+    return kept, False, broken
 
 
 def _approved_examples_summary(
@@ -3658,21 +3748,34 @@ def run_scout_set_writing_pass(
             result.model,
         )
     raw_text = _extract_response_text(result.response)
-    payload = _parse_json_object(raw_text)
-    parse_failed = not isinstance(payload.get("sets"), list)
-    if parse_failed:
+    diag = _summarize_response_diagnostics(result.response)
+    raw_sets, whole, broken = _read_proposed_sets(raw_text)
+    if not whole:
         logger.warning(
-            "[discover-fun-scout] set-writing pass returned unparseable JSON on model %s (%d chars, stop_reason=%s)",
+            "[discover-fun-scout] set-writing reply was not whole JSON on model %s "
+            "(%d chars, stop_reason=%s, blocks=%s, thinking_chars=%d, "
+            "input_tokens=%s, output_tokens=%s): kept %d complete sets, skipped %d",
             result.model,
             len(raw_text),
             stop_reason,
+            diag["content_block_types"],
+            diag["thinking_chars"],
+            diag["input_tokens"],
+            diag["output_tokens"],
+            len(raw_sets),
+            broken,
         )
     if parse_status is not None:
-        parse_status["parse_failed"] = parse_failed
+        parse_status["parse_failed"] = not whole
         parse_status["stop_reason"] = stop_reason
         parse_status["raw_chars"] = len(raw_text)
+        parse_status["broken_sets"] = broken
+        parse_status["content_block_types"] = list(diag["content_block_types"])
+        parse_status["thinking_chars"] = diag["thinking_chars"]
+        parse_status["input_tokens"] = diag["input_tokens"]
+        parse_status["output_tokens"] = diag["output_tokens"]
     proposals: list[ScoutProposedSet] = []
-    for raw_set in payload.get("sets") or []:
+    for raw_set in raw_sets:
         if not isinstance(raw_set, Mapping):
             continue
         raw_ids = raw_set.get("member_ids") or []
@@ -3917,6 +4020,14 @@ def run_nightly_fun_scout(
         "proposed_set_count": len(proposals),
         "set_writing_parse_failed": bool(set_parse_status.get("parse_failed", False)),
         "set_writing_stop_reason": set_parse_status.get("stop_reason"),
+        "set_writing_raw_chars": set_parse_status.get("raw_chars"),
+        "set_writing_broken_sets": int(set_parse_status.get("broken_sets") or 0),
+        "set_writing_content_block_types": list(
+            set_parse_status.get("content_block_types") or []
+        ),
+        "set_writing_thinking_chars": set_parse_status.get("thinking_chars"),
+        "set_writing_input_tokens": set_parse_status.get("input_tokens"),
+        "set_writing_output_tokens": set_parse_status.get("output_tokens"),
         "validated_sets": validated,
         "rejected_sets": rejected,
         "carried_grades": carried_grades,

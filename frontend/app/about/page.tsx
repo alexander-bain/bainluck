@@ -295,7 +295,7 @@ export default function AboutPage() {
             <p className="text-caption text-text-secondary leading-relaxed">
               Bain Luck is for information and entertainment only. We don&rsquo;t encourage or
               facilitate gambling. Probabilities are derived from publicly available market data and
-              are not betting advice.
+              are not advice.
             </p>
             <p className="text-caption text-text-muted mt-4">
               Questions or bugs?{" "}

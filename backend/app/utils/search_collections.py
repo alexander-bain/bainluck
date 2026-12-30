@@ -43,6 +43,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services import container_discovery
+from app.utils import event_relations
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +173,12 @@ async def attach_search_collections(
     returned card list is a new dict, so a caller that has already written
     ``payload`` to the cache cannot have the cached body altered after the fact.
     """
+    # The common exit for full search, including cache hits. Headline
+    # selection must work independently of collection discovery switches.
+    from app.utils.search_instant_page import promote_market
+
+    if not titles_only:
+        payload = promote_market(payload)
     try:
         if not search_collections_enabled():
             return payload
@@ -196,6 +203,23 @@ async def attach_search_collections(
         nonlocal degraded
         from app.utils.roundup_containers import ROUNDUP_PRODUCERS
 
+        reader = event_relations.hub_reader
+        if tokens and reader is not None and reader.enabled():
+            matches = set() if titles_only else set(_page_market_ids(payload))
+            pages = await reader.published_hubs(budget=min(0.25, timeout_s / 2))
+            for page in pages:
+                terms = [page["title"]]
+                if not titles_only:
+                    terms.extend(link["name"] for link in page["members"])
+                if not (_matches(tokens, terms) or matches.intersection(page["covered_market_ids"])):
+                    continue
+                if sport_key and not await _roundup_matches_sport(db, page, sport_key):
+                    continue
+                cards.append(reader.summary(page))
+                if len(cards) >= SEARCH_COLLECTIONS_CAP:
+                    break
+            if cards:
+                return
         named_roundup = bool(tokens) and any(
             getattr(producer, "stage", "public") != "preview"
             and _matches(tokens, _producer_search_terms(producer))
@@ -347,7 +371,6 @@ async def _append_roundup_matches(
     db: Any, cards: list[dict], tokens: tuple[str, ...], *, sport_key: str | None = None
 ) -> bool:
     """Search the same licensed, cached sets their cards and pages already read."""
-    from app.utils.container_presentation import container_destination
     from app.utils.roundup_containers import (
         ROUNDUP_PRODUCERS,
         evaluate_roundup_producer,
@@ -413,27 +436,53 @@ async def _append_roundup_matches(
         if games + markets == 0:
             continue
         cards.append(
-            {
-                "type": "collection",
-                "id": header["id"],
-                "slug": producer.slug,
-                "name": header["name"],
-                "text": header["name"],
-                "state": "published",
-                "revision": page["revision"],
-                "game_count": games,
-                "question_count": markets,
-                "destination": container_destination(producer.slug),
-            }
+            build_collection_summary(
+                card_id=header["id"],
+                slug=producer.slug,
+                name=header["name"],
+                revision=page["revision"],
+                game_count=games,
+                question_count=markets,
+            )
         )
     return failed
+
+
+def build_collection_summary(
+    *,
+    card_id: str,
+    slug: str,
+    name: str,
+    revision: Any,
+    game_count: int,
+    question_count: int,
+    edition: dict | None = None,
+) -> dict:
+    """Single approved builder for published Search collection summary cards."""
+    from app.utils.container_presentation import container_destination
+
+    card = {
+        "type": "collection",
+        "id": card_id,
+        "slug": slug,
+        "name": name,
+        "text": name,
+        "state": "published",
+        "revision": revision,
+        "game_count": game_count,
+        "question_count": question_count,
+        "destination": container_destination(slug),
+    }
+    if edition is not None:
+        card["edition"] = edition
+    return card
 
 
 async def _roundup_matches_sport(db: Any, page: dict, sport_key: str) -> bool | None:
     """Apply the search's sport key to the set's canonical member rows."""
     from sqlalchemy import text
 
-    ids = {"event": set(), "market": set()}
+    ids = {"event": set(), "market": set(page.get("covered_market_ids") or ())}
     for section in page.get("sections") or []:
         for member in section.get("members") or []:
             if member.get("type") in ids:

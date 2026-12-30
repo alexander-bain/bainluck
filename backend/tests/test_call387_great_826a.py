@@ -276,7 +276,8 @@ def test_load_owner_kept_triage_cards_includes_owner_great(monkeypatch: pytest.M
     assert result == []
     assert len(captured_sql) >= 1
     sql_text, params = captured_sql[0]
-    assert "ranking_grades.grade IN" in sql_text
+    assert "row_number() OVER" in sql_text
+    assert ".grade IN" in sql_text
     flattened: set[str] = set()
     for val in params.values():
         if isinstance(val, (list, tuple, set)):

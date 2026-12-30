@@ -282,7 +282,9 @@ def test_live_game_price_tick_reverified_equal_is_not_flagged_as_disagreement():
     assert result["overall_status"] == "PASS"
     assert result["list_vs_page"]["disagreements_count"] == 0
     assert result["list_vs_page"]["live_tick_drifts_count"] == 1
-    assert "- **Live Tick Drifts (re-verified equal):** `1`" in render_markdown_report(result)
+    report = render_markdown_report(result)
+    assert "- **Live Tick Drifts (re-verified equal):** `1`" in report
+    assert "- **Left the list before the recheck (status changed):** `0`" in report
 
 
 def test_live_game_persistent_mismatch_still_fails():
@@ -944,6 +946,10 @@ def test_live_game_transitioned_to_suspended_off_live_list_is_drift_not_incomple
     assert result["list_vs_page"]["live_tick_drifts_count"] == 1
     drift = result["list_vs_page"]["live_tick_drifts"][0]
     assert drift["reason"] == "status_transitioned_off_surface:live->suspended"
+    # A game that left the list did not match on the recheck (#13893).
+    report = render_markdown_report(result)
+    assert "- **Live Tick Drifts (re-verified equal):** `0`" in report
+    assert "- **Left the list before the recheck (status changed):** `1`" in report
     assert drift["detail_status"] == "suspended"
     assert "completed_list" not in drift
 

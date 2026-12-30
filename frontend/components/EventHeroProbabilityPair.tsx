@@ -504,7 +504,7 @@ export default function EventHeroProbabilityPair({
         ) : (
           !venueSettled && (
             <span className="text-lg font-semibold text-text-muted leading-none">
-              {started ? "No price" : "No price yet"}
+              {started ? ATLAS_STATE_COPY.noRecentPrice : "No probability yet"}
             </span>
           )
         )}

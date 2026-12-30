@@ -8,6 +8,7 @@ import RepoRefLink from "@/components/evals/RepoRefLink";
 import ResultChip from "@/components/evals/ResultChip";
 import TruthChip from "@/components/evals/TruthChip";
 import { TESTS_FOR_TESTS_COPY as COPY } from "@/lib/evals/copy";
+import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
 import type { ReviewerCase, ReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { biteTruth, type Scoreboard } from "@/lib/evals/scoreboard";
 import { issueRef, pacificClockLabel, pacificDayLabel, type MeasuredTruth } from "@/lib/evals/truth";
@@ -106,8 +107,48 @@ function CaseDetail({ c }: { c: ReviewerCase }) {
   );
 }
 
+/** How the study came out: the tries with a result, apart from everything that was planned. */
+function StudyEnd({
+  study,
+  results,
+  noResult,
+}: {
+  study: ReviewerStudy;
+  results: ReviewerResults;
+  noResult: NonNullable<ReviewerResults["noResult"]>;
+}) {
+  const truth: MeasuredTruth = { kind: "last_run", asOf: results.asOf, source: results.receipt };
+  const { mistakes, harmless } = reviewerTally(results, study);
+  const n = (value: number) => (
+    <Figure truth={truth} value={String(value)}>
+      {String(value)}
+    </Figure>
+  );
+  return (
+    <p className="text-caption text-text-primary" data-testid="evals-reviewer-study-end">
+      {COPY.studyEndBefore} <time dateTime={results.asOf}>{pacificDayLabel(results.asOf)}</time>
+      {COPY.studyEndCaught} {n(mistakes.right)} {COPY.studyEndOf} {n(mistakes.reviewed)} {COPY.studyEndPassed}{" "}
+      {n(harmless.right)} {COPY.studyEndOf} {n(harmless.reviewed)}. {COPY.studyEndNotAll}{" "}
+      {n(noResult.lost + noResult.neverRan)} {COPY.studyEndOf} {n(results.planned)} {COPY.studyEndNoResult}{" "}
+      {n(mistakes.planned - mistakes.reviewed)} {COPY.studyEndOnBugs} {n(harmless.planned - harmless.reviewed)}{" "}
+      {COPY.studyEndOnHealthy} {n(noResult.lost)} {COPY.studyEndLost} {n(noResult.neverRan)} {COPY.studyEndNeverRan}{" "}
+      {COPY.studyEndUsed} {n(study.cases.filter((c) => c.kind === "control").length)} {COPY.studyEndFewer}{" "}
+      <RepoRefLink repoRef={issueRef(12515)} /> {COPY.studyEndAsksFor}{" "}
+      <a
+        href={results.receipt.href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-accent-brand hover:underline"
+      >
+        {COPY.studyEndLink}
+      </a>
+      .
+    </p>
+  );
+}
+
 /** The planted-bug grid: ten bugs and five healthy changes, each with the AI reviewer's result. */
-function ReviewerGrid({ study }: { study: ReviewerStudy }) {
+function ReviewerGrid({ study, results }: { study: ReviewerStudy; results: ReviewerResults | null }) {
   const [selectedId, setSelectedId] = useState(study.cases[0].id);
   const truth: MeasuredTruth = { kind: "last_run", asOf: study.asOf, source: study.receipt };
   const bugs = study.cases.filter((c) => c.kind === "defect");
@@ -155,17 +196,18 @@ function ReviewerGrid({ study }: { study: ReviewerStudy }) {
             rel="noopener noreferrer"
             className="text-accent-brand hover:underline"
           >
-            {COPY.fullStudyLink}
+            {COPY.fullStudyFirstLink}
           </a>
           .
         </p>
       )}
+      {results?.noResult && <StudyEnd study={study} results={results} noResult={results.noResult} />}
       <p className="text-micro text-text-tertiary">{COPY.pickHint}</p>
       {grid(bugs, COPY.bugsHeading, "defect")}
       {grid(healthy, COPY.healthyHeading, "control")}
       <CaseDetail c={selected} />
       {study.dropped && (
-        <p className="text-caption text-text-secondary">
+        <p className="text-caption text-text-secondary" data-testid="evals-reviewer-dropped">
           {COPY.droppedBefore} <RepoRefLink repoRef={issueRef(study.dropped.issue)} />.
         </p>
       )}
@@ -174,12 +216,20 @@ function ReviewerGrid({ study }: { study: ReviewerStudy }) {
 }
 
 /** "Tests for the tests" — the bite audit and the AI code reviewer's study. */
-export default function TestsForTheTests({ board, study }: { board: Scoreboard | null; study: ReviewerStudy | null }) {
+export default function TestsForTheTests({
+  board,
+  study,
+  results = null,
+}: {
+  board: Scoreboard | null;
+  study: ReviewerStudy | null;
+  results?: ReviewerResults | null;
+}) {
   return (
     <EvalsSection id="tests-for-tests" title={COPY.title} lead={COPY.lead} detail={COPY.detail}>
       <div className="space-y-6">
         {board && <BiteMeter board={board} />}
-        {study && <ReviewerGrid study={study} />}
+        {study && <ReviewerGrid study={study} results={results} />}
       </div>
     </EvalsSection>
   );

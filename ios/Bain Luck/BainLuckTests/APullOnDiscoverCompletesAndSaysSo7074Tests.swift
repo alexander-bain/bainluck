@@ -227,7 +227,7 @@ final class APullOnDiscoverCompletesAndSaysSo7074Tests: XCTestCase {
         XCTAssertNotNil(
             vm.error,
             "the refresh failed and left `error` nil, so `refreshFeed` reads success and shows "
-            + "'Checked just now' over a feed that was never refreshed."
+            + "'Up to date' over a feed that was never refreshed."
         )
     }
 
@@ -328,7 +328,7 @@ final class APullOnDiscoverCompletesAndSaysSo7074Tests: XCTestCase {
 
         XCTAssertFalse(ok.offersRetry, "a refresh that worked is offering the reader a retry")
         XCTAssertTrue(bad.offersRetry, "the failure notice carries no way to answer it")
-        XCTAssertTrue(ok.decays, "'Checked just now' will still be on screen ten minutes from now")
+        XCTAssertTrue(ok.decays, "'Up to date' will still be on screen ten minutes from now")
         XCTAssertFalse(
             bad.decays,
             "the failure notice clears itself, so the reader's only notice of the failure — and the retry "

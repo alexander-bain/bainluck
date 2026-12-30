@@ -43,9 +43,11 @@ export default function EndOfFeedCard({
           now states what the feed holds. */}
       <p className="text-sm text-text-secondary mt-1">
         {/* Two whole sentences rather than one prefix and a shared tail: with an
-            empty prefix the tail opened the line lowercase (CERT-558 P3). */}
+            empty prefix the tail opened the line lowercase (CERT-558 P3).
+            #14732 — "cards", because that is what `count` counts: a set of several
+            markets is one card. */}
         {count > 0
-          ? `${count} markets explored — that is every market in your feed right now.`
+          ? `${count} ${count === 1 ? "card" : "cards"} explored — that is every market in your feed right now.`
           : "That is every market in your feed right now."}
       </p>
       {hiddenSportsNotice && (

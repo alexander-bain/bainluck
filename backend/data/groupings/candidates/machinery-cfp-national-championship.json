@@ -31,7 +31,7 @@
         "atom_query": {
           "kind": "markets",
           "fun_sub_tag": "batch7-cfp-champion",
-          "shape": "field",
+          "shape": "any",
           "order_by": "lead_prob_desc",
           "min_items": 1,
           "max_items": 1,
@@ -41,18 +41,17 @@
         }
       },
       {
-        "key": "cfp_conferences",
-        "title": "Conference Championship Races",
-        "item_noun": "conferences",
-        "note": "Leading contenders across the Big Ten, Big 12, Pac-12, and SEC title races.",
+        "key": "cfp_title_game",
+        "title": "The Title Game",
+        "item_noun": "markets",
+        "note": "Who meets in the final, how it ends, and the chance of a champion from Texas.",
         "atom_query": {
           "kind": "markets",
-          "fun_sub_tag": "batch7-cfp-conferences",
-          "shape": "field",
-          "order_by": "closeness_to_50",
-          "min_items": 3,
-          "max_items": 4,
-          "max_outcomes": 3,
+          "fun_sub_tag": "batch7-cfp-title-game",
+          "order_by": "lead_prob_desc",
+          "min_items": 2,
+          "max_items": 3,
+          "max_outcomes": 1,
           "initial_visible_limit": 3,
           "min_lifetime_volume": 1
         }

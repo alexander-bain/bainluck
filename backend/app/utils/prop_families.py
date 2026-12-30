@@ -595,6 +595,10 @@ def _settled_status(market: dict, outcome: dict | None) -> tuple[bool, str | Non
     return settled, result
 
 
+#: A title subject that asks which side: "First Team", "Last Team".
+_TEAM_SLOT_RE = re.compile(r"\bteam$", re.IGNORECASE)
+
+
 def _market_row_prob(outcomes: list[dict]) -> tuple[float | None, str | None, dict | None]:
     """For a single-entity market, derive the representative probability.
 
@@ -677,6 +681,26 @@ def _make_row(
     }
 
 
+def _another_side_won(entity: str, winner: dict | None, market: dict) -> bool:
+    """True when a graded "which team" market was won by someone else (#11545).
+
+    Arsenal's page printed "✓ WON" for Chelsea's first goal: the grade belongs
+    to the market's winner, and the row prints it as the page team's. Read only
+    where the subject is a team slot ("... First Team"), so the winning outcome
+    is a side; a player or Yes/No winner is never judged by the team's name.
+    """
+    name = (winner or {}).get("name")
+    team_names = market.get("page_team_names")
+    if not (winner and winner.get("is_winner") and team_names):
+        return False
+    if not _TEAM_SLOT_RE.search(entity) or _is_generic_outcome(name):
+        return False
+    # Imported here: only the team page asks, and the matcher is a large module.
+    from app.utils.prediction_market_matching import _outcome_names_team
+
+    return not any(_outcome_names_team(name, team) for team in team_names)
+
+
 def _rows_for_market(market: dict, fk: str) -> list[dict]:
     name = market.get("name") or market.get("market_name") or ""
     source = (market.get("source") or "").lower()
@@ -698,6 +722,8 @@ def _rows_for_market(market: dict, fk: str) -> list[dict]:
             # Kraken page) or was withdrawn (Polymarket archived Quinn Hughes).
             # Neither is this team's story; the row printed "No result" beside
             # the leg's last price. A leg that won keeps its row.
+            return []
+        if _another_side_won(entity_from_name, winner, market):
             return []
         row = _make_row(
             entity=entity_from_name, market_id=market_id, outcome_id=None,
@@ -1274,6 +1300,10 @@ def group_prop_families(markets: list[dict]) -> list[dict]:
     Only families with >= 2 DISTINCT entities are emitted (a single market
     is not a family).  Cross-source duplicate entity rows are collapsed
     (bug a); settled rows are labelled settled, not live (bug b).
+
+    A market carrying ``page_team_names`` (the team page's spellings) is left
+    off when it is a finished "which team" market another side won. Families with
+    a live row come before families that are all finished.
     """
     families: "OrderedDict[str, list[tuple[str | None, dict]]]" = OrderedDict()
     for m in markets or []:
@@ -1334,5 +1364,8 @@ def group_prop_families(markets: list[dict]) -> list[dict]:
             }
         )
 
-    result.sort(key=lambda f: -f["entity_count"])
+    # #11545: a finished race keeps its results but never leads a live one.
+    result.sort(
+        key=lambda f: (all(r.get("settled") for r in f["rows"]), -f["entity_count"])
+    )
     return result

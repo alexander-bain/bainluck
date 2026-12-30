@@ -57,9 +57,26 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
     }
 
     private struct CapturedNode {
-        let key: String
+        /// The identifier, or the beginning of the spoken text. Not always unique, see `moves`.
+        let name: String
         let label: String
         let rect: CGRect
+    }
+
+    /// One element in two snapshots: how far it moved, and how much its height changed.
+    private struct Move {
+        let node: CapturedNode
+        let dx: CGFloat
+        let dy: CGFloat
+        let dh: CGFloat
+        var size: CGFloat { max(abs(dx), max(abs(dy), abs(dh))) }
+
+        init(from old: CapturedNode, to new: CapturedNode) {
+            node = new
+            dx = new.rect.minX - old.rect.minX
+            dy = new.rect.minY - old.rect.minY
+            dh = new.rect.height - old.rect.height
+        }
     }
 
     private struct SceneClockPhaseHost<Content: View>: View {
@@ -283,7 +300,6 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
 
     private func snapshotNodes(in root: UIView) -> [CapturedNode] {
         var list: [CapturedNode] = []
-        var counts: [String: Int] = [:]
         var visited = Set<ObjectIdentifier>()
 
         func walk(_ obj: NSObject) {
@@ -301,10 +317,8 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
             if !rawIdent.isEmpty || !rawLabel.isEmpty {
                 let frame = (obj as? UIView).map { $0.convert($0.bounds, to: nil) } ?? obj.accessibilityFrame
                 if frame.width > 1, frame.height > 1, !rawLabel.contains("Vertical scroll bar"), !rawLabel.contains("Horizontal scroll bar") {
-                    let base = !rawIdent.isEmpty ? rawIdent : String(rawLabel.prefix(36))
-                    let n = (counts[base] ?? 0) + 1
-                    counts[base] = n
-                    list.append(CapturedNode(key: "\(base)#\(n)", label: rawLabel.isEmpty ? rawIdent : rawLabel, rect: frame))
+                    let name = !rawIdent.isEmpty ? rawIdent : String(rawLabel.prefix(36))
+                    list.append(CapturedNode(name: name, label: rawLabel.isEmpty ? rawIdent : rawLabel, rect: frame))
                 }
             }
 
@@ -327,28 +341,62 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
         return list
     }
 
+    /// What every element did between two snapshots. Elements are matched by name, and copies with the
+    /// same name in the order in which the walk met them.
+    ///
+    /// That order alone is not enough. A game that is pinned and also stands in its league is on the page
+    /// twice, with the same spoken text, and an update can change the order in which UIKit hands out the
+    /// rows of a list although neither card moved. So copies are matched by their place as well, each
+    /// with the nearest one, and the match that moves them less counts (#12982). When the page really
+    /// jumps, at least one copy has nothing left at its old place, and both matches say so.
+    private func moves(_ before: [CapturedNode], _ after: [CapturedNode]) -> [Move] {
+        func matchedAsMet(_ old: [CapturedNode], _ new: [CapturedNode]) -> [Move] {
+            zip(old, new).map { Move(from: $0, to: $1) }
+        }
+        func matchedByPlace(_ old: [CapturedNode], _ new: [CapturedNode]) -> [Move] {
+            var free = new
+            var result: [Move] = []
+            for copy in old {
+                let candidates = free.map { Move(from: copy, to: $0) }
+                guard let nearest = candidates.indices.min(by: { candidates[$0].size < candidates[$1].size }) else { break }
+                result.append(candidates[nearest])
+                free.remove(at: nearest)
+            }
+            return result
+        }
+        func largest(_ moves: [Move]) -> CGFloat {
+            moves.map(\.size).max() ?? 0
+        }
+
+        let earlier = Dictionary(grouping: before, by: \.name)
+        let later = Dictionary(grouping: after, by: \.name)
+        var result: [Move] = []
+        var done = Set<String>()
+        for name in after.map(\.name) where done.insert(name).inserted {
+            let old = earlier[name] ?? []
+            let new = later[name] ?? []
+            let asMet = matchedAsMet(old, new)
+            let byPlace = matchedByPlace(old, new)
+            result.append(contentsOf: largest(byPlace) < largest(asMet) ? byPlace : asMet)
+        }
+        return result
+    }
+
     private func maxDiff(before: [CapturedNode], after: [CapturedNode], ignorePrefix: [String] = []) -> (shift: CGFloat, note: String) {
         guard before.count >= 2 && after.count >= 2 else {
             return (max(0, CGFloat(after.count - before.count)), "Sparse nodes (\(before.count) -> \(after.count))")
         }
-        let byKey = Dictionary(before.map { ($0.key, $0) }, uniquingKeysWith: { f, _ in f })
-        var maxShift: CGFloat = 0
-        var note = "Held still (\(before.count) nodes)"
-        for node in after {
-            if ignorePrefix.contains(where: { node.label.hasPrefix($0) || node.key.hasPrefix($0) }) { continue }
-            guard let prev = byKey[node.key] else { continue }
-            let dx = node.rect.minX - prev.rect.minX
-            let dy = node.rect.minY - prev.rect.minY
-            let dh = node.rect.height - prev.rect.height
-            let s = max(abs(dx), max(abs(dy), abs(dh)))
-            if s > maxShift {
-                maxShift = s
-                if s > 1.0 {
-                    note = "\"\(node.label.prefix(26))\" Δx=\(String(format: "%.1f", dx))pt Δy=\(String(format: "%.1f", dy))pt hΔ=\(String(format: "%.1f", dh))pt (\(before.count)->\(after.count))"
-                }
-            }
+        let compared = moves(before, after).filter { move in
+            !ignorePrefix.contains { move.node.label.hasPrefix($0) || move.node.name.hasPrefix($0) }
         }
-        return (maxShift, note)
+        let shift = compared.map(\.size).max() ?? 0
+        guard shift > 1.0, let first = compared.first(where: { $0.size == shift }) else {
+            return (shift, "Held still (\(before.count) nodes)")
+        }
+        // A page that jumps moves nearly all of them, a single row that grows only what is below it.
+        let moved = compared.filter { $0.size > 1.0 }.count
+        let distance = String(format: "Δx=%.1fpt Δy=%.1fpt hΔ=%.1fpt", first.dx, first.dy, first.dh)
+        return (shift, "\"\(first.node.label.prefix(26))\" \(distance) (\(before.count)->\(after.count)), \(moved) of \(compared.count) moved")
     }
 
     // MARK: - Fixtures (strictly synthetic, made-up names/data)

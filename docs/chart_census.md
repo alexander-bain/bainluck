@@ -63,14 +63,14 @@ The single most-reused real chart; the backbone of every event-concept chart via
 - **Duplication (class B):** `[L2-151]` the genuinely-identical minute-bucket / point-seed / gap-fill primitives now live in the shared `lib/chartTimeline.ts`; each chart still owns its column shapes, domain derivation, and time-range vocabulary (the remaining, intentionally-coupled scaffolding). The two `type="monotone"` smoothing violations that class B also carried are resolved (both linear).
 
 ### 4. `components/CalibrationChart.tsx` — reliability diagram (hand-rolled SVG)
-- **Surfaces:** `app/calibration/page.tsx` (public), `app/admin/source-intelligence/page.tsx`.
+- **Surfaces:** `app/calibration/page.tsx` (public), `app/admin/_views/SourcesView.tsx`.
 - **Type:** predicted-vs-actual scatter + connecting `<polyline>`, perfect-calibration diagonal, ±5pp band, CI error bars. Distribution kernel, not time-series.
 - **Axis:** BOTH axes **FIXED 0–100%** (`px`/`py` map 0–100, lines 50–51; grid every 10%).
 - **Color:** per-series `s.color`; dot radius ∝ √(n/maxN); thin buckets (`n < thinFloor`, default 30) faded + dashed.
 - **Smoothing:** ✅ NONE — raw `<polyline>` (line 107). **Chrome:** grid, axis labels, wrapping legend, `<title>` tooltips, dot-size key. Minimal.
 
 ### 5. `components/DisagreementChart.tsx` — multi-source win-prob (hand-rolled SVG)
-- **Surfaces:** `app/admin/source-intelligence/page.tsx` ONLY (admin).
+- **Surfaces:** `app/admin/_views/SourcesView.tsx` ONLY (admin).
 - **Axis:** Y 0–100% fixed (grid `[0,0.25,0.5,0.75,1]`), X time-based linear.
 - **Color:** `SOURCE_COLORS` (lines 5–12) — near-copy of OddsChart's config with a different betting color (`#374151` vs `#0f172a`).
 - **Smoothing:** ✅ NONE — `<polyline>` (line 123). **Chrome:** grid, time axis, rotated y-label, inline legend.
@@ -108,7 +108,7 @@ The single most-reused real chart; the backbone of every event-concept chart via
 - **Status:** removed. EventLeaderboard now renders the shared **`components/Sparkline.tsx`** (`domain={[0,1]}`, trend color). *(Historical: `<polyline>` straight segments citing the "D1 bind" no-smoothing rule; trend-based color (green up / danger down / muted flat); `<2` points → null.)*
 
 ### 14. `components/story/CaseStudyChart.tsx` — case-study visual (SVG, server-safe) — **`[L2-150]` line variant folded**
-- **Surfaces:** `components/story/CaseStudyCard.tsx` (data from `lib/story-content.ts`; rendered only from the two `"use client"` pages `app/about` + `app/admin/story`).
+- **Surfaces:** `components/story/CaseStudyCard.tsx` (data from `lib/story-content.ts`; rendered only from the `"use client"` page `app/about`).
 - **Type:** `[L2-150]` the `type:"line"` variant (prob line + 50% ref + annotated moment + caption) now delegates entirely to the shared **`components/Sparkline.tsx`** (`area="flat" referenceValue={50} annotation={…} caption={…} domain={[0,100]}`); CaseStudyChart keeps only its `type:"bars"` (DOM bars) renderer + the type dispatcher. **Axis:** prob 0–100 fixed. **Smoothing:** ✅ NONE — `M/L`. It therefore stays counted as an implementation for its **bars** kernel (d), not the single-market line kernel (c).
 
 ### 15. `components/FuturesHero.tsx` — inline mini sparkline (SVG) — **`[L2-150]` replaced by shared `Sparkline`**

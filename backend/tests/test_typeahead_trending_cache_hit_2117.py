@@ -44,6 +44,8 @@ trending read before that time is probably these two — read the member names.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 import json
 
 import pytest
@@ -319,9 +321,7 @@ def test_both_return_paths_go_through_one_recording_helper():
     """
     from pathlib import Path
 
-    src = (
-        Path(__file__).resolve().parents[1] / "app" / "routes" / "events.py"
-    ).read_text()
+    src = events_and_search_source()
 
     assert src.count("def _record_trending(") == 1
     assert src.count("_suppress_trending_write.get()") == 1, (

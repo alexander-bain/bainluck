@@ -66,7 +66,8 @@ class _CountingClient:
         self.calls: list[str] = []
         self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=self._create))
 
-    def _create(self, *, model, messages, max_tokens, temperature):
+    def _create(self, *, messages, **_request):
+        # The rest of the request follows the model of the day (#11042).
         self.calls.append(messages[0]["content"])
         msg = types.SimpleNamespace(content="The Giants are set to face the Dodgers this weekend.")
         return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)])

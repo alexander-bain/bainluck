@@ -221,7 +221,7 @@ def _delivery_age_s(delivery, now_epoch):
 
 def build_schedule_adherence(
     beat_schedule, metrics, label_map, deliveries=None, now_epoch=None,
-    matched=None, lease_declines=None,
+    matched=None, lease_declines=None, job_time=None,
 ):
     """Grade every beat entry's schedule adherence. Pure — no Redis, no celery.
 
@@ -252,6 +252,12 @@ def build_schedule_adherence(
     dropped, because "beat is publishing into a void" is the sharpest reading
     that row can carry and it is invisible to every counter taken below the
     delivery boundary.
+
+    ``job_time`` (#3466) is ``app.tasks.job_time.report``: how long each job kept a
+    worker busy over the last 24 full hours, recorded for every job whether or not its
+    code asks. Each entry, graded or not, says its own seconds (``busy_s``; ``None`` is
+    "no time recorded", never 0). It does not touch the verdict: a job can be on time
+    and still take half a worker.
     """
     import time as _time
 
@@ -264,6 +270,7 @@ def build_schedule_adherence(
     deliveries = deliveries or {}
     matched = matched or {}
     lease_declines = lease_declines or {}
+    busy_s = (job_time or {}).get("busy_s_by_job") or {}
 
     graded = {}
     unmapped = []
@@ -294,6 +301,7 @@ def build_schedule_adherence(
                 # unreadable.
                 "matched_emitted": e.get("emitted"),
                 "matched_delivered": e.get("delivered"),
+                "busy_s": busy_s.get(full_name),
             })
             continue
         # No metrics row at all means completions are UNKNOWN, not zero. Passing
@@ -348,6 +356,7 @@ def build_schedule_adherence(
             newest_delivery_age_s=_delivery_age_s(d, now_epoch),
             counter_ttl_s=float(WINDOW_COUNTER_TTL),
         )
+        graded[full_name]["busy_s"] = busy_s.get(full_name)
 
     lapping = find_lapping(graded)
     counts = {}
@@ -366,6 +375,12 @@ def build_schedule_adherence(
         "arm_counts": _arm_counts(graded),
         "lapping": lapping,
         "unmapped": unmapped,
+        # #3466: work against room, per worker, and which scheduled jobs it can't speak
+        # for. ``None`` when Redis could not be read.
+        "worker_time": job_time and {
+            **{k: v for k, v in job_time.items() if k != "busy_s_by_job"},
+            "scheduled_without_time": sorted(set(intervals) - set(busy_s)),
+        },
         "all": graded,
     }
 
@@ -416,7 +431,7 @@ async def celery_schedule_adherence(
     """
     _check_admin_secret(secret, request=request)
 
-    from app.tasks import celery_app
+    from app.tasks import celery_app, job_time
     from app.tasks.redis_state import (
         get_all_lease_declines,
         get_all_task_deliveries,
@@ -432,6 +447,7 @@ async def celery_schedule_adherence(
         get_all_task_deliveries(),
         matched=get_matched_emit_delivery(),
         lease_declines=get_all_lease_declines(),
+        job_time=job_time.report(job_time.read_hours()),
     )
 
 

@@ -1,0 +1,72 @@
+.wins {
+  flex: 1;
+  width: 100%;
+  table-layout: fixed;
+  margin-bottom: 14px;
+  border-collapse: collapse;
+  font-size: 14px;
+  text-align: center;
+}
+.wins th {
+  font-weight: 650;
+}
+.wins th:first-child {
+  width: 45%;
+  text-align: left;
+}
+.wins thead th {
+  padding-bottom: 6px;
+  font-size: 13px;
+  color: var(--kit-secondary);
+}
+.wins tr {
+  border-bottom: 1px solid var(--surface-border);
+}
+.wins tbody tr:last-child {
+  border: none;
+}
+.wins a {
+  display: flex;
+  container-type: inline-size;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+.wins a:hover {
+  text-decoration: underline;
+}
+.wins img {
+  flex: none;
+  object-fit: contain;
+}
+.wins svg {
+  display: inline;
+  color: var(--kit-secondary);
+}
+.wins td span {
+  display: block;
+  padding: 8px 0;
+  margin: 0 2px;
+  border-radius: 8px;
+}
+.wins th:nth-child(3) {
+  color: var(--kit-accent);
+}
+.wins td:nth-child(3) span {
+  color: var(--kit-inverse);
+  background: var(--kit-accent);
+  font-weight: 750;
+}
+@container (max-width: 147px) {
+  .wins a span { font-size: 13px; }
+  .wins img { width: 22px; height: 22px; }
+}
+@container (max-width: 129px) {
+  .wins img { display: none; }
+}
+@media (max-width: 370px) {
+  .wins { font-size: 13px; }
+}

@@ -5,11 +5,12 @@ that can sum well over 100%.  The politics route must normalize these before
 returning them to the frontend.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from app.routes.politics import (
     _build_presidential,
+    _combined_history,
     _market_row,
     _normalize_outcome_probs,
 )
@@ -377,3 +378,80 @@ class TestBuildPresidentialNormalization:
         assert by_name["Jon Ossoff"]["merged"] == 37.5
         assert by_name["Jon Ossoff"]["merged"] != 0.0
 
+
+# ---------------------------------------------------------------------------
+# #11949 — the trend line is the same combined number as the bar beside it
+# ---------------------------------------------------------------------------
+
+
+class TestCombinedHistory:
+    _T0 = datetime(2020, 1, 1, tzinfo=timezone.utc)
+
+    def _rows(self, *readings):
+        return [
+            (self._T0 + timedelta(hours=i), venue, probability)
+            for i, (venue, probability) in enumerate(readings)
+        ]
+
+    def test_two_steady_venues_draw_a_flat_line(self):
+        """13.5 on one site and 17.0 on the other is one steady 15.25, not a zigzag."""
+        rows = self._rows(
+            ("kalshi", 0.135),
+            ("polymarket", 0.17),
+            ("polymarket", 0.17),
+            ("kalshi", 0.135),
+            ("polymarket", 0.17),
+        )
+        line = _combined_history(rows)
+        assert {chance for _, chance in line} == {15.25}
+        # It starts once both sites have been read, and keeps every reading after.
+        assert [at for at, _ in line] == [at for at, _, _ in rows[1:]]
+
+    def test_a_real_move_on_one_site_still_shows(self):
+        line = _combined_history(
+            self._rows(("kalshi", 0.20), ("polymarket", 0.20), ("kalshi", 0.30))
+        )
+        assert [chance for _, chance in line] == [20.0, 25.0]
+
+    def test_the_last_reading_rounds_to_the_number_on_the_bar(self):
+        """12.46% is 12% on the bar. Kept as 12.5, a tapped reading said 13%."""
+        [(_, last)] = _combined_history(self._rows(("polymarket", 0.1246)))
+        assert last == 12.46
+
+    def test_one_venue_is_unchanged(self):
+        rows = self._rows(("polymarket", 0.211), ("polymarket", 0.25))
+        assert [chance for _, chance in _combined_history(rows)] == [21.1, 25.0]
+        assert _combined_history([]) == []
+
+
+def test_every_candidate_carries_the_whole_percent_of_its_own_chance():
+    # Made-up people whose chances add to 64%, so the field is not scaled. 12.46% is 12;
+    # rounded to 12.5 first, a page would print 13 (#11949).
+    outcomes = [
+        _make_full_outcome("Rowan Vale", 0.40, oid=1),
+        _make_full_outcome("Imani Brook", 0.1246, oid=2),
+        _make_full_outcome("June Castellan", 0.0849, oid=3),
+        _make_full_outcome("Silas Marsh", 0.0349, oid=4),
+    ]
+    market = _make_full_market(
+        "Who will win the 2028 presidential election?",
+        outcomes, source="polymarket", market_id=100,
+    )
+    response, _ = _build_presidential([market], now=_NOW)
+    sent = [(c["merged"], c["rendered_percent"]) for c in response["candidates"]]
+    assert sent == [(40.0, 40), (12.5, 12), (8.5, 8), (3.5, 3)]
+
+
+def test_the_race_says_how_many_candidates_it_left_out():
+    # Seventeen made-up people: Aa Marsh, Ab Marsh, ...
+    outcomes = [
+        _make_full_outcome(f"A{letter} Marsh", 0.05, oid=i)
+        for i, letter in enumerate("abcdefghijklmnopq", start=1)
+    ]
+    market = _make_full_market(
+        "Who will win the 2028 presidential election?",
+        outcomes, source="kalshi", market_id=100,
+    )
+    response, _ = _build_presidential([market], now=_NOW)
+    assert len(response["candidates"]) == 14
+    assert response["more_count"] == 3

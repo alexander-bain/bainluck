@@ -77,7 +77,7 @@ export const MIN_OUTCOMES_FOR_INDEPENDENCE_NOTE = 3;
 
 /** The note an OPEN independent bundle prints above its outcome list. */
 export const INDEPENDENT_OUTCOMES_NOTE_OPEN =
-  "Several of these can happen — each is priced on its own, so they don't add up to 100%.";
+  "Several of these can happen — each carries its own chance, so they don't add up to 100%.";
 
 /**
  * The same fact in the past tense for a settled market. Two states, two
@@ -86,7 +86,7 @@ export const INDEPENDENT_OUTCOMES_NOTE_OPEN =
  * shipped a claim the other branch disproves.
  */
 export const INDEPENDENT_OUTCOMES_NOTE_SETTLED =
-  "Several of these could happen — each was priced on its own, so they don't add up to 100%.";
+  "Several of these could happen — each carried its own chance, so they don't add up to 100%.";
 
 /**
  * The sources whose parser makes a `false` mean the source SAID false.

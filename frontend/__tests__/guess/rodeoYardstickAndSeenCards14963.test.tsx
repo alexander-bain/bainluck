@@ -21,14 +21,15 @@ import ShowdownPage from "@/app/guess/showdown/page";
 import {
   handicap,
   HANDICAP_CARDS,
-  LUCK_GUESS,
+  luckGuessFor,
   luckHandicap,
+  oneDecimal,
   resumeRodeo,
   type RodeoPlay,
   yardstickLine,
 } from "@/lib/guess/rodeo";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";
-import { loadShowdownSeen, saveRodeo, saveShowdownSeen, SHOWDOWN_KEPT_SEEN } from "@/lib/guess/rodeoStorage";
+import { loadRodeo, loadShowdownSeen, saveRodeo, saveShowdownSeen, SHOWDOWN_KEPT_SEEN } from "@/lib/guess/rodeoStorage";
 import { SHOWDOWN_CARDS } from "@/lib/guess/showdown";
 
 jest.mock("@/hooks", () => ({
@@ -118,42 +119,54 @@ describe("the yardstick: Pure Luck's miss on the same cards (#14963)", () => {
     expect(yardstickLine([])).toBeNull();
   });
 
-  it("Pure Luck says 50 on every card, and its miss is read from the same cards the handicap reads", () => {
+  it("Pure Luck's miss is read from its own pick on the same cards the handicap reads", () => {
     const plays = [play(20, 30), play(90, 70), play(50, 45)];
-    // Mine: 10, 20, 5. The coin's: 30, 40, 0.
-    expect(LUCK_GUESS).toBe(50);
+    const luck = plays.map((p) => Math.abs(luckGuessFor(p.cardId) - p.answer));
+    // Mine: 10, 20, 5.
     expect(handicap(plays)).toBeCloseTo(35 / 3, 10);
-    expect(luckHandicap(plays)).toBeCloseTo(70 / 3, 10);
+    expect(luckHandicap(plays)).toBeCloseTo((luck[0] + luck[1] + luck[2]) / 3, 10);
   });
 
   it("only the last cards the handicap reads are counted, for both numbers", () => {
     const old = Array.from({ length: 7 }, (_, i) => play(99, 1, `old-${i}`));
-    const recent = Array.from({ length: HANDICAP_CARDS }, (_, i) => play(60, 60, `recent-${i}`));
+    const recent = Array.from({ length: HANDICAP_CARDS }, (_, i) => {
+      const pick = luckGuessFor(`recent-${i}`);
+      const answer = pick > 50 ? pick - 10 : pick + 10;
+      return play(answer, answer, `recent-${i}`);
+    });
     expect(handicap([...old, ...recent])).toBe(0);
     expect(luckHandicap([...old, ...recent])).toBe(10);
   });
 
+  // Both sides of a card, given how far off each player should be on it.
+  function cardMissedBy(cardId: string, luckMiss: number, myMiss: number): RodeoPlay {
+    const pick = luckGuessFor(cardId);
+    const answer = pick > 50 ? pick - luckMiss : pick + luckMiss;
+    return play(answer, answer > 50 ? answer - myMiss : answer + myMiss, cardId);
+  }
+
   it("one card: says 'the same card', with no 'on average'", () => {
-    expect(yardstickLine([play(20, 30)])).toBe(
-      "Pure Luck, who always says 50%, missed the same card by 30.0. You are ahead by 20.0.",
+    expect(yardstickLine([cardMissedBy("made-up-a", 30, 10)])).toBe(
+      "Pure Luck, picking at random, missed the same card by 30.0. You are ahead by 20.0.",
     );
   });
 
   it("many cards, ahead: the gap is the difference of the two numbers as printed", () => {
-    expect(yardstickLine([play(20, 30), play(90, 70), play(50, 45)])).toBe(
-      "Pure Luck, who always says 50%, missed the same cards by 23.3 on average. You are ahead by 11.6.",
-    );
+    // 30, 40, 0 against 10, 20, 5: 23.333 against 11.667 prints 23.3 and 11.7.
+    expect(
+      yardstickLine([cardMissedBy("made-up-a", 30, 10), cardMissedBy("made-up-b", 40, 20), cardMissedBy("made-up-c", 0, 5)]),
+    ).toBe("Pure Luck, picking at random, missed the same cards by 23.3 on average. You are ahead by 11.6.");
   });
 
   it("behind: said as plainly as ahead", () => {
-    expect(yardstickLine([play(55, 20), play(45, 90)])).toBe(
-      "Pure Luck, who always says 50%, missed the same cards by 5.0 on average. You are behind by 35.0.",
+    expect(yardstickLine([cardMissedBy("made-up-a", 5, 35), cardMissedBy("made-up-b", 5, 45)])).toBe(
+      "Pure Luck, picking at random, missed the same cards by 5.0 on average. You are behind by 35.0.",
     );
   });
 
   it("level: when the two print the same number, the words say level and never 'ahead by 0.0'", () => {
-    const line = yardstickLine([play(40, 50), play(70, 50)]);
-    expect(line).toBe("Pure Luck, who always says 50%, missed the same cards by 15.0 on average. You are level.");
+    const line = yardstickLine([cardMissedBy("made-up-a", 10, 10), cardMissedBy("made-up-b", 20, 20)]);
+    expect(line).toBe("Pure Luck, picking at random, missed the same cards by 15.0 on average. You are level.");
     expect(line).not.toMatch(/by 0\.0/);
   });
 
@@ -196,9 +209,9 @@ describe("the Rodeo page prints the yardstick once there is a card behind it", (
   it("one card locked: the handicap card names Pure Luck's miss on that card and who is ahead", async () => {
     await tap(host, "rodeo-lock");
     const line = byTestId(host, "rodeo-yardstick")?.textContent ?? "";
-    expect(line).toMatch(/^Pure Luck, who always says 50%, missed the same card by \d+\.\d\. You are (ahead by \d+\.\d|behind by \d+\.\d|level)\.$/);
-    // The first guess is the slider's middle, which is what the coin says: level.
-    expect(line).toMatch(/You are level\.$/);
+    expect(line).toMatch(/^Pure Luck, picking at random, missed the same card by \d+\.\d\. You are (ahead by \d+\.\d|behind by \d+\.\d|level)\.$/);
+    const [locked] = loadRodeo().plays;
+    expect(line).toContain(`missed the same card by ${oneDecimal(Math.abs(luckGuessFor(locked.cardId) - locked.answer))}.`);
   });
 
   it("starting over takes the yardstick away with the handicap", async () => {

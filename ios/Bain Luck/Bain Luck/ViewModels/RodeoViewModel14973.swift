@@ -108,6 +108,7 @@ final class RodeoViewModel14973: ObservableObject {
     private let cardsFetcher: CardsFetcher
     private let progressStore: RodeoProgressStore14973
     private let seenStore: ShowdownSeenStore14973
+    private let ratingStore: DailyGameCardRatingStore15018
     private let randomSource: RandomSource
     private var seenIds: [String]
     private var isLoading = false
@@ -117,15 +118,18 @@ final class RodeoViewModel14973: ObservableObject {
         cardsFetcher: @escaping CardsFetcher = { try await APIClient.shared.fetchRodeoCards14919(limit: 200) },
         progressStore: RodeoProgressStore14973 = RodeoProgressStore14973(),
         seenStore: ShowdownSeenStore14973 = ShowdownSeenStore14973(),
+        ratingStore: DailyGameCardRatingStore15018? = nil,
         randomSource: @escaping RandomSource = { Double.random(in: 0..<1) },
         initialBank: [RodeoCard14919]? = nil,
         initialPhase: RodeoPhase14973? = nil,
-        initialGuess: Int = RodeoRules14919.luckGuess,
+        initialGuess: Int = RodeoRules14919.sliderStart,
         initialReadAt: String? = nil
     ) {
         self.cardsFetcher = cardsFetcher
         self.progressStore = progressStore
         self.seenStore = seenStore
+        let ratings = ratingStore ?? DailyGameCardRatingStore15018.shared
+        self.ratingStore = ratings
         self.randomSource = randomSource
 
         let saved = progressStore.load()
@@ -144,7 +148,8 @@ final class RodeoViewModel14973: ObservableObject {
                     savedBest: saved.best,
                     cards: cleanBank,
                     random: randomSource,
-                    alsoSeenIds: loadedSeenIds
+                    alsoSeenIds: loadedSeenIds,
+                    votedDownIds: ratings.votedDownCardIds()
                 )
                 self.bank = cleanBank
                 self.order = resumed.order
@@ -289,7 +294,8 @@ final class RodeoViewModel14973: ObservableObject {
                 savedBest: best,
                 cards: validCards,
                 random: randomSource,
-                alsoSeenIds: seenIds
+                alsoSeenIds: seenIds,
+                votedDownIds: ratingStore.votedDownCardIds()
             )
             bank = validCards
             readAt = response.readAt
@@ -297,7 +303,7 @@ final class RodeoViewModel14973: ObservableObject {
             position = 0
             run = progressStore.load().currentRun ?? resumed.run
             best = resumed.best
-            guess = RodeoRules14919.luckGuess
+            guess = RodeoRules14919.sliderStart
             phase = .guess
             restoreOrBeginDraft()
         } catch {
@@ -366,33 +372,42 @@ final class RodeoViewModel14973: ObservableObject {
             phase = .failed(RodeoCopy14973.noNewCardMessage)
             return
         }
-        let nextPosition = position + 1
-        if !order.isEmpty && nextPosition % order.count == 0 {
-            seenIds = seenStore.loadSeenIds()
-            let tailClusters = Set(order.suffix(RodeoRules14919.spreadNear).compactMap {
-                ($0 >= 0 && $0 < bank.count) ? bank[$0].dealCluster14919 : nil
-            })
-            order = RodeoRules14919.dealUnplayedFirst(
-                cards: bank,
-                playedIds: plays.map(\.cardId) + seenIds,
-                avoidingFirst: currentCard?.id,
-                initialRecentClusters: tailClusters,
-                lastRecentCluster: currentCard?.dealCluster14919,
-                random: randomSource
-            )
-        }
-        position = nextPosition
-        guess = RodeoRules14919.luckGuess
+        moveToNextPosition()
+        guess = RodeoRules14919.sliderStart
         phase = .guess
         if let currentCard {
             progressStore.saveDraft(card: currentCard, guess: guess)
         }
     }
 
+    /// The next card, from a new deal once every card of this one has been shown. A deal without the
+    /// cards voted down can be shorter than the last one (#16312), so each deal is read from its own
+    /// first card.
+    private func moveToNextPosition() {
+        guard !order.isEmpty, (position + 1) % order.count == 0 else {
+            position += 1
+            return
+        }
+        seenIds = seenStore.loadSeenIds()
+        let tailClusters = Set(order.suffix(RodeoRules14919.spreadNear).compactMap {
+            ($0 >= 0 && $0 < bank.count) ? bank[$0].dealCluster14919 : nil
+        })
+        order = RodeoRules14919.dealUnplayedFirst(
+            cards: bank,
+            playedIds: plays.map(\.cardId) + seenIds,
+            votedDownIds: ratingStore.votedDownCardIds(),
+            avoidingFirst: currentCard?.id,
+            initialRecentClusters: tailClusters,
+            lastRecentCluster: currentCard?.dealCluster14919,
+            random: randomSource
+        )
+        position = 0
+    }
+
     private func startAfterRestoredReveal() {
         restoredReveal = nil
         position = 0
-        guess = RodeoRules14919.luckGuess
+        guess = RodeoRules14919.sliderStart
         if bank.isEmpty {
             phase = .loading
             Task { await loadIfNeeded() }
@@ -414,27 +429,10 @@ final class RodeoViewModel14973: ObservableObject {
             return
         }
         if case .reveal = phase {
-            if !order.isEmpty {
-                let nextPosition = position + 1
-                if nextPosition % order.count == 0 {
-                    seenIds = seenStore.loadSeenIds()
-                    let tailClusters = Set(order.suffix(RodeoRules14919.spreadNear).compactMap {
-                        ($0 >= 0 && $0 < bank.count) ? bank[$0].dealCluster14919 : nil
-                    })
-                    order = RodeoRules14919.dealUnplayedFirst(
-                        cards: bank,
-                        playedIds: seenIds,
-                        avoidingFirst: currentCard?.id,
-                        initialRecentClusters: tailClusters,
-                        lastRecentCluster: currentCard?.dealCluster14919,
-                        random: randomSource
-                    )
-                }
-                position = nextPosition
-            }
+            if !order.isEmpty { moveToNextPosition() }
             phase = .guess
         }
-        guess = RodeoRules14919.luckGuess
+        guess = RodeoRules14919.sliderStart
         if phase == .guess, let currentCard {
             progressStore.saveDraft(card: currentCard, guess: guess)
         }

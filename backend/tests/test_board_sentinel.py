@@ -377,6 +377,52 @@ def test_file_board_issue_red_files_p2_default(monkeypatch):
     assert "priority:p2" in created["labels"]
 
 
+def test_a_second_run_brings_the_ticket_up_to_date_and_counts_each_check(monkeypatch):
+    """#1449: the text showed three findings from July for five months, and every night
+    added only a number. Two runs with different findings: the ticket has to name
+    the second run's tickets and keep the line the sentinel finds it by."""
+    from app.tasks.sentinel_filing import declared_fingerprints
+
+    monkeypatch.setattr(gh, "GITHUB_TOKEN", "tok")
+    created, comments, bodies = [], [], []
+    monkeypatch.setattr(gh, "create_github_issue",
+                        lambda t, b, labels: created.append((t, b)) or (1449, "N"))
+    monkeypatch.setattr(gh, "add_to_project_board", lambda nid: None)
+    monkeypatch.setattr(gh, "comment_on_issue", lambda n, c: comments.append((n, c)))
+    monkeypatch.setattr(gh, "update_issue_body", lambda n, b: bodies.append((n, b)))
+
+    def run(open_issues, *numbers, unlabelled=()):
+        issues = [_iss(n, labels=("priority:p2",)) for n in numbers]
+        issues += [_iss(n, labels=()) for n in unlabelled]
+        c = bs.classify_board(issues, NOW, columns_available=False)
+        return bs.file_board_issue(c, open_issues=open_issues)
+
+    assert run([], 9301)["action"] == "filed"
+    ((title, first_body),) = created
+    assert "#9301" in first_body
+    assert not any(ch.isdigit() for ch in title), "the rail never refreshes a title"
+
+    again = run([_iss(1449, title=title, body=first_body)], 9302, 9303, unlabelled=(9304,))
+    assert again["action"] == "commented" and again["body_refresh"] == "refreshed"
+    ((number, body),) = bodies
+    assert number == 1449 and "#9301" not in body
+    assert all(f"#{n}" in body for n in (9302, 9303, 9304))
+    assert ("board-sentinel-fingerprint", bs.board_fingerprint()) in declared_fingerprints(body)
+    assert "missing_area_label 3, missing_priority_label 1" in body
+    assert "missing_area_label 3, missing_priority_label 1" in comments[0][1]
+
+
+def test_the_ticket_lists_a_whole_nights_findings_and_the_cards_per_column():
+    real = [{"check": "missing_status", "detail": f"#{n} has no column"} for n in range(200)]
+    body = bs.build_board_issue_body({
+        "real": real, "unknown": [],
+        "counts": {"by_column": {"Ready": 3, "Todo": 41}},
+    })
+    assert body.count("**[missing_status]**") == bs.MAX_LISTED_DEFECTS == 150
+    assert "…and 50 more" in body and "200 (missing_status 200)" in body
+    assert "**Open tickets per column:** Todo 41, Ready 3" in body
+
+
 def test_board_issue_body_carries_full_counts():
     c = {
         "real": [{"check": "missing_area_label", "detail": "x"}],
@@ -1053,7 +1099,15 @@ def test_repo_gap_targets_json_loads_cleanly_and_backend_mirror_matches():
     assert isinstance(loaded, dict)
     assert loaded.get("project_id") == "PVT_kwHOC0ai9c4Bp5gq"
     entries = bs._iter_gap_target_entries(loaded)
-    assert len(entries) == 17
+    assert len(entries) == 12
+    # The order of the feed, and the AI that reviews it, have owners of their own.
+    by_id = {e["id"]: e["issue"] for e in entries}
+    assert (by_id["biggest-first"], by_id["feed-reviewer"]) == (12095, 13906)
+    # With every owner open and the board on the same dates, nothing to report;
+    # with every owner closed, every row.
+    owners = {e["issue"]: e["target"] for e in entries}
+    assert bs.check_evals_gap_targets(loaded, [_iss(n) for n in owners], owners) == []
+    assert len(bs.check_evals_gap_targets(loaded, [], owners)) == len(entries)
 
     backend_dir = Path(bs.__file__).resolve().parents[2]
     repo_root = Path(bs.__file__).resolve().parents[3]

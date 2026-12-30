@@ -19,6 +19,7 @@ import {
   makeEnsurePoint,
   fillMinuteGaps,
   toMinuteKey,
+  zoneOnLastTick,
   CATEGORY_LABEL_FORMAT,
 } from "@/lib/chartTimeline";
 // #1003 guard: the single 0–1 ⇄ 0–100 axis conversion (see eventKeyStats).
@@ -102,6 +103,7 @@ import { formatLiveClockLabel } from "@/lib/gameTimeLabel";
 import { chartEndpointAttributes, type ChartEndpointIdentity } from "@/lib/displayIdentity";
 import { tenthsSideLabel } from "@/lib/tenthsOptIn";
 import { servedBeforeFinish } from "@/lib/eventState";
+import { withReaderZone } from "@/lib/readerClock";
 import {
   bucketSupport,
   classifySeriesSupport,
@@ -3333,7 +3335,8 @@ export default function OddsChart({
       if (!support) continue;
       const verdict = bucketSupport(ms, support);
       if (verdict.kind !== "gap" || verdict.interval.kind !== "trailing") continue;
-      const text = `last reading ${format(new Date(verdict.interval.fromMs), labelFormat)}, none since`;
+      const from = new Date(verdict.interval.fromMs);
+      const text = `last reading ${withReaderZone(format(from, labelFormat), from)}, none since`;
       notes.push({ key: source.key, displayName: source.displayName, color: source.color, text });
     }
     return notes;
@@ -3366,6 +3369,8 @@ export default function OddsChart({
 
       // Look up game state from chartData for this time label
       const matchingPoint = chartData.find((d) => d.time === label);
+      const clockLabel =
+        label && matchingPoint ? withReaderZone(label, parseISO(matchingPoint.timestamp)) : label;
       const hasGameState = matchingPoint && (matchingPoint._homeScore != null || matchingPoint._period);
       // #925 — the tooltip prints the same carried period/clock the readout
       // under the chart does, and until this said nothing about their age. One
@@ -3483,7 +3488,7 @@ export default function OddsChart({
                     {endedWithoutResult && <span className="ml-1 text-xs font-normal text-text-muted">last seen</span>}
                   </span>
                 ) : (
-                  <span className="text-xs text-text-muted">{label}</span>
+                  <span className="text-xs text-text-muted">{clockLabel}</span>
                 )}
                 {/* #7860 — ESPN's period detail ALREADY CONTAINS THE CLOCK, so appending
                     `_clock` printed it twice. Measured on production 2026-09-21 by hovering
@@ -3524,7 +3529,7 @@ export default function OddsChart({
                 )}
               </div>
               {!(matchingPoint._homeScore != null && matchingPoint._awayScore != null) && (
-                <p className="text-[10px] text-text-muted mt-0.5">{label}</p>
+                <p className="text-[10px] text-text-muted mt-0.5">{clockLabel}</p>
               )}
               {carriedDisclosure && (
                 <p
@@ -3536,7 +3541,7 @@ export default function OddsChart({
               )}
             </div>
           ) : (
-            <p className="text-xs text-text-muted mb-2">{label}</p>
+            <p className="text-xs text-text-muted mb-2">{clockLabel}</p>
           )}
           {/* Scoring play annotation (tooltip only — no dots on chart) */}
           {matchingPoint?._scoringPlay && (() => {
@@ -4137,6 +4142,7 @@ export default function OddsChart({
               tick={{ fontSize: 12, fill: "#6B7280" }}
               tickLine={false}
               axisLine={{ stroke: "rgba(0,0,0,0.1)" }}
+              tickFormatter={zoneOnLastTick(chartData, sharedTicks)}
               {...(sharedTicks
                 ? { ticks: sharedTicks }
                 : { interval: chartData.length <= 10 ? 0 : "preserveStartEnd", minTickGap: 50 }
@@ -5023,7 +5029,8 @@ export default function OddsChart({
           {staleTrailingEdges.map((edge) => (
             <span key={`stale-${edge.key}`} className="text-[11px] text-text-muted">
               <span style={{ color: edge.color }}>{edge.displayName}</span>
-              {" "}last reading {format(new Date(edge.interval.fromMs), labelFormat)} · none in the{" "}
+              {" "}last reading{" "}
+              {withReaderZone(format(new Date(edge.interval.fromMs), labelFormat), new Date(edge.interval.fromMs))} · none in the{" "}
               {formatAge(edge.interval.toMs - edge.interval.fromMs)} since
             </span>
           ))}

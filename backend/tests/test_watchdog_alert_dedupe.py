@@ -109,6 +109,7 @@ class TestFireTwiceFilesOnce:
     def test_second_firing_comments_instead_of_filing(self):
         created: list = []
         comments: list = []
+        bodies: list = []
 
         def _create(title, body, labels):
             created.append((title, body, labels))
@@ -121,6 +122,9 @@ class TestFireTwiceFilesOnce:
             side_effect=lambda n, c: comments.append((n, c)),
         ), patch(
             "app.tasks.bug_report_github.add_to_project_board", return_value=None
+        ), patch(
+            "app.tasks.bug_report_github.update_issue_body",
+            side_effect=lambda n, b: bodies.append((n, b)),
         ), patch(
             "app.tasks.sentinel_filing._claim_fingerprint", return_value="no_redis"
         ):
@@ -142,6 +146,7 @@ class TestFireTwiceFilesOnce:
                 7,
                 "d2",
                 open_issues=OpenIssuesResult(ok=True, issues=board),
+                evidence="### Evidence\n\n- **game**: `Harbor at Northside`",
             )
 
         assert second["action"] == "commented", second
@@ -152,6 +157,48 @@ class TestFireTwiceFilesOnce:
         # value stay visible in one place.
         assert "7" in comments[0][1]
         assert "espn_freshness" in comments[0][1]
+        # #12833: a repeat names its rows, because a count alone could not be traced a
+        # day later. The issue's own text is left alone: people keep notes in it.
+        assert "**game**: `Harbor at Northside`" in comments[0][1]
+        assert bodies == []
+
+    async def test_the_run_hands_a_failed_checks_rows_to_the_comment(self, monkeypatch):
+        """The evidence block of a check that rings reaches the filing step."""
+        from contextlib import asynccontextmanager
+
+        from app.tasks import data_quality_watchdog as wd
+
+        class _Rows(list):
+            scalar = staticmethod(lambda: 0)
+            mappings = all = fetchall = lambda self: self
+
+        class _Session:
+            async def execute(self, statement, _params=None):
+                return _Rows([{"game": "Harbor at Northside"}] if "AS game" in str(statement) else [])
+
+            async def rollback(self):
+                return None
+
+        @asynccontextmanager
+        async def _session():
+            yield _Session()
+
+        ringing = dict(CHECK, query="SELECT 0", context_query="SELECT 'x' AS game")
+        handed: list = []
+        monkeypatch.setattr(wd, "CHECKS", [ringing])
+        monkeypatch.setattr(wd, "get_task_session", _session)
+        monkeypatch.setattr(wd, "send_alert_email", lambda *a: True)
+        monkeypatch.setattr(wd, "_check_redis_dedup", lambda *_: False)
+        monkeypatch.setattr(wd, "_set_redis_dedup", lambda *_: None)
+        monkeypatch.setattr(
+            wd, "reconcile_alert_issue", lambda check, *_a, **kw: handed.append((check["name"], kw)) or {},
+        )
+        monkeypatch.setattr("app.tasks.sentinel_filing.fetch_open_alert_issues", lambda: None)
+        monkeypatch.setattr("app.utils.busy_db_defer.should_defer", lambda *_: False)
+        await wd._run_data_quality_watchdog()
+
+        ((name, kw),) = [h for h in handed if h[0] == CHECK["name"]]
+        assert "**game**: `Harbor at Northside`" in kw["evidence"]
 
     def test_a_distinct_condition_still_files_its_own_issue(self):
         """Dedupe must not over-collapse — that hides a real new alarm."""

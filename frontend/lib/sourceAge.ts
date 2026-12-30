@@ -101,6 +101,17 @@ export const SOURCE_STALE_AFTER_MS = 30 * 60 * 1000;
  */
 export const FUTURES_STALE_AFTER_MS = 6 * 60 * 60 * 1000;
 
+/**
+ * The same bound for the chance at the top of a game that has NOT STARTED (#9470).
+ *
+ * Neither bound above fits it. Such a game is not polled like a live one, and its
+ * chance can honestly sit still for hours, so 30 minutes or six hours would put an
+ * age on games that are fine. A whole day without a reading is different: on Dec 2
+ * a Christmas Day game showed 52% from a reading 80 days old, and nothing beside
+ * the number said so.
+ */
+export const SCHEDULED_STALE_AFTER_MS = 24 * 60 * 60 * 1000;
+
 /** Milliseconds since `iso` was written, or `null` when there is no readable stamp. */
 export function sourceAgeMs(
   iso: string | null | undefined,

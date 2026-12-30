@@ -378,6 +378,14 @@ final class TeamDivisionRaceWebParity9368Tests: XCTestCase {
         XCTAssertNil(TeamDivisionRace.gridSlug(sportKey: ""))
     }
 
+    /// #11556: a tennis tour has no grid, on either tour, so a player's page asks for none.
+    func testATennisTourHasNoGrid() {
+        XCTAssertNil(TeamDivisionRace.gridSlug(sportKey: "tennis_atp"))
+        XCTAssertNil(TeamDivisionRace.gridSlug(sportKey: "tennis_wta"))
+        XCTAssertNil(TeamDivisionRace.gridSlug(sportKey: "tennis_atp_us_open"))
+        XCTAssertNil(TeamDivisionRace.gridSlug(sportKey: "tennis_wta_us_open"))
+    }
+
     // MARK: - Season Futures (the #9368 specimen)
 
     /// The served 30 rows: with a Championship Path drawn, every per-source copy
@@ -566,6 +574,32 @@ final class TeamDivisionRaceWebParity9368Tests: XCTestCase {
         XCTAssertEqual(webEntries, TeamDivisionRace.gridSlugMap.count)
         for suffix in TeamDivisionRace.seasonPhaseSuffixes {
             XCTAssertTrue(web.contains("\"\(suffix)\""), suffix)
+        }
+    }
+
+    /// The league page finds its games and markets by a table of its own. It has to name the same leagues
+    /// as the table above: the women's college page asked for the men's games (#12982).
+    @MainActor
+    func testEachLeaguePageAsksForTheGamesOfItsOwnLeague() async {
+        final class AskedFor: @unchecked Sendable {
+            private let lock = NSLock()
+            private var keys: [String] = []
+            var all: [String] { lock.withLock { keys } }
+            func add(_ key: String) { lock.withLock { keys.append(key) } }
+        }
+        for (sportKey, slug) in TeamDivisionRace.gridSlugMap {
+            let askedFor = AskedFor()
+            let page = LeagueGridViewModel(
+                slug: slug,
+                useSharedCache: false,
+                gridFetch: { _ in throw URLError(.notConnectedToInternet) },
+                leagueMarketsFetch: { key in
+                    askedFor.add(key)
+                    throw URLError(.notConnectedToInternet)
+                }
+            )
+            await page.load()
+            XCTAssertEqual(askedFor.all, [sportKey], "the league page \(slug) asks for another league's games")
         }
     }
 }

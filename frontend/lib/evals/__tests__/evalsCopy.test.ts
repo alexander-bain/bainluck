@@ -11,7 +11,7 @@
 
 import { ALL_COPY_BANS, SUPPLIER_PROSE_BANS, findBannedCopy, type CopyBan } from "@/lib/copyBans";
 import * as copy from "@/lib/evals/copy";
-import { CU_FIELD_WORDS, CU_SLICE_GROUP_WORDS, CU_SLICE_WORDS } from "@/lib/evals/contentUnderstanding";
+import { CU_FIELD_WORDS, CU_SLICE_GROUP_WORDS, CU_SLICE_WORDS, loadCuFaultLibrary } from "@/lib/evals/contentUnderstanding";
 import { EVALS_COPY_RULES } from "@/lib/evals/copyRules";
 import { GAPS } from "@/lib/evals/gaps";
 import { loadReviewerResults } from "@/lib/evals/reviewerResults";
@@ -53,6 +53,7 @@ function readerStrings(): string[] {
     ...Object.values(CU_FIELD_WORDS),
     ...Object.values(CU_SLICE_WORDS),
     ...Object.values(CU_SLICE_GROUP_WORDS),
+    ...(loadCuFaultLibrary()?.groups ?? []).map((g) => g.label),
     ...Object.values(RESULT_WORD),
     ageLabel(0),
     ageLabel(1),
@@ -127,5 +128,33 @@ describe("the page says what Decide 43 ruled", () => {
   it("the combined number is called the combined probability", () => {
     const gap = GAPS.find((g) => g.id === "combined-probability");
     expect(gap?.text).toMatch(/combined probability/);
+  });
+
+  it("splits probability merging (Step four) from card picking and pairing (Step five) through Step eight", () => {
+    expect([
+      copy.STORY_COPY.sources.step,
+      copy.STORY_COPY.understanding.step,
+      copy.STORY_COPY.matching.step,
+      copy.STORY_COPY.combining.step,
+      copy.STORY_COPY.curating.step,
+      copy.STORY_COPY.comingTrue.step,
+      copy.STORY_COPY.code.step,
+      copy.STORY_COPY.liveChecks.step,
+    ]).toEqual(["Step one", "Step two", "Step three", "Step four", "Step five", "Step six", "Step seven", "Step eight"]);
+    expect(copy.STORY_COPY.combining.paragraphs.join(" ")).not.toMatch(/grouped cards/i);
+    expect(copy.STORY_COPY.curating.title).toBe("Finding and pairing markets worth playing");
+    const curatingText = copy.STORY_COPY.curating.paragraphs.join(" ");
+    expect(curatingText).not.toMatch(/every paired card/i);
+    expect(curatingText).toMatch(/separate matched and shuffled pairing groups/i);
+    expect(curatingText).toMatch(/checked subset/i);
+    expect(curatingText).toMatch(/Great and Keep/);
+  });
+
+  it("scopes Step two's rules-and-AI profile pass to profiled markets without claiming it runs before ranking for every market", () => {
+    const stepTwo = copy.STORY_COPY.understanding.paragraphs[0];
+    expect(stepTwo).toMatch(/For profiled markets, a background pass of fixed rules and AI reads/);
+    expect(stepTwo).toMatch(/markets without a profile still search and rank on their own/);
+    expect(stepTwo).not.toMatch(/every market/i);
+    expect(stepTwo).not.toMatch(/before we search, group, or rank/i);
   });
 });

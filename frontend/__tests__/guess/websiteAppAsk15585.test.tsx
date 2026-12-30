@@ -373,6 +373,7 @@ describe("#15585 Ruling 778: C — website app ask on Apple devices and notify c
       "banner",
       "bannerCollectionPage",
       "bannerEventPage",
+      "fiveCardGetTheApp",
       "footerBadge",
       "footerGetTheApp",
       "gameGetTheApp",

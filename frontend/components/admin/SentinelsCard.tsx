@@ -280,22 +280,22 @@ export function evaluateSentinel(
 function chipClass(status: SentinelStatus): string {
   switch (status) {
     case "green":
-      return "bg-green-500/10 text-green-600";
+      return "bg-accent-live/10 text-kit-accent";
     case "red":
       return "bg-accent-danger/15 text-accent-danger";
     default:
-      return "bg-yellow-500/15 text-yellow-600";
+      return "bg-accent-warning/15 text-kit-warn";
   }
 }
 
 function dotClass(status: SentinelStatus): string {
   switch (status) {
     case "green":
-      return "bg-green-500";
+      return "bg-accent-live";
     case "red":
       return "bg-accent-danger";
     default:
-      return "bg-yellow-500";
+      return "bg-accent-warning";
   }
 }
 

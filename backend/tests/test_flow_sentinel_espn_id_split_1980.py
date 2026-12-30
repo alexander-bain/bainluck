@@ -445,7 +445,7 @@ class _Session:
 def _fake_espn():
     svc = SimpleNamespace()
     svc.get_scoreboard = AsyncMock(
-        side_effect=lambda sport_key, d: list(_BOARDS.get((sport_key, d), []))
+        side_effect=lambda sport_key, d, **_full_slate: list(_BOARDS.get((sport_key, d), []))
     )
     return svc
 
@@ -748,6 +748,70 @@ class TestOneMeasurementTwoFlows:
         assert evidence["class_counts"]["espn_id_unresolvable"] == 0
         assert evidence["espn_id_unresolvable_watch"] == []
         assert f"name not proven the same (by sport): {expected_counts}" in caplog.text
+
+    @pytest.mark.parametrize(
+        ("ours", "stored", "espn", "espn_final", "expected"),
+        [
+            # #16420: the four games the alarm named from Dec 15 to 22. Every one
+            # is the right game under another spelling, with the same final.
+            (("Brighton and Hove Albion", "Ipswich Town"), (4, 0),
+             ("Brighton & Hove Albion", "Ipswich Town"), (4, 0), NAME_NOT_PROVEN_SAME),
+            (("UC Davis Aggies", "Cal Baptist Lancers"), (71, 53),
+             ("UC Davis Aggies", "California Baptist Lancers"), (71, 53), NAME_NOT_PROVEN_SAME),
+            (("Stanford Cardinal", "N Colorado Bears"), (92, 80),
+             ("Stanford Cardinal", "Northern Colorado Bears"), (92, 80), NAME_NOT_PROVEN_SAME),
+            (("Nebraska Cornhuskers", "Mt. St. Mary's Mountaineers"), (105, 47),
+             ("Nebraska Cornhuskers", "Mount St. Mary's Mountaineers"), (105, 47),
+             NAME_NOT_PROVEN_SAME),
+            # The same proof with ESPN's two sides the other way round.
+            (("Stanford Cardinal", "N Colorado Bears"), (92, 80),
+             ("Northern Colorado Bears", "Stanford Cardinal"), (80, 92), NAME_NOT_PROVEN_SAME),
+            # And it still rings. The same spelling with another final score is a real
+            # disagreement, whatever the names say:
+            (("Brighton and Hove Albion", "Ipswich Town"), (4, 0),
+             ("Brighton & Hove Albion", "Ipswich Town"), (2, 1), ESPN_ID_DRIFTED),
+            # one side matches and the score is another game's:
+            (("Stanford Cardinal", "N Colorado Bears"), (92, 80),
+             ("Stanford Cardinal", "Northern Colorado Bears"), (61, 60), ESPN_ID_DRIFTED),
+            # the finals agree only if the sides are swapped by hand:
+            (("Stanford Cardinal", "N Colorado Bears"), (92, 80),
+             ("Stanford Cardinal", "Northern Colorado Bears"), (80, 92), ESPN_ID_DRIFTED),
+            # the other side is another club from the same city, same final:
+            (("Clemson Tigers", "New York Yankees"), (1, 2),
+             ("Clemson Tigers", "New York Mets"), (1, 2), ESPN_ID_DRIFTED),
+            # neither side is this row's team, same final:
+            (("Stanford Cardinal", "N Colorado Bears"), (92, 80),
+             ("Duke Blue Devils", "Clemson Tigers"), (92, 80), ESPN_ID_DRIFTED),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_the_right_game_under_another_spelling_is_not_a_wrong_id(
+        self, monkeypatch, ours, stored, espn, espn_final, expected
+    ):
+        sport = "soccer_epl" if "Ipswich Town" in ours else "basketball_ncaab"
+        event = SimpleNamespace(
+            **{
+                **vars(_EVENTS[1]), "event_id": 1, "espn_id": "held", "sport_key": sport,
+                "home_team_name": ours[0], "away_team_name": ours[1],
+                "home_score": stored[0], "away_score": stored[1],
+            }
+        )
+        groups = [SimpleNamespace(sport_key=sport, game_date=event.game_date, n=1)]
+        monkeypatch.setitem(
+            _BOARDS, (sport, event.game_date.strftime("%Y%m%d")),
+            [_game("held", *espn, *espn_final, event.commence_time)],
+        )
+        with patch.multiple(__name__, _GROUPS=groups, _EVENTS=[event]):
+            session, result = await _run(apply=True)
+
+        entry = _by_event(result["ledger"])[1]
+        assert entry["report_class"] == expected
+        # The repair still refuses the row and writes nothing, whatever the report says.
+        assert entry["action"] == "skip_identity_mismatch"
+        assert session.score_writes == session.banked == []
+        _, flows = await _flows({"result": result})
+        rung = [row["event_id"] for row in flows["espn_id_linkage_drift"]["failures"]]
+        assert rung == ([1] if expected == ESPN_ID_DRIFTED else [])
 
     @pytest.mark.asyncio
     async def test_both_flows_come_from_a_single_http_call(self):

@@ -304,6 +304,37 @@ final class VoiceOverWeekScreensSweep13662Tests: XCTestCase {
         }
     }
 
+    /// Every row of the checklist is read once, with its own state. The rows come from the app's
+    /// list, so a step that is added later is checked too.
+    private func assertEveryChecklistRowSpeaksItsState(
+        _ leaves: [AXLeaf13662],
+        state: FirstRunChecklistState364A,
+        context: String,
+        identifier: (FirstRunChecklistRowID364A) -> String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let rows = FirstRunChecklistRowID364A.allCases
+        for row in rows {
+            let expected = state.completedRows.contains(row) ? "Completed" : "Not started"
+            XCTAssertEqual(
+                leaves.filter { $0.identifier == identifier(row) }.map(\.value),
+                [expected],
+                "\(context): the row '\(row.title)' must be read once, as \(expected)",
+                file: file,
+                line: line
+            )
+        }
+        XCTAssertEqual(
+            leaves.filter { $0.value == "Completed" }.count, state.completedRows.count,
+            "\(context): Completed rows", file: file, line: line
+        )
+        XCTAssertEqual(
+            leaves.filter { $0.value == "Not started" }.count, rows.count - state.completedRows.count,
+            "\(context): Not started rows", file: file, line: line
+        )
+    }
+
     // MARK: - 2. Division race cards (MachineryDiscoverCardView + ActionBar)
 
     func testDivisionRaceCardVoiceOverAtPhoneAndIPadAndAX5() async throws {
@@ -485,10 +516,12 @@ final class VoiceOverWeekScreensSweep13662Tests: XCTestCase {
             assertTopToBottomOrder(partialLeaves, context: "ChecklistPartial_\(dt)")
 
             XCTAssertTrue(partialLeaves.contains(where: { $0.label == "Start anywhere" && $0.traits.contains(.header) }))
-            let completedValues = partialLeaves.filter { $0.value == "Completed" }
-            let pendingValues = partialLeaves.filter { $0.value == "Not started" }
-            XCTAssertEqual(completedValues.count, 2, "Expected 2 Completed rows at \(dt)")
-            XCTAssertEqual(pendingValues.count, 3, "Expected 3 Not started rows at \(dt)")
+            assertEveryChecklistRowSpeaksItsState(
+                partialLeaves,
+                state: partial,
+                context: "ChecklistPartial_\(dt)",
+                identifier: { $0.accessibilityIdentifier }
+            )
             XCTAssertTrue(partialLeaves.contains(where: { $0.identifier == "checklist364A.skipButton" }))
 
             let doneLeaves = await collectAccessibilityLeaves(
@@ -518,8 +551,12 @@ final class VoiceOverWeekScreensSweep13662Tests: XCTestCase {
         assertTopToBottomOrder(bannerLeaves, context: "MyStuffChecklistBanner")
         XCTAssertTrue(bannerLeaves.contains(where: { $0.label.contains("Getting started") && $0.traits.contains(.header) }))
         XCTAssertTrue(bannerLeaves.contains(where: { $0.label == "Dismiss checklist" }))
-        XCTAssertEqual(bannerLeaves.filter { $0.value == "Completed" }.count, 2)
-        XCTAssertEqual(bannerLeaves.filter { $0.value == "Not started" }.count, 3)
+        assertEveryChecklistRowSpeaksItsState(
+            bannerLeaves,
+            state: partial,
+            context: "MyStuffChecklistBanner",
+            identifier: { "checklist364A.myStuffRow.\($0.rawValue)" }
+        )
 
         // 3d. PreferencesView (usage-stats switch + App icon row)
         let prefs = PreferencesResponse(

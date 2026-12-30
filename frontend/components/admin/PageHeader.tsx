@@ -9,6 +9,8 @@ interface PageHeaderProps {
   summary: string;
   ideal: string;
   subtitle?: string;
+  /** `h2` inside a tab, where the section's own name is the page's `h1`. */
+  as?: "h1" | "h2";
 }
 
 const STATUS_CONFIG = {
@@ -53,22 +55,23 @@ export default function PageHeader({
   summary,
   ideal,
   subtitle,
+  as: Heading = "h1",
 }: PageHeaderProps) {
   const cfg = STATUS_CONFIG[status];
   const Icon = cfg.icon;
 
   return (
     <div className="mb-6">
-      <h1 className="text-lg font-bold text-text-primary">{question}</h1>
+      <Heading className="text-lg font-bold text-text-primary">{question}</Heading>
       {subtitle && (
         <p className="text-xs text-text-secondary-strong mt-0.5">{subtitle}</p>
       )}
       <div className="flex items-center gap-2 mt-2">
-        <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ${cfg.bg} ${cfg.color}`}>
+        <span className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1 rounded-full text-xs font-medium ${cfg.bg} ${cfg.color}`}>
           <Icon className={`w-3.5 h-3.5 ${status === "loading" ? "animate-spin" : ""}`} />
           {cfg.label}
         </span>
-        <span className="text-sm text-text-secondary">{summary}</span>
+        <span className="min-w-0 text-sm text-text-secondary">{summary}</span>
       </div>
       <p className="text-xs text-text-secondary-strong mt-1.5">
         Target: {ideal}

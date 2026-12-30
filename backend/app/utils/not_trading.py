@@ -26,6 +26,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
+from app.utils.card_surfaces import discover_refusal
 from app.utils.futures_market_snapshot import latest_price_change
 
 #: No price movement for this long, with no reported volume, is "not trading".
@@ -197,7 +198,12 @@ def _recount(roundup: dict, data: dict, rows: list, stale_ids: set[int]) -> Opti
 async def drop_not_trading_roundup_members(db: Any, produced: list[dict], now: datetime, covered_ids) -> list[dict]:
     """Remove not-trading members from produced round-ups with ONE read (each
     covered market's volume and its newest price change), dropping any round-up
-    left too small. ``covered_ids(item)`` returns the market ids a round-up shows."""
+    left too small. ``covered_ids(item)`` returns the market ids a round-up shows.
+
+    A round-up of strangers goes first (#16373), because a yardstick takes no Discover
+    seat. It goes from the caller's own list: the caller keeps that list when the read
+    below fails."""
+    produced[:] = [item for item in produced if discover_refusal(item) is None]
     if not produced or not hide_not_trading_enabled():
         return produced
     ids: set[int] = set()

@@ -34,6 +34,8 @@ export interface AdminAuthState {
   displayName?: string | null;
   /** Resolved server access level (`reader`..`owner` or `token`), display/UI hint only. */
   accessLevel?: AdminAuthAccessLevel | null;
+  /** Resolved server user id, if returned by access-levels/me. */
+  userId?: number | null;
   /** True when the prompt is showing because the server refused the last one. */
   rejected: boolean;
 }
@@ -53,7 +55,8 @@ export function adminAuthAccount(
   token: string,
   email: string | null,
   accessLevel?: AdminAuthAccessLevel | null,
-  displayName?: string | null
+  displayName?: string | null,
+  userId?: number | null
 ): AdminAuthState {
   return {
     secret: token,
@@ -61,6 +64,7 @@ export function adminAuthAccount(
     email,
     ...(displayName !== undefined ? { displayName } : {}),
     ...(accessLevel !== undefined ? { accessLevel } : {}),
+    ...(userId !== undefined ? { userId } : {}),
     rejected: false,
   };
 }

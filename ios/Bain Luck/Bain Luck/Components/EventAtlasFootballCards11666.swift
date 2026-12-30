@@ -1298,7 +1298,7 @@ enum EventAtlasFootballCards11666 {
     ) -> EventAtlasDetailsSheetModel11666 {
         let attribution: String? = {
             if leg.sourceCount > 1, leg.rawSource == nil {
-                return "\(leg.sourceCount) sources, not blended"
+                return "\(leg.sourceCount) sources, not combined"
             }
             return EventAtlasHeadline11666.sourceAttribution(
                 source: leg.rawSource,
@@ -1352,7 +1352,7 @@ enum EventAtlasFootballCards11666 {
     ) -> EventAtlasDetailsSheetModel11666 {
         let attribution: String? = {
             if slot.sourceCount > 1, slot.rawSource == nil {
-                return "\(slot.sourceCount) sources, not blended"
+                return "\(slot.sourceCount) sources, not combined"
             }
             return EventAtlasHeadline11666.sourceAttribution(
                 source: slot.rawSource,

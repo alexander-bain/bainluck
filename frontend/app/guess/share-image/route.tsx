@@ -5,6 +5,7 @@ import {
   GUESS_IMAGE_HEIGHT,
   GUESS_IMAGE_WIDTH,
   renderGuessShareCard,
+  renderQuestionShareCard,
 } from "@/lib/guess/shareCardImage";
 import {
   fetchPackForMetadata,
@@ -12,6 +13,7 @@ import {
   parseChallengeParams,
   pickPreviewSubjects,
 } from "@/lib/guess/sharePreview";
+import { readCardNumber } from "@/lib/guess/oneQuestion";
 import { unfurlImageOptions } from "@/lib/unfurlImageCache";
 
 export const runtime = "edge";
@@ -23,6 +25,12 @@ export async function GET(request: NextRequest) {
   const rawScore = searchParams.get("s");
 
   const pack = await fetchPackForMetadata(day);
+  if (pack && searchParams.get("q") === "1") {
+    return new ImageResponse(
+      renderQuestionShareCard(pack.cards[(readCardNumber(searchParams.get("card")) ?? 1) - 1] ?? pack.cards[0]),
+      unfurlImageOptions({ width: GUESS_IMAGE_WIDTH, height: GUESS_IMAGE_HEIGHT }, "moving"),
+    );
+  }
   const picked = pack ? pickPreviewSubjects(pack.cards) : null;
   const challenge = pack
     ? parseChallengeParams(rawName, rawScore, maxPackScore(pack))

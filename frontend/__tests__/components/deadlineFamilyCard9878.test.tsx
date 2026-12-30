@@ -960,8 +960,8 @@ describe("Slice 1 v2 movement-led deadline-family card (#9878 / #11040)", () => 
     expect(sameDay.valid).toBe(true);
     expect(sameDay.calendarDayDiff).toBe(0);
     expect(sameDay.crossesPreviousCalendarDay).toBe(false);
-    expect(sameDay.chipTimeframe).toBe("since 1:15 AM");
-    expect(sameDay.sentenceTimeframe).toBe("today since 1:15 AM");
+    expect(sameDay.chipTimeframe).toBe("since 1:15 AM EDT");
+    expect(sameDay.sentenceTimeframe).toBe("today since 1:15 AM EDT");
   });
 
   test("Cases 14 & 15: Verified family denominator wording (v3 Gap 4), unpriced reachability, and in-place expand/collapse", () => {

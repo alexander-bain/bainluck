@@ -57,8 +57,18 @@ def _ref_space_by_sport(items):
     return result
 
 
+def _ref_page_order(items):
+    """What the website shows (#12562): collections out, the rest spaced twice, collections back."""
+    shown = _ref_space_by_sport(_ref_space_by_sport([it for it in items if it["type"] != "collection"]))
+    for idx, it in enumerate(items):
+        if it["type"] == "collection":
+            follower = next((x for x in items[idx + 1 :] if x["type"] != "collection"), None)
+            shown.insert(next((i for i, x in enumerate(shown) if x is follower), len(shown)), it)
+    return shown
+
+
 def _ref_has_adjacent_roundup(items) -> bool:
-    spaced = _ref_space_by_sport(_ref_space_by_sport(items))
+    spaced = _ref_page_order(items)
     for i in range(len(spaced) - 1):
         a, b = spaced[i], spaced[i + 1]
         if (
@@ -73,22 +83,28 @@ def _ref_has_adjacent_roundup(items) -> bool:
 def _ref_find_non_adjacent_seat(items, start_idx, *, floor_idx, candidate_item=None, page_window=20):
     start_pos = max(int(floor_idx), int(start_idx))
     n = len(items)
-    first_raw = None
-    pos = start_pos
-    while pos <= n:
+    first_raw = first_on_its_page = None
+    for pos in range(start_pos, n + 1):
+        if first_on_its_page is not None and pos > first_on_its_page + 2 * page_window:
+            break
         prev_g = pos > 0 and rc_mod._is_grouped_feed_card(items[pos - 1])
         next_g = pos < n and rc_mod._is_grouped_feed_card(items[pos])
-        if not prev_g and not next_g:
-            if first_raw is None:
-                first_raw = pos
-            if candidate_item is None:
-                return pos
-            trial = [*items[:pos], candidate_item, *items[pos:]]
-            ws = trial[: max(int(page_window), pos + 2)]
-            if not _ref_has_adjacent_roundup(ws):
-                return pos
-        pos += 1
-    return first_raw
+        if prev_g or next_g:
+            continue
+        if first_raw is None:
+            first_raw = pos
+        if candidate_item is None:
+            return pos
+        trial = [*items[:pos], candidate_item, *items[pos:]]
+        # The page it lands on, then the two pages after it (#12562).
+        pages = [trial[: (pos // page_window + more) * page_window] for more in (1, 2, 3)]
+        if _ref_has_adjacent_roundup(pages[0]):
+            continue
+        if first_on_its_page is None:
+            first_on_its_page = pos
+        if not any(_ref_has_adjacent_roundup(shown) for shown in pages[1:]):
+            return pos
+    return first_on_its_page if first_on_its_page is not None else first_raw
 
 
 def test_fast_spacing_and_seat_search_match_reference_and_stay_fast():
@@ -100,7 +116,7 @@ def test_fast_spacing_and_seat_search_match_reference_and_stay_fast():
         length = rng.randint(0, 50)
         deck = []
         for i in range(length):
-            kind = rng.choice(["event", "futures", "bundle_roundup", "bundle_theme", "collection"])
+            kind = rng.choice(["event", "futures", "bundle_roundup", "bundle_theme", "collection", "concept"])
             if kind == "event":
                 deck.append({"type": "event", "id": f"e-{i}", "data": {"id": i, "sport": rng.choice(sports)}})
             elif kind == "futures":
@@ -133,6 +149,8 @@ def test_fast_spacing_and_seat_search_match_reference_and_stay_fast():
                         "data": {"id": f"theme-{i}", "items": [{"type": "futures", "data": {"llm_sport_category": rng.choice(cats)}}]},
                     }
                 )
+            elif kind == "concept":
+                deck.append({"type": "concept", "id": f"n-{i}", "data": {"domain": rng.choice(["ufc", "f1", "cycling"])}})
             else:
                 deck.append({"type": "collection", "id": f"c-{i}", "data": {"id": f"col-{i}"}})
 

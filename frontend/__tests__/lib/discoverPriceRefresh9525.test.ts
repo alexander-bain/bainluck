@@ -248,3 +248,37 @@ test('terminal and withheld-quote leaves keep their valid producer sentences', (
   expect((shown.data as { current_odds: unknown }).current_odds).toBeNull();
   expect(copyOf(shown)).toEqual(underdog);
 });
+
+describe('the picture of a card that takes new prices (#14080)', () => {
+  const LOGO_A = { image_url: '/a.png', image_width: 500, image_height: 500, image_presentation: 'logo', image_monogram: null };
+  const PHOTO = { image_url: '/photo.jpg', image_width: null, image_height: null, image_presentation: 'backdrop', image_monogram: null, image_credit: 'NASA' };
+  const INITIALS = { image_url: null, image_width: null, image_height: null, image_presentation: null, image_monogram: { initials: 'B' } };
+  const card = (names: string[], picture: object, clock: string) => {
+    const item = market(1, .5, { '10': clock, '20': clock });
+    Object.assign(item.data, picture, { top_outcomes: names.map((name, i) => ({ id: i + 10, name, probability: .5 - i / 10 })) });
+    return item;
+  };
+  const pictureOf = (item: FeedItem) => Object.fromEntries(
+    Object.entries(item.data).filter(([key, value]) => key.startsWith('image_') && value !== undefined));
+  const shownAfter = (...reads: FeedItem[]) => {
+    const [painted, ...refreshes] = reads;
+    const book = refreshes.reduce<PriceBook>((held, fresh, i) => adoptPriceCards(held, [painted],
+      { items: [fresh], dispositions: { 'futures-1': 'updated' }, built_at: 100 + i }, new Set(['futures-1'])), new Map());
+    return pictureOf(projectPriceGroups(singles(painted), book)[0].item!);
+  };
+
+  test.each([['another logo', { ...LOGO_A, image_url: '/b.png' }], ['a photo with its credit', PHOTO], ['initials', INITIALS]])(
+    'another name leads: the card takes %s and nothing of the old one', (_what, picture) => {
+      expect(shownAfter(card(['A', 'B'], LOGO_A, T1), card(['B', 'A'], picture, T2))).toEqual(picture);
+    });
+  test('the first name leads again: its own picture is back', () => {
+    expect(shownAfter(card(['A', 'B'], LOGO_A, T1), card(['B', 'A'], PHOTO, T2), card(['A', 'B'], LOGO_A, T3))).toEqual(LOGO_A);
+  });
+  test.each([
+    ['the same name leads', card(['A', 'B'], PHOTO, T2)],
+    ['no number can be shown', card([], PHOTO, T2)],
+    ['the answer brings no picture', card(['B', 'A'], {}, T2)],
+  ])('%s: the card keeps its picture as it was', (_when, fresh) => {
+    expect(shownAfter(card(['A', 'B'], LOGO_A, T1), fresh)).toEqual(LOGO_A);
+  });
+});

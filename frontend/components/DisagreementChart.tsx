@@ -3,9 +3,10 @@
 import { useMemo } from "react";
 import { plotDims, scaleX, scaleY } from "@/lib/chartScale";
 import { sourceHex } from "@/lib/sourceColors";
+import { withReaderZone } from "@/lib/readerClock";
 
 const SOURCE_LABELS: Record<string, string> = {
-  betting: "Betting",
+  betting: "Sportsbooks",
   espn: "ESPN",
   stat_model: "Model",
   kalshi: "Kalshi",
@@ -60,7 +61,8 @@ export default function DisagreementChart({
 
   const formatTime = (t: number) => {
     const d = new Date(t);
-    return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    const clock = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    return t === tMax ? withReaderZone(clock, d) : clock;
   };
 
   return (

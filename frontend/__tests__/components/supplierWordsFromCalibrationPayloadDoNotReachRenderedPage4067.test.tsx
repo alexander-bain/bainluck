@@ -283,7 +283,7 @@ describe("#4067 — no supplier word from /api/calibration reaches the rendered 
     expect(text).toContain("777 excluded");
     expect(text).toContain("Void filter (did-not-play / withdrew)");
     expect(text).toContain("333 excluded");
-    expect(text).toContain("Separate bets listed as one market");
+    expect(text).toContain("Separate outcomes listed as one market");
 
     // Dropped: the method note. Asserted by a distinctive fragment of each rule
     // that carries no banned word, so these arms stay meaningful even if the

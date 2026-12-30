@@ -32,6 +32,7 @@ import {
   CONSENT_BANNER_SCROLL_THRESHOLD_PX,
   GUESS_FIRST_RESULT_EVENT,
   isGuessLandingPath,
+  isRoundLandingPath,
   isSharedSetLandingPath,
   shouldReleaseDeferredBannerOnRouteChange,
   startConsentBannerScheduler,
@@ -112,7 +113,7 @@ export function AnalyticsProvider({ children }: AnalyticsProviderProps) {
       (typeof window !== 'undefined' ? window.location.pathname : null);
     initialPathnameRef.current = landingPath;
     const deferForSharedSet = isSharedSetLandingPath(landingPath);
-    const deferForGuess = isGuessLandingPath(landingPath);
+    const deferForGuess = isGuessLandingPath(landingPath) || isRoundLandingPath(landingPath);
     const deferOnArrival = deferForSharedSet || deferForGuess;
 
     // The banner's raise rule lives in `lib/analytics/consentBanner` so the

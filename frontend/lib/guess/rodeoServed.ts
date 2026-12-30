@@ -20,6 +20,7 @@ import { useCallback, useEffect, useState } from "react";
 import { API_URL } from "../api";
 import { cleanRodeoCardSub, hasRodeoCardWords, RODEO_TOPICS, sanitizeRodeoBank, type RodeoCard, type RodeoTopic } from "./rodeo";
 import { RODEO_BANK, RODEO_BANK_READ } from "./rodeoBank";
+import { saveCardsFromDaily } from "./rodeoStorage";
 import { SHOWDOWN_CARDS } from "./showdown";
 
 /** Fewer served cards than this and the page keeps its own: two Showdown rounds with no card twice. */
@@ -28,11 +29,16 @@ export const SERVED_MIN_CARDS = SHOWDOWN_CARDS * 2;
 /** How long the page waits for the served cards before it deals its own. */
 export const SERVED_WAIT_MS = 4000;
 
-/** How many cards the page asks for. */
-export const SERVED_ASK = 120;
+/** How many cards the page asks for: the whole bank, which holds up to 50 in each of its four topics. */
+export const SERVED_ASK = 200;
+
+/** What the server calls a card that was first in a past Daily. */
+const FROM_DAILY_SOURCE = "daily_stock";
 
 export interface ServedDeck {
   cards: RodeoCard[];
+  /** The ids of the cards that were first in a past Daily (#15481). */
+  fromDaily: string[];
   /** When the server read the numbers, as it said it (ISO 8601). */
   readAt: string;
 }
@@ -84,6 +90,7 @@ export function classifyServedDeck(body: unknown): ServedDeckClassification {
   if (!readAt || Number.isNaN(Date.parse(readAt))) return { state: "failed" };
   const seen = new Set<string>();
   const cards: RodeoCard[] = [];
+  const fromDaily: string[] = [];
   let unreadable = 0;
   for (const raw of b.cards) {
     const card = readCard(raw);
@@ -94,12 +101,13 @@ export function classifyServedDeck(body: unknown): ServedDeckClassification {
     if (seen.has(card.id)) continue;
     seen.add(card.id);
     cards.push(card);
+    if ((raw as { source?: unknown }).source === FROM_DAILY_SOURCE) fromDaily.push(card.id);
   }
   if (cards.length < SERVED_MIN_CARDS) {
     if (unreadable > 0) return { state: "failed" };
     return { state: "empty" };
   }
-  return { state: "served", deck: { cards, readAt } };
+  return { state: "served", deck: { cards, fromDaily, readAt } };
 }
 
 /**
@@ -178,6 +186,7 @@ export function useRodeoDeck(): RodeoDeck {
     const settle = (res: ServedDeckClassification) => {
       if (settled) return;
       settled = true;
+      if (res.state === "served") saveCardsFromDaily(res.deck.fromDaily);
       setDeck(
         res.state === "served"
           ? {

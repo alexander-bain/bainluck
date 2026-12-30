@@ -25,6 +25,7 @@
  * PURE: no I/O, no React, no DB.
  */
 
+import { atLeastLine } from "@/lib/atLeastLine";
 import { oldestSourceStamp } from "@/lib/sourceAge";
 
 /**
@@ -1689,7 +1690,7 @@ export function buildMarketSection(
     // Inside a "Home Runs" card the statistic is redundant; the threshold is
     // not, because a statistic carries several (0.5 and 1.5 both occur live).
     const label = parsed
-      ? `${parsed.player} O/U ${parsed.threshold}`
+      ? `${parsed.player}: ${atLeastLine(Number(parsed.threshold))}`
       : scopedWinner ?? (named || "Unknown");
     // Read from the MARKET title, which still says `Set 1` after the label has
     // been rewritten to `Swiatek wins Set 1`. Null for every other row, which

@@ -7,7 +7,10 @@ import type {
   PoliticsMarketRow,
   PoliticsThemeSimple,
 } from "@/lib/api";
+import { chronologicalRanks } from "@/lib/futuresLadder";
+import { renderedDuelPercents, renderedOutcomeRowPercents } from "@/lib/renderedPercent";
 import { formatAtlasTimestampPT } from "@/components/atlas/atlasStateCopy";
+import SenateMap from "@/components/politics/SenateMap";
 import {
   BinaryRow,
   BucketDistribution,
@@ -79,10 +82,15 @@ function toOrderedOutcomes(
   const items = valid.map((o, idx) => ({
     o,
     idx,
+    name: o.name,
     num: parseLeadingNumber(o.name),
   }));
-  const sorted =
-    orderNumeric && items.filter((x) => x.num !== null).length >= 2
+  // Deadlines run by date ("Before Dec 12, 2026" comes before "Before Jan 3, 2027"),
+  // never by the first number in their label.
+  const dates = orderNumeric ? chronologicalRanks(items) : null;
+  const sorted = dates
+    ? [...items].sort((a, b) => dates.get(a)! - dates.get(b)!)
+    : orderNumeric && items.filter((x) => x.num !== null).length >= 2
       ? [...items].sort((a, b) => {
           if (a.num !== null && b.num !== null && a.num !== b.num) {
             return a.num - b.num;
@@ -95,6 +103,10 @@ function toOrderedOutcomes(
 
   const winnerNorm = (settledWinner || "").trim().toLowerCase();
   const winnerParty = settledWinner ? inferPartyFromLabel(settledWinner) : null;
+  // Two sides of one market are rounded together, so they never print 101.
+  const pair = renderedOutcomeRowPercents(
+    sorted.map(({ o }) => (typeof o.prob === "number" ? o.prob / 100 : null))
+  );
   return sorted.map(({ o }, idx) => {
     const outParty = inferPartyFromLabel(o.name);
     const won =
@@ -109,8 +121,7 @@ function toOrderedOutcomes(
       id: `${o.name}-${idx}`,
       label: o.name,
       probability: hasProb ? o.prob! / 100 : null,
-      renderedPercent:
-        o.rendered_percent ?? (hasProb ? Math.round(o.prob!) : null),
+      renderedPercent: o.rendered_percent ?? pair[idx],
       party: outParty,
       isSettled: Boolean(winnerNorm),
       isWinner: won ? true : lost ? false : null,
@@ -135,6 +146,10 @@ function renderChamberRaceCard(
   const demWon = Boolean(settledWinner) && (winnerParty === "D" || settledWinner === "Democrats");
   const hasGop = typeof ctrl.gop === "number" && Number.isFinite(ctrl.gop);
   const hasDem = typeof ctrl.dem === "number" && Number.isFinite(ctrl.dem);
+  const [gopPct, demPct] = renderedDuelPercents(
+    hasGop ? ctrl.gop / 100 : null,
+    hasDem ? ctrl.dem / 100 : null
+  );
 
   const contenders: AtlasCategoryOutcome[] = [
     {
@@ -142,7 +157,7 @@ function renderChamberRaceCard(
       label: "Republicans",
       party: "R",
       probability: hasGop ? ctrl.gop / 100 : null,
-      renderedPercent: hasGop ? Math.round(ctrl.gop) : null,
+      renderedPercent: gopPct,
       isSettled: Boolean(settledWinner),
       isWinner: settledWinner ? gopWon : null,
       settledResult: settledWinner ? (gopWon ? "won" : "lost") : null,
@@ -152,7 +167,7 @@ function renderChamberRaceCard(
       label: "Democrats",
       party: "D",
       probability: hasDem ? ctrl.dem / 100 : null,
-      renderedPercent: hasDem ? Math.round(ctrl.dem) : null,
+      renderedPercent: demPct,
       isSettled: Boolean(settledWinner),
       isWinner: settledWinner ? demWon : null,
       settledResult: settledWinner ? (demWon ? "won" : "lost") : null,
@@ -189,6 +204,7 @@ function renderPoliticsMarketByShape(
     marketTitle: row.q,
     kicker: themeKey.toUpperCase(),
     source: row.src && row.src.trim() ? row.src.trim() : null,
+    moreCount: row.more_count,
   };
   const settledWinner =
     row.settled_winner && row.settled_winner.trim()
@@ -207,13 +223,13 @@ function renderPoliticsMarketByShape(
     return (
       <BinaryRow
         key={row.market_id}
-        meta={meta}
+        // Only a "Yes" may go unsaid: any other outcome is named beside its number.
+        meta={lead && !/^yes$/i.test(lead.name.trim()) ? { ...meta, subtitle: lead.name } : meta}
         outcome={{
           id: row.market_id,
           label: lead?.name && !/^(yes|no)$/i.test(lead.name) ? lead.name : row.q,
           probability: hasProb ? prob / 100 : null,
-          renderedPercent:
-            lead?.rendered_percent ?? (hasProb ? Math.round(prob) : null),
+          renderedPercent: lead?.rendered_percent ?? null,
           isSettled: Boolean(settledWinner),
           isWinner: won ? true : lost ? false : null,
           settledResult: won ? "won" : lost ? "lost" : null,
@@ -290,11 +306,8 @@ export default function PoliticsAtlasView({ data }: { data: PoliticsData }) {
       label: c.name,
       party: c.party || null,
       probability: hasMerged ? c.merged / 100 : null,
-      renderedPercent: hasMerged ? Math.round(c.merged) : null,
-      openingProbability:
-        c.history && c.history.length > 0 ? c.history[0].p / 100 : null,
-      openingObservedAt:
-        c.history && c.history.length > 0 ? c.history[0].t : null,
+      renderedPercent: c.rendered_percent ?? null,
+      // No opening mark: `history` starts 30 days ago, not when the market opened.
       observedAt:
         c.history && c.history.length > 0
           ? c.history[c.history.length - 1].t
@@ -313,6 +326,15 @@ export default function PoliticsAtlasView({ data }: { data: PoliticsData }) {
         probability: pt.p / 100,
       })),
     }));
+
+  // A pill that would lead to an empty page is not offered.
+  const themes = THEMES.filter(({ key }) =>
+    key === "presidential"
+      ? presOutcomes.length > 0
+      : key === "congressional"
+        ? (t.congressional?.count ?? 0) > 0
+        : Boolean(t[key]?.markets?.length)
+  );
 
   const renderSimpleThemeSection = (
     themeKey: string,
@@ -359,7 +381,7 @@ export default function PoliticsAtlasView({ data }: { data: PoliticsData }) {
         </h1>
         <p className="text-sm text-text-secondary max-w-2xl">
           Probabilities for elections, chambers, legislation, and
-          international affairs — one calibrated reading per market.
+          international affairs — one reading per market.
         </p>
         {updatedPT && (
           <p className="font-mono text-xs text-text-muted">
@@ -381,7 +403,7 @@ export default function PoliticsAtlasView({ data }: { data: PoliticsData }) {
         >
           All
         </button>
-        {THEMES.map((th) => (
+        {themes.map((th) => (
           <button
             key={th.key}
             type="button"
@@ -410,6 +432,7 @@ export default function PoliticsAtlasView({ data }: { data: PoliticsData }) {
               kicker: "PRESIDENTIAL 2028",
               marketTitle:
                 pres?.headline_q || "Who wins the 2028 presidential election?",
+              moreCount: pres?.more_count,
               observedAt: data.updated_at,
               source: pres?.has_dual_source
                 ? null
@@ -474,6 +497,8 @@ export default function PoliticsAtlasView({ data }: { data: PoliticsData }) {
                 )}
               </div>
             )}
+
+            <SenateMap map={t.congressional.senate_map} />
 
             {t.congressional.markets && t.congressional.markets.length > 0 && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

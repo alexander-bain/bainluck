@@ -12,7 +12,7 @@ import hashlib
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError, ProgrammingError
@@ -23,9 +23,11 @@ from app.utils.guess_daily import (
     _STEP_KEYS,
     PT_TZ,
     GuessEditionUnavailableError,
+    _build_stock_pack,
     _collect_bank_resolution_report,
     _is_draft_edition,
     _recent_frozen_bank_fps,
+    _repair_written_pack,
     _schedule_market_ids,
     build_daily_pack,
     load_daily_schedule,
@@ -34,12 +36,29 @@ from app.utils.guess_daily import (
     synthesize_daily_schedule_day,
     today_pt,
 )
+from app.utils.guess_day_rules import day_rule_faults
 
 logger = logging.getLogger(__name__)
 
 _PRECHECK_MARKER = "daily-precheck-fingerprint"
 _STEP_PLAYABLE_FLOOR = 5
 _FREEZE_MINUTE_PT = 5
+_WRITER_FAILURE_REASONS = frozenset({
+    "llm_client_unavailable",
+    "candidate_load_statement_timeout",
+    "soft_time_limit_exceeded",
+    "insufficient_valid_cards",
+    "no_candidate_markets",
+    "token_ceiling_reached",
+    "empty_day_plan",
+    "second_look_unavailable",
+    "llm_refused",
+    "provider_refused",
+    "second_look_refused",
+    "cut off before any plan was written",
+    "cut off before any card was written",
+    "cut off between cards",
+})
 _NUMERIC_PART_RE = re.compile(r"^\d+(?:\.\d+)?h?$")
 _BUILDER_STEP_RE = re.compile(r"\bstep '([a-z]+)'")
 
@@ -70,6 +89,20 @@ def _step_from_builder_error(error: str) -> Optional[str]:
     if m and m.group(1) in _STEP_KEYS:
         return m.group(1)
     return None
+
+
+def _staged_writer_failure(pack: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """Read only aggregate codes from a failed draft. Provider errors can contain card copy."""
+    metrics = pack.get("writer_metrics")
+    if not isinstance(metrics, Mapping):
+        metrics = {}
+    raw = pack.get("writer_failure_reason") or metrics.get("stopped_reason")
+    if not isinstance(raw, str) or not raw.strip():
+        return None, None
+    reason = raw.strip().partition(":")[0]
+    code = reason.replace(" ", "_") if reason in _WRITER_FAILURE_REASONS else "unclassified"
+    step = metrics.get("assembly_failed_step")
+    return code, step if isinstance(step, str) and step in _STEP_KEYS else None
 
 
 def _step_summary(
@@ -121,6 +154,7 @@ def _format_issue_body(
     fallback_ready: Optional[bool],
     fallback_error: Optional[str],
     builder_step: Optional[str] = None,
+    rule_faults: Sequence[str] = (),
 ) -> str:
     lines = [
         "**PILLAR: TRUTH · SHIP:** tomorrow's Daily set is verified against live markets the night before, so a short step alerts hours before midnight instead of serving 503 on a player's first tap.",
@@ -149,9 +183,38 @@ def _format_issue_body(
         lines.append("\n**Call 116 stock fallback check:** currently builds 15/15.")
     elif fallback_ready is False:
         lines.append(f"\n**Call 116 stock fallback check:** ALSO failing (`{fallback_error or 'unavailable'}`).")
+    if rule_faults:
+        lines.extend(["", "**Writing rules broken in the set that would be served, as it is written:**"])
+        lines.extend(f"- `{fault}`" for fault in rule_faults)
     lines.append("")
     lines.append(f"`{_PRECHECK_MARKER}:{fingerprint}`  (dedupe key for `{day_str}` PT daily precheck)")
     return "\n".join(lines)
+
+
+def _broken_day_rules(
+    day_str: str,
+    source: str,
+    entry: Mapping[str, Any],
+    details: Mapping[int, Mapping[str, Any]],
+) -> list[str]:
+    """The writers' countable rules this set breaks, by slot (#15070).
+
+    A playable set can still break them. Counting is a remark beside the live-market
+    check, so a fault in the count never costs that check its answer.
+    """
+    try:
+        faults = day_rule_faults(entry, details)
+    except Exception:
+        logger.exception("Daily rules could not be counted for %s PT", day_str)
+        return []
+    if faults:
+        logger.warning(
+            "Daily set for %s PT breaks the writers' rules (source=%s): %s",
+            day_str,
+            source,
+            "; ".join(faults),
+        )
+    return faults
 
 
 async def precheck_tomorrow_daily_pack(
@@ -207,10 +270,47 @@ async def precheck_tomorrow_daily_pack(
     sched = schedule if schedule is not None else load_daily_schedule()
     raw_day_entry = (sched.get("days") or {}).get(day_str)
     kept_draft_entry: Optional[Mapping[str, Any]] = None
+    writer_failure_reason = assembly_failed_step = None
     if existing is not None and _is_draft_edition(existing) and isinstance(existing.pack_json, Mapping):
         raw_draft = existing.pack_json.get("draft_day_entry")
         if isinstance(raw_draft, Mapping):
             kept_draft_entry = raw_draft
+
+    selected: dict[str, list[Mapping[str, Any]]] = {}
+
+    async def _build_error(
+        candidate: Mapping[str, Any],
+        candidate_details: dict[int, Mapping[str, Any]],
+        kind: str,
+    ) -> Optional[str]:
+        """Apply the same repairs as freeze and retain the winning templates for the rule count."""
+        try:
+            if kind == "stock_bank":
+                await _build_stock_pack(
+                    db, day, candidate, candidate_details, freeze_at, selected
+                )
+            else:
+                build_daily_pack(day, candidate, candidate_details, freeze_at, selected)
+            return None
+        except GuessEditionUnavailableError as exc:
+            if kind == "written_draft":
+                result = await _repair_written_pack(
+                    db,
+                    day,
+                    candidate,
+                    sched,
+                    candidate_details,
+                    freeze_at,
+                    failure=exc,
+                    load_missing=market_details is None,
+                    selected_out=selected,
+                )
+                if result is not None:
+                    return None
+            return str(exc.__cause__ or exc)
+
+    def _served(original: Mapping[str, Any]) -> Mapping[str, Any]:
+        return {"step_cards": selected} if selected else original
 
     entry: Optional[Mapping[str, Any]]
     source: str
@@ -226,6 +326,12 @@ async def precheck_tomorrow_daily_pack(
 
     if entry is None:
         error = f"No scheduled entry or staged written draft configured for {day_str} PT."
+        if existing is not None:
+            writer_failure_reason, assembly_failed_step = _staged_writer_failure(existing.pack_json)
+            if writer_failure_reason:
+                error += f" Recorded writer failure ({writer_failure_reason})."
+            if assembly_failed_step:
+                error += f" Assembly failed at the {assembly_failed_step} step."
         step_counts = {
             s: {
                 "primaries_playable": 0,
@@ -242,24 +348,21 @@ async def precheck_tomorrow_daily_pack(
     else:
         market_ids = _schedule_market_ids(entry)
         details = (
-            market_details
+            dict(market_details)
             if market_details is not None
             else await load_site_market_details(db, market_ids)
         )
-        try:
-            build_daily_pack(day, entry, details, freeze_at)
-            red = False
-            error = ""
-            refusals = {}
-            step_counts = _step_summary(day, entry, details, freeze_at)
-        except GuessEditionUnavailableError as exc:
-            red = True
-            error = str(exc)
+        error = await _build_error(entry, details, source) or ""
+        red = bool(error)
+        refusals = {}
+        if red:
             _, raw_refusals = _collect_bank_resolution_report(day, entry, details, freeze_at)
             refusals = {cid: _sanitize_refusal_reason(r) for cid, r in raw_refusals.items()}
-            step_counts = _step_summary(day, entry, details, freeze_at)
+        step_counts = _step_summary(day, entry, details, freeze_at)
 
+    rule_faults: list[str] = []
     if not red:
+        rule_faults = _broken_day_rules(day_str, source, _served(entry), details)
         filing = (
             reconcile_issue(
                 red=False,
@@ -277,6 +380,7 @@ async def precheck_tomorrow_daily_pack(
             "day_pt": day_str,
             "source": source,
             "red": False,
+            "rule_faults": rule_faults,
             "step_counts": step_counts,
             "filing": filing,
         }
@@ -285,16 +389,16 @@ async def precheck_tomorrow_daily_pack(
     fallback_ready: Optional[bool] = None
     fallback_error: Optional[str] = None
     if source == "schedule" and kept_draft_entry is not None:
-        try:
-            draft_details = (
-                market_details
-                if market_details is not None
-                else await load_site_market_details(db, _schedule_market_ids(kept_draft_entry))
-            )
-            build_daily_pack(day, kept_draft_entry, draft_details, freeze_at)
+        draft_details = (
+            dict(market_details)
+            if market_details is not None
+            else await load_site_market_details(db, _schedule_market_ids(kept_draft_entry))
+        )
+        draft_error = await _build_error(kept_draft_entry, draft_details, "written_draft")
+        if draft_error is None:
             fallback_ready = True
-        except GuessEditionUnavailableError as draft_exc:
-            fallback_error = f"written_draft:{draft_exc}"
+        else:
+            fallback_error = f"written_draft:{draft_error}"
 
     if fallback_ready is None:
         try:
@@ -311,17 +415,24 @@ async def precheck_tomorrow_daily_pack(
             fallback_ready = False
             fallback_error = "stock_bank_insufficient"
         else:
-            try:
-                bank_details = (
-                    market_details
-                    if market_details is not None
-                    else await load_site_market_details(db, _schedule_market_ids(bank_entry))
-                )
-                build_daily_pack(day, bank_entry, bank_details, freeze_at)
-                fallback_ready = True
-            except GuessEditionUnavailableError as bank_exc:
-                fallback_ready = False
-                fallback_error = str(bank_exc)
+            bank_details = (
+                dict(market_details)
+                if market_details is not None
+                else await load_site_market_details(db, _schedule_market_ids(bank_entry))
+            )
+            bank_error = await _build_error(bank_entry, bank_details, "stock_bank")
+            fallback_ready = bank_error is None
+            if bank_error is not None:
+                fallback_error = bank_error
+
+    if fallback_ready:
+        # Midnight takes the writer's set when it builds, else the stock's.
+        from_draft = kept_draft_entry is not None and source == "schedule"
+        rule_faults = (
+            _broken_day_rules(day_str, "written_draft", _served(kept_draft_entry), draft_details)
+            if from_draft and fallback_error is None
+            else _broken_day_rules(day_str, "stock_bank", _served(bank_entry), bank_details)
+        )
 
     builder_step = _step_from_builder_error(error)
     short_steps = [s for s in _STEP_KEYS if (step_counts.get(s) or {}).get("short_by", 0) > 0]
@@ -347,6 +458,7 @@ async def precheck_tomorrow_daily_pack(
         fallback_ready=fallback_ready,
         fallback_error=fallback_error,
         builder_step=builder_step,
+        rule_faults=rule_faults,
     )
     title_prefix = f"Daily pack precheck RED for {day_str} PT:"
     short_label = ", ".join(short_steps) if short_steps else "pack invariants"
@@ -377,6 +489,9 @@ async def precheck_tomorrow_daily_pack(
         "source": source,
         "red": True,
         "error": error,
+        "writer_failure_reason": writer_failure_reason,
+        "assembly_failed_step": assembly_failed_step,
+        "rule_faults": rule_faults,
         "short_steps": short_steps,
         "step_counts": step_counts,
         "refusals": refusals,

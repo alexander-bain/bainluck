@@ -69,7 +69,7 @@ export function propRosterCoverage(
 export function propRosterCoverageNote(coverage: PropRosterCoverage): string | null {
   if (coverage === null) return null;
   if (coverage.kind === "counted") {
-    return `We checked ${coverage.searched} of the ${coverage.total} players on this roster, so some races may be missing.`;
+    return `We looked at ${coverage.searched} of the ${coverage.total} players on this roster, so some races may be missing.`;
   }
-  return "We did not check every player on this roster, so some races may be missing.";
+  return "We did not look at every player on this roster, so some races may be missing.";
 }

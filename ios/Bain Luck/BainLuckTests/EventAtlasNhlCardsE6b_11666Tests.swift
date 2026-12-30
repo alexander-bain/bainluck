@@ -122,12 +122,12 @@ final class EventAtlasNhlCardsE6b_11666Tests: XCTestCase {
         XCTAssertEqual(details.pregameBaseline, "44%")
         XCTAssertEqual(details.sourceLabel, "Kalshi")
 
-        // Verify withheld multi-source entry never calls itself "Blended"
+        // Verify withheld multi-source entry never calls itself "Combined probability"
         let pastrnakDetails = EventAtlasNhlCards11666.detailsModel(
             for: card.entries[2],
             card: card
         )
-        XCTAssertEqual(pastrnakDetails.sourceLabel, "2 sources, not blended")
+        XCTAssertEqual(pastrnakDetails.sourceLabel, "2 sources, not combined")
     }
 
     @MainActor
@@ -425,7 +425,7 @@ final class EventAtlasNhlCardsE6b_11666Tests: XCTestCase {
         let details = EventAtlasNhlCards11666.detailsModel(for: entry, card: card)
         XCTAssertEqual(details.primaryReadingLabel, "Result")
         XCTAssertEqual(details.primaryReadingValue, "✓ Won · 2 goals")
-        XCTAssertEqual(details.sourceLabel, "Blended (2 sources)")
+        XCTAssertEqual(details.sourceLabel, "Combined probability (2 sources)")
 
         let state = NFLCardDeckState9483()
         let finishCard = NFLFinishCard9483(

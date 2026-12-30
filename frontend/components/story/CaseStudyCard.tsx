@@ -3,8 +3,7 @@
  *   headline (the paradox, numbers in it)
  *   → what the score said  → what the number knew (the cropped annotated chart)
  *   → the ≤2-line takeaway.
- * Shared between the public /about page and the /admin/story preview so the copy
- * has one source of truth. Pure presentational — no client hooks.
+ * Used by the public /about page. Pure presentational — no client hooks.
  */
 import type { CaseStudy } from "@/lib/story-content";
 import CaseStudyChart from "./CaseStudyChart";

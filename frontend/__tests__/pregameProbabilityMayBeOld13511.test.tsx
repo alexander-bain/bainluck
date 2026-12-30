@@ -190,7 +190,7 @@ describe("#13511 LiveAgeStamp header badge pregame presentation and wiring", () 
     );
     expect(freshBadge).toContain('aria-label="Updated 5m ago."');
     expect(freshBadge).toContain("bg-emerald-500/15");
-    expect(freshBadge).not.toContain("Waiting for a fresh price");
+    expect(freshBadge).not.toContain("Waiting for a fresh probability");
     expect(freshBadge).not.toContain("bg-surface-muted");
 
     const staleBadge = renderToStaticMarkup(
@@ -202,7 +202,7 @@ describe("#13511 LiveAgeStamp header badge pregame presentation and wiring", () 
         pregame: true,
       }),
     );
-    expect(staleBadge).toContain("Waiting for a fresh price");
+    expect(staleBadge).toContain("Waiting for a fresh probability");
     expect(staleBadge).toContain("bg-surface-muted");
     expect(staleBadge).not.toContain("bg-emerald-500/15");
   });
@@ -255,7 +255,7 @@ describe("#13511 game page chart status and header badge on pregame scheduled ev
       },
       emptyHistory: true,
     });
-    expect(chartlessHtml).toContain("Waiting for a fresh price");
+    expect(chartlessHtml).toContain("Waiting for a fresh probability");
   });
 
   it("keeps the strict 120s warning when a game is suspended before kickoff (!isSuspended seam)", () => {
@@ -275,7 +275,7 @@ describe("#13511 game page chart status and header badge on pregame scheduled ev
       },
       emptyHistory: true,
     });
-    expect(chartlessHtml).toContain("Waiting for a fresh price");
+    expect(chartlessHtml).toContain("Waiting for a fresh probability");
   });
 
   it("keeps the strict 120s warning when the game is live", () => {

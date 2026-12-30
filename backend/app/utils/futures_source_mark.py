@@ -16,7 +16,12 @@ from app.utils.resolution_authority import (
     PRICE_DERIVED_SOURCES,
 )
 from app.utils.settlement_display import RETRACTED_SOURCE
-from app.utils.source_mark import no_source_mark, quote_source_mark, settled_source_mark
+from app.utils.source_mark import (
+    no_source_mark,
+    quote_source_mark,
+    settled_source_mark,
+    single_source_observation,
+)
 from app.utils.settlement_display import applies_to_market, settlement_display
 
 _RESULT_SOURCES = (
@@ -53,7 +58,7 @@ def futures_outcome_source_mark(
     to that decision. An official result still requires an authoritative grade.
     """
     settlement = row.get("settlement_display")
-    if isinstance(settlement, dict) and settlement.get("verdict") == "unknown":
+    if isinstance(settlement, dict) and settlement.get("verdict") in ("unknown", "void"):
         return no_source_mark("result_unknown")
     grade = getattr(outcome, "is_winner", None)
     authority = getattr(outcome, "resolution_source", None)
@@ -155,6 +160,11 @@ def futures_card_source_mark(
         input_probability=input_probability,
         displayed_probability=row["probability"],
     )
+    # Distribution rows beyond the three leaders have no outcome ID.
+    # Bind the dated input before the serializer sorts and relabels the field.
+    if mark["state"] == "single" and mark["sources"][0]["observed_at"]:
+        mark["market_id"] = market.id
+        mark["outcome_id"] = outcome.id
     return mark
 
 
@@ -162,6 +172,9 @@ def mark_futures_card_rows(market: Any, rows: list[dict]) -> None:
     """Attach marks to the already selected source-card rows, without repricing."""
     outcomes = {o.id: o for o in market.outcomes}
     for row in rows:
-        row["source_mark"] = futures_card_source_mark(
-            market, outcomes[row["id"]], row,
-        )
+        mark = futures_card_source_mark(market, outcomes[row["id"]], row)
+        row["source_mark"] = mark
+        if stamp := single_source_observation(mark):
+            row["observed_at"] = stamp
+        else:
+            row.pop("observed_at", None)

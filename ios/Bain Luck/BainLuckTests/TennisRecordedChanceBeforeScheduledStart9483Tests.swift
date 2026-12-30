@@ -98,6 +98,9 @@ final class TennisRecordedChanceBeforeScheduledStart9483Tests: XCTestCase {
         s.replacingOccurrences(of: "\u{202F}", with: " ").replacingOccurrences(of: "\u{00A0}", with: " ")
     }
 
+    /// Every clock ends with its zone (#14669).
+    private var zone: String { clockZoneLabel(for: start, in: utc) }
+
     private func reading(_ shown: TennisChartReading9483.Shown) -> TennisChartReading9483.Reading? {
         if case .reading(let reading, _) = shown { return reading }
         return nil
@@ -112,7 +115,7 @@ final class TennisRecordedChanceBeforeScheduledStart9483Tests: XCTestCase {
         let early = try XCTUnwrap(reading(s.resolve(s.inspect(at: at(-60)))))
         let heading = TennisChartReading9483.heading(for: early, scheduledStart: s.scheduledStart,
                                                      now: start, timeZone: utc, locale: us)
-        XCTAssertEqual(plain(heading), "Recorded chance · 5:00 PM")
+        XCTAssertEqual(plain(heading), "Recorded chance · 5:00 PM \(zone)")
         // CONTROL — the same stored start, absent flag (the app's existing
         // scheduled fallback): a baseline exists, so the veto is what removed it.
         let scheduled = OddsChartView.sinceStartCut(commenceTime: start, commenceTimeIsKickoff: nil)
@@ -133,7 +136,7 @@ final class TennisRecordedChanceBeforeScheduledStart9483Tests: XCTestCase {
         XCTAssertEqual(supplied.away, 0.4401, "the supplied away side, not 1 − home")
         XCTAssertEqual(plain(TennisChartReading9483.baselineHeading(for: baseline, now: start,
                                                                     timeZone: utc, locale: us)),
-                       "Before scheduled start · 5:00 PM")
+                       "Before scheduled start · 5:00 PM \(zone)")
     }
 
     func testAnInspectedPointIsARecordedChanceNeverInGame() throws {
@@ -141,11 +144,11 @@ final class TennisRecordedChanceBeforeScheduledStart9483Tests: XCTestCase {
         let late = try XCTUnwrap(reading(s.resolve(s.inspect(at: at(190)))))
         let heading = plain(TennisChartReading9483.heading(for: late, scheduledStart: start,
                                                            now: start, timeZone: utc, locale: us))
-        XCTAssertEqual(heading, "Recorded chance · 9:10 PM")
+        XCTAssertEqual(heading, "Recorded chance · 9:10 PM \(zone)")
         let early = try XCTUnwrap(reading(s.resolve(s.inspect(at: at(-180)))))
         XCTAssertEqual(plain(TennisChartReading9483.heading(for: early, scheduledStart: start,
                                                             now: start, timeZone: utc, locale: us)),
-                       "Recorded chance before scheduled start · 3:00 PM")
+                       "Recorded chance before scheduled start · 3:00 PM \(zone)")
     }
 
     /// An archived match's readings are dated, not just timed.
@@ -153,9 +156,9 @@ final class TennisRecordedChanceBeforeScheduledStart9483Tests: XCTestCase {
         let label = plain(TennisChartReading9483.time(at(190), now: start.addingTimeInterval(3 * 86_400),
                                                       timeZone: utc, locale: us))
         XCTAssertTrue(label.hasPrefix("Sep 13"), label)
-        XCTAssertTrue(label.hasSuffix("9:10 PM"), label)
+        XCTAssertTrue(label.hasSuffix("9:10 PM \(zone)"), label)
         XCTAssertEqual(plain(TennisChartReading9483.time(at(190), now: start, timeZone: utc, locale: us)),
-                       "9:10 PM", "control: today prints the time alone")
+                       "9:10 PM \(zone)", "control: today prints the time alone")
     }
 
     // MARK: - Opening, baseline and inspected reading stay distinct

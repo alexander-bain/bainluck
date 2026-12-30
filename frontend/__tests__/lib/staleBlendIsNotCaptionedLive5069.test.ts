@@ -83,21 +83,21 @@ describe("#5069 the hero caption does not claim a stale blend is live", () => {
   test("the number itself still shows — only the claim about its currency goes", () => {
     // Notice 34 again: an empty hero would be a worse answer than an old one.
     // The reader keeps the probability and the grey age badge above it.
-    expect(label(true)).toBe("Bain Luck blend");
+    expect(label(true)).toBe("Combined probability");
     const r = resolveProbability(LIVE_BLEND, hist({}), null, true, false, false, true);
     expect(r.homeProb).toBeCloseTo(0.94);
     expect(r.awayProb).toBeCloseTo(0.06);
   });
 
   test("a fresh blend is unchanged — this must not cost the live case its word", () => {
-    expect(label(false)).toBe("Live · Bain Luck blend");
+    expect(label(false)).toBe("Live · Combined probability");
   });
 
   test("omitting the argument preserves every pre-existing caller exactly", () => {
     // #4015's `noReportedResult` precedent: default false, so the shared
     // `EventHeroProbabilityPair` path and every test that predates this keep
     // their behaviour without being touched.
-    expect(label()).toBe("Live · Bain Luck blend");
+    expect(label()).toBe("Live · Combined probability");
   });
 });
 
@@ -111,8 +111,8 @@ describe("#5069 the caption and the badge cross one boundary, at one instant", (
     expect(heroFactIsStale(120, "price")).toBe(false);
     expect(heroFactIsStale(121, "price")).toBe(true);
     // The caption is a pure function of that same boolean.
-    expect(label(heroFactIsStale(120, "price"))).toBe("Live · Bain Luck blend");
-    expect(label(heroFactIsStale(121, "price"))).toBe("Bain Luck blend");
+    expect(label(heroFactIsStale(120, "price"))).toBe("Live · Combined probability");
+    expect(label(heroFactIsStale(121, "price"))).toBe("Combined probability");
   });
 
   test("the score keeps the chip's own five minutes, not a third invented number", () => {
@@ -133,13 +133,13 @@ describe("#5069 the caption and the badge cross one boundary, at one instant", (
   test("the specimen reproduces: a 189-minute-old price is stale", () => {
     const stamp = new Date(Date.now() - 189 * 60 * 1000).toISOString();
     expect(heroStampIsStale(stamp, "price")).toBe(true);
-    expect(label(heroStampIsStale(stamp, "price"))).toBe("Bain Luck blend");
+    expect(label(heroStampIsStale(stamp, "price"))).toBe("Combined probability");
   });
 
   test("a seconds-old price is live", () => {
     const stamp = new Date(Date.now() - 8 * 1000).toISOString();
     expect(heroStampIsStale(stamp, "price")).toBe(false);
-    expect(label(heroStampIsStale(stamp, "price"))).toBe("Live · Bain Luck blend");
+    expect(label(heroStampIsStale(stamp, "price"))).toBe("Live · Combined probability");
   });
 });
 

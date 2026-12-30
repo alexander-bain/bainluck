@@ -8,6 +8,7 @@ import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { trackEvent } from "@/lib/analytics";
 import FileThisButton from "@/components/admin/FileThisButton";
 import { killSwitchView, interpretToggleStatus } from "@/lib/evalPromoteSwitch";
+import { adminHref, adminSection } from "@/lib/adminSections";
 
 // --- Types (matches GET /api/admin/cockpit) ---
 
@@ -123,8 +124,8 @@ interface CockpitData {
 
 function statusText(status: string): string {
   switch (status) {
-    case "green": return "text-green-600";
-    case "amber": return "text-yellow-500";
+    case "green": return "text-kit-accent";
+    case "amber": return "text-kit-warn";
     case "red": return "text-accent-danger";
     default: return "text-text-muted";
   }
@@ -132,8 +133,8 @@ function statusText(status: string): string {
 
 function statusBg(status: string): string {
   switch (status) {
-    case "green": return "bg-green-500/10 border-green-500/20";
-    case "amber": return "bg-yellow-500/10 border-yellow-500/20";
+    case "green": return "bg-accent-live/10 border-accent-live/20";
+    case "amber": return "bg-accent-warning/10 border-accent-warning/20";
     case "red": return "bg-accent-danger/10 border-accent-danger/20";
     default: return "bg-surface-card border-surface-border";
   }
@@ -141,8 +142,8 @@ function statusBg(status: string): string {
 
 function dotBg(status: string): string {
   switch (status) {
-    case "green": return "bg-green-500";
-    case "amber": return "bg-yellow-500";
+    case "green": return "bg-accent-live";
+    case "amber": return "bg-accent-warning";
     case "red": return "bg-accent-danger";
     default: return "bg-text-muted";
   }
@@ -160,7 +161,7 @@ function ContextBadge({ c }: { c: TileContext }) {
         target="_blank"
         rel="noopener noreferrer"
         title={c.note ?? undefined}
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-micro font-medium bg-yellow-500/10 text-yellow-600 hover:bg-yellow-500/20"
+        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-micro font-medium bg-accent-warning/10 text-kit-warn hover:bg-accent-warning/20"
       >
         {c.label} {c.value} — tracked {c.ref}
       </a>
@@ -379,14 +380,14 @@ export default function AdminCockpit() {
           "rounded-xl border p-4 " +
           (attentionCount > 0
             ? "border-accent-danger/40 bg-accent-danger/5"
-            : "border-green-500/20 bg-green-500/5")
+            : "border-accent-live/20 bg-accent-live/5")
         }
       >
         <div className="flex items-center justify-between mb-2">
           <h3 className="text-sm font-semibold text-text-primary">Needs attention</h3>
           <span
             className={
-              "text-micro font-medium " + (attentionCount > 0 ? "text-accent-danger" : "text-green-600")
+              "text-micro font-medium " + (attentionCount > 0 ? "text-accent-danger" : "text-kit-accent")
             }
           >
             {attentionCount > 0 ? `${attentionCount} to handle` : "all clear"}
@@ -527,7 +528,7 @@ export default function AdminCockpit() {
                 a.tone === "danger"
                   ? "text-accent-danger"
                   : a.tone === "warn"
-                    ? "text-yellow-600"
+                    ? "text-kit-warn"
                     : "text-text-muted";
               return <div className={"mt-2 text-micro leading-relaxed " + cls}>{a.text}</div>;
             })()}
@@ -587,16 +588,18 @@ export default function AdminCockpit() {
         <div className="flex items-center justify-between mb-1">
           <h3 className="text-sm font-semibold text-text-primary">Quick eval queue</h3>
           <div className="flex gap-3 text-micro">
-            {/* L2-168: point straight into the fast Label Speed Pass flow
-                (keyboard verdicts + live progress), not the old tabbed /admin/eval. */}
-            <Link href="/admin/label-pass" className="text-accent-brand hover:underline font-medium">
+            {/* L2-168: straight to the fast one-at-a-time queue. */}
+            <Link
+              href={adminHref(adminSection("content"), "proposed")}
+              className="text-kit-accent hover:underline font-medium"
+            >
               Review {evalQ.pending_eval_count} pending →
             </Link>
             {/* L2-173: the #247 team-identity clusters that need a human call. */}
             {clustersAwaiting > 0 && (
               <Link
-                href="/admin/team-clusters"
-                className="text-accent-brand hover:underline font-medium"
+                href={adminHref(adminSection("data"), "team-duplicates")}
+                className="text-kit-accent hover:underline font-medium"
                 title="Ambiguous team-identity clusters #247's merge skipped"
               >
                 Team clusters: {clustersAwaiting} awaiting →
@@ -642,25 +645,24 @@ export default function AdminCockpit() {
                     "rounded-md px-2 py-0.5 text-micro font-medium disabled:opacity-50 " +
                     (ks.enabled
                       ? "bg-accent-danger/10 text-accent-danger hover:bg-accent-danger/20"
-                      : "bg-green-500/10 text-green-600 hover:bg-green-500/20")
+                      : "bg-accent-live/10 text-kit-accent hover:bg-accent-live/20")
                   }
                 >
                   {toggleBusy ? "…" : ks.label}
                 </button>
               );
             })()}
-            <Link href={evalQ.bug_reports_href} className="text-accent-brand hover:underline">
+            <Link href={evalQ.bug_reports_href} className="text-kit-accent hover:underline">
               {evalQ.new_bug_reports} new bugs
             </Link>
           </div>
         </div>
-        {/* #222 shipped: Accept now applies a bounded, expiring, kill-switchable
-            steer to Discover ranking AND trains the scorer. The live-boost count
-            above tracks accepted steers within the 14-day TTL. */}
+        {/* Only an Accept steers Discover (`APPLIED_DECISIONS` in eval_promote.py):
+            bounded, 14 days, and switched off with the control above. The live-boost
+            count tracks accepted steers within that window. */}
         <p className="text-micro text-text-muted mb-2 leading-relaxed">
-          Accept promotes a market in Discover (bounded, 14-day) and trains the
-          scorer; Reject suppresses + trains. Live-boost count reflects accepted
-          steers still in effect.
+          Accept makes the suggested change in Discover for 14 days. Reject leaves the
+          market where it is. Either answer teaches the scorer.
         </p>
 
         {evalQ.pending_eval_sample.length === 0 ? (
@@ -677,7 +679,7 @@ export default function AdminCockpit() {
                     {item.item_name || `#${item.id}`}
                   </span>
                   <span className="text-micro text-text-muted">
-                    {item.decision.replace("llm_proposed_", "proposed ")}
+                    Suggested: move {item.decision.includes("promote") ? "up" : "down"}
                     {item.category ? ` · ${item.category}` : ""}
                   </span>
                 </span>
@@ -685,7 +687,7 @@ export default function AdminCockpit() {
                   <button
                     onClick={() => submitVerdict(item, "accept")}
                     disabled={busyId === item.id}
-                    className="px-2 py-1 rounded-md text-micro font-medium bg-green-500/10 text-green-600 hover:bg-green-500/20 disabled:opacity-50"
+                    className="px-2 py-1 rounded-md text-micro font-medium bg-accent-live/10 text-kit-accent hover:bg-accent-live/20 disabled:opacity-50"
                   >
                     Accept
                   </button>
@@ -741,7 +743,7 @@ export default function AdminCockpit() {
             </span>
           </div>
           {dqw.self_error && (
-            <div className="mb-2 text-micro text-yellow-600 leading-relaxed">
+            <div className="mb-2 text-micro text-kit-warn leading-relaxed">
               ⚠ Watchdog self-error — the monitor may be unreliable right now.
               Treat GREEN with suspicion until this clears.
             </div>
@@ -765,7 +767,7 @@ export default function AdminCockpit() {
                       "shrink-0 mt-0.5 rounded px-1.5 py-0.5 text-micro font-bold " +
                       (c.severity === "P0"
                         ? "bg-accent-danger/15 text-accent-danger"
-                        : "bg-yellow-500/15 text-yellow-600")
+                        : "bg-accent-warning/15 text-kit-warn")
                     }
                   >
                     {c.severity}

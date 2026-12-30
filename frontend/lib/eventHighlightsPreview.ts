@@ -207,24 +207,13 @@ export function formatQuotePercent(probability: number, whole = false): string {
   return `${Number.isInteger(pct) ? pct.toFixed(0) : pct.toFixed(1)}%`;
 }
 
-/** The reader's own short zone name for this instant ("PDT", "EDT", "UTC"). */
-function readerZone(at: Date): string {
-  return (
-    new Intl.DateTimeFormat("en-US", { timeZoneName: "short" })
-      .formatToParts(at)
-      .find((p) => p.type === "timeZoneName")?.value ?? ""
-  );
-}
-
 /**
- * "29 Sep, 4:52 PM PDT" — the recorded instant in the READER's time zone, named.
+ * "29 Sep, 4:52 PM PT" — the recorded instant in the READER's time zone, named.
  * Delegates to `preciseObservedAt`, the one precise-stamp formatter web has
  * (#6343), so the card and the chart spell one instant one way.
  */
 export function formatRecordedAt(iso: string): string {
-  const stamp = preciseObservedAt(iso) ?? iso;
-  const zone = readerZone(new Date(iso));
-  return zone ? `${stamp} ${zone}` : stamp;
+  return preciseObservedAt(iso) ?? iso;
 }
 
 /** "29 Sep" or "29–30 Sep" — the reader-local day(s) these instants were recorded on. */

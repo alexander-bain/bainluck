@@ -9,6 +9,7 @@ import pytest
 from app.models.models import Event, Sport, Team
 from app.services import event_registry
 from app.services.espn_api import ESPNAPIService
+from app.tasks import prediction_market_matching as pmm
 from app.tasks.prediction_market_matching import (
     _create_event_from_prediction_market,
 )
@@ -236,3 +237,62 @@ async def test_pregame_slate_does_not_hold_two_different_games_sharing_mascots(m
     ]
     assert stats.get("college_fixture_held", 0) == 0
     assert stats["espn_events_created"] == 1
+
+
+async def _league_a_new_market_row_gets(monkeypatch, name, *, slug=None):
+    """The league the create flow files ``name`` under, or None when it makes no row."""
+    session, _, _ = _new_rail()
+    session.add(Sport(key="basketball_other", name="Other Basketball"))
+    for key in ("basketball_ncaab", "basketball_wncaab"):
+        league = Sport(key=key, name=key)
+        session.add(league)
+        session.flush()
+        session.add_all(
+            Team(name=school, sport_id=league.id)
+            for school in (
+                "Georgetown Hoyas",
+                "UMass Lowell River Hawks",
+                "Miami Hurricanes",
+                "UL Monroe Warhawks",
+                "Lamar Cardinals",
+            )
+        )
+    session.commit()
+    made = AsyncMock(return_value=(SimpleNamespace(id=1), True))
+    monkeypatch.setattr(event_registry, "find_or_create_event", made)
+    monkeypatch.setattr(pmm, "_polymarket_container_sibling_event_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(pmm, "_polymarket_group_sibling_event_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(pmm, "leagues_by_side_for_matchup", AsyncMock(return_value=[set(), set()]))
+    market = SimpleNamespace(
+        name=name,
+        source="polymarket",
+        external_id="0x14046",
+        llm_sport_category="basketball",
+        commence_time=NOW + timedelta(days=1),
+        market_metadata={POLYMARKET_EVENT_SLUG_KEY: slug} if slug else {},
+        event_id=None,
+    )
+    home, away = name.split(" vs. ")
+    await _create_event_from_prediction_market(
+        _AsyncShim(session), MatchupInfo(home, away, home, "bare_matchup"), market, NOW
+    )
+    return made.await_args.args[1].sport_key if made.await_args else None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name, league",
+    [
+        # Two men's schools, one in the venue's own spelling: no Other Basketball row.
+        ("Massachusetts-Lowell River Hawks vs. Georgetown Hoyas", None),
+        ("Lamar vs. Louisiana-Monroe", None),
+        # The women's league is not on the schedule feed end to end, so it gets the row.
+        ("Georgetown Hoyas (W) vs. Massachusetts-Lowell River Hawks (W)", "basketball_wncaab"),
+        # One known school, a school that only looks like one, no school at all.
+        ("Georgetown Hoyas vs. Ecclesia Royals", "basketball_other"),
+        ("Miami (OH) RedHawks vs. Georgetown Hoyas", "basketball_other"),
+        ("Sweden vs. France", "basketball_other"),
+    ],
+)
+async def test_a_new_market_row_names_the_college_league(monkeypatch, name, league):
+    assert await _league_a_new_market_row_gets(monkeypatch, name) == league

@@ -39,7 +39,7 @@ export default function PlayStateScreen({
         <div className="text-6xl" aria-hidden>
           🎯
         </div>
-        <h2 className="text-2xl font-black text-text-primary">Loading questions…</h2>
+        <h2 className="text-2xl font-black text-text-primary">Loading cards…</h2>
         {bestStreakLabel && <p className="text-text-secondary">{bestStreakLabel}</p>}
         <button
           onClick={onExit}

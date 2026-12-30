@@ -376,7 +376,7 @@ export function withheldSourcesNote(
   const isAre = withheld.length === 1 ? "has" : "have";
   const itThey = withheld.length === 1 ? "its" : "their";
   return (
-    `${names} ${isAre} no outcomes in this cohort, so ${itThey} ` +
+    `${names} ${isAre} no outcomes in this group, so ${itThey} ` +
     `${withheld.length === 1 ? "panel is" : "panels are"} not drawn here and ` +
     `${withheld.length === 1 ? "it is" : "they are"} not ranked in Source ` +
     `Comparison above. Use “${toggleLabel}” to measure ${withheld.length === 1 ? "it" : "them"}.`
@@ -415,7 +415,7 @@ export function withheldSourcesNote(
  */
 export function bySourceCaption(rows: readonly SourceRow[]): string {
   const subject = sourceRowsExcludedFromRollup(rows).length
-    ? "One panel per data provider with outcomes in this cohort"
+    ? "One panel per data provider with outcomes in this group"
     : "One panel per data provider";
   return (
     `${subject}, all on the same 0–100% axis. Tap any point for example ` +

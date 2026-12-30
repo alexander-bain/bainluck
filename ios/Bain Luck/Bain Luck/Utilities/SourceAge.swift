@@ -59,7 +59,7 @@ import Foundation
 /// than building stamps relative to whenever the suite happens to run.
 nonisolated enum SourceAge {
 
-    // MARK: - The two bounds
+    // MARK: - The bounds
 
     /// Sportsbook rows and live blocks, restamped every 2 minutes by
     /// `poll_live_prediction_markets`. Mirrors web's `SOURCE_STALE_AFTER_MS`,
@@ -73,16 +73,24 @@ nonisolated enum SourceAge {
     /// Mirrors web's `FUTURES_STALE_AFTER_MS`.
     static let futuresStaleAfter: TimeInterval = 6 * 60 * 60
 
-    /// A named pair rather than a raw interval, for web's reason: a caller free
+    /// The chance at the top of a game that has not started (#9470). Such a game
+    /// is not polled like a live one and its chance can honestly sit still for
+    /// hours, so neither bound above fits it: only a whole day without a reading
+    /// is news. Mirrors web's `SCHEDULED_STALE_AFTER_MS`.
+    static let scheduledStaleAfter: TimeInterval = 24 * 60 * 60
+
+    /// Named cases rather than a raw interval, for web's reason: a caller free
     /// to pass `45 * 60` is a caller free to invent a fourth definition of stale.
     enum Cadence: String, Sendable {
         case live
         case futures
+        case scheduled
 
         var staleAfter: TimeInterval {
             switch self {
             case .live: return SourceAge.liveStaleAfter
             case .futures: return SourceAge.futuresStaleAfter
+            case .scheduled: return SourceAge.scheduledStaleAfter
             }
         }
     }

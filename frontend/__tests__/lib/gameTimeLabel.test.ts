@@ -32,11 +32,11 @@ const LAST_WEEK_GAME = "2026-08-04T23:05:00Z";
 
 describe("formatFinishedGameLabel — relative style (FeedCard + Discover)", () => {
   test("yesterday's game is named as yesterday, with the time", () => {
-    expect(formatFinishedGameLabel(YESTERDAY_GAME, NOW, "relative")).toBe("Yesterday 8:10 PM");
+    expect(formatFinishedGameLabel(YESTERDAY_GAME, NOW, "relative")).toBe("Yesterday 8:10 PM UTC");
   });
 
   test("a game earlier today is named as today", () => {
-    expect(formatFinishedGameLabel(TODAY_GAME, NOW, "relative")).toBe("Today 1:40 AM");
+    expect(formatFinishedGameLabel(TODAY_GAME, NOW, "relative")).toBe("Today 1:40 AM UTC");
   });
 
   test("older than yesterday falls back to a weekday + date, not a bare time", () => {
@@ -141,7 +141,9 @@ describe("anti-drift: one home for the finished-game label", () => {
     expect(read(rel)).not.toMatch(/getTime\(\)\s*>\s*now\.getTime\(\)/);
   });
 
-  test("the word 'Yesterday' lives in exactly one lib module", () => {
+  // `lib/sports/dayRow.ts` (#14515) names a DAY: the pill on the Sports page's row
+  // of days and its closing line. It labels no game, so it is not a second copy.
+  test("the word 'Yesterday' labels a game in exactly one lib module", () => {
     const libDir = path.join(FRONTEND, "lib");
     const owners: string[] = [];
     const walk = (dir: string) => {
@@ -154,7 +156,7 @@ describe("anti-drift: one home for the finished-game label", () => {
       }
     };
     walk(libDir);
-    expect(owners).toEqual(["lib/gameTimeLabel.ts"]);
+    expect(owners).toEqual(["lib/gameTimeLabel.ts", "lib/sports/dayRow.ts"]);
   });
 });
 

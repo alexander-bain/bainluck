@@ -137,7 +137,7 @@ export function archiveChartNote(
   // Ruling 141 as amended: a venue name may label a number, never be the
   // subject of a sentence (`VENUE_BANS`), so the sentence names the market's
   // archive and the venue stays on the source marks.
-  const tail = `${what} recovered from the market's archive, not our own live price checks.`;
+  const tail = `${what} recovered from the market's archive, not our own live readings.`;
   const text =
     a === b
       ? whole

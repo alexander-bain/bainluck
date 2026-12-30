@@ -335,12 +335,14 @@ enum EventAtlasCricketCards11666 {
             )
         }
 
-        func presentationInput(now: Date) -> CricketPregameStoryInput10868 {
+        func presentationInput(now: Date, colorScheme: ColorScheme = .light) -> CricketPregameStoryInput10868 {
             let aged = current(at: now)
-            let tints = TeamTextContrast.cardColors(
+            let tints = TeamTextContrast.surfaceColors(
                 awayHex: aged.awayColorHex,
                 homeHex: aged.homeColorHex,
-                awaySecondaryHex: aged.awaySecondaryColorHex
+                awaySecondaryHex: aged.awaySecondaryColorHex,
+                colorScheme: colorScheme,
+                darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio
             )
             let outlookRows = aged.rows.map {
                 $0.toOutlookRow(
@@ -398,12 +400,16 @@ enum EventAtlasCricketCards11666 {
             )
         }
 
-        func presentationInput(selectedRowID: String?, now: Date) -> CricketOutlookInput10868 {
+        func presentationInput(
+            selectedRowID: String?, now: Date, colorScheme: ColorScheme = .light
+        ) -> CricketOutlookInput10868 {
             let aged = current(at: now)
-            let tints = TeamTextContrast.cardColors(
+            let tints = TeamTextContrast.surfaceColors(
                 awayHex: aged.awayColorHex,
                 homeHex: aged.homeColorHex,
-                awaySecondaryHex: aged.awaySecondaryColorHex
+                awaySecondaryHex: aged.awaySecondaryColorHex,
+                colorScheme: colorScheme,
+                darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio
             )
             let outlookRows = aged.rows.map {
                 $0.toOutlookRow(
@@ -1203,11 +1209,11 @@ enum EventAtlasCricketCards11666 {
                 return "\(sourceCount) sources"
             }
             guard let raw = rawSource?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-                return "Market blend"
+                return "Market data"
             }
             switch raw.lowercased() {
-            case "betting", "sportsbook", "the_odds_api": return "Sportsbook blend"
-            default: return "Market blend"
+            case "betting", "sportsbook", "the_odds_api": return "Sportsbooks"
+            default: return "Market data"
             }
         }()
         return "Pregame · \(sourceLabel)"
@@ -1256,11 +1262,11 @@ enum EventAtlasCricketCards11666 {
                 return "\(sourceCount) sources"
             }
             guard let raw = rawSource?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-                return "Market blend"
+                return "Market data"
             }
             switch raw.lowercased() {
-            case "betting", "sportsbook", "the_odds_api": return "Sportsbook blend"
-            default: return "Market blend"
+            case "betting", "sportsbook", "the_odds_api": return "Sportsbooks"
+            default: return "Market data"
             }
         }()
 
@@ -1308,9 +1314,10 @@ struct EventAtlasCricketCardView11666: View {
 struct EventAtlasCricketPregameCardView11666: View {
     let card: EventAtlasCricketCards11666.PregameCard
     var now: Date = Date()
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let input = card.presentationInput(now: now)
+        let input = card.presentationInput(now: now, colorScheme: colorScheme)
         CricketPregameStoryPresentation10868(input: input)
             .padding(16)
             .background(DS.cardBg)
@@ -1327,9 +1334,10 @@ struct EventAtlasCricketOutlookCardView11666: View {
     var now: Date = Date()
 
     @State private var selectedRowID: String?
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let input = card.presentationInput(selectedRowID: selectedRowID, now: now)
+        let input = card.presentationInput(selectedRowID: selectedRowID, now: now, colorScheme: colorScheme)
         CricketOutlookPresentation10868(
             input: input,
             onSelect: { ref in
@@ -1349,13 +1357,16 @@ struct EventAtlasCricketOutlookCardView11666: View {
 struct EventAtlasCricketChaseCardView11666: View {
     let card: EventAtlasCricketCards11666.ChaseCard
     var now: Date = Date()
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let input = card.presentationInput(now: now)
-        let tints = TeamTextContrast.cardColors(
+        let tints = TeamTextContrast.surfaceColors(
             awayHex: card.awayColorHex,
             homeHex: card.homeColorHex,
-            awaySecondaryHex: card.awaySecondaryColorHex
+            awaySecondaryHex: card.awaySecondaryColorHex,
+            colorScheme: colorScheme,
+            darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio
         )
         CricketChasePresentation10868(
             input: input,

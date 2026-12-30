@@ -212,7 +212,7 @@ export default function LiveAgeStamp({
         stale
           ? oldestFact === "score"
             ? `Score last confirmed ${label}. The probability is newer.`
-            : `Last update ${label}. Waiting for a fresh price.`
+            : `Last update ${label}. Waiting for a fresh probability.`
           : oldestFact === "score"
             ? `${showLiveLabel ? "Live. " : ""}Score confirmed ${label}.`
             : `${showLiveLabel ? "Live. " : ""}Updated ${label}.`

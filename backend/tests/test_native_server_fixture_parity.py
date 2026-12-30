@@ -7,8 +7,10 @@ differs from what the server's own builders emit.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -173,3 +175,19 @@ def test_ranking_label_batches_and_detail_fixtures_stay_consistent():
     assert summary["question_kind"] == detail_payload["question_kind"]
     assert summary["example_count"] == len(detail_payload["examples"])
     assert summary["total_items"] == detail_payload["total_items"] == len(detail_payload["items"])
+
+
+def test_the_growth_read_knows_every_step_the_app_can_send_15588():
+    """The growth read counts the app's arrivals behind exactly the steps in the app's own
+    enum. A step added to the app turns this red until the tool knows it too."""
+    enum = (
+        REPO_ROOT / "ios" / "Bain Luck" / "Bain Luck" / "Services" / "AnonymousFunnelCounts608A.swift"
+    ).read_text(encoding="utf-8").split("enum AnonymousFunnelStep608A", 1)[1].split("\n}", 1)[0]
+    sent = set(re.findall(r'case \w+ = "(\w+)"', enum))
+
+    tool = REPO_ROOT / "tools" / "admin" / "growth_read.py"
+    spec = importlib.util.spec_from_file_location("growth_read_app_steps", tool)
+    assert spec is not None and spec.loader is not None
+    growth_read = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(growth_read)
+    assert sent == growth_read.APP_STEPS

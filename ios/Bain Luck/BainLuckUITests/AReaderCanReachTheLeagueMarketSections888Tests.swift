@@ -64,10 +64,10 @@ final class AReaderCanReachTheLeagueMarketSections888Tests: XCTestCase {
         _ = JourneyPrecondition.tabBar(of: app)
 
         // The router takes `LaunchRig.routeDelay` to act, so the page is not up
-        // at launch. Waited for by its own title rather than by sleeping.
-        let title = app.staticTexts.containing(
-            NSPredicate(format: "label BEGINSWITH %@", "NBA Playoffs")
-        ).firstMatch
+        // at launch. Waited for by its own title rather than by sleeping: the
+        // bar says "NBA" (`LeagueGridViewModel.displayName`), not "NBA Playoffs"
+        // as it did when this was written (#14412).
+        let title = app.navigationBars["NBA"]
         XCTAssertTrue(
             title.waitForExistence(timeout: 30),
             "The league page never opened on \(Self.route). Nothing below this line is about #888."

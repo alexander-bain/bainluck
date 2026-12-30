@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 import app.utils.prematch_reading as pr
+from app.utils.backdated_results import NOT_A_BACKDATED_RESULT_SQL
 from app.utils.prematch_reading import (
     PREMATCH_PRIOR_SQL,
     PREMATCH_PRIOR_TOP1_SQL,
@@ -27,9 +28,9 @@ from app.utils.prematch_reading import (
 
 _KICK = datetime(2026, 10, 31, 17, 0, tzinfo=timezone.utc)
 
-#: Today's statement, copied as it ran before this change. The rollback must
-#: be these bytes, not a tidied equivalent.
-_WALK_AS_SHIPPED = """
+#: The walk as it ran before the top-1, plus the one rule both statements gained
+#: in #13766. The rollback must be these bytes, not a tidied equivalent.
+_WALK_AS_SHIPPED = f"""
     SELECT x.event_id, x.source,
            x.home_win_probability, x.away_win_probability, x.draw_probability
     FROM unnest(cast(:ids as integer[]), cast(:cutoffs as timestamptz[]))
@@ -44,6 +45,7 @@ _WALK_AS_SHIPPED = """
           AND s.source = ANY(:sources)
           AND s.home_win_probability IS NOT NULL
           AND s.captured_at <= t.cutoff
+          AND {NOT_A_BACKDATED_RESULT_SQL}
         ORDER BY s.source, s.captured_at DESC
     ) x
 """

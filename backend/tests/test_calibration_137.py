@@ -7,11 +7,19 @@ Covers the pure, CI-testable invariants behind the #137 fixes:
              r108 tail-bucket artifact), with the legacy equal-weighted number
              still available for the transition.
 
-The SQL data-repairs (`_regrade_polymarket_under_signflip`,
-`_unresolve_datagolf_premature`, `_null_impossible_both_sides_openings`) run
-against production Postgres and are verified live, not in CI (no test DB).
+The SQL data-repairs (`_unresolve_datagolf_premature`,
+`_null_impossible_both_sides_openings`) run against production Postgres and are
+verified live, not in CI (no test DB). `_regrade_polymarket_under_signflip`
+decides in Python which legs it turns (#16296), so it is driven here, twice.
 """
 
+from contextlib import asynccontextmanager
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+
+import app.tasks.backfill_winners as bw
 from app.tasks.polymarket import _is_tradeable_opening
 from app.tasks.precompute_calibration import _compute_horizon_mce
 
@@ -94,3 +102,117 @@ class TestNWeightedMCE:
         assert _compute_horizon_mce(buckets, weighted=True) == _compute_horizon_mce(
             buckets, weighted=False
         )
+
+
+class _Legs:
+    """`futures_outcomes`, reduced to what the sign-flip repair reads and writes."""
+
+    def __init__(self, *legs):
+        self.rows = {
+            i: SimpleNamespace(
+                id=i, market_id=market, name=name, cp=Decimal(cp), opening=Decimal(cp)
+            )
+            for i, (market, name, cp) in enumerate(legs, start=1)
+        }
+
+    def values(self):
+        return [str(r.cp) for r in self.rows.values()]
+
+    def openings(self):
+        return [str(r.opening) for r in self.rows.values()]
+
+    async def execute(self, stmt, params=None):
+        if "UPDATE futures_outcomes" not in str(stmt):
+            # A copy per row, as a driver hands back: a later write must not
+            # change what the rule already read.
+            rows = [SimpleNamespace(**vars(r)) for r in self.rows.values()]
+            return SimpleNamespace(all=lambda: rows)
+        row = self.rows[params["id"]]
+        if row.cp != params["cp"]:
+            return SimpleNamespace(rowcount=0)
+        row.cp, row.opening = 1 - row.cp, 1 - row.opening
+        return SimpleNamespace(rowcount=1)
+
+    async def commit(self):
+        pass
+
+
+async def _run_signflip(monkeypatch, legs):
+    @asynccontextmanager
+    async def _session():
+        yield legs
+
+    monkeypatch.setattr(bw, "get_task_session", _session)
+    stats = await bw._regrade_polymarket_under_signflip()
+    assert stats["errors"] == []
+    return stats["cp_flipped"]
+
+
+TWO_LINES = [
+    (7, "Over 2.5", "0.70"), (7, "Under 2.5", "0.30"),
+    (7, "Over 3.5", "0.30"), (7, "Under 3.5", "0.70"),
+]
+
+
+@pytest.mark.asyncio
+class TestUnderSignflipComparesOneLine:
+    """#16296: an Under is compared with its own Over, never with another line's."""
+
+    async def test_two_lines_at_70_30_and_30_70_do_not_change(self, monkeypatch):
+        legs = _Legs(*TWO_LINES)
+        before = legs.values()
+        assert await _run_signflip(monkeypatch, legs) == 0
+        assert legs.values() == before
+        assert await _run_signflip(monkeypatch, legs) == 0
+        assert legs.values() == before
+
+    async def test_an_under_on_its_own_overs_value_is_turned_once(self, monkeypatch):
+        legs = _Legs((7, "Over 2.5", "0.70"), (7, "Under 2.5", "0.70"))
+        assert await _run_signflip(monkeypatch, legs) == 1
+        assert legs.values() == legs.openings() == ["0.70", "0.30"]
+        assert await _run_signflip(monkeypatch, legs) == 0
+        assert legs.values() == ["0.70", "0.30"]
+
+    async def test_a_market_the_old_rule_left_wrong_is_put_right(self, monkeypatch):
+        legs = _Legs(
+            (7, "Over 2.5", "0.70"), (7, "Under 2.5", "0.70"),
+            (7, "Over 3.5", "0.30"), (7, "Under 3.5", "0.30"),
+        )
+        assert await _run_signflip(monkeypatch, legs) == 2
+        assert legs.values() == ["0.70", "0.30", "0.30", "0.70"]
+        assert await _run_signflip(monkeypatch, legs) == 0
+
+    async def test_near_even_is_turned_at_most_once(self, monkeypatch):
+        """0.50 against 0.515 used to swing between 0.515 and 0.485 for ever."""
+        for over, under in (("0.50", "0.515"), ("0.505", "0.52"), ("0.49", "0.48")):
+            legs = _Legs((7, "Over 2.5", over), (7, "Under 2.5", under))
+            await _run_signflip(monkeypatch, legs)
+            settled = legs.values()
+            assert await _run_signflip(monkeypatch, legs) == 0, (over, under)
+            assert legs.values() == settled
+
+    async def test_a_line_without_exactly_one_of_each_is_left_alone(self, monkeypatch):
+        legs = _Legs(
+            (7, "Over 2.5", "0.70"), (7, "Over 2.5", "0.70"), (7, "Under 2.5", "0.70"),
+            (8, "Over 1.5", "0.60"), (8, "Under 1.5", "0.60"), (8, "Under 1.5", "0.60"),
+            (9, "Under 4.5", "0.60"),
+        )
+        before = legs.values()
+        assert await _run_signflip(monkeypatch, legs) == 0
+        assert legs.values() == before
+
+    async def test_yes_and_no_still_pair_and_never_with_over(self, monkeypatch):
+        legs = _Legs(
+            (7, "Yes", "0.80"), (7, "No", "0.80"),
+            (8, "Over", "0.80"), (8, "No", "0.80"),
+        )
+        assert await _run_signflip(monkeypatch, legs) == 1
+        assert legs.values() == ["0.80", "0.20", "0.80", "0.80"]
+
+    def test_the_line_is_every_number_and_the_word_is_whole(self):
+        line = bw._under_over_line
+        assert line("Under 2.5") == ("under", "2.5")
+        assert line("over 2.5 goals") == ("over", "2.5")
+        assert line("Over 1H 110.5")[1] != line("Under 1H 112.5")[1]
+        assert line("Over") == ("over", "")
+        assert line("Underdogs FC 2.5") is None and line(None) is None

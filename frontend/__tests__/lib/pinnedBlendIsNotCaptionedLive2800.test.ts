@@ -96,7 +96,7 @@ describe("#2800 the hero caption does not call a withdrawn claim live", () => {
     // badge said `1m ago`, so every age-based guard in the codebase passes this
     // row, and the caption still must not say "Live".
     expect(caption(false, true)).not.toMatch(/Live/);
-    expect(caption(false, true)).toBe("Bain Luck blend");
+    expect(caption(false, true)).toBe("Combined probability");
   });
 
   test("the number itself still shows — only the claim about its currency goes", () => {
@@ -118,16 +118,16 @@ describe("#2800 the hero caption does not call a withdrawn claim live", () => {
   test("A BACKED, FRESH BLEND KEEPS ITS WORD — the direction this must not cost", () => {
     // gotcha #43. The overwhelming majority of live events are neither stale
     // nor unbacked; if this arm ever goes red the fix has eaten the live case.
-    expect(caption(false, false)).toBe("Live · Bain Luck blend");
+    expect(caption(false, false)).toBe("Live · Combined probability");
   });
 
   test("#5069 is not regressed: a stale stamp alone still drops the word", () => {
     // The pre-existing defect must keep being caught with the claim intact.
-    expect(caption(true, false)).toBe("Bain Luck blend");
+    expect(caption(true, false)).toBe("Combined probability");
   });
 
   test("both conditions at once is still just the one caption", () => {
-    expect(caption(true, true)).toBe("Bain Luck blend");
+    expect(caption(true, true)).toBe("Combined probability");
   });
 });
 

@@ -734,3 +734,77 @@ async def test_12658_refresh_singleton_game_refuses_without_expanding_withdrawal
     assert after[_PARENT_ML]["touched"] == before[_PARENT_ML]["touched"]
     assert stats["legs_withdrawn_book_refuted"] == 0
     assert stats.get("legs_declined_parent_refused", 0) == 0
+
+
+# ---------------------------------------------------------------------------
+# #13871 — the leg's OWN market, outside a game
+# ---------------------------------------------------------------------------
+#
+# "Will <team> reach the final?" read 99% on its own page for weeks. The poll had
+# withdrawn that number from the group's copy and never asked the market's own. A
+# game's own markets stay out (`others_after` above), and so does a graded leg.
+
+GROUP_ID = "1308847"
+RIVER, HILL, LAKE = "0xadv_river", "0xadv_hill", "0xadv_lake"
+
+
+def _advance(river=None, hill=None):
+    from app.services.polymarket_api import PolymarketEvent
+
+    def leg(cid, team, price, bid, ask, last):
+        return _game_leg(
+            cid, f"Will {team} reach the final?", title=team,
+            prices=[price, round(1 - price, 4)], bid=bid, ask=ask, last=last,
+        )
+
+    return PolymarketEvent(
+        id=GROUP_ID, title="Team to reach the final", neg_risk=False,
+        markets=[
+            leg(RIVER, "River City", *(river or (0.92, 0.91, 0.93, 0.92))),
+            leg(HILL, "Hill Town", *(hill or (0.20, 0.19, 0.21, 0.20))),
+            leg(LAKE, "Lake Side", 0.60, 0.59, 0.61, 0.60),
+        ],
+    )
+
+
+WIDE = (0.205, 0.09, 0.32)  # raw price, bid, ask: too far apart to be a price
+
+
+async def _copies(engine) -> dict:
+    return {key: row["p"] for key, row in (await _legs(engine)).items()}
+
+
+async def test_13871_the_members_own_copy_goes_with_the_groups(engine):
+    await _poll(_advance())
+    stats = await _poll(_advance(river=(*WIDE, 0.92), hill=(*WIDE, 0.20)))
+    after = await _copies(engine)
+
+    for key in ((GROUP_ID, RIVER), (RIVER, f"{RIVER}_yes"), (RIVER, f"{RIVER}_no")):
+        assert after[key] is None, key
+    assert stats["legs_withdrawn_book_refuted"] == 3
+    # Refused too, but 0.20 is inside the live sides: the old number stays (198: B).
+    assert after[(GROUP_ID, HILL)] == pytest.approx(0.20)
+    assert after[(HILL, f"{HILL}_yes")] == pytest.approx(0.20)
+    assert after[(LAKE, f"{LAKE}_yes")] == pytest.approx(0.60)
+
+
+@pytest.mark.parametrize("column, value", [
+    ("resolution_source", "'api_settlement'"),
+    ("resolution_source", "'pass2_guess'"),
+    ("is_winner", "TRUE"),
+])
+@pytest.mark.parametrize("copy", [RIVER, f"{RIVER}_yes", f"{RIVER}_no"])
+async def test_13871_a_leg_graded_or_crowned_on_any_copy_keeps_its_own_page(
+    engine, column, value, copy
+):
+    from sqlalchemy import text
+
+    await _poll(_advance())
+    async with engine.begin() as conn:
+        await conn.execute(text(
+            f"UPDATE futures_outcomes SET {column} = {value} WHERE external_id = :c"
+        ), {"c": copy})
+    await _poll(_advance(river=(*WIDE, 0.92)))
+    after = await _copies(engine)
+    assert after[(RIVER, f"{RIVER}_yes")] == pytest.approx(0.92)
+    assert after[(RIVER, f"{RIVER}_no")] == pytest.approx(0.08)

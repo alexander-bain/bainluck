@@ -18,7 +18,7 @@ from app.utils.name_normalization import (
     expand_city_abbreviations,
     expand_trailing_state_abbrev as _expand_trailing_state_abbrev,
     normalize_name as _normalize_name,
-    normalize_team_name_for_matching as _normalize_for_matching,
+    normalize_team_name_for_matching,
 )
 from app.utils.sport_keys import (
     KALSHI_GAME_TICKER_PREFIXES as _KALSHI_GAME_TICKER_PREFIXES,
@@ -26,9 +26,30 @@ from app.utils.sport_keys import (
     LLM_CATEGORY_TO_SPORT_PREFIX as _SPORT_CATEGORY_TO_KEY_PREFIX,
     get_sport_key_from_ticker as get_sport_prefix_from_ticker,
     is_kalshi_game_level_ticker,
+    is_kalshi_shadowed_futures_ticker,
 )
 
 logger = logging.getLogger(__name__)
+
+# #13834: one school, two spellings of its state. Our rows print "Hawai'i Rainbow
+# Warriors" (ESPN and the sportsbook feed), Kalshi and Polymarket print "Hawaii",
+# and the two words share no token. So the two-team check refused both venues'
+# markets for every Hawai'i home game and its page said it had none.
+#
+# ONE WORD, not a rule about apostrophes: with every apostrophe dropped, "Queen's
+# Park" reads as the start of "Queens Park Rangers". Hawai'i Hilo and Hawai'i
+# Pacific are other schools and keep the mark, so "Hawaii" still does not reach them.
+_HAWAII_RE = re.compile(r"\bhawai'i\b(?![\s-]+(?:hilo|pacific)\b)")
+
+
+def _normalize_for_matching(name: str) -> str:
+    """The shared name form, with "Hawai'i" read as "Hawaii" (#13834).
+
+    HERE and not in ``name_normalization``, because this module only asks whether a
+    venue's market is about one of our games. The repair that writes a final score
+    reads the shared form, and a spelling list is not the proof it needs (#10599).
+    """
+    return _HAWAII_RE.sub("hawaii", normalize_team_name_for_matching(name))
 
 
 # ── Win-prob blend eligibility ───────────────────────────────────────────────
@@ -97,6 +118,53 @@ TENNIS_MATCH_WINNER_PREFIXES = frozenset({
     # Kigali) linked by `pass1_ticker`, priced 65.5/34.5, and event 15324991's
     # blend held `polymarket` only. Both ITF doubles series stay out by scope.
     "kxitfmatch",
+})
+
+# #2460 — the FOURTH shape of the same bug. Cricket and darts also spell the
+# winner line ``…match``, so a linked, priced Kalshi winner wrote nothing into
+# the blend of its own match page: the tennis failure, on sports nobody had
+# listed yet.
+#
+# ENUMERATED for the reason tennis is, and each one READ AT THE VENUE rather
+# than off its letters (Kalshi public API, ``/markets?series_ticker=…``,
+# 2026-12-23). In all five, one event lists ONE BINARY LEG PER SIDE ("If <side>
+# wins the <A> vs <B> … match") and no third leg. A cricket tie or no-result
+# pays both legs half, which is what two sides of one blend can carry.
+OTHER_MATCH_WINNER_PREFIXES = frozenset({
+    "kxt20match",    # men's T20 cricket
+    "kxwt20match",   # women's T20 cricket
+    "kxodimatch",    # men's one-day cricket
+    "kxwodimatch",   # women's one-day cricket
+    "kxdartsmatch",  # darts
+})
+
+# The other half of the same decision: every Kalshi prefix this repo names that
+# ends in ``match`` or ``fight`` and is deliberately NOT a winner line. The
+# guard in `tests/test_winner_prefixes_outside_tennis_2460.py` holds the series
+# registry to these lists — a registered prefix with either suffix is a declared
+# winner or is named here — so the next one cannot be left out in silence.
+# Moving a prefix up is its own change: read its markets at the venue first.
+MATCH_OR_FIGHT_PREFIXES_KEPT_OUT_OF_THE_BLEND = frozenset({
+    # PROPS: the exact set score (see TENNIS_MATCH_WINNER_PREFIXES above).
+    "kxatpexactmatch", "kxwtaexactmatch",
+    # THREE-WAY, read the same morning: a French Top 14 rugby match lists a
+    # ``-TIE`` leg beside the two clubs. A draw-bearing series is a different
+    # admission from the two-sided ones above and was not made here.
+    "kxrugbyfra14match",
+    # NOT VERIFIED — read on 2026-12-23, and the venue listed no markets. The NRL
+    # is out of season; the KXBOXINGFIGHT series exists ("Boxing fight winner")
+    # but listed none, and the bout winner we hold is ``kxboxing``, admitted above.
+    "kxrugbynrlmatch", "kxboxingfight", "kxchessmatch", "kxsquashmatch",
+    "kxvolleyballmatch",
+    # NOT VERIFIED — ``…match`` series named in this repo's tests and fixtures
+    # whose markets were not read for this change. Rugby and multi-day cricket
+    # can be drawn, so do not assume two sides.
+    "kxcricketodimatch", "kxcplmatch", "kxtestmatch",
+    "kxwtestmatch", "kxcrickettestmatch", "kxcountychampmatch", "kxsshieldmatch",
+    "kxrugbyeslmatch", "kxrugbymlrmatch", "kxsixnationsmatch",
+    "kxttelitematch", "kxttstarmatch", "kxpplmatch",
+    "kxncaawvmatch", "kxtglmatch", "kxpickleballmatch",
+    "kxwrestlingmatch", "kxmixeddoublesmatch", "kxdaviscupmatch", "kxprescupmatch",
 })
 
 
@@ -264,7 +332,8 @@ def feeds_win_prob_blend(external_id: Optional[str]) -> bool:
     Admits team-sport game winners (prefix ends in ``game``), combat fight
     winners (``kxufcfight`` / ``kxboxing``) and racquet-sport match winners
     (``kxatpmatch`` / ``kxwtamatch`` / challenger + doubles variants, Laver Cup,
-    ITF singles ``kxitfwmatch`` / ``kxitfmatch``). Everything
+    ITF singles ``kxitfwmatch`` / ``kxitfmatch``), and the two-sided cricket and
+    darts match winners in ``OTHER_MATCH_WINNER_PREFIXES`` (#2460). Everything
     else — spreads, totals, player props, set winners, exact scores,
     method/round/distance combat props — is excluded. Replaces the old
     ``prefix.endswith("game")`` heuristic, which silently dropped every combat
@@ -276,6 +345,7 @@ def feeds_win_prob_blend(external_id: Optional[str]) -> bool:
         prefix.endswith("game")
         or prefix in COMBAT_FIGHT_WINNER_PREFIXES
         or prefix in TENNIS_MATCH_WINNER_PREFIXES
+        or prefix in OTHER_MATCH_WINNER_PREFIXES
     )
 
 
@@ -1488,6 +1558,13 @@ _CLUB_SYNONYM_PAIRS: frozenset[tuple[str, str]] = _build_club_synonym_pairs()
 #: that table is ESPN's naming and feeds the rail; this is a venue's.
 _STATE_QUALIFIED_SCHOOL_NAMES: dict[str, str] = {
     "Miami (FL)": "Miami Hurricanes",
+    # #2318: three more schools a venue names one way and our row another, each on
+    # a real refused pair ("The Citadel vs Charlotte", "Houston Christian vs Rice",
+    # "Louisiana-Monroe vs Mississippi St."). Houston Christian is Houston Baptist
+    # renamed.
+    "The Citadel": "Citadel Bulldogs",
+    "Houston Christian": "Houston Baptist Huskies",
+    "Louisiana-Monroe": "UL Monroe Warhawks",
 }
 
 
@@ -1527,6 +1604,12 @@ def _build_venue_spelling_pairs() -> frozenset[tuple[str, str]]:
         if a and b and a != b:
             pairs.add((a, b))
             pairs.add((b, a))
+    # #15983: two listed spellings of one club are that club to each other as well.
+    # "Cal State Bakersfield" and "CSU Bakersfield" are both our "Bakersfield".
+    for venue, ours in VENUE_CLUB_SPELLINGS.items():
+        for other, same in VENUE_CLUB_SPELLINGS.items():
+            if ours == same and venue != other:
+                pairs.add((_normalize_for_matching(venue), _normalize_for_matching(other)))
     return frozenset(pairs)
 
 
@@ -3576,6 +3659,39 @@ def filter_foreign_game_markets(markets, event_date):
     return [m for m, tc, _ in info if tc is None or tc in true_codes]
 
 
+def filter_shadowed_futures_markets(markets):
+    """Keep a season-long Kalshi market off one game's page (#2231).
+
+    Drops exactly the rows the matcher's Phase 1.5 pass would unlink, by the
+    same two tests: a Kalshi ticker whose game prefix is shadowed by a longer
+    futures prefix (the Home Run Derby under ``kxmlbhr``, a division winner
+    under ``kxnbapa``), and a name that is not one game's. That pass reads
+    ``status='open'`` rows only, so a resolved one keeps its ``event_id`` and
+    was still served on the finished game's page (#2362).
+
+    Nothing wider. "Not game-level" alone would take every market linked by
+    name under a ticker with no game prefix at all (``kxboxing`` bouts), and the
+    ticker test alone would take a per-game prop mis-filed in the futures map,
+    as ``kxnbaptsleader`` once was. Nothing is unlinked or written here: this
+    only decides what one page serves.
+    """
+    kept = []
+    for market in markets:
+        ticker = getattr(market, "external_id", None)
+        name = getattr(market, "name", None)
+        if (
+            getattr(market, "source", None) == "kalshi"
+            and isinstance(ticker, str)
+            and is_kalshi_shadowed_futures_ticker(ticker)
+            and not is_game_level_market(
+                name if isinstance(name, str) else "", external_id=ticker
+            )
+        ):
+            continue
+        kept.append(market)
+    return kept
+
+
 # #8884 — Kalshi suffixes a doubleheader's team-code with its game number:
 # `KXMLBGAME-26SEP251305CHCBOSG1` / `…26SEP251805CHCBOSG2`. Baseball only: an
 # esports team-code can end in a G-digit on its own (`FNCG2` is Fnatic v G2).
@@ -3818,6 +3934,12 @@ _VENUE_PARTNER_SEARCH_TERMS: dict[str, tuple[str, ...]] = (
     _build_venue_partner_search_terms()
 )
 
+#: The two spellings of one school's state, each with the other (#13834).
+_HAWAII_SPELLINGS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bHawaii\b", re.IGNORECASE), "Hawai'i"),
+    (re.compile(r"\bHawai['\u2018\u2019\u02bb]i\b", re.IGNORECASE), "Hawaii"),
+)
+
 
 def _expand_team_search_terms(team: str) -> list[str]:
     """Generate multiple ILIKE-friendly search terms from a team name.
@@ -3831,6 +3953,7 @@ def _expand_team_search_terms(team: str) -> list[str]:
     - City abbreviations ("MIN" → also search "Minnesota")
     - City-only names ("Pittsburgh" → already matches "Pittsburgh Pirates")
     - College "St." abbreviation ("Ball St." → also search "Ball State")
+    - Hawaii with and without its mark ("Hawaii" → also search "Hawai'i")
 
     Returns [original] plus expanded terms.
     """
@@ -3871,6 +3994,14 @@ def _expand_team_search_terms(team: str) -> list[str]:
         expanded = _CITY_ABBREV_TO_NAME.get(team.lower())
         if expanded:
             terms.append(expanded)
+
+    # #13834: our rows print "Hawai'i", Kalshi and Polymarket print "Hawaii", and
+    # neither ILIKE reaches the other. Both spellings, for the short name and the
+    # full one. Only what is LOOKED AT widens; the name gate decides as before.
+    for spelled, other in _HAWAII_SPELLINGS:
+        variant = spelled.sub(other, team)
+        if variant not in terms:
+            terms.append(variant)
 
     # College feeds write a trailing "State" as "St.", and "%Ball St.%" matches
     # no event row that has ever existed. Add the expansion as its own term.

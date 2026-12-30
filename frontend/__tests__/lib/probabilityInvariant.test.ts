@@ -408,7 +408,7 @@ describe("UX-P003: card == hero == chart on a live game", () => {
       false,
     );
     expect(pct(r.homeProb)).toBe(62); // the live consensus, not the opening 35
-    expect(r.probSourceLabel).not.toBe("Live · Bain Luck blend");
+    expect(r.probSourceLabel).not.toBe("Live · Combined probability");
   });
 
   test("a detail response without a hero can use the pinned blend edge", () => {

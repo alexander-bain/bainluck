@@ -43,19 +43,20 @@ final class AHubMoreOnGameOpensTheGameAndComesBack10146Tests: XCTestCase {
         XCTAssertEqual(row.label.contains("More on this game"), true, "row label: \(row.label)")
         XCTAssertNil(row.label.range(of: #"\d"#, options: .regularExpression), "The row carries a count: \(row.label)")
 
-        let hubBar = app.navigationBars["NFL Week 4"]
-        XCTAssertTrue(hubBar.exists, "The hub has no navigation bar to come back to.")
+        // The hub is known by its own rows, not by its bar: a set whose title is
+        // longer than 24 characters draws no title there (`resolvedNavigationTitle`),
+        // and the loaded title replaces the name this route carries (#14412).
         row.tap()
 
         XCTAssertTrue(
-            hubBar.waitForNonExistence(timeout: UITestLaunch.contentTimeout),
+            rows.firstMatch.waitForNonExistence(timeout: UITestLaunch.contentTimeout),
             "Tapped 'More on this game' and the hub never went away — no push happened."
         )
         let backButton = app.navigationBars.buttons.firstMatch
         XCTAssertTrue(backButton.waitForExistence(timeout: 5), "The game page has no Back button.")
         backButton.tap()
 
-        XCTAssertTrue(hubBar.waitForExistence(timeout: UITestLaunch.contentTimeout), "Back did not return to the hub.")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: UITestLaunch.contentTimeout), "Back did not return to the hub.")
         let sameRow = app.buttons[rowId]
         XCTAssertTrue(sameRow.waitForExistence(timeout: UITestLaunch.contentTimeout),
                       "Came back to the hub and the game's row was gone (\(rowId)).")

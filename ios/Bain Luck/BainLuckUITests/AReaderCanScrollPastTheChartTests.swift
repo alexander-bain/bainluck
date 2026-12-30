@@ -103,11 +103,23 @@ final class AReaderCanScrollPastTheChartTests: XCTestCase {
             """
         )
 
+        // ── BACK TO WHERE THE CONTROL STARTED ──
+        //
+        // The second drag gets the same ROOM as the first. On a short page the
+        // control drag reaches the bottom (it moved 111.7 of its 160pt on a
+        // 390x844 phone, #14412), and from there the next swipe moves the page
+        // 0.0pt wherever it starts: that read as the chart's fault. A negative
+        // distance drags down; a little past the start only adds room.
+        Self.dragUp(app, from: controlStart, by: -travel)
+        XCTAssertGreaterThan(
+            chart.frame.origin.y, beforeControl - 20,
+            "the page did not go back to where the control swipe started, so the chart's swipe has less room than the control's"
+        )
+
         // ── THE SUBJECT: the identical swipe, started on the chart ──
         //
-        // RE-READ the frame. The control drag just scrolled the page, so the
-        // chart is 160-odd points higher than it was when this test opened, and
-        // a subject point computed before that scroll would land on whatever
+        // RE-READ the frame. The page has moved twice since this test opened,
+        // and a subject point computed before that would land on whatever
         // moved into its place — which on this page is the leaderboard.
         let movedRect = chart.frame
         let tabBar = Self.tabBarRect(app)

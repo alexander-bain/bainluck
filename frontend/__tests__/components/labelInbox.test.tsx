@@ -982,7 +982,7 @@ test.each([
     const text = button(existing.title).textContent;
     if (line) {
       expect(text).toContain(line);
-      expect(host.querySelector("summary")?.textContent).toContain("No checks yet");
+      expect(host.querySelector('[data-testid="your-progress-card"] summary')?.textContent).toContain("No checks yet");
     } else expect(text).not.toContain("checks right");
     mockUid = "second";
     await act(async () => root.render(<LabelPage />));

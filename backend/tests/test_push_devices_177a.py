@@ -5,7 +5,7 @@ activities and the migration run on real Postgres in
 import importlib.util
 from datetime import datetime, timezone
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -123,9 +123,14 @@ def test_a_start_push_goes_only_to_a_build_that_can_decode_it(have, need, ok):
 
 
 def test_targets_keep_their_tokens_out_of_repr():
-    alert = audience.AlertTarget(uuid4(), "ios", "production", audience.APP_TOPIC, token="ab" * 32)
-    start = audience.StartTarget(uuid4(), "production", True, "1.0.8", token="cd" * 32)
-    assert "abab" not in repr(alert) and "cdcd" not in repr(start)
+    # A fixed id, and the whole token: a random id holds "cdcd" about once in 2,000 runs (#16537).
+    device, alert_token, start_token = UUID(int=177), "ab" * 32, "cd" * 32
+    alert = audience.AlertTarget(device, "ios", "production", audience.APP_TOPIC, token=alert_token)
+    start = audience.StartTarget(device, "production", True, "1.0.8", token=start_token)
+    for target, token in ((alert, alert_token), (start, start_token)):
+        shown = f"{target!r} {target}"
+        assert str(device) in shown
+        assert token[:8] not in shown and "token=" not in shown.replace("input_push_token=", "")
 
 
 def test_the_pin_match_is_the_gin_indexed_containment():

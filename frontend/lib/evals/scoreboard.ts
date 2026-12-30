@@ -94,6 +94,10 @@ export const FAMILY_WORDS: Record<string, { name: string; checks: string }> = {
     name: "Search",
     checks: "That search finds the right answer, and says so plainly when it has none.",
   },
+  guess_card_quality: {
+    name: "Daily game card quality",
+    checks: "That daily game cards pass copy review and owner rating checks.",
+  },
 };
 
 export interface FamilyView {
@@ -220,9 +224,25 @@ export function familyView(f: Family): FamilyView {
   };
 }
 
+export const SCOREBOARD_INVENTORY_DATE = "2026-12-22";
+export const SCOREBOARD_INVENTORY_SHA = "f265e6290c";
+
 /** The library's label: LAST RUN on the day the scoreboard's tests were recorded. */
 export function libraryTruth(board: Scoreboard): MeasuredTruth {
   return { kind: "last_run", asOf: recordedDate(board.recordedAtPt) ?? "", source: sourceLink("scoreboard-record") };
+}
+
+/** The inventory's label: LAST REVIEWED on the day the check list and case counts were generated. */
+export function inventoryTruth(): { kind: "reviewed"; asOf: string; source: { label: string; href: string } } {
+  return { kind: "reviewed", asOf: SCOREBOARD_INVENTORY_DATE, source: sourceLink("scoreboard-inventory") };
+}
+
+export const SCOREBOARD_UNREGISTERED_DATE = "2026-12-25";
+export const SCOREBOARD_UNREGISTERED_SHA = "5187e0d165";
+
+/** The unregistered-script count's label: LAST REVIEWED on the day the script directory was checked. */
+export function unregisteredTruth(): { kind: "reviewed"; asOf: string; source: { label: string; href: string } } {
+  return { kind: "reviewed", asOf: SCOREBOARD_UNREGISTERED_DATE, source: sourceLink("scoreboard-unregistered") };
 }
 
 /** The bite audit's label: the same recorded run, linked to the test that asserts its two numbers. */

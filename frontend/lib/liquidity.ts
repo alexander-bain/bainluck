@@ -56,6 +56,7 @@
  * in the reveal OR in the definition. It is the sportsbook vocabulary ruling 7
  * removed from these pages, arriving by a different door.
  */
+import { withReaderZone } from "@/lib/readerClock";
 
 /** Mirrors `market_liquidity.LIQUIDITY_*`. There is no fifth. */
 export type LiquidityLevel = "traded" | "thin" | "barely" | "unknown";
@@ -176,7 +177,7 @@ export function preciseObservedAt(observedAt: string | null | undefined): string
   const day = at.toLocaleString("en-US", { day: "numeric" });
   const month = at.toLocaleString("en-US", { month: "short" });
   const time = at.toLocaleString("en-US", { hour: "numeric", minute: "2-digit" });
-  return `${day} ${month}, ${time}`;
+  return withReaderZone(`${day} ${month}, ${time}`, at);
 }
 
 /**

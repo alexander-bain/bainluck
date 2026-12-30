@@ -1,5 +1,5 @@
 /* Scoped dark-appearance token and utility overrides used strictly inside the
- * private /admin/containers-kit-preview parity inspector so web TSX keeps light
+ * private admin Containers preview (Content Quality) so web TSX keeps light
  * semantic utility classes only (no raw `dark:` classes or TSX hex literals).
  */
 .darkSurface {

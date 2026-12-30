@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useState } from "react";
 import { trackEvent } from "@/lib/analytics";
+import { resolveBundleBanner } from "@/lib/discover/discoverEntityVisual";
 import { getDiscoverItemAnalytics, recordDiscoverInteraction, sendDiscoverInteraction } from "@/lib/discoverInteractions";
 import type {
   FeedDeadlineFamilyContract,
@@ -55,6 +56,8 @@ interface ThemeBundleCardProps {
   timeZone?: string;
   setId?: string | null;
   onDismiss?: () => void;
+  /** Draw every member at once (#13551: the kit card's "All N markets"). */
+  startOpen?: boolean;
 }
 
 // Members shown in the collapsed mini-ranked-peek come from `bundleSeatCount`,
@@ -90,8 +93,9 @@ export function ThemeBundleCard({
   timeZone,
   setId,
   onDismiss,
+  startOpen = false,
 }: ThemeBundleCardProps) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(startOpen);
   const [clockNowIso, setClockNowIso] = useState<string | undefined>(nowIso);
   const [clockTimeZone, setClockTimeZone] = useState<string | undefined>(timeZone);
   const collection = admitCollectionRef(collectionRef);
@@ -158,9 +162,7 @@ export function ThemeBundleCard({
   const primary = items[0];
   const primaryFutures = primary?.type === "futures" ? (primary.data as FeedFuturesData) : null;
   const cat = primaryFutures?.llm_sport_category ?? null;
-  const resolvedImageUrl = imageUrl ?? primaryFutures?.image_url ?? null;
-  const resolvedImagePresentation =
-    imagePresentation ?? primaryFutures?.image_presentation ?? null;
+  const banner = resolveBundleBanner(title, sharedQuestion, imageUrl, imagePresentation, primaryFutures);
   const analytics = primary ? getDiscoverItemAnalytics(primary) : { category: "geopolitics" };
   const peek = items.slice(0, bundleSeatCount(items.length));
 
@@ -194,8 +196,8 @@ export function ThemeBundleCard({
         sharedQuestion={sharedQuestion}
         fallbackCount={`· ${items.length} related`}
         category={cat}
-        imageUrl={resolvedImageUrl}
-        imagePresentation={resolvedImagePresentation}
+        imageUrl={banner.imageUrl}
+        imagePresentation={banner.imagePresentation}
         expanded={expanded}
         canExpand
         onToggle={toggleExpanded}

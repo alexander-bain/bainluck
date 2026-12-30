@@ -6,6 +6,17 @@ nonisolated enum RodeoTopic14919: String, CaseIterable, Codable, Equatable, Hash
     case screenAndMusic = "Screen and music"
     case spaceAndTech = "Space and tech"
     case worldAndMoney = "World and money"
+
+    /// The name a reader sees (#15557). The raw value stays the stored and served name, so plays
+    /// already saved keep their topic. Same words as `topicLabel` in `frontend/lib/guess/rodeo.ts`.
+    var label: String {
+        self == .screenAndMusic ? "Movies, TV and music" : rawValue
+    }
+
+    /// The same for a topic that arrives as plain text; one this build does not know prints as sent.
+    static func label(forServed topic: String) -> String {
+        RodeoTopic14919(rawValue: topic)?.label ?? topic
+    }
 }
 
 /// Recursive JSON value for arbitrary `tags` metadata dictionaries returned by `/api/guess/rodeo/cards`.

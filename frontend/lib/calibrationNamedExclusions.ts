@@ -101,19 +101,19 @@ export const EXCLUSIONS_WITH_THEIR_OWN_BULLET: ReadonlySet<string> = new Set([
  */
 export const NAMED_EXCLUSION_LABELS: Readonly<Record<string, string>> = {
   heuristic_filter: "Results an old process guessed at instead of settling",
-  kalshi_prop_threshold_filter: "Player-prop prices the market never really made (Kalshi)",
-  poly_placeholder_filter: "Filler prices near 50% that nobody bid on or traded (Polymarket)",
+  kalshi_prop_threshold_filter: "Player-prop probabilities the market never really made (Kalshi)",
+  poly_placeholder_filter: "Filler probabilities near 50% that nobody bid on or traded (Polymarket)",
   no_winner_filter: "Markets where nothing was ever marked the winner",
-  draw_authority_filter: "Two-way prices on a match that could have ended in a draw",
-  golf_placeholder_filter: "Two golfers both priced above 80% to win the same event",
+  draw_authority_filter: "Two-way probabilities on a match that could have ended in a draw",
+  golf_placeholder_filter: "Two golfers both given more than 80% to win the same event",
   malformed_binary_filter: "Two-sided markets that marked nobody the winner, or marked both",
-  weather_wide_spread_filter: "Weather prices quoted with a gap too wide to trade (Kalshi)",
+  weather_wide_spread_filter: "Weather probabilities quoted with a gap too wide to trade (Kalshi)",
   orphan_partition_filter: "One runner kept from a field whose rivals were never recorded",
   datagolf_opening_timing_filter:
     "Golf model readings first taken after the tournament had started (DataGolf)",
   golf_round_timing_filter:
-    "Golf round prices with no time showing they came before the round (Kalshi)",
-  score_unit_filter: "Tennis and fight over/unders and handicaps our recorded result can't settle",
+    "Golf round probabilities with no time showing they came before the round (Kalshi)",
+  score_unit_filter: "Tennis and fight totals and margins our recorded result can't settle",
 };
 
 export interface NamedExclusionRow {

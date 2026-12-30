@@ -292,6 +292,20 @@ final class EventPropsMatrix10236Tests: XCTestCase {
         XCTAssertEqual(blend(shown), 0.48)
     }
 
+    /// #10474: "49%" half under the player column read as "9%". A column is whole, or gone before the edge
+    /// reaches its digits; one fully past the edge is clipped, and stays where VoiceOver can find it.
+    func testAColumnIsNeverDrawnWithItsFirstDigitCutOff10474() {
+        func opacity(_ leadingEdge: CGFloat) -> Double {
+            EventPropsMatrixLayout.columnOpacity(leadingEdge: leadingEdge, width: 58)
+        }
+        XCTAssertEqual(opacity(0), 1)
+        XCTAssertEqual(opacity(62), 1)
+        XCTAssertEqual(opacity(-58), 1)
+        for cut in [9, 20, 29, 45, 57] as [CGFloat] {
+            XCTAssertEqual(opacity(-cut), 0.001, accuracy: 0.0001, "cut by \(cut) points")
+        }
+    }
+
     func testAWithdrawnQuoteIsNotRestoredWithoutANewerClock() throws {
         var fence = GameMarketsPriceReconciliation.Fence()
         var shown = GameMarketsPriceReconciliation.adopting(try read(), over: nil, fence: &fence)

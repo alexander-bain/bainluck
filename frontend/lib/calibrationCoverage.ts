@@ -55,18 +55,18 @@ export const RUNG_LABELS: Readonly<Record<string, string>> = {
   [PLOTTED_RUNG]: "Counted on the curve above",
   market_result_unavailable: "Result could not be established, so the whole market was set aside",
   truth_source_missing: "Nothing independent recorded what happened",
-  truth_ineligible_source: "The only record of what happened came from the price itself",
+  truth_ineligible_source: "The only record of what happened came from the probability itself",
   identity_disputed:
-    "The market points at a different day than the game it is attached to, so it is held out while the mismatch is checked",
+    "The market points at a different day than the game it is attached to, so it is held out while the mismatch is looked into",
   question_ungraded: "No outcome in the market was ever marked the winner",
   malformed_or_unknown_truth: "The recorded result does not add up to a scoreable answer",
-  phantom_liquidity: "Nobody ever bid or traded, so the price is not a forecast",
-  opening_below_writer_bar: "The opening price was never discovered in real trading",
+  phantom_liquidity: "Nobody ever bid or traded, so the probability is not a forecast",
+  opening_below_writer_bar: "The opening probability was never discovered in real trading",
   datagolf_opening_after_start:
     "The model's first reading came after the tournament had started, so it is not a forecast",
   golf_round_price_unanchored:
-    "Nothing shows the golf round price came before the round, so it is not a forecast",
-  structural_artifact: "The price is a known artifact of how the market was listed",
+    "Nothing shows the golf round probability came before the round, so it is not a forecast",
+  structural_artifact: "The probability is a known artifact of how the market was listed",
   field_incomplete: "Another outcome in the same group was excluded, so the group cannot sum to 100%",
   representative_not_selected: "A different row already represents this market",
 };

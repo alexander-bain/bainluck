@@ -59,6 +59,20 @@ final class PropsBrowseFirst10830UITests: XCTestCase {
         return placed()
     }
 
+    private static let controlTypes: [XCUIElement.ElementType] = [.button, .switch, .toggle]
+
+    /// Every button's and toggle's label, in page order, from ONE snapshot.
+    private func controlLabels(_ app: XCUIApplication) -> [String] {
+        guard let root = try? app.snapshot() else { return [] }
+        var out: [String] = []
+        func walk(_ node: XCUIElementSnapshot) {
+            if Self.controlTypes.contains(node.elementType), !node.label.isEmpty { out.append(node.label) }
+            node.children.forEach(walk)
+        }
+        walk(root)
+        return out
+    }
+
     func testPropsAreBrowsableWithoutTyping() throws {
         let env = ProcessInfo.processInfo.environment
         let route = env["BL_10830_ROUTE"] ?? "bainluck://events/14782161"
@@ -117,6 +131,10 @@ final class PropsBrowseFirst10830UITests: XCTestCase {
         let width = app.frame.width
         if menu.exists {
             print("10830B chooser=menu label=\(menu.label)")
+            // The menu's rows are whatever appears when it opens. They used to be
+            // read from the first collection view on the page, which need not be
+            // the menu (#14412).
+            let drawnBefore = Set(controlLabels(app))
             // On its padding, not its words (Alex 10/10: a control takes a
             // tap across its whole drawn area).
             menu.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.15)).tap()
@@ -125,18 +143,21 @@ final class PropsBrowseFirst10830UITests: XCTestCase {
             let before = menu.label
             // Let the menu finish opening: a tap during its animation
             // dismisses it without choosing.
-            _ = app.collectionViews.firstMatch.waitForExistence(timeout: 3)
-            Thread.sleep(forTimeInterval: 1.0)
-            let rows = app.collectionViews.firstMatch.descendants(matching: .any)
-                .matching(NSPredicate(format: "elementType == %d OR elementType == %d OR elementType == %d",
-                                      XCUIElement.ElementType.button.rawValue,
-                                      XCUIElement.ElementType.switch.rawValue,
-                                      XCUIElement.ElementType.toggle.rawValue))
-            let options = rows.allElementsBoundByIndex.filter { $0.isHittable && !$0.label.isEmpty }
-            print("10830B menu options=\(options.map(\.label))")
+            Thread.sleep(forTimeInterval: 2.0)
+            var options: [String] = []
+            for label in controlLabels(app) where !drawnBefore.contains(label) && !options.contains(label) {
+                options.append(label)
+            }
+            print("10830B menu options=\(options)")
             if options.count > 1 {
-                let label = options[1].label
-                options[1].tap()
+                let label = options[1]
+                app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label == %@ AND (elementType == %d OR elementType == %d OR elementType == %d)",
+                                          label,
+                                          XCUIElement.ElementType.button.rawValue,
+                                          XCUIElement.ElementType.switch.rawValue,
+                                          XCUIElement.ElementType.toggle.rawValue))
+                    .firstMatch.tap()
                 XCTAssertTrue(menu.waitForExistence(timeout: 3))
                 XCTAssertNotEqual(menu.label, before, "choosing '\(label)' from the menu changed nothing")
                 XCTAssertTrue(menu.label.contains(label), "the chooser does not name '\(label)': \(menu.label)")
@@ -144,7 +165,7 @@ final class PropsBrowseFirst10830UITests: XCTestCase {
                 shot(app, "10830B-\(tag)-3-stat-chosen")
                 walked.append("menu")
             } else {
-                XCTFail("the open menu listed fewer than two stats")
+                XCTFail("tapping the chooser at \(menu.frame) listed fewer than two stats: \(options)")
             }
         } else {
             XCTAssertGreaterThan(chips.count, 1, "fewer than two stats on the chooser")

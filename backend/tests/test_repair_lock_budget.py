@@ -51,6 +51,7 @@ from app.utils.repair_lock_budget import (
     LOCK_TIMEOUT_FLOOR_MS,
     MIN_ROW_BUDGET_S,
     ApplyBudget,
+    is_deadlock,
     is_lock_timeout,
     lock_timeout_value,
 )
@@ -80,6 +81,8 @@ class TestIsLockTimeout:
         """40P01 is a different fact with a different next move."""
         orig = type("DeadlockDetected", (Exception,), {"sqlstate": "40P01"})("boom")
         assert is_lock_timeout(OperationalError("UPDATE x", {}, orig)) is False
+        assert is_deadlock(OperationalError("UPDATE x", {}, orig)) is True
+        assert is_deadlock(_lock_not_available()) is False
 
     def test_an_ordinary_error_is_not_a_lock_timeout(self):
         assert is_lock_timeout(ValueError("something else entirely")) is False

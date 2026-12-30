@@ -30,6 +30,21 @@ nonisolated enum SeveralCanHappenCard14561 {
     }
 }
 
+/// `#14888`: a ranked row that draws its team's logo fills its bar in that team's
+/// colour, through the floor every team colour in the app takes (`TeamTextContrast`).
+/// `nil` keeps the card's own bar: no team logo, no colour served, or a colour that
+/// cannot be seen on the card.
+enum DistributionTeamBar14888 {
+    static func hex(for art: MachinerySubjectArt?, scheme: ColorScheme) -> String? {
+        guard let art, art.isTeamLogo, art.verifiedURL != nil, !art.accentColor.isEmpty else {
+            return nil
+        }
+        return scheme == .dark
+            ? TeamTextContrast.usableOnDarkSurface(primaryHex: art.accentColor)
+            : TeamTextContrast.usableForText(art.accentColor)
+    }
+}
+
 // MARK: - Distribution Card (outcome_distribution)
 
 /// Ranked leaderboard card for multi-outcome distribution markets.
@@ -92,6 +107,22 @@ struct DistributionCardView: View {
     /// named by probability. See `DistributionBoardOrder`.
     private var listedRows: [DistributionBoardOrder.ListedRow] {
         DistributionBoardOrder.listedRows(outcomes, order: data.discoverCard?.distributionOrder)
+    }
+
+    /// The chance each listed row prints, in drawing order. Internal so a test reads what
+    /// the card draws.
+    var drawnPercents: [String] { listedRows.map { percentLabel($0.outcome) } }
+
+    private func percentLabel(_ outcome: FeedDiscoverDistributionOutcome) -> String {
+        guard let probability = outcome.probability, probability > 0 else { return absentProbabilityMarker }
+        return formatProbability(probability, renderedPercent: percent(outcome))
+    }
+
+    /// The server sends a one-winner board's percents with its rows. A board of dates has them
+    /// elsewhere in the same answer.
+    private func percent(_ outcome: FeedDiscoverDistributionOutcome) -> Int? {
+        outcome.renderedPercent
+            ?? DiscoverOptionPercent14071.of(outcome.label, at: outcome.probability, in: data)
     }
 
     private var isSeveralCanHappen: Bool {
@@ -404,11 +435,13 @@ struct DistributionCardView: View {
             maxProbability: maxProbability,
             isSeveralCanHappen: isSeveralCanHappen
         )
-        let barColor: Color = isSeveralCanHappen
+        let cardBarColor: Color = isSeveralCanHappen
             ? DS.blue
             : (isLeader ? DS.emerald : mutedInk.opacity(0.45))
+        let barColor: Color = DistributionTeamBar14888.hex(for: outcome.art, scheme: colorScheme)
+            .map { Color(hex: $0) } ?? cardBarColor
         let rowWeight: Font.Weight = (isLeader && !isSeveralCanHappen) ? .bold : .semibold
-        let pctLabel = probability > 0 ? formatProbability(probability, renderedPercent: outcome.renderedPercent) : absentProbabilityMarker
+        let pctLabel = percentLabel(outcome)
 
         HStack(alignment: isAX ? .firstTextBaseline : .center, spacing: 8) {
             // Rank number
@@ -450,7 +483,7 @@ struct DistributionCardView: View {
                            let srcMark = SourceMarkButton(
                             outcome.sourceMark,
                             number: outcome.sourceMark?.state == .settled ? nil : outcome.probability,
-                            renderedPercent: outcome.sourceMark?.state == .settled ? nil : outcome.renderedPercent,
+                            renderedPercent: outcome.sourceMark?.state == .settled ? nil : percent(outcome),
                             subject: outcome.label,
                             numberSize: rowLabelSize12312,
                             compactRow: true
@@ -516,7 +549,7 @@ struct DistributionCardView: View {
                         if let srcMark = SourceMarkButton(
                             outcome.sourceMark,
                             number: outcome.sourceMark?.state == .settled ? nil : outcome.probability,
-                            renderedPercent: outcome.sourceMark?.state == .settled ? nil : outcome.renderedPercent,
+                            renderedPercent: outcome.sourceMark?.state == .settled ? nil : percent(outcome),
                             subject: outcome.label,
                             numberSize: rowLabelSize12312,
                             compactRow: true

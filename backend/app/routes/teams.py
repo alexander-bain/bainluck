@@ -60,6 +60,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from app.models import Team, Event, Sport, FuturesMarket, FuturesOutcome, TeamIdentityMapping
 from app.services import get_db
+from app.services.same_instant_refutation import same_instant_refuted_on_page
 from app.utils import season_windows
 from app.utils.proven_duplicates import (
     folded_probability_sources_batch,
@@ -161,6 +162,37 @@ def _fold_rail(rows: list, rail: str, team_slug: str) -> list:
     return rows[:EVENT_CARD_LIMIT]
 
 
+async def _drop_refuted_listings(db, team_id: int, *rails: list) -> tuple[list, ...]:
+    """The rails without a listing both of whose teams were playing someone else.
+
+    #14596: the Lafayette Leopards' page listed "@ Morehead St Eagles", no result.
+    That was Louisiana's game under the Leopards' name, and the Leopards' real
+    final of the same evening sat right above it. Search and the league page have
+    dropped such a listing since #7345; this is the same verdict on the third
+    surface. The twin fold cannot do it: Louisiana's game is not on this page.
+
+    It asks the database nothing unless a rail holds a past row with no score and
+    no provider id, and any failure serves the rails as they were read.
+    """
+    try:
+        refuted = await same_instant_refuted_on_page(db, [e for r in rails for e in r])
+    except Exception:  # noqa: BLE001 — a gate may not cost a reader their rail
+        logger.exception(
+            "team page: refuted-listing gate failed for team %s; serving the rails "
+            "unfiltered",
+            team_id,
+        )
+        return rails
+    if refuted:
+        logger.info(
+            "team page: %d refuted listing(s) left off team %s (%s)",
+            len(refuted),
+            team_id,
+            list(refuted.items())[:20],
+        )
+    return tuple([e for e in rail if e.id not in refuted] for rail in rails)
+
+
 async def _club_row_identity(
     db, team: Team, family_sport_ids: list
 ) -> tuple[frozenset, frozenset]:
@@ -220,19 +252,28 @@ async def _club_row_identity(
     which is exactly the behaviour before this repair. The rails are this
     page's core (#1197 / #1239) and must not 500 for a widening.
     """
+    from app.utils.tennis_player_identity import (
+        is_tennis_player_slug,
+        not_a_tennis_player_row,
+    )
+
     club_ids = {team.id}
     club_names = {team.name}
-    if not family_sport_ids:
+    # A tour player is one person, known by ESPN's athlete id. Two players can share
+    # a name, so no page gathers a player's row by name (#11556).
+    if not family_sport_ids or is_tennis_player_slug(getattr(team, "slug", None)):
         return frozenset(club_ids), frozenset(club_names)
     try:
         key = team_name_fold_key(team.name)
         if not key:
             return frozenset(club_ids), frozenset(club_names)
-        rows = (
-            await db.execute(
-                select(Team.id, Team.name).where(Team.sport_id.in_(family_sport_ids))
-            )
-        ).all()
+        family_rows = select(Team.id, Team.name).where(
+            Team.sport_id.in_(family_sport_ids)
+        )
+        sport_key = getattr(getattr(team, "sport", None), "key", None) or ""
+        if str(sport_key).startswith("tennis_"):
+            family_rows = family_rows.where(not_a_tennis_player_row())
+        rows = (await db.execute(family_rows)).all()
         for row_id, row_name in rows:
             if team_name_fold_key(row_name) == key:
                 club_ids.add(row_id)
@@ -515,11 +556,16 @@ async def get_team(identifier: str, debug_timing: bool = False, db: AsyncSession
         if name_arm_sport_ids is not None:
             name_arm = and_(name_arm, Event.sport_id.in_(name_arm_sport_ids))
 
-        base_event_filter = or_(
-            Event.home_team_id.in_(club_id_list),
-            Event.away_team_id.in_(club_id_list),
-            name_arm,
-        )
+        from app.utils.tennis_player_identity import is_tennis_player_slug
+
+        if is_tennis_player_slug(getattr(team, "slug", None)):
+            base_event_filter = or_(Event.home_team_id == team.id, Event.away_team_id == team.id)
+        else:
+            base_event_filter = or_(
+                Event.home_team_id.in_(club_id_list),
+                Event.away_team_id.in_(club_id_list),
+                name_arm,
+            )
 
         upcoming_q = (
             select(Event)
@@ -597,7 +643,15 @@ async def get_team(identifier: str, debug_timing: bool = False, db: AsyncSession
         # prints. Running the row fold first also means the batch lookup in
         # `_folded_briefs` runs over deduped rows, and lets the union this fold
         # writes onto the survivor be the fallback that lookup degrades to.
-        upcoming_rows = _fold_rail(list(upcoming_r.scalars().all()), "upcoming", team.slug)
+        # #14596 — before the fold, so a listing for a game neither team played can
+        # never be the row a fold keeps.
+        _upcoming_raw, _recent_raw = await _drop_refuted_listings(
+            db,
+            team.id,
+            list(upcoming_r.scalars().all()),
+            list(recent_r.scalars().all()),
+        )
+        upcoming_rows = _fold_rail(_upcoming_raw, "upcoming", team.slug)
         # ── #6346 on the OTHER surface that spends `recent_or_unreported_condition` ──
         #
         # #6346 took "Liverpool — Manchester United · No result reported" off
@@ -621,7 +675,6 @@ async def get_team(identifier: str, debug_timing: bool = False, db: AsyncSession
         #
         # Wrapped, because this rail is Priority #3 and the file's own rule two
         # paragraphs down is that an optional step never takes the page with it.
-        _recent_raw = list(recent_r.scalars().all())
         try:
             _recent_raw = [e for e in _recent_raw if not commence_time_was_never_a_kickoff(e)]
         except Exception:  # noqa: BLE001 — a gate may not cost a reader their rail
@@ -804,7 +857,9 @@ async def get_team(identifier: str, debug_timing: bool = False, db: AsyncSession
             "championship_path": champ_path,
             "championship_path_market_ids": stream_market_ids,
         }
-        if _futures_unavailable:
+        # #13604: a read that broke and left no rows is "couldn't load", whatever
+        # broke it. A bare empty list would say the team has no futures.
+        if _futures_unavailable or (_futures_failed and not futures_items):
             resp["futures_unavailable"] = True
         if _futures_partial:
             resp["futures_partial"] = True

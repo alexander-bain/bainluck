@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { CollectionWeekNavigation } from "./CollectionWeekNavigation";
 import { CollectionMemberCard } from "./CollectionMemberCard";
 import { KitContainerPageView } from "./KitContainerPageView";
+import HubStoryPanel from "./HubStoryPanel";
 import {
   fetchLiveKeptCollection,
   liveCollectionMatchesSlug,
@@ -33,16 +34,25 @@ import { useDiscoverPriceStream } from "@/hooks/useDiscoverPriceStream";
 import { usePairedMetricSetStream } from "@/hooks/usePairedMetricSetStream";
 import { usePriceVisibility } from "@/hooks/usePriceVisibility";
 import { patchMachineryVisualBlock } from "@/lib/machineryVisualBlockPatch";
+import {
+  explanationRepeatsCardNumbers,
+  isComparisonOrderStillTrue,
+  isDiscoverCollectionExplanationsEnabled,
+} from "@/lib/discover/collectionExplanation";
 import { priceKey } from "@/lib/discover/priceRefresh";
 import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import {
   acceptedCollection, collectionMemberDomId, collectionReadAdmitted, collectionRefreshInterval, containerPath, fetchCollection, MACHINERY_SLUG_PREFIX, openCollectionRead, publicContainerSlug, reconcileCollectionContext,
+  isEventHubSlug,
   isNflWeekCollectionSlug, pricedCollectionMember, relatedMarketLinks, servedSettledMember, settleCollectionPage, settleCollectionRead,
   type CollectionHub as Hub, type CollectionMember, type CollectionPageRequest, type CollectionReadingContext,
   type CollectionWeekNavigation as WeekNavigation,
 } from "@/lib/collections";
 
 const storageKey = (slug: string) => `collection-reading:${slug}`;
+/** #13772: served beside `sets`; absent from an older server, then nothing is drawn. */
+const acrossShowsOf = (res: unknown): PairedMetricSet[] =>
+  (res as { across_shows?: PairedMetricSet[] }).across_shows ?? [];
 
 /**
  * #10090: tells the price stream this member is on screen, so it is re-read
@@ -83,6 +93,9 @@ export default function CollectionHub({
 }) {
   const atlasEnabled = useAtlasPageOptIn();
   const seededHub = initialHub?.slug === slug ? initialHub : acceptedCollection(slug);
+  // An unavailable generated page is authoritative too. Do not repeat its
+  // server read during hydration or attempt to resolve a legacy collection.
+  const hasInitialPage = initialHub?.slug === slug && (initialHub.state === "published" || isEventHubSlug(slug));
   const seededLive =
     initialLiveCollection && liveCollectionMatchesSlug(initialLiveCollection, slug)
       ? initialLiveCollection
@@ -90,9 +103,7 @@ export default function CollectionHub({
   const [hub, setHub] = useState<Hub | null>(() => seededHub);
   const [liveCollection, setLiveCollection] = useState<LiveKeptCollectionSpec | null>(() => seededLive);
   const [error, setError] = useState<string | null>(null);
-  const [fetching, setFetching] = useState(
-    () => !(initialHub?.slug === slug && initialHub.state === "published") && !seededLive,
-  );
+  const [fetching, setFetching] = useState(() => !hasInitialPage && !seededLive);
   const [isAndroid, setIsAndroid] = useState(false);
   const [navigationRead, setNavigationRead] = useState(0);
   const [paging, setPaging] = useState(false);
@@ -125,7 +136,7 @@ export default function CollectionHub({
     try {
       const fresh = await fetchCollection(slug, controller.signal);
       if (request.current !== controller || !collectionReadAdmitted(slug, ticket)) return;
-      if (fresh.state === "unavailable") {
+      if (fresh.state === "unavailable" && !isEventHubSlug(slug)) {
         const liveMatch = await fetchLiveKeptCollection(slug, controller.signal);
         if (request.current !== controller || !collectionReadAdmitted(slug, ticket)) return;
         if (liveMatch) {
@@ -171,11 +182,7 @@ export default function CollectionHub({
   useEffect(() => {
     restoredRevision.current = null; restoredMember.current = null; userMoved.current = false; pendingRestore.current = null;
     setError(null); setPageError(null); setPaging(false);
-    const hasFreshServerHub =
-      initialHub !== null &&
-      initialHub.slug === slug &&
-      initialHub.state === "published" &&
-      consumedInitialHub.current !== initialHub;
+    const hasFreshServerHub = hasInitialPage && consumedInitialHub.current !== initialHub;
     const hasFreshServerLive =
       !hasFreshServerHub &&
       initialLiveCollection !== null &&
@@ -210,18 +217,19 @@ export default function CollectionHub({
       request.current?.abort(); request.current = null; pageRequest.current?.abort(); pageRequest.current = null;
       window.removeEventListener("focus", freshRead); window.removeEventListener("pageshow", freshRead);
     };
-  }, [initialHub, initialLiveCollection, load, slug]);
+  }, [hasInitialPage, initialHub, initialLiveCollection, load, slug]);
 
   // Never draw another slug's hub, even for the frame before the reset effect.
   const shown = hub?.slug === slug ? hub : null;
   latest.current = shown;
-  const shownLive =
+  const liveFallback =
     (!shown || shown.state === "unavailable") &&
     liveCollection !== null &&
     liveCollectionMatchesSlug(liveCollection, slug)
       ? liveCollection
       : null;
-  latestLive.current = shownLive;
+  latestLive.current = liveFallback;
+  const shownLive = shown?.eventKit ?? liveFallback;
 
   // Keep the browser tab title aligned with the loaded collection when SSR timed out
   // and rendered the generic "Collection" fallback title.
@@ -229,24 +237,33 @@ export default function CollectionHub({
     const pageTitle = shown?.title ?? shownLive?.title;
     if (pageTitle) {
       document.title = `${pageTitle} | Bain Luck`;
+    } else if (isEventHubSlug(slug)) {
+      document.title = "Collection | Bain Luck";
     }
-  }, [shown?.title, shownLive?.title]);
+  }, [shown?.title, shownLive?.title, slug]);
 
   // #12577: Oscars collection surfaces paired Nominated % + Wins % category cards with posters
   const isOscarsHub = slug === "oscars-2027" || slug === "oscars" || slug === "the-oscars";
   const [oscarsPairedSets, setOscarsPairedSets] = useState<PairedMetricSet[]>([]);
+  // #13772: one award at two shows (a film's Golden Globe chance beside its Oscar chance).
+  const [acrossShowsSets, setAcrossShowsSets] = useState<PairedMetricSet[]>([]);
   useEffect(() => {
     if (!isOscarsHub) {
       setOscarsPairedSets([]);
+      setAcrossShowsSets([]);
       return;
     }
     const ctrl = new AbortController();
     fetchPairedMetricsByCeremony("oscars", ctrl.signal)
       .then((res) => {
-        if (!ctrl.signal.aborted) setOscarsPairedSets(res.sets ?? []);
+        if (ctrl.signal.aborted) return;
+        setOscarsPairedSets(res.sets ?? []);
+        setAcrossShowsSets(acrossShowsOf(res));
       })
       .catch(() => {
-        if (!ctrl.signal.aborted) setOscarsPairedSets([]);
+        if (ctrl.signal.aborted) return;
+        setOscarsPairedSets([]);
+        setAcrossShowsSets([]);
       });
     return () => ctrl.abort();
   }, [isOscarsHub]);
@@ -283,13 +300,16 @@ export default function CollectionHub({
   }, [allowMachineryBlocks, shown?.sections]);
 
   const pairedStreamSets = useMemo(
-    () => [...activePairedSets, ...machineryPairedSets],
-    [activePairedSets, machineryPairedSets],
+    () => [...activePairedSets, ...machineryPairedSets, ...acrossShowsSets],
+    [activePairedSets, machineryPairedSets, acrossShowsSets],
   );
   const refreshPairedSets = useCallback(() => {
     if (isOscarsHub && oscarsPairedSets.length > 0) {
       void fetchPairedMetricsByCeremony("oscars")
-        .then((res) => setOscarsPairedSets(res.sets ?? []))
+        .then((res) => {
+          setOscarsPairedSets(res.sets ?? []);
+          setAcrossShowsSets(acrossShowsOf(res));
+        })
         .catch(() => {
           // Transient paired-metrics refresh failure keeps current served sets.
         });
@@ -480,7 +500,7 @@ export default function CollectionHub({
       {/* #11040 / #13103: the set's one-line reason sits directly under the title. */}
       {shown?.dek && <p data-collection-dek className="text-sm text-text-secondary">{shown.dek}</p>}
       {headerSubline && <p data-collection-subline className="text-xs text-text-muted">{headerSubline}</p>}
-      {shown?.state === "published" && (() => {
+      {shown?.state === "published" && !shown.eventKit && (() => {
         const ordered = [...shown.sections.flatMap((s) => s.members), ...shown.members];
         const seenKeys = new Set<string>();
         const marketMembers: BundleShareMember[] = [];
@@ -529,31 +549,91 @@ export default function CollectionHub({
       <div className="min-h-4">
         {fetching && (shown || shownLive) && <p role="status" className="text-xs leading-4 text-text-muted">Updating…</p>}
       </div>
-      {/* #12233: zero-number model commentary with set-read figures labelled with when true and linked to source */}
-      {shown?.caption && (
-        <div data-collection-caption className="rounded-card border border-surface-border bg-surface-card p-3.5 space-y-2">
-          <p data-collection-caption-commentary className="text-sm text-text-primary">
-            {shown.caption.commentary}
-          </p>
-          {shown.caption.figures.length > 0 && (
-            <div data-collection-caption-figures className="flex flex-wrap gap-2 pt-0.5">
-              {shown.caption.figures.map((fig, idx) => (
-                <Link
-                  key={`${fig.sourceHref}-${idx}`}
-                  href={fig.sourceHref}
-                  data-collection-caption-figure={fig.memberId || String(idx)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-surface-border bg-surface-elevated px-2.5 py-1 text-xs text-text-secondary hover:text-text-primary"
-                >
-                  <span className="font-medium text-text-primary">{fig.label}</span>
-                  <span className="font-semibold text-accent-brand">{fig.value}</span>
-                  <span className="text-text-muted">({fig.source} · {fig.asOfLabel})</span>
-                </Link>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      {/* #12233 / #16555: zero-number commentary with live-order freshness check */}
+      {(() => {
+        const cap = shown?.caption;
+        if (!cap) return null;
+        if (isDiscoverCollectionExplanationsEnabled() && cap.order) {
+          if (explanationRepeatsCardNumbers(cap.commentary)) return null;
+          const liveRows = (shown?.members ?? []).flatMap((member): Record<string, unknown>[] => {
+            const live = priced(member);
+            const data = live.item.data as Record<string, unknown> | undefined;
+            if (!data) return [];
+            const outcomes = Array.isArray(data.top_outcomes) ? data.top_outcomes : null;
+            if (outcomes && outcomes.length > 0) {
+              return outcomes.map((o): Record<string, unknown> => {
+                const row = o as Record<string, unknown>;
+                const parentMark =
+                  data.source_mark && typeof data.source_mark === "object"
+                    ? (data.source_mark as Record<string, unknown>)
+                    : null;
+                return {
+                  outcome_id: row.id ?? row.outcome_id,
+                  market_id: member.id,
+                  rendered_percent: row.rendered_percent,
+                  probability: row.probability,
+                  status: row.status ?? data.status,
+                  is_winner: row.is_winner,
+                  resolution_source: row.resolution_source ?? data.resolution_source,
+                  is_settled: row.is_settled ?? data.is_settled,
+                  settled: row.settled ?? data.settled,
+                  source_mark:
+                    parentMark?.state === "settled"
+                      ? data.source_mark
+                      : (row.source_mark ?? data.source_mark),
+                };
+              });
+            }
+            return [{
+              market_id: member.type === "market" ? member.id : undefined,
+              event_id: member.type === "event" ? member.id : undefined,
+              id: member.id,
+              rendered_percent: data.rendered_percent,
+              probability: data.probability ?? data.home_probability,
+              status: data.status,
+              is_settled: data.is_settled,
+              settled: data.settled,
+              resolution_source: data.resolution_source,
+              source_mark: data.source_mark,
+            }];
+          });
+          if (!isComparisonOrderStillTrue(cap.order, liveRows, Date.now(), cap.factsAsOf)) {
+            return null;
+          }
+        }
+        return (
+          <div data-collection-caption className="rounded-card border border-surface-border bg-surface-card p-3.5 space-y-2">
+            <p data-collection-caption-commentary className="text-sm text-text-primary">
+              {cap.commentary}
+            </p>
+            {cap.figures.length > 0 && (
+              <div data-collection-caption-figures className="flex flex-wrap gap-2 pt-0.5">
+                {cap.figures.map((fig, idx) => (
+                  <Link
+                    key={`${fig.sourceHref}-${idx}`}
+                    href={fig.sourceHref}
+                    data-collection-caption-figure={fig.memberId || String(idx)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-surface-border bg-surface-elevated px-2.5 py-1 text-xs text-text-secondary hover:text-text-primary"
+                  >
+                    <span className="font-medium text-text-primary">{fig.label}</span>
+                    <span className="font-semibold text-accent-brand">{fig.value}</span>
+                    <span className="text-text-muted">({fig.source} · {fig.asOfLabel})</span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </header>
+    {!machineryReadIncomplete &&
+      shown?.state === "published" &&
+      (shown.storyRankedModules || shown.storyCommentary) && (
+        <HubStoryPanel
+          rankedModules={shown.storyRankedModules}
+          commentary={shown.storyCommentary}
+        />
+      )}
     {fetching && !shown && !shownLive && !error && <p role="status" className="min-h-[85vh] py-8 text-text-secondary">Loading collection…</p>}
     {error && (shown || shownLive) && !machineryReadIncomplete && <div role="status" className="sticky top-16 z-40 flex items-center justify-between gap-3 rounded-card border border-surface-border bg-surface-card px-4 py-2 text-sm shadow-sm">
       <p className="text-text-secondary">{error}</p>
@@ -570,6 +650,7 @@ export default function CollectionHub({
             page={{ ...shownLive, state: "published" }}
             surfaceScheme="light"
             showDebugMeta={false}
+            showHeader={!shown?.eventKit}
           />
         )}
         {shownLive.members && shownLive.members.length > 0 && (
@@ -584,6 +665,8 @@ export default function CollectionHub({
                 <Link
                   key={item.id}
                   href={item.href}
+                  id={shown?.eventKit ? collectionMemberDomId(`market:${item.id}`) : undefined}
+                  onClick={shown?.eventKit ? () => remember(`market:${item.id}`) : undefined}
                   data-testid={`live-collection-member-${item.id}`}
                   className="flex items-center justify-between gap-3 rounded-card border border-surface-border bg-surface-card px-4 py-3 text-sm hover:bg-surface-elevated transition-colors"
                 >
@@ -634,9 +717,22 @@ export default function CollectionHub({
         </div>
       </section>
     )}
+    {!machineryReadIncomplete && acrossShowsSets.length > 0 && (
+      <section data-testid="collection-across-award-shows" className="space-y-4">
+        <div className="space-y-0.5">
+          <h2 className="text-lg font-semibold text-text-primary">Across the Award Shows</h2>
+          <p className="text-sm text-text-secondary">The same film&apos;s chance at another show, beside its chance at the Oscars.</p>
+        </div>
+        <div className="grid grid-cols-1 gap-4">
+          {acrossShowsSets.map((ps) => (
+            <AwardCategoryPairedCard key={ps.set_id} set={ps} surface="collection" />
+          ))}
+        </div>
+      </section>
+    )}
     {/* #10985: a hub served as one unclassified list (every provider event) has no
         section to name, so "More" would follow nothing; the page title names it. */}
-    {!machineryReadIncomplete && (() => {
+    {!shown?.eventKit && !machineryReadIncomplete && (() => {
       const firstLeaderBarsKey =
         shown?.sections.find((s) => s.visualBlock?.form_id === "leader_bars")?.key ?? null;
       return <div data-collection-sections className={shown?.slug === "midterms-2026" ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 items-start" : "space-y-6"}>

@@ -40,6 +40,7 @@ import { parseIds, serializeIds, mergeForMigration } from "@/lib/pinnedIds";
 import { trackPinItem } from "@/lib/analytics/followPin";
 import { notifyAnonymousFirstPin } from "@/lib/accountPitchMoments";
 import { recordFirstFollowOnce } from "@/lib/funnelCount";
+import { saveToAccount } from "@/lib/accountSaveNotice";
 
 export interface UsePinnedIdsResult {
   /** Array of pinned ids for the CURRENT owner (empty while identity resolves) */
@@ -202,9 +203,12 @@ export function usePinnedIds(
       });
 
       if (scope.kind === "principal") {
-        addPin(pinType, id).catch((err) =>
-          console.warn("Failed to sync pin to server:", err)
-        );
+        void saveToAccount({
+          kind: "pin",
+          key: `${pinType}:${id}`,
+          owner: scope.principal,
+          send: () => addPin(pinType, id),
+        });
       } else if (scope.kind === "anonymous") {
         notifyAnonymousFirstPin(pinType);
       }
@@ -226,9 +230,12 @@ export function usePinnedIds(
       }
 
       if (scope.kind === "principal") {
-        removePin(pinType, id).catch((err) =>
-          console.warn("Failed to sync unpin to server:", err)
-        );
+        void saveToAccount({
+          kind: "pin",
+          key: `${pinType}:${id}`,
+          owner: scope.principal,
+          send: () => removePin(pinType, id),
+        });
       }
     },
     [bucket, pinnedIds, commit, scope, pinType]
@@ -246,9 +253,12 @@ export function usePinnedIds(
     if (!bucket) return;
     if (scope.kind === "principal") {
       for (const id of pinnedIds) {
-        removePin(pinType, id).catch((err) =>
-          console.warn("Failed to remove pin from server:", err)
-        );
+        void saveToAccount({
+          kind: "pin",
+          key: `${pinType}:${id}`,
+          owner: scope.principal,
+          send: () => removePin(pinType, id),
+        });
       }
     }
     commit(() => []);

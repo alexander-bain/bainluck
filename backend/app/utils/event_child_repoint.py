@@ -132,6 +132,25 @@ def event_fk_tables() -> tuple[str, ...]:
     return derive_event_child_tables()
 
 
+def sided_child_tables() -> tuple[str, ...]:
+    """The children whose rows say something about the HOME or the AWAY club (#1798).
+
+    A price, a score or a chance stored as ``home_*`` belongs to the other club once its
+    row hangs under a game that lists the clubs the other way round. Read off the schema
+    on every call, for the reason :func:`event_fk_tables` gives.
+    """
+    from app.services.database import Base
+
+    def sided(column: str) -> bool:
+        return column == "side" or bool({"home", "away"} & set(column.split("_")))
+
+    return tuple(
+        table
+        for table in event_fk_tables()
+        if any(sided(column.name) for column in Base.metadata.tables[table].columns)
+    )
+
+
 class ImmutableActivityBindingRefused(RuntimeError):
     """The event still owns an ActivityKit identity that cannot be retargeted."""
 

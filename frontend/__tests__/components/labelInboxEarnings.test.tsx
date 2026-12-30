@@ -280,7 +280,7 @@ const card = {
   choices: ["keep", "fix", "dull", "drop"].map((value) => ({ value, label: value, hint: "Judge this card" })),
 };
 const set = {
-  batch_id: "label-claim-v1", title: "Harbor cards", question_kind: card.kind,
+  batch_id: "label-claim-v1", title: "Harbor cards", surface: "discover_claim", question_kind: card.kind,
   intro: "Tell us which cards belong in Discover.", used_for: "Your choices help us decide what to show in Discover.",
   total_items: 2, completed_count: 0, example_count: 0, examples: [], choices: card.choices, instructions: [],
   items: [{ ...card, item_key: "first", position: 1 }, { ...card, item_key: "second", position: 2 }],
@@ -290,14 +290,14 @@ async function helpers() {
   mockRole = "labeler";
   read.mockImplementation(async (url) => {
     if (url.endsWith("/progress")) return { personal: account, helpers: [] };
-    if (url === batchesPath(true)) return { batches: [set] };
+    if (url === batchesPath(true)) return { grader: "account:first", batches: [set] };
     if (url.includes("/batch/")) return set;
-    if (url.includes("/summary")) return { ...set, done_count: set.total_items, check_performance: {} };
+    if (url.includes("/summary")) return { ...set, grader: "account:first", grader_expert: false, done_count: set.total_items, check_performance: {} };
     throw Error("Unexpected read");
   });
   write.mockImplementation(async (_, __, request) => {
     const body = JSON.parse(String(request?.body));
-    return response({ status: "ok", ...body, earning_detail: {
+    return response({ status: "ok", grader: "account:first", surface: set.surface, expert: false, ...body, earning_detail: {
       ...detail, since_payment: sample("increased"), limit_reached: true, counted: detail.counted + 1,
       unpaid_answers: body.item_key === "second" ? 1 : 0,
     } });
@@ -329,7 +329,8 @@ test("an answer without a rate advances and explains why it was unpaid", async (
   await click("Start cards");
   if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
   write.mockImplementationOnce(async (_, __, request) => response({
-    status: "ok", ...JSON.parse(String(request?.body)), earning_detail: { ...detail, missing_rate: true },
+    status: "ok", grader: "account:first", surface: set.surface, expert: false,
+    ...JSON.parse(String(request?.body)), earning_detail: { ...detail, missing_rate: true },
   }));
   await click("keep");
   expect(host.textContent).toContain("Card 2 of 2");
@@ -383,11 +384,12 @@ test("opening a set while progress loads cannot replace a newer limit warning wi
   const late = new Promise((resolve) => { finish = () => resolve({ personal: account, helpers: [] }); });
   read.mockImplementation(async (url) => {
     if (url.includes("/progress")) return late;
-    if (url === batchesPath(true)) return { batches: [set] };
+    if (url === batchesPath(true)) return { grader: "account:first", batches: [set] };
     if (url.includes("/batch/")) return set;
     throw Error("Unexpected read");
   });
-  write.mockResolvedValue(response({ status: "ok", batch_id: set.batch_id, answer: "keep", item_key: "first",
+  write.mockResolvedValue(response({ status: "ok", grader: "account:first", surface: set.surface, expert: false,
+    batch_id: set.batch_id, answer: "keep", item_key: "first",
     position: 1, earning_detail: { ...detail, limit_reached: true } }));
   await act(async () => root.render(<LabelPage />));
   await click("Start cards");

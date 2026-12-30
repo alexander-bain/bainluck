@@ -159,7 +159,7 @@ repair that declares it, an ``apply=true`` without it is refused, because a
 dispatcher that cannot tell an attended plan from a first-ever call is not a
 gate.
 
-Auth: Bearer $ADMIN_TOKEN (or ?secret=). Dry-run is the default — you must pass
+Auth: Bearer $ADMIN_TOKEN, in the header only. Dry-run is the default — you must pass
 apply=true to write. Each repair's core is a session-taking ``repair()``/
 ``run_*`` shared with its committed CLI script, so the endpoint and the script can
 never drift.

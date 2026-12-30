@@ -453,11 +453,11 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     await act(async () => {
       signedOutRodeo!.click();
     });
-    expect(mockTrackDoorTap).toHaveBeenCalledWith({ door: "rodeo", played_today: true });
+    expect(mockTrackDoorTap).toHaveBeenCalledWith({ door: "rodeo", played_today: true }, "more_ways");
     await act(async () => {
       signedOutShowdown!.click();
     });
-    expect(mockTrackDoorTap).toHaveBeenCalledWith({ door: "showdown", played_today: true });
+    expect(mockTrackDoorTap).toHaveBeenCalledWith({ door: "showdown", played_today: true }, "more_ways");
     expect(panel!.textContent).not.toMatch(/Discover|teams/i);
 
     // Order: "Two more ways to play" sits above folded details ("Everyone today").
@@ -532,12 +532,12 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     await act(async () => {
       rodeoLink!.click();
     });
-    expect(mockTrackDoorTap).toHaveBeenCalledWith({ door: "rodeo", played_today: true });
+    expect(mockTrackDoorTap).toHaveBeenCalledWith({ door: "rodeo", played_today: true }, "more_ways");
 
     await act(async () => {
       showdownLink!.click();
     });
-    expect(mockTrackDoorTap).toHaveBeenCalledWith({ door: "showdown", played_today: true });
+    expect(mockTrackDoorTap).toHaveBeenCalledWith({ door: "showdown", played_today: true }, "more_ways");
   });
 
   it("item 4 invite (692: C): shows 'See how you and Sam did.' with the sender's name", async () => {

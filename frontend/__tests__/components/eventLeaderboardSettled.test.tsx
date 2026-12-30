@@ -131,6 +131,22 @@ describe("EventLeaderboard settled mode (L2-81)", () => {
     expect(html).not.toContain("%");
   });
 
+  // #11657: the list is in last-price order, so a number would read as a place.
+  test("the 'Did not win' rows carry no numbers, above or below the fold", () => {
+    const field: EventConceptCompetitor[] = [
+      { name: "Champion", probability: 0.98, won: true },
+      ...Array.from({ length: 14 }, (_, i) => ({
+        name: `Golfer ${String.fromCharCode(65 + i)}`,
+        probability: 0.5 - i * 0.01,
+      })),
+    ];
+    const html = renderToStaticMarkup(
+      <EventLeaderboard competitors={field} label="Winner" settled />,
+    );
+    expect(html).toContain("Golfer N");
+    expect(html).not.toMatch(/>\s*\d+\s*</);
+  });
+
   test("empty field renders nothing", () => {
     const html = renderToStaticMarkup(
       <EventLeaderboard competitors={[]} label="Winner" settled />,

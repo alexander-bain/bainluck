@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.tasks import guess_daily as guess_tasks
+from app.utils import guess_daily as guess_daily_mod
 from app.utils import guess_daily_precheck as precheck_mod
 from app.utils.task_verdict import COMPLETE, ENFORCED_TASKS, FAILED, verdict_for
 from tests.test_guess_daily_auto_bank_14358 import _build_full_bank_details
@@ -122,9 +123,42 @@ async def test_precheck_tomorrow_short_medium_step_alarms_with_slot_ids_only(
 
 
 @pytest.mark.asyncio
-async def test_run_precheck_tomorrow_targets_tomorrow_pt(monkeypatch):
-    # 2025-11-15 03:25 UTC = 2025-11-14 19:25 PT -> checks 2025-11-15 PT.
-    now = datetime(2025, 11, 15, 3, 25, tzinfo=timezone.utc)
+@pytest.mark.parametrize(
+    "now",
+    [
+        datetime(2025, 11, 15, 8, 0, tzinfo=timezone.utc),  # midnight PST
+        datetime(2025, 11, 15, 8, 57),  # naive UTC, 12:57 AM PST
+        datetime(2025, 7, 15, 7, 0, tzinfo=timezone.utc),  # midnight PDT
+        datetime(2025, 11, 16, 3, 24, 59, tzinfo=timezone.utc),
+    ],
+)
+async def test_late_precheck_cannot_file_against_the_next_night(monkeypatch, now):
+    session = MagicMock()
+    monkeypatch.setattr(guess_tasks, "get_task_session", session)
+    check = AsyncMock(return_value={})
+    monkeypatch.setattr(precheck_mod, "precheck_tomorrow_daily_pack", check)
+
+    result = await guess_tasks.run_precheck_tomorrow_guess_daily(now_utc=now)
+
+    session.assert_not_called()
+    check.assert_not_awaited()
+    assert result["terminal"] == "skipped"
+    assert result["reason"] == "precheck_before_window"
+    assert verdict_for("precheck_tomorrow_guess_daily", result).blocks_success
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("now", "target_day"),
+    [
+        (datetime(2025, 11, 15, 3, 25, tzinfo=timezone.utc), None),
+        (datetime(2025, 7, 15, 5, 25, tzinfo=timezone.utc), None),
+        (datetime(2025, 11, 15, 7, 59, 59, tzinfo=timezone.utc), None),
+        (datetime(2025, 7, 15, 6, 59, 59, tzinfo=timezone.utc), None),
+        (datetime(2025, 11, 15, 8, 57, tzinfo=timezone.utc), date(2025, 11, 14)),
+    ],
+)
+async def test_run_precheck_tomorrow_targets_tomorrow_pt(monkeypatch, now, target_day):
     seen: dict[str, date] = {}
 
     async def _fake_precheck(db, *, target_day=None, now_utc=None, file_issues=True):
@@ -137,9 +171,12 @@ async def test_run_precheck_tomorrow_targets_tomorrow_pt(monkeypatch):
     monkeypatch.setattr(guess_tasks, "get_task_session", lambda: fake_cm)
     monkeypatch.setattr(precheck_mod, "precheck_tomorrow_daily_pack", _fake_precheck)
 
-    res = await guess_tasks.run_precheck_tomorrow_guess_daily(now_utc=now, file_issues=False)
-    assert seen["target_day"] == date(2025, 11, 15)
-    assert res["day_pt"] == "2025-11-15"
+    res = await guess_tasks.run_precheck_tomorrow_guess_daily(
+        now_utc=now, target_day=target_day, file_issues=False
+    )
+    expected = target_day or now.date()
+    assert seen["target_day"] == expected
+    assert res["day_pt"] == expected.isoformat()
 
 
 def test_precheck_tomorrow_celery_beat_and_verdict_wiring():
@@ -361,3 +398,97 @@ async def test_precheck_takes_short_step_from_builder_error_when_five_cards_fail
     assert "pack invariants" not in filed["title"]
     assert "builder short" in filed["body"]
     assert "short=medium" in filed["red_comment"]
+
+
+# ---------------------------------------------------------------------------
+# #16579: the check tries the backup set the way midnight does. On Dec 23, 2026
+# it said the stock set was "ALSO failing", with both kinds of easy card among
+# the spares, while the game's own steps built all 15.
+# ---------------------------------------------------------------------------
+
+_LOPSIDED = "Easy step must have both <50 and >50 sides"
+
+
+def _unwritten_day_with_low_easy_sides(*, spares_too: bool):
+    """A day nobody wrote: every first easy side card is under 50, spares as told."""
+    sched = precheck_mod.load_daily_schedule()
+    day = max(date.fromisoformat(dk) for dk in sched["days"]) + timedelta(days=1)
+    night_before = datetime(day.year, day.month, day.day, 5, 25, tzinfo=timezone.utc)
+    details = _build_full_bank_details(
+        sched, stamp=(night_before - timedelta(hours=1)).isoformat()
+    )
+    entry = precheck_mod.synthesize_daily_schedule_day(day, sched)
+    buckets = ["step_cards", "spares"] if spares_too else ["step_cards"]
+    low = {
+        (int(card["source"]["market_id"]), str(card["source"]["outcome_name"]))
+        for bucket in buckets
+        for card in entry[bucket]["easy"]
+        if card.get("kind") == "side"
+    }
+    for market_id, outcome_name in low:
+        for outcome in details[market_id]["outcomes"]:
+            if outcome["name"] == outcome_name:
+                outcome["probability"] = 0.28
+    return sched, day, night_before, details, entry
+
+
+async def _night_check(monkeypatch, sched, day, night_before, details, existing=None):
+    filed: list[dict] = []
+    monkeypatch.setattr(
+        "app.tasks.sentinel_filing.reconcile_issue",
+        lambda **kwargs: filed.append(kwargs) or {"action": "filed", "issue": 99999},
+    )
+    res = await precheck_mod.precheck_tomorrow_daily_pack(
+        _fake_db(existing),
+        target_day=day,
+        now_utc=night_before,
+        schedule=sched,
+        market_details=details,
+        file_issues=True,
+    )
+    return res, filed[0]["body"]
+
+
+@pytest.mark.asyncio
+async def test_a_stock_set_midnight_can_repair_is_not_called_failing(monkeypatch):
+    sched, day, night_before, details, entry = _unwritten_day_with_low_easy_sides(
+        spares_too=False
+    )
+    freeze_at = precheck_mod._freeze_moment_utc(day)
+
+    # The case itself: the first try breaks the rule, midnight's own repair serves 15.
+    with pytest.raises(precheck_mod.GuessEditionUnavailableError, match=_LOPSIDED) as first:
+        precheck_mod.build_daily_pack(day, entry, details, freeze_at)
+    pack, _ = guess_daily_mod._repair_or_raise_auto_bank_pack(
+        day, entry, details, freeze_at, first.value
+    )
+    assert len(pack["cards"]) == 15
+
+    res, body = await _night_check(monkeypatch, sched, day, night_before, details)
+
+    assert res["red"] is True and res["source"] == "none", "nobody wrote the day: still an alarm"
+    assert res["fallback_ready"] is True
+    assert res["fallback_error"] is None
+    assert "currently builds 15/15" in body
+    assert "ALSO failing" not in body
+
+
+@pytest.mark.asyncio
+async def test_a_stock_set_nothing_can_repair_is_still_called_failing(monkeypatch):
+    sched, day, night_before, details, entry = _unwritten_day_with_low_easy_sides(
+        spares_too=True
+    )
+    freeze_at = precheck_mod._freeze_moment_utc(day)
+    with pytest.raises(precheck_mod.GuessEditionUnavailableError, match=_LOPSIDED) as first:
+        precheck_mod.build_daily_pack(day, entry, details, freeze_at)
+    with pytest.raises(precheck_mod.GuessEditionUnavailableError):
+        guess_daily_mod._repair_or_raise_auto_bank_pack(
+            day, entry, details, freeze_at, first.value
+        )
+
+    res, body = await _night_check(monkeypatch, sched, day, night_before, details)
+
+    assert res["fallback_ready"] is False
+    assert _LOPSIDED in res["fallback_error"]
+    assert "ALSO failing" in body
+    assert "currently builds 15/15" not in body

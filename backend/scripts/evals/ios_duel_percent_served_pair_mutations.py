@@ -241,7 +241,12 @@ MUTANTS: list[tuple[str, str, Path, str, str]] = [
         "M11",
         "the widget drops the non-finite guard — Int(_:) traps and the widget goes blank",
         WIDGET,
-        "                  homeProbability.isFinite else {",
+        # Both clauses, not the first alone: since #14352 the range below it also
+        # refuses a number that is not finite, so without only `isFinite` the
+        # widget would still be guarded and this would be no mutant at all.
+        """                  homeProbability.isFinite,
+                  // #14352 — and a chance outside 0 to 1 is no chance to draw.
+                  (0...1).contains(homeProbability) else {""",
         "                  true else {",
     ),
     (

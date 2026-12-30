@@ -144,7 +144,7 @@ final class CalibrationRowOrderingTests: XCTestCase {
     ///
     ///   1. `withheld(_:)`, asserted directly above and at the view-model level.
     ///   2. `CalibrationView.sourceRow`'s accessibility label, "…, no outcomes
-    ///      in this cohort, not ranked", which a screen reader still speaks.
+    ///      in this group, not ranked", which a screen reader still speaks.
     ///
     /// The sighted reader gets the em dash in all three numeric columns and the
     /// toggle on the same screen, which is the whole of what the paragraph said.

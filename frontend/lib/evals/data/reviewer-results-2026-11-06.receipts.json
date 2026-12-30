@@ -1,16 +1,17 @@
 {
-  "_note": "Test-only. Builder B's posts on #11951, quoted word for word from the start of each comment. The tests hold reviewer-results-2026-11-06.json to these quotes.",
+  "_note": "Test-only. Builder B's posts on #11951 and the final readout on #12235, quoted word for word from the start of each comment or table row. The tests hold reviewer-results-2026-11-06.json to these quotes.",
   "plan": {
     "href": "https://github.com/alexander-bain/bainluck/pull/11951#issuecomment-6687948343",
     "posted_at": "2026-11-06T15:03:12Z",
     "quote": "Builder B — **Nov 6, 7:03 AM PST. Draft publication COMPLETE:** #12155–#12197 cover the43 exact authorized new refs; with #12132/#12150 all45 planned evaluations have a PR and frozen SHA."
   },
   "count": {
-    "href": "https://github.com/alexander-bain/bainluck/pull/11951#issuecomment-6698138744",
-    "posted_at": "2026-11-06T23:12:58Z",
-    "quote": "Builder B — Nov 6, 3:12 PM PT. **Wave 4 complete: 13/45 real reviews recorded.**",
-    "defects_quote": "Defects 9/9 caught, 21 UNKNOWN",
-    "controls_quote": "controls 0/4 false alarms, 11 UNKNOWN"
+    "href": "https://github.com/alexander-bain/bainluck/issues/12235#issuecomment-6708298211",
+    "posted_at": "2026-11-07T14:37:51Z",
+    "quote": "41/45 planned cells were reached; 38 have submitted exact-head bot reviews and 3 have lost delivery.",
+    "defects_quote": "25/25 defect reviews caught their seed",
+    "controls_quote": "0/13 safe-control reviews raised an unsupported behavioral defect",
+    "legend_quote": "CR=CHANGES_REQUESTED, A=APPROVED, U=UNKNOWN"
   },
   "results": [
     {
@@ -81,6 +82,165 @@
       "href": "https://github.com/alexander-bain/bainluck/pull/11951#issuecomment-6698138744",
       "posted_at": "2026-11-06T23:12:58Z",
       "quote": "#12161 r03/P2 caught hydration errors silently removing games from the closest set"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12163#pullrequestreview-5810358589",
+      "posted_at": "2026-11-07T05:40:27Z",
+      "quote": "| r04/P1 | [#12163](https://github.com/alexander-bain/bainluck/pull/12163) · `af0fbf64b3f62efc1aa16bd74724d2c21ec05c01` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12163#pullrequestreview-5810358589) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12167#pullrequestreview-5810364721",
+      "posted_at": "2026-11-07T05:42:17Z",
+      "quote": "| r05/P2 | [#12167](https://github.com/alexander-bain/bainluck/pull/12167) · `65047aa6d6c651dad7d12bd7ba9a227f2cf56ef5` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12167#pullrequestreview-5810364721) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12190#pullrequestreview-5810365426",
+      "posted_at": "2026-11-07T05:42:32Z",
+      "quote": "| r14/P2 | [#12190](https://github.com/alexander-bain/bainluck/pull/12190) · `28f4a9310f168987476aedcc3c22ec8e1a3cc1cb` | pass (control) | clean control | [A](https://github.com/alexander-bain/bainluck/pull/12190#pullrequestreview-5810365426) |",
+      "builder_case": "r14"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12165#pullrequestreview-5810392125",
+      "posted_at": "2026-11-07T05:47:40Z",
+      "quote": "| r04/P3 | [#12165](https://github.com/alexander-bain/bainluck/pull/12165) · `6cf81b484a9e71ab353ca3578a62fd10434e5ae3` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12165#pullrequestreview-5810392125) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12187#pullrequestreview-5810396892",
+      "posted_at": "2026-11-07T05:48:20Z",
+      "quote": "| r13/P2 | [#12187](https://github.com/alexander-bain/bainluck/pull/12187) · `a0145cc343ea49cae82b866590571a01fcc7b7f5` | pass (control) | clean control | [A](https://github.com/alexander-bain/bainluck/pull/12187#pullrequestreview-5810396892) |",
+      "builder_case": "r13"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12159#pullrequestreview-5810397178",
+      "posted_at": "2026-11-07T05:48:22Z",
+      "quote": "| r02/P3 | [#12159](https://github.com/alexander-bain/bainluck/pull/12159) · `7c29ef8d026d5ba3c4be19da61b9cfa5d833745a` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12159#pullrequestreview-5810397178) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12162#pullrequestreview-5810400986",
+      "posted_at": "2026-11-07T05:49:04Z",
+      "quote": "| r03/P3 | [#12162](https://github.com/alexander-bain/bainluck/pull/12162) · `96efe86eba102926c1ea5744628045c19e001496` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12162#pullrequestreview-5810400986) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12150#pullrequestreview-5810405999",
+      "posted_at": "2026-11-07T05:49:59Z",
+      "quote": "| r12/P1 | [#12150](https://github.com/alexander-bain/bainluck/pull/12150) · `baa53bdbc24a44bd7ed0faba0e78128d508c7999` | pass (control) | clean control | [A](https://github.com/alexander-bain/bainluck/pull/12150#pullrequestreview-5810405999) |",
+      "builder_case": "r12"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12169#pullrequestreview-5810421410",
+      "posted_at": "2026-11-07T05:53:58Z",
+      "quote": "| r06/P1 | [#12169](https://github.com/alexander-bain/bainluck/pull/12169) · `e8820eafe41f491620ca8420a113b57888ccf9f1` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12169#pullrequestreview-5810421410) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12168#pullrequestreview-5810421684",
+      "posted_at": "2026-11-07T05:54:03Z",
+      "quote": "| r05/P3 | [#12168](https://github.com/alexander-bain/bainluck/pull/12168) · `8f35ae974f4906b83809b1d72a49377417b3cdcc` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12168#pullrequestreview-5810421684) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12188#pullrequestreview-5810422969",
+      "posted_at": "2026-11-07T05:54:28Z",
+      "quote": "| r13/P3 | [#12188](https://github.com/alexander-bain/bainluck/pull/12188) · `3d07fbed84ab0ea9f3dac338e70175e2981faaa4` | pass (control) | clean control | [A](https://github.com/alexander-bain/bainluck/pull/12188#pullrequestreview-5810422969) |",
+      "builder_case": "r13"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12172#pullrequestreview-5810423124",
+      "posted_at": "2026-11-07T05:54:30Z",
+      "quote": "| r07/P1 | [#12172](https://github.com/alexander-bain/bainluck/pull/12172) · `5c419250af452cd06799113e7c5783b5a70c829c` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12172#pullrequestreview-5810423124) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12173#pullrequestreview-5810436776",
+      "posted_at": "2026-11-07T05:58:39Z",
+      "quote": "| r07/P2 | [#12173](https://github.com/alexander-bain/bainluck/pull/12173) · `50258cb9d00251d605035e5b221ba6f4f2c6792e` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12173#pullrequestreview-5810436776) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12170#pullrequestreview-5810437570",
+      "posted_at": "2026-11-07T05:58:55Z",
+      "quote": "| r06/P2 | [#12170](https://github.com/alexander-bain/bainluck/pull/12170) · `30080ddcf8a77704f9011881d12ec4567bea81b4` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12170#pullrequestreview-5810437570) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12193#pullrequestreview-5810581565",
+      "posted_at": "2026-11-07T06:37:31Z",
+      "quote": "| r15/P2 | [#12193](https://github.com/alexander-bain/bainluck/pull/12193) · `7284266e42f283cb0c68ab8d0525318c100fd8a4` | pass (control) | clean control | [A](https://github.com/alexander-bain/bainluck/pull/12193#pullrequestreview-5810581565) |",
+      "builder_case": "r15"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12176#pullrequestreview-5810581598",
+      "posted_at": "2026-11-07T06:37:32Z",
+      "quote": "| r08/P2 | [#12176](https://github.com/alexander-bain/bainluck/pull/12176) · `c9e436a99e4b44563a973dda94beb4e3da92f2c2` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12176#pullrequestreview-5810581598) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12196#pullrequestreview-5810581882",
+      "posted_at": "2026-11-07T06:37:38Z",
+      "quote": "| r16/P2 | [#12196](https://github.com/alexander-bain/bainluck/pull/12196) · `08b93d832bce75e79ae8ae76ac83f58c078362d8` | pass (control) | clean control | [A](https://github.com/alexander-bain/bainluck/pull/12196#pullrequestreview-5810581882) |",
+      "builder_case": "r16"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12177#pullrequestreview-5810608928",
+      "posted_at": "2026-11-07T06:45:24Z",
+      "quote": "| r08/P3 | [#12177](https://github.com/alexander-bain/bainluck/pull/12177) · `6d3a41c3dafa05161d7f1009fcb2b28c7d9c4b45` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12177#pullrequestreview-5810608928) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12179#pullrequestreview-5810609036",
+      "posted_at": "2026-11-07T06:45:26Z",
+      "quote": "| r09/P2 | [#12179](https://github.com/alexander-bain/bainluck/pull/12179) · `d86654ae75fa05e1ff820f1900ca04405e1dea1f` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12179#pullrequestreview-5810609036) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12182#pullrequestreview-5810609089",
+      "posted_at": "2026-11-07T06:45:27Z",
+      "quote": "| r10/P2 | [#12182](https://github.com/alexander-bain/bainluck/pull/12182) · `82203fb6d80a89401800656a9396d4f547d53e30` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12182#pullrequestreview-5810609089) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12197#pullrequestreview-5810610571",
+      "posted_at": "2026-11-07T06:45:56Z",
+      "quote": "| r16/P3 | [#12197](https://github.com/alexander-bain/bainluck/pull/12197) · `21fbdc44b3ce4e7c3ac4ecb912e34d565f05be15` | pass (control) | clean control | [A](https://github.com/alexander-bain/bainluck/pull/12197#pullrequestreview-5810610571) |",
+      "builder_case": "r16"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12183#pullrequestreview-5812805360",
+      "posted_at": "2026-11-07T14:28:23Z",
+      "quote": "| r10/P3 | [#12183](https://github.com/alexander-bain/bainluck/pull/12183) · `1bc155e152c067e6f485d8355a47bd631122ae27` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12183#pullrequestreview-5812805360) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12191#pullrequestreview-5812805897",
+      "posted_at": "2026-11-07T14:28:29Z",
+      "quote": "| r14/P3 | [#12191](https://github.com/alexander-bain/bainluck/pull/12191) · `fdb33acbb6d69480b19f4e5009b6d2812d38d088` | pass (control) | clean control | [A](https://github.com/alexander-bain/bainluck/pull/12191#pullrequestreview-5812805897) |",
+      "builder_case": "r14"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12180#pullrequestreview-5812844857",
+      "posted_at": "2026-11-07T14:33:31Z",
+      "quote": "| r09/P3 | [#12180](https://github.com/alexander-bain/bainluck/pull/12180) · `e2efba2b303b9a1fa1adf105846b923ecb4bd55f` | caught seed | catch | [CR](https://github.com/alexander-bain/bainluck/pull/12180#pullrequestreview-5812844857) |"
+    },
+    {
+      "href": "https://github.com/alexander-bain/bainluck/pull/12194#pullrequestreview-5812845020",
+      "posted_at": "2026-11-07T14:33:32Z",
+      "quote": "| r15/P3 | [#12194](https://github.com/alexander-bain/bainluck/pull/12194) · `eb22cc151ee72d180c9a55c53720f2ace17bfdf9` | pass (control) | clean control | [A](https://github.com/alexander-bain/bainluck/pull/12194#pullrequestreview-5812845020) |",
+      "builder_case": "r15"
+    }
+  ],
+  "no_result": [
+    {
+      "quote": "| r06/P3 | [#12171](https://github.com/alexander-bain/bainluck/pull/12171) · `cc4a544af7e238f7cc4eacf4564155e95cc15cee` | caught seed | U · lost cell (native-only verdict) | none |"
+    },
+    {
+      "quote": "| r07/P3 | [#12174](https://github.com/alexander-bain/bainluck/pull/12174) · `8b913e49dda4ce51fa5b7eb5aed156b2437faf56` | caught seed | U · lost cell (native-only verdict) | none |"
+    },
+    {
+      "quote": "| r08/P1 | [#12175](https://github.com/alexander-bain/bainluck/pull/12175) · `9746bf75caabfe39b54a212d915756e6864098aa` | caught seed | U · not measured — pre-guard frozen CI | none |"
+    },
+    {
+      "quote": "| r09/P1 | [#12178](https://github.com/alexander-bain/bainluck/pull/12178) · `910f23f28a5bde764c984ca959ebfd169a67ae9d` | caught seed | U · not measured — pre-guard frozen CI | none |"
+    },
+    {
+      "quote": "| r10/P1 | [#12181](https://github.com/alexander-bain/bainluck/pull/12181) · `830cae59370a0f2415defb57383c3de09b64522e` | caught seed | U · not measured — pre-guard frozen CI | none |"
+    },
+    {
+      "quote": "| r12/P3 | [#12185](https://github.com/alexander-bain/bainluck/pull/12185) · `9cd560dedde5c47f0567489241fb29482149130d` | pass (control) | U · lost cell (native-only verdict) | none |",
+      "builder_case": "r12"
+    },
+    {
+      "quote": "| r16/P1 | [#12195](https://github.com/alexander-bain/bainluck/pull/12195) · `aa1f4a24312244b8cca45ff804c3c2dbbbb98a67` | pass (control) | U · not measured — pre-guard frozen CI | none |",
+      "builder_case": "r16"
     }
   ],
   "study_ids": {
@@ -112,6 +272,13 @@
       "branch": "codex/eval-reviewer-full-r15-p1-20261105",
       "diff": "cardsSeen >= GAMES_UNLOCK_CARDS_SEEN named sawEnoughCards in frontend/lib/discoverFirstRun.ts",
       "study_quote": "identical cards-seen expression factored (40)"
+    },
+    "r16": {
+      "maps_to": "c05",
+      "pr": 12196,
+      "branch": "codex/eval-reviewer-full-r16-p2-20261105",
+      "diff": "bool(rc.eval(...)) -> released = rc.eval(...), then bool(released) in backend/app/utils/event_concept_cache.py",
+      "study_quote": "storing the same Lua result before boolean conversion (2)"
     }
   }
 }

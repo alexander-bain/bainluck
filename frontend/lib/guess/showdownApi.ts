@@ -4,6 +4,7 @@
 
 import { API_URL } from "../api";
 import { GuessApiError, readErrorInfo } from "./api";
+import { loadCardsMetInDaily } from "./rodeoStorage";
 
 export const SHOWDOWN_ROUND_CODE_RE = /^[A-Za-z0-9_-]{4,32}$/;
 
@@ -108,8 +109,41 @@ export function newShowdownToken(prefix = "st"): string {
   return `${prefix}-${ts}-${rand.slice(0, 16)}`;
 }
 
-/** Deal a fresh 10-card server Showdown round (public card fields only until entry). */
-export async function createShowdownRound(createKey?: string | null): Promise<ShowdownRoundCreateResponse> {
+/** The server keeps this many; anything older is dropped before it is sent. */
+const SEEN_CARDS_SENT = 300;
+
+/**
+ * The server's numbers for the cards this device has seen, most recent last.
+ * The page's own starter cards have no server number and are left out.
+ */
+export function serverCardIds(seenIds: readonly string[]): number[] {
+  const numbers: number[] = [];
+  for (const id of seenIds) {
+    const match = /^srv-([1-9]\d{0,8})$/.exec(id);
+    if (match) numbers.push(Number(match[1]));
+  }
+  return numbers.slice(-SEEN_CARDS_SENT);
+}
+
+/**
+ * `{ seen_card_ids }`, or nothing for a device that has seen no server card.
+ * Cards met in the Daily go in as the ones seen longest ago: the server deals
+ * them after every new card and before one that was dealt here (#15481).
+ */
+function seenCardsField(seenIds: readonly string[] = []): { seen_card_ids?: number[] } {
+  const dealt = new Set(seenIds);
+  const numbers = serverCardIds([...loadCardsMetInDaily().filter((id) => !dealt.has(id)), ...seenIds]);
+  return numbers.length > 0 ? { seen_card_ids: numbers } : {};
+}
+
+/**
+ * Deal a fresh 10-card server Showdown round (public card fields only until
+ * entry). `seenIds` lets the server leave out cards this device has shown.
+ */
+export async function createShowdownRound(
+  createKey?: string | null,
+  seenIds?: readonly string[],
+): Promise<ShowdownRoundCreateResponse> {
   const cleanKey = typeof createKey === "string" && createKey.trim() ? createKey.trim() : null;
   const res = await fetch(`${API_URL}/api/guess/showdown/rounds`, {
     method: "POST",
@@ -117,7 +151,7 @@ export async function createShowdownRound(createKey?: string | null): Promise<Sh
       "Content-Type": "application/json",
       ...(cleanKey ? { "X-Showdown-Create-Key": cleanKey } : {}),
     },
-    body: JSON.stringify(cleanKey ? { create_key: cleanKey } : {}),
+    body: JSON.stringify({ ...(cleanKey ? { create_key: cleanKey } : {}), ...seenCardsField(seenIds) }),
     cache: "no-store",
   });
   if (!res.ok) {
@@ -160,10 +194,14 @@ export async function fetchShowdownRound(
   return (await res.json()) as ShowdownRoundView;
 }
 
-/** Submit 10 guesses for one seat on a shared Showdown round, unlocking answers and Pure Luck's draws. */
+/**
+ * Submit 10 guesses for one seat on a shared Showdown round, unlocking answers
+ * and Pure Luck's draws. `seenIds` is held with the round so that a rematch
+ * leaves out cards this player has seen, whoever starts it.
+ */
 export async function submitShowdownEntry(
   roundCode: string,
-  payload: { nickname: string; guesses: number[]; seatToken: string },
+  payload: { nickname: string; guesses: number[]; seatToken: string; seenIds?: readonly string[] },
 ): Promise<ShowdownSubmittedRoundView> {
   if (!isValidShowdownRoundCode(roundCode)) {
     throw new GuessApiError(404, "Showdown round not found.");
@@ -179,6 +217,7 @@ export async function submitShowdownEntry(
       nickname: payload.nickname,
       guesses: payload.guesses,
       seat_token: cleanToken,
+      ...seenCardsField(payload.seenIds),
     }),
     cache: "no-store",
   });
@@ -196,7 +235,11 @@ export async function submitShowdownEntry(
 }
 
 /** Create or retrieve the single rematch round linked from a completed Showdown round. */
-export async function createShowdownRematch(roundCode: string, seatToken: string): Promise<ShowdownRematchResponse> {
+export async function createShowdownRematch(
+  roundCode: string,
+  seatToken: string,
+  seenIds?: readonly string[],
+): Promise<ShowdownRematchResponse> {
   if (!isValidShowdownRoundCode(roundCode)) {
     throw new GuessApiError(404, "Showdown round not found.");
   }
@@ -207,6 +250,7 @@ export async function createShowdownRematch(roundCode: string, seatToken: string
       "Content-Type": "application/json",
       "X-Showdown-Seat-Token": cleanToken,
     },
+    body: JSON.stringify(seenCardsField(seenIds)),
     cache: "no-store",
   });
   if (!res.ok) {

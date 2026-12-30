@@ -333,7 +333,8 @@ def _roster_player_names(team: Team) -> list[str]:
 #: rebuild since loses its roster branches and lands `partial`. A new prefix
 #: makes every pre-fix entry a miss; the old keys expire on their own TTL.
 #: v3 (#11568): finished past-season boards no longer form a race.
-PROP_FAMILIES_CACHE_PREFIX = "bainluck:prop_families:v3:"
+#: v4 (#11545): another side's win leaves the page and live races lead.
+PROP_FAMILIES_CACHE_PREFIX = "bainluck:prop_families:v4:"
 
 #: How fresh a *live* hit is. Prop families are season-long questions ("Next
 #: Team", MVP races, threshold ladders) whose probabilities move on the futures
@@ -660,6 +661,12 @@ async def build_prop_families(
     _team_name = team.name
     _team_slug = getattr(team, "slug", None)
     _team_sport_id = getattr(team, "sport_id", None)
+    _aliases = getattr(team, "alternate_names", None)
+    _team_spellings = tuple(
+        n
+        for n in [_team_name, *(_aliases if isinstance(_aliases, list) else [])]
+        if isinstance(n, str) and n.strip()
+    )
 
     def _payload(families: list) -> dict:
         out = {
@@ -867,6 +874,8 @@ async def build_prop_families(
         db, by_market, side_inputs, _team_sport_id, _team_id, _team_name
     )
     screen_loss = await _withhold_refused_prices(db, by_market, budget_ms, _t0, _team_id)
+    for entry in by_market.values():
+        entry["page_team_names"] = _team_spellings
     payload = _payload(group_prop_families(list(by_market.values())))
     for _loss in (side_loss, screen_loss):
         if _loss:

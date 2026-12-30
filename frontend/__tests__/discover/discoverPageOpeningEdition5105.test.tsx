@@ -1314,3 +1314,43 @@ describe("#5105 option ON — an accepted reply refreshes the bodies already on 
     expect(textOf(page, "c30")).toBe("c30:0.66");
   });
 });
+
+describe("#12562 — a round-up stands apart from the week's collection, wherever it was served", () => {
+  const roundup = (id: number) => ({
+    type: "bundle",
+    data: { id, kind: "roundup", title: "Closest Games", items: [card(900 + id)] },
+    score: 500,
+  });
+  const week = {
+    type: "collection",
+    data: {
+      state: "published", id: 5, revision: 1, name: "Week 5", slug: "nfl-2026-week-5",
+      edition: { league: "nfl", kind: "nfl_week", season: 2026, week: 5, stage: "Regular Season" },
+      game_count: 3, question_count: 0,
+      destination: { kind: "container", slug: "nfl-2026-week-5", web: "/collections/nfl-2026-week-5" },
+    },
+  };
+  const WEEK = "collection:nfl-2026-week-5";
+
+  it("on the first page, and still when the next cards arrive", async () => {
+    // c0 ... c10 [round-up 50] [the week] c11 ... c17 | c18 [round-up 51] [round-up 52] c19 ...
+    const deck: unknown[] = [...list(11), roundup(50), week, ...list(8, 11), roundup(51), roundup(52), ...list(12, 19)];
+    const page = await mount();
+    await answer(calls[0], reply(deck, 0));
+    expect(cardsOf(page).slice(9, 16)).toEqual(["c9", "c10", WEEK, "c11", "c50", "c12", "c13"]);
+
+    await fireSentinel();
+    await answer(lastCall(), reply(deck, 20, { status: "pinned" }));
+    const shown = cardsOf(page);
+    expect(shown.slice(9, 16)).toEqual(["c9", "c10", WEEK, "c11", "c50", "c12", "c13"]);
+    expect(shown.slice(18, 24)).toEqual(["c16", "c17", "c18", "c51", "c19", "c52"]);
+    expect([...shown].sort()).toEqual([...ids(0, 31), "c50", "c51", "c52", WEEK].sort());
+  });
+
+  it("after a short opening too: the opening keeps its order, the rest is kept apart", async () => {
+    const deck: unknown[] = [card(0), roundup(50), roundup(51), week, ...list(17, 1)];
+    const page = await mount();
+    await answer(calls[0], reply(deck, 0, { boundary: 2 }));
+    expect(sequence(page).slice(0, 7)).toEqual(["c0", "c50", "H", WEEK, "c1", "c51", "c2"]);
+  });
+});

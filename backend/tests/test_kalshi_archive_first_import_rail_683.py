@@ -1910,28 +1910,61 @@ class TestConsoleInsideTheWall:
 
     @pytest.mark.parametrize("delay", [0.0, 3.0])
     def test_a_line_written_while_planning_cannot_hold_the_planner_past_the_wall(
-        self, planner_cli, tmp_path, capsys, slow_console, delay
+        self, planner_cli, tmp_path, capsys, monkeypatch, slow_console, delay
     ):
-        slow_console.update(delay=delay, prefix="PROGRESS")
+        """The planner's half of the case above: its line is cut, its plan file is kept.
+
+        Uses ``_VirtualWallClock``, as the import CLI's timeout-receipt case does:
+        the real reserve, artifact and console slices and the real arming of the
+        alarm, with no race. On the real clock the plan file had to be sealed in
+        the 75 ms between the cut (0.90 s) and ``artifact_deadline`` (0.975 s),
+        and a loaded runner that stalled there lost P.json (#12391). The planner's
+        own deadline reads the same clock. Real-process kernel-SIGALRM proof lives
+        in ``TestConsoleWallInARealProcess``.
+        """
+        clock = _VirtualWallClock()
+        clock.install(monkeypatch)
+        slow_console.update(
+            delay=delay, prefix="PROGRESS", sleep=clock.spend, now=clock.monotonic
+        )
+        planner = rec.plan_archive_recovery
+
+        async def on_the_walls_clock(**kw):
+            return await planner(monotonic=clock.monotonic, **kw)
+
+        async def inline(fn, *args, **kw):
+            return fn(*args, **kw)  # a worker thread would race the virtual clock
+
+        monkeypatch.setattr(rec, "plan_archive_recovery", on_the_walls_clock)
+        monkeypatch.setattr(asyncio, "to_thread", inline)
         seen: list = []
         archive = _archive_handler(seen)
+        returned_at = []
 
         def handler(request):
             print("PROGRESS one request", file=sys.stderr)
+            returned_at.append(clock.monotonic())
             return archive(request)
 
         out = tmp_path / "P.json"
         argv = PROFILE[: PROFILE.index("--deadline") + 1] + ["1.0"] + PROFILE[
             PROFILE.index("--deadline") + 2 :
         ]
-        with _a_collection_scans_only_the_cli():
-            t0 = time.monotonic()
-            code, _ = planner_cli(argv + ["--output", str(out)], handler=handler)
-            elapsed = time.monotonic() - t0
+        t0 = clock.monotonic()
+        code, _ = planner_cli(argv + ["--output", str(out)], handler=handler)
+        elapsed = clock.monotonic() - t0
+        (wall,) = clock.walls
+        assert wall.seconds == 1.0 and clock.armed_seconds == 0.0
+        assert returned_at, "the planner never sent a request"
         assert out.exists()
+        assert elapsed <= wall.seconds
         if delay:
-            assert code == 3 and elapsed < 1.0 + 0.15
+            # Cut AT the work deadline, by the alarm, and the console is not tried again.
+            assert clock.alarm_fired == 1 and len(slow_console["handed"]) == 1
+            assert returned_at[0] == pytest.approx(wall.work_deadline)
+            assert code == 3 and capsys.readouterr().out == ""
         else:
+            assert clock.alarm_fired == 0 and len(slow_console["handed"]) == len(seen) == 3
             assert code == 0 and json.loads(capsys.readouterr().out)["artifact"] == str(out)
 
     def test_a_sink_that_refuses_is_unavailable_never_a_traceback(

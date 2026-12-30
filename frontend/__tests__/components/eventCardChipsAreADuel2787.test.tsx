@@ -206,6 +206,6 @@ describe("the shared EventCard's headline chips print one question", () => {
     );
     expect(printedPercents(html)).toHaveLength(0);
     expect(html.replace(/<[^>]*>/g, " ")).not.toContain("0%");
-    expect(html).toContain("No price yet");
+    expect(html).toContain("No probability yet");
   });
 });

@@ -31,6 +31,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from app.utils.container_member_rendered_percent import yes_percent_on_its_page
 from app.utils.container_presentation import MEMBER_MARKET, market_destination
 from app.utils.field_band import _iso_utc, _validate_narrative_copy
 from app.utils.futures_liveness import leg_is_graded
@@ -92,6 +93,17 @@ def awards_category_enabled() -> bool:
 
 def _half_up_percent(prob: float) -> int:
     return int(math.floor(prob * 100.0 + 0.5))
+
+
+def _no_price(market: Mapping[str, Any]) -> float | None:
+    """The stored price of No on a yes-or-no market, if it has one."""
+    for outcome in market.get("outcomes") or market.get("top_outcomes") or ():
+        if (
+            isinstance(outcome, Mapping)
+            and str(outcome.get("name") or outcome.get("label") or "").strip().casefold() == "no"
+        ):
+            return outcome.get("probability", outcome.get("current_probability"))
+    return None
 
 
 def _fold_subject(text: str) -> str:
@@ -429,14 +441,14 @@ def select_awards_category_roundup(
         nom_entry = nomination_by_subject.get(subj_key)
         if nom_entry is None:
             continue
-        nom_mid, nom_prob, nom_obs, _ = nom_entry
+        nom_mid, nom_prob, nom_obs, nom_market = nom_entry
         win_prob = float(od["probability"])
         win_pct = (
             int(od["rendered_percent"])
             if isinstance(od.get("rendered_percent"), int)
             else _half_up_percent(win_prob)
         )
-        nom_pct = _half_up_percent(nom_prob)
+        nom_pct = yes_percent_on_its_page(nom_prob, _no_price(nom_market))
 
         # Containment check: winning requires being nominated (allow 2pt rounding tolerance).
         if win_prob > nom_prob + float(win_exceeds_nomination_tolerance) + 1e-9:
@@ -487,6 +499,7 @@ def select_awards_category_roundup(
                 "label": p.subject,
                 "probability": p.win_probability,
                 "rendered_percent": p.win_rendered_percent,
+                "secondary_market_id": p.nomination_market_id,
                 "secondary_probability": p.nomination_probability,
                 "secondary_rendered_percent": p.nomination_rendered_percent,
                 "primary_bar_label": "Wins",

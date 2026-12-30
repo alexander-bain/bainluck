@@ -126,16 +126,23 @@ export default function KnownForRodeo({
   }, [initialIndex, loadSingleChunk]);
 
   const ensureNextPoolChunkLoaded = useCallback(async (snapshot: KnownForHistory): Promise<KnownForDeck | null> => {
-    const currentDeck = deckRef.current;
+    let currentDeck = deckRef.current;
     if (!currentDeck || !initialIndex) return currentDeck;
-    const lastRide = snapshot.rides.at(-1);
-    const usedOnLastRide = new Set(lastRide?.cards.map(card => card.personId));
-    const unusedOnLoaded = currentDeck.people.filter(person => !usedOnLastRide.has(person.id));
-    if (unusedOnLoaded.length > 0) return currentDeck;
-
-    const nextChunk = initialIndex.chunks.find(chunk => !loadedFilesRef.current.has(chunk.file));
-    if (!nextChunk) return currentDeck;
-    return await loadSingleChunk(nextChunk.file);
+    // Nobody comes back while a file that is not here yet still holds somebody new.
+    const seen = new Set(snapshot.rides.flatMap(ride => ride.cards.map(card => card.personId)));
+    const onThisRide = new Set(snapshot.rides.at(-1)?.cards.map(card => card.personId));
+    for (const chunk of initialIndex.chunks) {
+      if (currentDeck.people.some(person => !seen.has(person.id))) break;
+      if (loadedFilesRef.current.has(chunk.file)) continue;
+      try {
+        currentDeck = await loadSingleChunk(chunk.file);
+      } catch (error) {
+        // No connection: somebody met on an earlier ride keeps the game going.
+        if (currentDeck.people.some(person => !onThisRide.has(person.id))) break;
+        throw error;
+      }
+    }
+    return currentDeck;
   }, [initialIndex, loadSingleChunk]);
 
   const update = useCallback(async (

@@ -8,6 +8,9 @@
  * Design-system tokens only (light mode). Leader-pick + #23 normalization are
  * applied server-side; we display top_outcomes as given — except that a
  * threshold ladder's row prints its rung nearest even (#8834, `leaderOutcome`).
+ * #14073: when the search names an option that is not the board's leader, the
+ * row prints that option's number and names the leader beside it
+ * (`lib/searchMatchedOutcome`).
  */
 
 import Link from "next/link";
@@ -25,6 +28,7 @@ import {
 import { spreadSideLabels } from "@/lib/gamePropCardContext";
 import { relatedGameListingText } from "@/lib/relatedGameListing";
 import { openFieldLegIsOut } from "@/lib/openFieldLegOut";
+import { matchedOutcomeDisplay } from "@/lib/searchMatchedOutcome";
 import { CollectionEntryLink, admitCollectionRef } from "@/components/discover/shared";
 
 function AnswerRow({
@@ -81,6 +85,12 @@ function AnswerRow({
           mutuallyExclusive: market.mutually_exclusive,
         })
       : null;
+  // #14073: the option the search names, with the board's leader beside it.
+  // `stanford march madness` on a champion board printed the favourite, or (the
+  // server leads the rows with the named option) Stanford with nothing to set it
+  // against. Not beside a result or a game listing; and a two-sided row, which
+  // already prints both sides, is drawn first below.
+  const matched = verdict === null && !listing ? matchedOutcomeDisplay(market) : null;
   const nameClass = prominent
     ? "text-sm font-medium text-text-primary"
     : "text-sm text-text-secondary";
@@ -191,6 +201,37 @@ function AnswerRow({
               </span>
             )}
           </div>
+        ) : matched ? (
+          <div
+            className="flex flex-wrap items-baseline justify-end gap-x-2 gap-y-0.5 ml-auto min-w-0 max-w-[60%] max-sm:max-w-full text-sm"
+            data-testid="search-answer-matched"
+          >
+            <span className="flex min-w-0 items-baseline gap-1">
+              <span className="truncate font-medium text-text-primary">{matched.name}</span>
+              <span aria-hidden="true" className="flex-shrink-0 text-text-muted">
+                ·
+              </span>
+              <span className="flex-shrink-0 font-mono font-bold tabular-nums text-text-primary">
+                {matched.percentText}
+              </span>
+              {arrow && ld.id === matched.id && (
+                <span
+                  className={`flex-shrink-0 ${arrow.up ? "text-accent-live" : "text-accent-danger"}`}
+                >
+                  {arrow.up ? "↑" : "↓"}
+                  {arrow.points}
+                </span>
+              )}
+            </span>
+            {matched.leader && (
+              <span className="flex min-w-0 items-baseline gap-1 text-xs text-text-muted">
+                <span className="truncate">{matched.leader.name}</span>
+                <span className="flex-shrink-0 tabular-nums">
+                  {matched.leader.percentText} leads
+                </span>
+              </span>
+            )}
+          </div>
         ) : (
         /* #4136: the outcome NAME may be arbitrarily long — production served an
            outcome called "Istanbul 3: Timofey Skatov vs Yanki Erel Set 2 O/U 9.5"
@@ -221,7 +262,7 @@ function AnswerRow({
             <span className="flex-shrink-0 text-text-muted" data-open-field-out>Out</span>
           ) : (
             <span className="flex-shrink-0 text-text-primary font-medium">
-              {formatProbabilityPercent(ld.probability)}
+              {formatProbabilityPercent(ld.probability, { rendered: ld.rendered_percent })}
             </span>
           )}
           {arrow && (

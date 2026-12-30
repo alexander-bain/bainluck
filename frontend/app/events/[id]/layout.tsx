@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 import type { EventDetailResponse } from "@/lib/types";
 import { buildShareUrl } from "@/lib/share";
 import { APP_STORE_CAMPAIGNS, smartAppBannerContent } from "@/lib/brandCopy";
@@ -61,6 +62,37 @@ async function fetchEvent(id: string): Promise<EventLookup> {
 }
 
 /**
+ * #15307: the game an old link leads to, when its row was merged into another.
+ *
+ * Asked only after the game's own address answered 404, so a page that exists
+ * pays nothing. The server names a game only from the merge's own record, never
+ * from matching teams; anything but a clear answer keeps today's "not found".
+ */
+async function fetchMovedGame(id: string): Promise<number | null> {
+  const eventId = Number.parseInt(id, 10);
+  if (!Number.isFinite(eventId) || eventId <= 0) return null;
+
+  try {
+    return await withMetadataTimeout(async (signal) => {
+      const response = await fetch(`${API_URL}/api/events/${eventId}/moved`, {
+        cache: "no-store",
+        signal,
+      });
+      if (!response.ok) return null;
+      const movedTo: unknown = (await response.json())?.moved_to;
+      return typeof movedTo === "number" &&
+        Number.isSafeInteger(movedTo) &&
+        movedTo > 0 &&
+        movedTo !== eventId
+        ? movedTo
+        : null;
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The tournament container's decided result, for the metadata's rung 2.
  *
  * Asked ONLY for a finished event in a tournament sport — the same `eligible`
@@ -101,6 +133,11 @@ export async function generateMetadata({
   const { id } = await params;
   const lookup = await fetchEvent(id);
   if (!lookup.ok) {
+    // Here and not in the layout's body: this read already has the 404 in hand,
+    // and the body must not wait for a fetch (see EventDetailLayout below).
+    const movedTo =
+      lookup.failure === "not-found" ? await fetchMovedGame(id) : null;
+    if (movedTo) redirect(`/events/${movedTo}`);
     // #5840 — this branch used to return title+description and nothing else, so
     // Next inherited the root's `canonical: "/"` and `og:url: "/"` and a dead
     // game link previewed as the Bain Luck home page. Its title also carried a

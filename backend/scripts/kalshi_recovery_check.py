@@ -113,7 +113,7 @@ print(f"   total outcomes:          {r[2]}")
 
 # 6. Celery queue check (via simple select, not API)
 print(f"\n6. BACKGROUND TASKS")
-print(f"   (Run 'curl -s api.bainluck.com/api/admin/celery-debug?secret=$ADMIN_TOKEN' to check queue)")
+print("""   (Run 'curl -s -H "Authorization: Bearer $ADMIN_TOKEN" https://api.bainluck.com/api/admin/celery-debug' to check queue)""")
 
 print("\n" + "=" * 70)
 conn.close()

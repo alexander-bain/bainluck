@@ -626,13 +626,26 @@ def test_with_the_open_arm_off_every_tokened_market_is_polled(monkeypatch):
     assert v._polymarket_open_arm() is False
 
 
-# ── unchanged-leg 12h restamp (keeps flat quoted legs inside 48h) ───────────
+# ── unchanged-leg restamp (a quiet leg never reaches the 6h age mark) ───────
+
+
+def test_no_quiet_leg_the_poll_reads_reaches_the_age_the_clients_print():
+    """#11964: a card says "6h ago" once its reading is six hours old.
+
+    The limit is `STALE_PRICE_HOURS`, the number the website's `sourceAge.ts`
+    and the app's `SourceAge.swift` both took over.
+    """
+    from app.utils.tournament_register import STALE_PRICE_HOURS
+
+    longest = v.UNCHANGED_RESTAMP_AFTER_S + v.UNCHANGED_RESTAMP_SPREAD_S
+    assert longest + 2 * v.PASS_BUDGET_S < STALE_PRICE_HOURS * 3600
+    assert max(v._leg_restamp_interval_s(oid) for oid in range(1, 2001)) < longest
 
 
 def test_unchanged_leg_restamps_only_after_leg_spread_and_caps_three_day_cadence():
     t0 = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
-    just_under = t0 - timedelta(hours=11, minutes=59)
-    past_max = t0 - timedelta(hours=24, minutes=1)
+    just_under = t0 - timedelta(hours=2, minutes=59)
+    past_max = t0 - timedelta(hours=5, minutes=1)
 
     poll = _poll(
         stored={
@@ -649,7 +662,7 @@ def test_unchanged_leg_restamps_only_after_leg_spread_and_caps_three_day_cadence
     assert poll.restamp == {2: 250.0}
 
     # Unchanged prices across 3 full days (hourly checks for 72h): restamps at
-    # most twice per 24h day and keeps last_updated inside 24h (well below 48h).
+    # most eight times per 24h day and keeps last_updated inside 5h.
     last_updated = t0
     restamp_count = 0
     for hour in range(1, 73):
@@ -659,9 +672,8 @@ def test_unchanged_leg_restamps_only_after_leg_spread_and_caps_three_day_cadence
         if 1 in p.restamp:
             restamp_count += 1
             last_updated = now
-        assert (now - last_updated) < timedelta(hours=48)
-    assert 3 <= restamp_count <= 6
-    assert (t0 + timedelta(hours=72) - last_updated) <= timedelta(hours=24)
+        assert (now - last_updated) < timedelta(hours=5)
+    assert 14 <= restamp_count <= 24
 
 
 def test_pm_market_unchanged_queues_aged_healthy_legs_and_skips_refused_aged_legs():
@@ -728,7 +740,7 @@ async def test_write_market_restamps_aged_unchanged_leg_with_volume_without_movi
     from sqlalchemy.dialects import postgresql
 
     t0 = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
-    aged = t0 - timedelta(hours=25)
+    aged = t0 - timedelta(hours=5)
     executed_sql: list[tuple[str, dict]] = []
 
     class _FakeResult:
@@ -759,7 +771,7 @@ async def test_write_market_restamps_aged_unchanged_leg_with_volume_without_movi
         now=t0,
         stored={
             10: (0.40, 0.39, 0.41, aged),
-            11: (0.60, 0.59, 0.61, t0 - timedelta(hours=1)),
+            11: (0.60, 0.59, 0.61, t0 - timedelta(hours=2)),
         },
         allowed=frozenset({10, 11}),
     )
@@ -826,20 +838,20 @@ async def test_write_market_restamps_aged_unchanged_leg_with_volume_without_movi
     assert any(val == [10] for val in params.values())
 
 
-def test_restamp_interval_spreads_legs_across_12h_to_24h_band():
+def test_restamp_interval_spreads_legs_across_the_3h_to_5h_band():
     intervals = [v._leg_restamp_interval_s(oid) for oid in range(1, 101)]
-    assert min(intervals) >= 12 * 3600
-    assert max(intervals) < 24 * 3600
+    assert min(intervals) >= 3 * 3600
+    assert max(intervals) < 5 * 3600
     assert len(set(round(x, 3) for x in intervals)) >= 95
 
-    # Two legs last stamped together at t0 do not fall due together at t0 + 13h:
+    # Two legs last stamped together at t0 do not fall due together at t0 + 4h:
     # one in the first bucket restamps while one in the second bucket stays unchanged.
     low_oid = min(range(1, 50), key=v._leg_restamp_interval_s)
     high_oid = max(range(1, 50), key=v._leg_restamp_interval_s)
-    assert v._leg_restamp_interval_s(low_oid) < 15 * 3600
-    assert v._leg_restamp_interval_s(high_oid) > 21 * 3600
+    assert v._leg_restamp_interval_s(low_oid) < 3.5 * 3600
+    assert v._leg_restamp_interval_s(high_oid) > 4.5 * 3600
     t0 = datetime(2025, 11, 15, 0, 0, tzinfo=timezone.utc)
-    now = t0 + timedelta(hours=18)
+    now = t0 + timedelta(hours=4)
     p = v.PollWrite(
         fetched_at=now,
         now=now,

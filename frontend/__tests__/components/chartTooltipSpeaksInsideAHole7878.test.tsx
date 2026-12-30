@@ -224,7 +224,7 @@ describe("#7878 / #11929 — the tooltip names no hole, and speaks past a stale 
     const html = renderCard(bucket.time, [
       { value: null, name: "Kalshi", color: KALSHI_GREEN, dataKey: KALSHI_KEY },
     ]);
-    expect(html).toContain(`last reading ${atAxisClock(lastReadingIso, labelFormat)}, none since`);
+    expect(html).toContain(`last reading ${atAxisClock(lastReadingIso, labelFormat)} UTC, none since`);
     expect(html).toContain("Kalshi");
     expect(html).not.toMatch(/\d+(\.\d+)?%/);
   });

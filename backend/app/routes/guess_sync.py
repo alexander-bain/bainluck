@@ -32,7 +32,13 @@ from app.models.models import (
     User,
 )
 from app.services.database import get_db, get_db_rw
-from app.utils.guess_daily import today_pt
+from app.utils.guess_daily import (
+    FIVE_CARD_DAY_KIND,
+    _acquire_advisory_lock,
+    load_five_card_days,
+    today_pt,
+)
+from app.utils.guess_served_cards import with_bank_card_markets
 
 router = APIRouter(prefix="/api/guess/me", tags=["guess"])
 logger = logging.getLogger(__name__)
@@ -40,6 +46,7 @@ logger = logging.getLogger(__name__)
 _MIN_DAY_PT = date(2025, 1, 1)
 _MAX_META_JSON_BYTES = 2000
 _MAX_RUNS_PER_DAY = 200
+_DAILY_ACCOUNT_LOCK_NS = 0x47555352  # GUSR
 _MAX_CATEGORIES_SNAPSHOT_ITEMS = 24
 _MAX_CATEGORIES_SNAPSHOT_ITEM_LEN = 64
 _MAX_CATEGORIES_SNAPSHOT_BYTES = 1024
@@ -82,6 +89,12 @@ class GuessUserGameSaveIn(BaseModel):
     meta_json: dict[str, Any] = Field(default_factory=dict)
     completed_at: Optional[datetime] = None
     answers: list[GuessUserAnswerIn] = Field(default_factory=list, max_length=200)
+
+
+class GuessFiveCardDayIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    day_pt: date
 
 
 class GuessCarryInRequest(BaseModel):
@@ -564,23 +577,49 @@ async def attach_board_entry_to_existing_daily_game(
     user_id: int,
     day_pt: date,
     board_entry_id: int,
+    group_code: str,
 ) -> bool:
-    """Attach a group/public ``board_entry_id`` onto the user's matching Daily ``GuessUserGame`` iff empty."""
+    """Keep the group supplied by an accepted submission, never infer it from a public ID."""
+    # A row lock alone cannot see an uncommitted first save. Wait for that
+    # account's Daily writer before looking up the game, even on the first Add.
+    await _acquire_advisory_lock(db, _DAILY_ACCOUNT_LOCK_NS, int(user_id))
     existing_game = await db.scalar(
-        select(GuessUserGame).where(
+        select(GuessUserGame)
+        .where(
             GuessUserGame.user_id == int(user_id),
             GuessUserGame.game_kind == "daily",
             GuessUserGame.day_pt == day_pt,
         )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    if existing_game is None:
+    if existing_game is None or existing_game.board_entry_id not in (None, board_entry_id):
         return False
-    return await _fill_empty_board_entry_id(
+    meta = dict(existing_game.meta_json or {})
+    if existing_game.board_entry_id is not None and meta.get("group_code"):
+        return False
+    matched_id = await _board_entry_matches_saved_answers(
         db,
-        existing_game=existing_game,
-        board_entry_id=int(board_entry_id),
+        board_entry_id=board_entry_id,
         day_pt=day_pt,
+        game=existing_game,
     )
+    if matched_id is None:
+        return False
+
+    meta["group_code"] = group_code
+    try:
+        _validate_meta_json(meta)
+    except HTTPException:
+        # A full metadata envelope must not break a successful group post
+        # or discard existing fields. Keep the original ID-only behavior.
+        if existing_game.board_entry_id is not None:
+            return False
+    else:
+        existing_game.meta_json = meta
+    existing_game.board_entry_id = matched_id
+    await db.flush()
+    return True
 
 
 def _raw_answers_for_payload(payload: GuessUserGameSaveIn) -> list[int]:
@@ -724,6 +763,16 @@ async def _save_user_game(
     clean_client_id = _clean_client_game_id(payload.client_game_id)
     _validate_meta_json(payload.meta_json)
     _validate_answers(payload.answers)
+    # #16675: a served Rodeo or Showdown card is saved under its card number. Its
+    # market comes from the card bank, whatever the client put in the market field.
+    payload = payload.model_copy(
+        update={"answers": await with_bank_card_markets(db, payload.answers)}
+    )
+
+    # Use the same transaction lock as signed group submissions. One key per
+    # account keeps multi-day carry-ins independent of their input order.
+    if payload.game_kind == "daily":
+        await _acquire_advisory_lock(db, _DAILY_ACCOUNT_LOCK_NS, int(user_id))
 
     existing = await _find_existing_game(
         db,
@@ -880,6 +929,64 @@ async def carry_in_my_guess_games(
     }
 
 
+@router.post("/five-card-day", status_code=200)
+async def save_my_five_card_day(
+    body: GuessFiveCardDayIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Count the first five Daily cards as playing that day, for the streak (570: A, #15273).
+
+    Only the day is kept. The Daily itself stays open: the board, the score and
+    ``daily_played`` still need all fifteen.
+    """
+    uid = int(current_user.id)
+    today = today_pt()
+    yesterday = today - timedelta(days=1)
+    # Yesterday too, for a fifth card answered just before midnight.
+    if body.day_pt not in (today, yesterday):
+        raise HTTPException(status_code=422, detail="day_pt out of range")
+
+    client_game_id = f"daily-five-{body.day_pt.isoformat()}"
+    await _acquire_advisory_lock(db, _DAILY_ACCOUNT_LOCK_NS, uid)
+    existing = await _find_existing_game(
+        db,
+        user_id=uid,
+        game_kind=FIVE_CARD_DAY_KIND,
+        day_pt=body.day_pt,
+        client_game_id=client_game_id,
+    )
+    if existing is None:
+        db.add(
+            GuessUserGame(
+                user_id=uid,
+                game_kind=FIVE_CARD_DAY_KIND,
+                day_pt=body.day_pt,
+                client_game_id=client_game_id,
+                cards_count=5,
+                completed_at=datetime.now(timezone.utc),
+            )
+        )
+    await db.commit()
+
+    days = set(
+        (
+            await db.scalars(
+                select(GuessUserGame.day_pt)
+                .where(
+                    GuessUserGame.user_id == uid,
+                    GuessUserGame.game_kind.in_(("daily", FIVE_CARD_DAY_KIND)),
+                )
+                .distinct()
+            )
+        ).all()
+    )
+    return {
+        "day_pt": body.day_pt.isoformat(),
+        "streak": _compute_daily_streak(days, anchor_day=today),
+    }
+
+
 @router.get("/games", status_code=200)
 async def get_my_guess_games(
     day: Optional[date] = Query(default=None),
@@ -894,9 +1001,26 @@ async def get_my_guess_games(
     anchor_today = today_pt()
     target_day = day or anchor_today
 
+    # Read before the day's games: a save landing between the two reads is then added below, so the
+    # count never holds a day that ``daily_played`` says is still open (#15310).
+    daily_days = set(
+        (
+            await db.scalars(
+                select(GuessUserGame.day_pt)
+                .where(
+                    GuessUserGame.user_id == uid,
+                    GuessUserGame.game_kind == "daily",
+                )
+                .distinct()
+            )
+        ).all()
+    )
+    daily_days |= await load_five_card_days(db, user_id=uid, today=anchor_today)
+
     stmt = select(GuessUserGame).where(
         GuessUserGame.user_id == uid,
         GuessUserGame.day_pt == target_day,
+        GuessUserGame.game_kind != FIVE_CARD_DAY_KIND,
     )
     if game_kind is not None:
         stmt = stmt.where(GuessUserGame.game_kind == game_kind)
@@ -932,19 +1056,8 @@ async def get_my_guess_games(
         (g for g in serialized_games if g["game_kind"] == "daily"),
         None,
     )
-
-    daily_days = set(
-        (
-            await db.scalars(
-                select(GuessUserGame.day_pt)
-                .where(
-                    GuessUserGame.user_id == uid,
-                    GuessUserGame.game_kind == "daily",
-                )
-                .distinct()
-            )
-        ).all()
-    )
+    if daily_game is not None:
+        daily_days.add(target_day)
 
     return {
         "day_pt": target_day.isoformat(),

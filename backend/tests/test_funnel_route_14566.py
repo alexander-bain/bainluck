@@ -313,7 +313,7 @@ async def test_funnel_count_increments_aggregate_rows_without_per_request_rows()
 async def test_funnel_summary_requires_admin_and_returns_door_breakdown(monkeypatch):
     """Morning summary rejects query secrets / non-admins and aggregates per door."""
     monkeypatch.setenv("ADMIN_SECRET", "top-secret-admin-value-for-test-only-12345")
-    monkeypatch.setenv("ADMIN_USER_EMAILS", "alex@bainluck.com")
+    monkeypatch.setenv("ADMIN_USER_EMAILS", "owner@example.com")
 
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine, tables=[FunnelStepCounter.__table__])
@@ -363,7 +363,7 @@ async def test_funnel_summary_requires_admin_and_returns_door_breakdown(monkeypa
                 assert unauth.status_code in (401, 403)
 
                 app.dependency_overrides[funnel_route.admin_account_identity] = lambda: MagicMock(
-                    id=1, email="alex@bainluck.com"
+                    id=1, email="owner@example.com"
                 )
                 query_secret = await client.get(
                     "/api/admin/funnel-summary?secret=top-secret-admin-value-for-test-only-12345",
@@ -402,7 +402,7 @@ def test_funnel_count_is_not_rate_limit_exempt():
 async def test_funnel_count_normalizes_campaigns_and_splits_summary(monkeypatch):
     """617: A — allowed campaigns stay separated while unknown/blank collapse to 'none'."""
     monkeypatch.setenv("ADMIN_SECRET", "top-secret-admin-value-for-test-only-12345")
-    monkeypatch.setenv("ADMIN_USER_EMAILS", "alex@bainluck.com")
+    monkeypatch.setenv("ADMIN_USER_EMAILS", "owner@example.com")
 
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine, tables=[FunnelStepCounter.__table__])
@@ -417,7 +417,7 @@ async def test_funnel_count_normalizes_campaigns_and_splits_summary(monkeypatch)
     app.dependency_overrides[get_db_rw] = _override_db
     app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[funnel_route.admin_account_identity] = lambda: MagicMock(
-        id=1, email="alex@bainluck.com"
+        id=1, email="owner@example.com"
     )
     try:
         with patch("app.main.init_db", new_callable=AsyncMock):
@@ -525,7 +525,7 @@ async def test_funnel_count_accepts_all_18_return_basis_steps_with_closed_6_fiel
 async def test_funnel_count_accepts_bet_check_steps_on_door_g(monkeypatch):
     """#14729 row 9 — bet_check_yes and bet_check_no are closed Door G steps."""
     monkeypatch.setenv("ADMIN_SECRET", "top-secret-admin-value-for-test-only-12345")
-    monkeypatch.setenv("ADMIN_USER_EMAILS", "alex@bainluck.com")
+    monkeypatch.setenv("ADMIN_USER_EMAILS", "owner@example.com")
 
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine, tables=[FunnelStepCounter.__table__])
@@ -540,7 +540,7 @@ async def test_funnel_count_accepts_bet_check_steps_on_door_g(monkeypatch):
     app.dependency_overrides[get_db_rw] = _override_db
     app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[funnel_route.admin_account_identity] = lambda: MagicMock(
-        id=1, email="alex@bainluck.com"
+        id=1, email="owner@example.com"
     )
     try:
         with patch("app.main.init_db", new_callable=AsyncMock):
@@ -614,7 +614,7 @@ async def test_funnel_count_accepts_and_summarizes_game_tap_steps_15588(monkeypa
     app.dependency_overrides[get_db_rw] = _override_db
     app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[funnel_route.admin_account_identity] = lambda: MagicMock(
-        id=1, email="alex@bainluck.com"
+        id=1, email="owner@example.com"
     )
     try:
         with patch("app.main.init_db", new_callable=AsyncMock):

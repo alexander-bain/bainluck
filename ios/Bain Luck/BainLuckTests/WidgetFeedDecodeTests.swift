@@ -1,4 +1,6 @@
+import SwiftUI
 import XCTest
+@testable import Bain_Luck
 
 /// L2-182: guards the widget's PRODUCTION tolerant feed decoder — the exact
 /// `WidgetFeedResponse`/`WidgetDiscoverFeedResponse` types `WidgetAPIClient` uses,
@@ -221,5 +223,124 @@ final class WidgetFeedDecodeTests: XCTestCase {
         { "items": [ null, null, "x", 7 ], "total": 4, "limit": 10, "offset": 0 }
         """)
         XCTAssertTrue(feed.items.isEmpty)
+    }
+
+    // MARK: - #14352: a wrong number or an empty reading never quits the widget
+
+    func testOnlyAPercentFromNoneToAllIsDrawn14352() {
+        for bad in [-5, -1, 101, 140] {
+            XCTAssertNil(WidgetSafeNumbers14352.percent(bad), "\(bad)")
+        }
+        XCTAssertNil(WidgetSafeNumbers14352.percent(nil))
+        for good in [0, 1, 62, 99, 100] {
+            XCTAssertEqual(WidgetSafeNumbers14352.percent(good), good)
+        }
+    }
+
+    func testAMoveThatIsNoNumberIsLeftOut14352() {
+        XCTAssertNil(WidgetSafeNumbers14352.wholePoints(nil))
+        XCTAssertNil(WidgetSafeNumbers14352.wholePoints(.infinity))
+        XCTAssertNil(WidgetSafeNumbers14352.wholePoints(.nan))
+        XCTAssertNil(WidgetSafeNumbers14352.wholePoints(1e300))
+        XCTAssertEqual(WidgetSafeNumbers14352.wholePoints(-0.034), -3)
+        XCTAssertEqual(WidgetSafeNumbers14352.wholePoints(0.12), 12)
+        XCTAssertEqual(WidgetSafeNumbers14352.wholePoints(0), 0)
+    }
+
+    func testABarPartIsNeverNarrowerThanNothingOrWiderThanTheBar14352() {
+        XCTAssertEqual(SmallLiveGameView.barWidth(120, percent: -5), 0)
+        XCTAssertEqual(SmallLiveGameView.barWidth(120, percent: 0), 0)
+        XCTAssertEqual(SmallLiveGameView.barWidth(120, percent: 25), 30, accuracy: 0.001)
+        XCTAssertEqual(SmallLiveGameView.barWidth(120, percent: 100), 120, accuracy: 0.001)
+        XCTAssertEqual(SmallLiveGameView.barWidth(120, percent: 140), 120, accuracy: 0.001)
+        XCTAssertEqual(SmallLiveGameView.barWidth(-4, percent: 50), 0)
+    }
+
+    /// The feed itself can carry the numbers, and one such card must not cost the others.
+    func testAFeedWithImpossibleNumbersStillReads14352() throws {
+        let feed = try decodeEvents("""
+        {
+          "items": [
+            { "type": "event",
+              "data": { "id": 61, "home_team": "Harbor", "away_team": "Summit", "status": "live",
+                        "current_odds": { "home_probability": 0.62,
+                                          "home_rendered_percent": 140, "away_rendered_percent": -5 } } },
+            { "type": "event",
+              "data": { "id": 62, "home_team": "Cedar", "away_team": "Maple", "status": "live",
+                        "current_odds": { "home_probability": 0.55,
+                                          "home_rendered_percent": 55, "away_rendered_percent": 45 } } }
+          ],
+          "total": 2, "limit": 10, "offset": 0, "has_more": false
+        }
+        """)
+        XCTAssertEqual(feed.items.compactMap { $0.data?.id }, [61, 62])
+        let odds = feed.items.compactMap { $0.data?.currentOdds }
+        XCTAssertEqual(odds.map { WidgetSafeNumbers14352.percent($0.homeRenderedPercent) }, [nil, 55])
+        XCTAssertEqual(odds.map { WidgetSafeNumbers14352.percent($0.awayRenderedPercent) }, [nil, 45])
+    }
+
+    /// A market that is no longer listed has no rows. Its game widget draws blank sides.
+    func testAReadingWithNoRowsHasTwoBlankSides14352() {
+        let empty = SavedWidgetReading10875(
+            phase: .unavailable, subject: "Harbor vs Summit", shortSubject: "HAR vs SUM", status: "",
+            rows: [], headline: nil, priceCaption: nil, observedAt: nil, becomesLastRecordedAt: nil,
+            spoken: "Harbor vs Summit.", hasNotStartedWithoutNumber: false
+        )
+        XCTAssertEqual(empty.firstTwoRows.away.label, "")
+        XCTAssertEqual(empty.firstTwoRows.home.label, "")
+        XCTAssertNil(empty.firstTwoRows.away.figure)
+
+        let summit = SavedWidgetReading10875.Row(
+            label: "Summit", shortLabel: "SUM", figure: "38%", verdict: nil, emphasized: false
+        )
+        let harbor = SavedWidgetReading10875.Row(
+            label: "Harbor", shortLabel: "HAR", figure: "62%", verdict: nil, emphasized: true
+        )
+        let full = SavedWidgetReading10875(
+            phase: .unavailable, subject: "Harbor vs Summit", shortSubject: "HAR vs SUM", status: "",
+            rows: [summit, harbor], headline: nil, priceCaption: nil, observedAt: nil,
+            becomesLastRecordedAt: nil, spoken: "Harbor vs Summit.", hasNotStartedWithoutNumber: false
+        )
+        XCTAssertEqual(full.firstTwoRows.away, summit)
+        XCTAssertEqual(full.firstTwoRows.home, harbor)
+    }
+
+    @MainActor
+    func testTheSmallGameWidgetDrawsWithAnImpossiblePercent14352() {
+        for homeProb in [140, -5] {
+            let game = WidgetGame(
+                id: 1, homeTeam: "Harbor", awayTeam: "Summit", homeAbbrev: "HAR", awayAbbrev: "SUM",
+                homeScore: 2, awayScore: 1, homeProb: homeProb, awayProb: 100 - homeProb, period: "2nd",
+                sport: "NHL", homeColor: "#0A84FF", awayColor: "#666666"
+            )
+            let entry = BainLuckWidgetEntry(
+                date: Date(timeIntervalSinceReferenceDate: 816_700_000), liveGames: [game], discoverItems: []
+            )
+            let view = SmallLiveGameView(entry: entry).frame(width: 158, height: 158)
+            XCTAssertNotNil(rendererForMeasurement(view).cgImage, "home percent \(homeProb)")
+        }
+    }
+
+    /// The widget client and the bundle are not in this test's build, so their source is read.
+    func testTheMacBundleHasOnlyTheFeedWidgetAndNoUncheckedNumber14352() throws {
+        let widgetFolder = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("BainLuckWidget")
+        let bundle = try String(
+            contentsOf: widgetFolder.appendingPathComponent("BainLuckWidget.swift"), encoding: .utf8
+        )
+        let body = try XCTUnwrap(bundle.components(separatedBy: "struct BainLuckWidgetBundle: WidgetBundle {").last)
+        let beforePhoneOnly = try XCTUnwrap(body.components(separatedBy: "#if os(iOS)").first)
+        XCTAssertTrue(beforePhoneOnly.contains("BainLuckDesktopWidget()"))
+        XCTAssertFalse(beforePhoneOnly.contains("SavedItemWidget10875()"), "the saved widget is for the phone only")
+        XCTAssertTrue(body.contains("SavedItemWidget10875()"), "the phone keeps it")
+
+        let client = try String(
+            contentsOf: widgetFolder.appendingPathComponent("WidgetAPIClient.swift"), encoding: .utf8
+        )
+        XCTAssertFalse(client.contains("movement.map {"), "a move is read through WidgetSafeNumbers14352")
+        XCTAssertTrue(client.contains("(0...1).contains(homeProbability)"))
+        XCTAssertTrue(client.contains("(0...1).contains(probability)"))
     }
 }

@@ -55,6 +55,10 @@
 // self-clip 17px -> 0, block height 28.5 -> 61px (it wrapped rather than
 // shrank), and all four numbers unchanged at 1280px.
 //
+// #11949 retired the `Merged | Kalshi | Polymarket` toggle: a candidate has one
+// number. `Rankings | Trends` is the one control left in the row, and both halves
+// of the rule still hold for it and for anything added beside it.
+//
 //   npx jest --testPathPatterns=politicsHeroActionsWrap6932
 
 import fs from "node:fs";
@@ -176,14 +180,12 @@ const CONTROL_GROUPS: string[] = (() => {
 })();
 
 describe("#6932 · the markup this guard is reasoning about", () => {
-  test("the hero actions row holds the two segmented controls, resolved through the component", () => {
+  test("the hero actions row holds Rankings/Trends, and no venue switch (#11949)", () => {
     // Asserted before anything is asserted ABOUT them: if this row is ever
     // emptied or restructured, the nowrap arm below would otherwise pass
     // vacuously over an empty list.
-    expect(CONTROL_GROUPS).toEqual(
-      expect.arrayContaining(["heroVariantToggle", "sourceToggle"]),
-    );
-    expect(CONTROL_GROUPS.length).toBeGreaterThanOrEqual(2);
+    expect(CONTROL_GROUPS).toEqual(["heroVariantToggle"]);
+    expect(ruleBody(CSS, "sourceToggle")).toBeNull();
   });
 
   test("every control group is a real, styled class in this stylesheet", () => {

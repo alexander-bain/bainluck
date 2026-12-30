@@ -22,10 +22,13 @@ from sqlalchemy import (
     DateTime,
     Integer,
     String,
+    Text,
     bindparam,
     case,
+    cast,
     column as sa_column,
     func,
+    literal_column,
     or_,
     select,
     table as sa_table,
@@ -36,7 +39,13 @@ from sqlalchemy.dialects.postgresql import JSONB
 from app.services.llm_models import resolve_model
 from app.services.llm_request import JobBudget, LLMCallRefused, complete_chat, complete_chat_detailed
 from app.tasks.base import get_task_session
-from app.utils.discover_image_policy import BLOCKED_PEXELS_PHOTO_IDS, is_blocked_pexels_photo
+from app.utils.discover_image_policy import (
+    BLOCKED_PEXELS_PHOTO_IDS,
+    is_blocked_pexels_photo,
+    linked_person_market_ids,
+    person_stock_veto,
+)
+from app.utils.futures_liveness import ENTITY_LINKS_METADATA_KEY
 from app.utils.futures_market_snapshot import reader_change_24h  # #10248
 from app.utils.image_dimensions import delivered_dimensions
 from app.utils.cu_event_facts import (
@@ -652,12 +661,13 @@ async def enrich_market_images(limit: int = 50):
     request_budget = limit
 
     async with get_task_session() as session:
-        result = await session.execute(
+        statement = (
             select(
                 FuturesMarket.id,
                 FuturesMarket.name,
                 FuturesMarket.llm_sport_category,
                 FuturesMarket.event_id,
+                FuturesMarket.market_metadata[ENTITY_LINKS_METADATA_KEY].label("entity_links"),
             )
             .where(
                 _needs_image_enrichment_clause(FuturesMarket.image_url),
@@ -666,10 +676,28 @@ async def enrich_market_images(limit: int = 50):
             .order_by(
                 case((_is_refused_image_clause(FuturesMarket.image_url), 0), else_=1),
                 FuturesMarket.volume_24h.desc().nullslast(),
+                FuturesMarket.id,
             )
-            .limit(limit)
         )
-        markets = result.all()
+        # Skipped people stay NULL. Page past them so a popular group cannot
+        # permanently crowd out every eligible row in the next pass.
+        markets = []
+        offset = 0
+        page_size = max(100, limit)
+        while len(markets) < limit:
+            rows = (await session.execute(statement.offset(offset).limit(page_size))).all()
+            protected = await linked_person_market_ids(
+                session, {row[0]: (row[4] if len(row) > 4 else getattr(row, "entity_links", None)) for row in rows}
+            )
+            for row in rows:
+                market_id, name, category, event_id = row[:4]
+                if market_id not in protected and not person_stock_veto(name, category):
+                    markets.append((market_id, name, category, event_id))
+                    if len(markets) == limit:
+                        break
+            if len(rows) < page_size:
+                break
+            offset += len(rows)
         # #10090: no transaction stays open across a Pexels request. The read
         # ends here (plain tuples), and each market's write commits on its
         # own below. This loop used to commit once at the end, so every
@@ -679,6 +707,8 @@ async def enrich_market_images(limit: int = 50):
         await session.commit()
 
         for market_id, name, category, event_id in markets:
+            if request_budget <= 0:
+                break
             candidates = _image_query_candidates(
                 name,
                 category,
@@ -741,6 +771,54 @@ async def enrich_market_images(limit: int = 50):
 #: cannot be re-wired by accident; the examples and the criteria now live in
 #: `app/utils/hook_prompt.py`, are originally authored, and are the same for every market.
 #: The corpus filename is deliberately not written here — a guard scans this module for it.
+
+
+def _metadata_dict(raw: Any) -> dict[str, Any]:
+    """A market's stored notes as a dict, whatever shape the row holds.
+
+    #219E: a jsonb concat once left rows holding ``[null, {"shape": {...}}]``. The object
+    inside is the notes; anything else that is not an object is no notes.
+    """
+    if isinstance(raw, list):
+        raw = next((entry for entry in raw if isinstance(entry, dict)), None)
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def _stored_notes(stored):
+    """SQL: the notes in this column as it is stored NOW. The two shapes of
+    :func:`_metadata_dict` are the two arms of the ``CASE``."""
+    empty = literal_column("'{}'::jsonb")
+    first_object = func.jsonb_path_query_first(
+        stored, literal_column("""'$[*] ? (@.type() == "object")'::jsonpath""")
+    )
+    return case(
+        (func.jsonb_typeof(stored) == "object", stored),
+        (func.jsonb_typeof(stored) == "array", func.coalesce(first_object, empty)),
+        else_=empty,
+    )
+
+
+def _metadata_with(owned: dict[str, Any], *, without: str | None = None):
+    """SQL: ``market_metadata`` as it is stored NOW, with this job's own keys set (#11727).
+
+    The jobs below read their markets once and then spend minutes in LLM calls. Writing
+    the whole column back from that copy lost every key another job had saved in between.
+    ``without`` is an own key to drop first.
+    """
+    from app.models.models import FuturesMarket
+
+    notes = _stored_notes(FuturesMarket.market_metadata)
+    if without is not None:
+        notes = notes.op("-")(cast(without, Text))
+    return notes.op("||")(cast(owned, JSONB))
+
+
+async def _drop_failed_work(session) -> None:
+    """End a failed market's transaction, so that the next market can be read."""
+    try:
+        await session.rollback()
+    except Exception:  # noqa: BLE001 — a dead connection fails the next read, counted there
+        logger.debug("rollback after a failed market did not succeed", exc_info=True)
 
 
 def _needs_regeneration(
@@ -907,12 +985,11 @@ async def enrich_market_hooks(limit: int = 50):
             .limit(limit * 3)
         )
         candidates = result.scalars().all()
+        # #11727: a failed market is rolled back below, which expires every object the
+        # session holds (gotcha #6). Detached rows keep what they loaded.
+        session.expunge_all()
 
-        processed = 0
-        for market in candidates:
-            if processed >= limit:
-                break
-
+        async def write_hook(market) -> None:
             outcome_result = await session.execute(
                 select(
                     FuturesOutcome.name,
@@ -922,12 +999,12 @@ async def enrich_market_hooks(limit: int = 50):
                     FuturesOutcome.id,  # #10248 D5: `reader_change_24h` keys on it
                 )
                 .where(FuturesOutcome.market_id == market.id)
-                .order_by(FuturesOutcome.rank.asc().nullslast())
+                .order_by(FuturesOutcome.rank.asc().nullslast(), FuturesOutcome.id.asc())
                 .limit(5)
             )
             outcomes = outcome_result.all()
             if not outcomes:
-                continue
+                return
 
             leader = outcomes[0]
             leader_name = leader.name
@@ -939,7 +1016,7 @@ async def enrich_market_hooks(limit: int = 50):
 
             if not _needs_regeneration(market, leader_name, leader_prob, now):
                 stats["skipped"] += 1
-                continue
+                return
 
             was_regen = market.hook_description is not None
 
@@ -1011,7 +1088,7 @@ async def enrich_market_hooks(limit: int = 50):
             # cannot invent a development; the card keeps its deterministic copy.
             if not should_generate_hook(evidence):
                 stats["skipped_no_evidence"] += 1
-                continue
+                return
 
             # Originally authored examples + abstract criteria, identical for every market.
             # The retired block sampled three newsletter sentences per market, which broke
@@ -1045,8 +1122,7 @@ async def enrich_market_hooks(limit: int = 50):
                 if hook is None:
                     stats["declined_no_hook"] += 1
                     stats["processed"] += 1
-                    processed += 1
-                    continue
+                    return
                 if "%" in hook:
                     hook = re.sub(r"\d+(\.\d+)?%", "", hook).strip()
                     hook = re.sub(r"\s{2,}", " ", hook)
@@ -1062,27 +1138,6 @@ async def enrich_market_hooks(limit: int = 50):
                     HOOK_PROB_METADATA_KEY,
                 )
 
-                # #219E Item 3 (BAINLUCK-SZ): a jsonb-concat gotcha left ~369
-                # rows with ARRAY metadata ([null, {"shape": {...}}]) instead of
-                # an object — `dict()` on that raised "cannot convert dictionary
-                # update sequence element #0 to a sequence" and killed hook
-                # generation for the market. Normalize defensively: recover the
-                # first dict element from a malformed array (preserving the shape
-                # payload), else start fresh. Writing next_metadata below also
-                # self-heals the row back to object shape.
-                _md = market.market_metadata
-                if isinstance(_md, dict):
-                    next_metadata = dict(_md)
-                elif isinstance(_md, list):
-                    next_metadata = next(
-                        (dict(e) for e in _md if isinstance(e, dict)), {}
-                    )
-                else:
-                    next_metadata = {}
-                if leader_prob is not None:
-                    next_metadata[HOOK_PROB_METADATA_KEY] = round(leader_prob, 4)
-                elif HOOK_PROB_METADATA_KEY in next_metadata:
-                    del next_metadata[HOOK_PROB_METADATA_KEY]
                 # #5461: stamp the policy this sentence was written under, in
                 # the same write as the sentence itself. Serve-time suppression
                 # reads it and retires anything older (`is_hook_stale` check 0).
@@ -1090,7 +1145,9 @@ async def enrich_market_hooks(limit: int = 50):
                 # the current evidence-gated path by construction, and the
                 # alternative (stamping only sometimes) would leave a fresh
                 # current-policy hook indistinguishable from a retired one.
-                next_metadata[HOOK_POLICY_METADATA_KEY] = CURRENT_HOOK_POLICY_VERSION
+                own_notes = {HOOK_POLICY_METADATA_KEY: CURRENT_HOOK_POLICY_VERSION}
+                if leader_prob is not None:
+                    own_notes[HOOK_PROB_METADATA_KEY] = round(leader_prob, 4)
 
                 await session.execute(
                     update(FuturesMarket)
@@ -1099,7 +1156,9 @@ async def enrich_market_hooks(limit: int = 50):
                         hook_description=hook,
                         hook_generated_at=now,
                         hook_leader_at_generation=leader_name,
-                        market_metadata=next_metadata,
+                        market_metadata=_metadata_with(
+                            own_notes, without=HOOK_PROB_METADATA_KEY
+                        ),
                     )
                 )
                 await session.commit()
@@ -1109,10 +1168,21 @@ async def enrich_market_hooks(limit: int = 50):
             except Exception as e:
                 logger.error("Hook generation error for market %d: %s", market.id, e)
                 stats["errors"] += 1
+                await _drop_failed_work(session)
 
             stats["processed"] += 1
-            processed += 1
             await asyncio.sleep(0.3)
+
+        for market in candidates:
+            if stats["processed"] >= limit:
+                break
+            try:
+                await write_hook(market)
+            except Exception as exc:  # noqa: BLE001 — one market, not the run (#11727)
+                logger.error("Hook failed for market %s: %s", market.id, exc)
+                stats["errors"] += 1
+                stats["processed"] += 1
+                await _drop_failed_work(session)
 
         await session.commit()
 
@@ -1316,7 +1386,7 @@ async def enrich_discover_llm_metadata(limit: int = 100):
         cand_rows = [
             {
                 "id": m.id,
-                "market_metadata": m.market_metadata,
+                "market_metadata": _metadata_dict(m.market_metadata),
                 "name": m.name,
                 "llm_sport_category": m.llm_sport_category,
                 "category": m.category,
@@ -1327,12 +1397,10 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             for m in candidates
         ]
 
-        for market in cand_rows:
-            if stats["processed"] >= limit:
-                break
+        async def write_profile(market: dict[str, Any]) -> None:
             if not _metadata_needs_discover_llm_refresh(market["market_metadata"], now=now):
                 stats["skipped_fresh"] += 1
-                continue
+                return
 
             outcome_result = await session.execute(
                 select(
@@ -1342,7 +1410,7 @@ async def enrich_discover_llm_metadata(limit: int = 100):
                     FuturesOutcome.id,  # #10248 D5: `reader_change_24h` keys on it
                 )
                 .where(FuturesOutcome.market_id == market["id"])
-                .order_by(FuturesOutcome.rank.asc().nullslast())
+                .order_by(FuturesOutcome.rank.asc().nullslast(), FuturesOutcome.id.asc())
                 .limit(8)
             )
             outcomes = outcome_result.all()
@@ -1399,16 +1467,15 @@ async def enrich_discover_llm_metadata(limit: int = 100):
                 content = response.choices[0].message.content or "{}"
                 raw = _json_from_llm_response(content)
                 metadata = _sanitize_discover_llm_metadata(raw, now=now, model=result.model)
-                next_metadata = dict(market["market_metadata"] or {})
-                next_metadata[DISCOVER_LLM_METADATA_KEY] = metadata
-
                 # #14875: FuturesMarket maps `market_metadata` only (`story_key`
                 # is unmapped on the ORM model; Core `update(FuturesMarket)`
                 # fails every write with `Unconsumed column names: story_key`).
                 await session.execute(
                     update(FuturesMarket)
                     .where(FuturesMarket.id == market["id"])
-                    .values(market_metadata=next_metadata)
+                    .values(
+                        market_metadata=_metadata_with({DISCOVER_LLM_METADATA_KEY: metadata})
+                    )
                 )
                 await session.commit()
                 usage = getattr(response, "usage", None)
@@ -1419,13 +1486,21 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             except Exception as exc:
                 logger.warning("Discover LLM metadata failed for market %s: %s", market["id"], exc)
                 stats["errors"] += 1
-                try:
-                    await session.rollback()
-                except Exception:
-                    pass
+                await _drop_failed_work(session)
 
             stats["processed"] += 1
             await asyncio.sleep(0.15)
+
+        for market in cand_rows:
+            if stats["processed"] >= limit:
+                break
+            try:
+                await write_profile(market)
+            except Exception as exc:  # noqa: BLE001 — one market, not the run (#11727)
+                logger.warning("Discover LLM metadata failed for market %s: %s", market["id"], exc)
+                stats["errors"] += 1
+                stats["processed"] += 1
+                await _drop_failed_work(session)
 
         await session.commit()
 
@@ -1729,6 +1804,8 @@ async def enrich_cu_v2_profiles(limit: int = 125):
         # second is an invariant violation, and collapsing them would hide a
         # regression in the prompt behind an honest coverage gap.
         "frames_written": 0,
+        # #16673: none of 15,609 profiles had a window and no run said so.
+        "frames_with_window": 0,
         "frames_absent": 0,
         "frames_dropped_literal": 0,
         "frames_dropped_shape": 0,
@@ -1764,6 +1841,8 @@ async def enrich_cu_v2_profiles(limit: int = 125):
             r"^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
             r"T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$"
         )
+        # #13917: `rank` is shared by tied options, so `fo.id` settles the order. The
+        # first eight go to the model, and a tie must not decide which eight they are.
         rows = await read_session.execute(_text("""
             SELECT fm.id, fm.name, fm.source, fm.status,
                    COALESCE(fm.llm_sport_category, fm.category, 'other') AS category,
@@ -1775,7 +1854,7 @@ async def enrich_cu_v2_profiles(limit: int = 125):
                        'name', fo.name,
                        'prob', fo.current_probability,
                        'move', fo.probability_change_24h
-                   ) ORDER BY fo.rank ASC NULLS LAST)
+                   ) ORDER BY fo.rank ASC NULLS LAST, fo.id ASC)
                     FROM futures_outcomes fo
                     WHERE fo.market_id = fm.id
                     LIMIT 8
@@ -1824,6 +1903,7 @@ async def enrich_cu_v2_profiles(limit: int = 125):
             meta = r["market_metadata"] or {}
             if isinstance(meta, str):
                 meta = json.loads(meta)
+            meta = _metadata_dict(meta)
             # Only a current-writer_rev profile earns the freshness skip; a
             # writer_rev bump forces a re-tag even of <24h profiles (#1808 pins
             # this predicate against the v1 writer's).
@@ -1942,10 +2022,12 @@ async def enrich_cu_v2_profiles(limit: int = 125):
                 # dropped WHOLE and the rest of the profile still written.
                 frame_slot_drops: dict[str, str] = {}
                 frame, frame_drop = sanitize_cu_frame(
-                    raw.get("frame"), title=item["name"] or "", slot_drops=frame_slot_drops
+                    raw.get("frame"), title=item["name"] or "", slot_drops=frame_slot_drops,
+                    settles_on=settlement_at,
                 )
                 if frame is not None:
                     stats["frames_written"] += 1
+                    stats["frames_with_window"] += frame["window_date"] is not None
                 elif frame_drop == CU_FRAME_DROP_ABSENT:
                     stats["frames_absent"] += 1
                 elif frame_drop in (
@@ -2049,10 +2131,9 @@ async def enrich_cu_v2_profiles(limit: int = 125):
                 # UPDATE made (`updated_at=now()`) is written here by name.
                 metadata = _FUTURES_MARKETS_CU_WRITE.c.market_metadata
                 base_metadata = case(
-                    (func.jsonb_typeof(metadata) == "object", metadata),
                     (func.jsonb_typeof(metadata) == "string",
                      bindparam("cu_legacy_metadata", item["metadata"], type_=JSONB)),
-                    else_=bindparam("cu_empty_metadata", {}, type_=JSONB),
+                    else_=_stored_notes(metadata),
                 )
                 profile_patch = bindparam(
                     "cu_profile_patch", {DISCOVER_LLM_METADATA_KEY: profile}, type_=JSONB
@@ -2292,7 +2373,7 @@ async def generate_discover_comparison_candidates(limit: int = 60):
             outcome_result = await session.execute(
                 select(FuturesOutcome.name, FuturesOutcome.current_probability)
                 .where(FuturesOutcome.market_id == market.id)
-                .order_by(FuturesOutcome.rank.asc().nullslast())
+                .order_by(FuturesOutcome.rank.asc().nullslast(), FuturesOutcome.id.asc())
                 .limit(1)
             )
             leader = outcome_result.first()
@@ -2668,12 +2749,9 @@ async def enrich_snippet_angles(limit: int = 125):
         # rows keep what they loaded.
         session.expunge_all()
 
-        for market in candidates:
-            if stats["processed"] >= limit:
-                break
-
+        async def write_snippet(market) -> None:
             # Skip if snippet_v2 was computed recently (< 2h)
-            existing = (market.market_metadata or {}).get("snippet_v2")
+            existing = _metadata_dict(market.market_metadata).get("snippet_v2")
             if existing and isinstance(existing, dict):
                 computed_at = existing.get("computed_at", "")
                 if computed_at:
@@ -2681,7 +2759,7 @@ async def enrich_snippet_angles(limit: int = 125):
                         age = (now - datetime.fromisoformat(computed_at)).total_seconds()
                         if age < 7200:
                             stats["skipped_fresh"] += 1
-                            continue
+                            return
                     except (ValueError, TypeError):
                         pass
 
@@ -2691,7 +2769,7 @@ async def enrich_snippet_angles(limit: int = 125):
             outcome_result = await session.execute(
                 select(FuturesOutcome)
                 .where(FuturesOutcome.market_id == market.id)
-                .order_by(FuturesOutcome.rank.asc().nullslast())
+                .order_by(FuturesOutcome.rank.asc().nullslast(), FuturesOutcome.id.asc())
                 .limit(1)
             )
             leader = outcome_result.scalar_one_or_none()
@@ -2733,12 +2811,10 @@ async def enrich_snippet_angles(limit: int = 125):
             }
 
             try:
-                next_metadata = dict(market.market_metadata or {})
-                next_metadata["snippet_v2"] = snippet_v2
                 await session.execute(
                     update(FuturesMarket)
                     .where(FuturesMarket.id == market.id)
-                    .values(market_metadata=next_metadata)
+                    .values(market_metadata=_metadata_with({"snippet_v2": snippet_v2}))
                 )
                 await session.commit()
                 if angle:
@@ -2746,10 +2822,17 @@ async def enrich_snippet_angles(limit: int = 125):
             except Exception as exc:
                 logger.warning("Snippet angle failed for market %s: %s", market.id, exc)
                 stats["errors"] += 1
-                try:
-                    await session.rollback()
-                except Exception:
-                    pass
+                await _drop_failed_work(session)
+
+        for market in candidates:
+            if stats["processed"] >= limit:
+                break
+            try:
+                await write_snippet(market)
+            except Exception as exc:  # noqa: BLE001 — one market, not the run (#11727)
+                logger.warning("Snippet angle failed for market %s: %s", market.id, exc)
+                stats["errors"] += 1
+                await _drop_failed_work(session)
 
         await session.commit()
 

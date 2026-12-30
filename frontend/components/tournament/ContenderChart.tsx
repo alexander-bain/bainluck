@@ -532,9 +532,11 @@ export default function ContenderChart({
                   left: `calc(${AXIS_LABEL_BLEED_PX}px + ${fraction} * (100% - ${
                     AXIS_LABEL_BLEED_PX * 2
                   }px))`,
-                  transform: nudge
-                    ? `translateX(calc(-50% + ${nudge}px))`
-                    : "translateX(-50%)",
+                  transform: tick.namesZone
+                    ? `translateX(calc(-100% + ${AXIS_LABEL_BLEED_PX}px))`
+                    : nudge
+                      ? `translateX(calc(-50% + ${nudge}px))`
+                      : "translateX(-50%)",
                 }}
                 data-testid="chart-axis-label"
                 data-at={tick.at}

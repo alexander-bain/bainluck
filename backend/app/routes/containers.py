@@ -71,7 +71,7 @@ import time
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from functools import wraps
 from time import perf_counter
@@ -85,6 +85,7 @@ from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.services import get_db
+from app.utils import event_relations
 from app.services.midterms_collection import load_midterms_cards
 from app.utils.midterms_collection import MANIFEST, MARKET_IDS, SECTION_CLASSES, SLUG as MIDTERMS_SLUG, midterms_children, midterms_pin, present_midterms_sections
 from app.utils.container_corrections import (
@@ -1200,6 +1201,74 @@ async def refresh_kit_v1_real_sets_preview_endpoint(
     }
 
 
+#: One page of Discover is 20 cards, about half of them grouped (~0.3 MB).
+KIT_DISCOVER_MAX_CARDS = 24
+KIT_DISCOVER_MAX_BYTES = 2_000_000
+KIT_DISCOVER_DEADLINE_S = 4.0
+
+
+def _build_kit_discover_answers(raw: bytes) -> dict[str, Any]:
+    """Decode the page's cards and build their kit cards. Runs off the event loop."""
+    from datetime import datetime, timezone
+
+    from app.utils.kit_discover_cards import discover_art_resolver, kit_cards_for_discover
+
+    try:
+        sent = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="The body is not JSON") from exc
+    cards = sent.get("cards") if isinstance(sent, dict) else None
+    if (
+        not isinstance(cards, list)
+        or not 0 < len(cards) <= KIT_DISCOVER_MAX_CARDS
+        or not all(isinstance(c, dict) and isinstance(c.get("key"), str) for c in cards)
+    ):
+        raise HTTPException(
+            status_code=400, detail=f"Send 1 to {KIT_DISCOVER_MAX_CARDS} cards, each with a key"
+        )
+    started = perf_counter()
+    answers = kit_cards_for_discover(
+        cards, now=datetime.now(timezone.utc), resolver=discover_art_resolver()
+    )
+    return {
+        "kit_version": 1,
+        "count": len(answers),
+        "fitting": sum(1 for a in answers.values() if a["fits"]),
+        "build_ms": round((perf_counter() - started) * 1000, 1),
+        "cards": answers,
+    }
+
+
+@router.post("/preview/kit-discover")
+async def build_kit_discover_preview(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Owner preview: the Kit v1 look of each grouped card a Discover page holds (#13551).
+
+    The page behind ``?kit=1`` sends its own cards, so the numbers and members
+    are the ones on its screen. A POST only because the cards do not fit in an
+    address: nothing is stored, no feed or collection is read, no model runs.
+    """
+    from app.routes.admin_utils import _check_admin_auth
+
+    if not await _check_admin_auth(None, request, db):
+        raise HTTPException(status_code=403, detail="Admin authentication required")
+    declared = request.headers.get("content-length") or "0"
+    too_big = not declared.isdigit() or int(declared) > KIT_DISCOVER_MAX_BYTES
+    raw = b"" if too_big else await request.body()
+    if too_big or len(raw) > KIT_DISCOVER_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Too many cards in one read")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(_build_kit_discover_answers, raw), timeout=KIT_DISCOVER_DEADLINE_S
+        )
+    except TimeoutError as exc:
+        raise HTTPException(status_code=503, detail="The kit cards took too long") from exc
+
+
 @router.get("/{slug}")
 async def get_container(
     slug: str = Path(..., min_length=1, max_length=200),
@@ -1360,6 +1429,13 @@ async def _get_container(
 
     if slug in ROUNDUP_PRODUCERS:
         return await serve_roundup(slug, db, include_children=include_children)
+
+    if event_relations.EVENT_HUB_SLUG.fullmatch(slug):
+        reader = event_relations.hub_reader
+        pages = await reader.published_hubs(slug=slug, budget=0.65) if reader is not None else []
+        if not pages:
+            raise HTTPException(status_code=404, detail="Not found")
+        return pages[0]
 
     edition = edition_for_slug(slug)
     compact = compact and (edition or {}).get("kind") == EDITION_NFL_WEEK
@@ -1706,6 +1782,22 @@ async def _build_published_payload(
         )
         sections[after_games:after_games] = week_leaders.sections
         result["week_leaders"] = week_leaders.summary
+    if week_page is None and published.state == READ_PUBLISHED:
+        # #16814 / #12288 — additive, backwards-compatible Story Composer summary
+        # derived strictly from already-assembled hub members (zero extra DB queries,
+        # zero venue names, zero causal terms, ruling-138 probability wording).
+        try:
+            from app.utils.hub_story_composer import build_hub_story_stack
+
+            result["story_ranked_modules"], result["story_commentary"] = build_hub_story_stack(
+                result, now=datetime.now(timezone.utc)
+            )
+        except Exception as _hub_story_exc:  # noqa: BLE001 — additive brief never breaks a hub
+            logger.warning(
+                "container %s: hub_story_composer skipped (%s)",
+                published.slug,
+                _hub_story_exc,
+            )
     return result
 
 
