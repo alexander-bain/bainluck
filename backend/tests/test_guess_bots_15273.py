@@ -386,11 +386,17 @@ def test_the_reply_has_each_bot_that_played_and_no_spending():
     assert set(got.json()["bots"][0]) == {"key", "name", "answers", "reasons"}
 
 
-@pytest.mark.parametrize("status", ["missing", "unavailable"])
-def test_without_games_there_are_no_bots(status):
-    assert _get("2025-06-15", pack={"cards": CARDS}, status=status).json()["bots"] == []
+def test_without_games_there_are_no_bots():
+    assert _get("2025-06-15", pack={"cards": CARDS}, status="missing").json()["bots"] == []
     assert _get("2025-06-14", pack=None).json()["bots"] == []
     assert _get("2025-06-16", pack=None).status_code == 404
+
+
+@pytest.mark.parametrize("status", ["unavailable", "malformed"])
+def test_a_failed_read_is_not_kept_as_a_day_without_bots(status):
+    got = _get("2025-06-15", pack={"cards": CARDS}, status=status)
+    assert got.status_code == 503
+    assert "Cache-Control" not in got.headers
 
 
 def test_the_app_and_the_schedule_have_them():
