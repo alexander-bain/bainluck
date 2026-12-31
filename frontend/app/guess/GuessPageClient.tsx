@@ -38,14 +38,11 @@ import { hasTwoAnswers } from "@/lib/guess/engine";
 import { loadFriendAnswers } from "@/lib/guess/friendAnswers";
 import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "@/lib/guess/oneQuestion";
 import { friendScoreFrom } from "@/lib/guess/scoreBack";
-import { hasShortQuestion } from "@/lib/guess/shortQuestion";
 import {
   CARD_ONE_NUDGE_TEST,
   CARD_ONE_NUDGE_VERSIONS,
   CARD_ONE_TEST,
   CARD_ONE_VERSIONS,
-  CARD_ONE_WORDS_TEST,
-  CARD_ONE_WORDS_VERSIONS,
   drawVersion,
   leaveTest,
   resumeVersions,
@@ -226,9 +223,6 @@ export default function GuessPage({
       }
       if (newAdGame && !params.has("opener") && !sideTapped && resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0])) {
         drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, resp.pack.id);
-        if (hasShortQuestion(resp.pack.cards[0])) {
-          drawVersion(CARD_ONE_WORDS_TEST, CARD_ONE_WORDS_VERSIONS, resp.pack.id);
-        }
       } else if (fromPaidAd) {
         resumeVersions();
       }
