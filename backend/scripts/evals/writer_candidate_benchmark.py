@@ -194,6 +194,12 @@ class JudgeSpec:
     prompt_digest: str
 
 
+#: The judge asked when none is named: the one model on the judge list that writes no
+#: candidate's cards here, so it can score every candidate. Any other judge is refused
+#: its own cards and has to leave that candidate to this one.
+DEFAULT_JUDGE = "opus"
+
+
 def judge_models() -> dict[str, str]:
     """Judge candidates by label, named through the registry only."""
     named = {
@@ -270,6 +276,98 @@ def ask_judge(client: Any, item: Mapping[str, Any], *, spec: JudgeSpec, budget: 
 
 
 @dataclass(frozen=True)
+class Authors:
+    """Which model wrote each blind card: private, and never part of what a grader or a judge is shown.
+
+    A judge never grades its own writing (docs/EVALUATIONS.md, "What earns trust"). A
+    blind batch does not say who wrote a card, so that comes from here: ``by_key``
+    gives the models that may have written the card at ``"<batch id>/<item key>"``,
+    and ``by_batch`` every model that wrote any card of a batch, for a card whose own
+    side is not on record. ``None`` among them stands for a card no model wrote. A
+    card with no record at all has an unknown author, and is treated as the judge's
+    own: nobody can show it is not.
+    """
+
+    by_key: Mapping[str, frozenset[Optional[str]]] = field(default_factory=dict)
+    by_batch: Mapping[str, frozenset[Optional[str]]] = field(default_factory=dict)
+
+    def of(self, key: str) -> Optional[frozenset[Optional[str]]]:
+        """The models that may have written the card at ``key``; ``None`` when nobody recorded it."""
+        if key in self.by_key:
+            return self.by_key[key]
+        return self.by_batch.get(str(key).rpartition("/")[0])
+
+
+OWN_WRITING, AUTHOR_UNKNOWN = "own_writing", "author_unknown"
+
+
+def not_independent(spec: JudgeSpec, authors: Authors, keys: Iterable[str]) -> str:
+    """Why this judge may not grade the card at these places; empty when it may.
+
+    One card can sit at several places. It is the judge's own if its model may have
+    written it at any of them, and of unknown authorship if any place has no record.
+    """
+    recorded = [authors.of(key) for key in keys]
+    if any(models is not None and spec.model in models for models in recorded):
+        return OWN_WRITING
+    if not recorded or any(models is None for models in recorded):
+        return AUTHOR_UNKNOWN
+    return ""
+
+
+def independent_keys(
+    spec: JudgeSpec, authors: Authors, shown: Mapping[str, str]
+) -> tuple[set[str], dict[str, int]]:
+    """The places whose card this judge may grade, and how many distinct cards it may not, by reason.
+
+    ``shown`` gives each place's card digest, so a card is decided once for every
+    place it sits at.
+    """
+    places: dict[str, list[str]] = {}
+    for key, card in shown.items():
+        places.setdefault(card, []).append(key)
+    allowed: set[str] = set()
+    left_out = {OWN_WRITING: 0, AUTHOR_UNKNOWN: 0}
+    for keys in places.values():
+        why = not_independent(spec, authors, keys)
+        if why:
+            left_out[why] += 1
+        else:
+            allowed.update(keys)
+    return allowed, left_out
+
+
+def load_authors(paths: Iterable[Path]) -> Authors:
+    """Authorship of blind batches, from private files that are never shown to a grader.
+
+    Each file is ``{"batch_id", "models", "items"}``. ``models`` maps a side of the
+    comparison to the model that wrote it, or to ``null`` for a side no model wrote.
+    ``items`` is optional and maps an item key to ``{"writer": <side>}`` (or
+    ``"variant"``), as a private key map does. This harness writes exactly that file
+    beside every blind batch it builds. A side with no model named is refused, never
+    guessed.
+    """
+    by_key: dict[str, frozenset[Optional[str]]] = {}
+    by_batch: dict[str, frozenset[Optional[str]]] = {}
+    for path in paths:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        batch_id = str(payload.get("batch_id") or "").strip()
+        models = payload.get("models")
+        if not batch_id or batch_id in by_batch or not isinstance(models, Mapping) or not models:
+            raise BenchmarkRefused(
+                f"{Path(path).name} must give one batch_id, once, and the model that wrote each side of it"
+            )
+        sides = {str(side): (None if model is None else str(model)) for side, model in models.items()}
+        by_batch[batch_id] = frozenset(sides.values())
+        for item_key, row in (payload.get("items") or {}).items():
+            side = str((row or {}).get("writer") or (row or {}).get("variant") or "")
+            if side not in sides:
+                raise BenchmarkRefused(f"{Path(path).name} names no model for the side {side!r} of {item_key}")
+            by_key[batch_key(batch_id, item_key)] = frozenset({sides[side]})
+    return Authors(by_key=by_key, by_batch=by_batch)
+
+
+@dataclass(frozen=True)
 class Calibration:
     spec: JudgeSpec
     bar: CalibrationBar
@@ -279,6 +377,8 @@ class Calibration:
     positions: int  # graded places in the batches; one card can sit at several
     repeated_cards: int  # distinct cards the person graded at more than one place
     inconsistent_repeats: int  # of those, cards the person graded both to use and to reject
+    own_writing: int  # graded cards left out because the judge's own model wrote them
+    author_unknown: int  # graded cards left out because nobody recorded who wrote them
     cards: int
     use_agreement: float
     use_agreement_low: float
@@ -297,7 +397,16 @@ class Calibration:
 
     @classmethod
     def from_json(cls, payload: Mapping[str, Any]) -> "Calibration":
-        """Rebuilt from the counts, never from a stored verdict: the bar is applied again."""
+        """Rebuilt from the counts, never from a stored verdict: the bar is applied again.
+
+        A file that does not say how many cards were left out as the judge's own was
+        made before authorship was checked: its counts may include the judge's own
+        writing, so it is no calibration.
+        """
+        if "own_writing" not in payload or "author_unknown" not in payload:
+            raise UncalibratedJudge(
+                "this calibration does not record whose cards it left out; calibrate again with --authors"
+            )
         return assess(
             JudgeSpec(**payload["spec"]),
             CalibrationBar(**payload["bar"]),
@@ -307,6 +416,8 @@ class Calibration:
             positions=int(payload.get("positions") or 0),
             repeated_cards=int(payload.get("repeated_cards") or 0),
             inconsistent_repeats=int(payload.get("inconsistent_repeats") or 0),
+            own_writing=int(payload["own_writing"]),
+            author_unknown=int(payload["author_unknown"]),
         )
 
 
@@ -320,6 +431,8 @@ def assess(
     positions: int = 0,
     repeated_cards: int = 0,
     inconsistent_repeats: int = 0,
+    own_writing: int = 0,
+    author_unknown: int = 0,
 ) -> Calibration:
     """Apply the bar to a table of the person's grade against the judge's, one row per distinct card."""
     table = {h: {j: int((confusion.get(h) or {}).get(j, 0)) for j in THREE_WAY} for h in THREE_WAY}
@@ -334,7 +447,11 @@ def assess(
 
     reasons: list[str] = []
     if cards < bar.min_cards:
-        reasons.append(f"only {cards} cards graded by both; {bar.min_cards} needed")
+        apart = ""
+        if own_writing or author_unknown:
+            apart = (f" ({own_writing} the judge's own model wrote and {author_unknown} of unknown "
+                     "authorship do not count)")
+        reasons.append(f"only {cards} cards graded by both{apart}; {bar.min_cards} needed")
     if min(human_reject, human_use) < bar.min_per_side:
         reasons.append(
             f"the person's grades hold {human_use} to use and {human_reject} to reject; "
@@ -354,11 +471,13 @@ def assess(
 
     body = {"spec": asdict(spec), "bar": asdict(bar), "confusion": table,
             "ungraded_by_judge": ungraded_by_judge, "grades_digest": grades_digest,
-            "positions": positions, "repeated_cards": repeated_cards, "inconsistent_repeats": inconsistent_repeats}
+            "positions": positions, "repeated_cards": repeated_cards, "inconsistent_repeats": inconsistent_repeats,
+            "own_writing": own_writing, "author_unknown": author_unknown}
     return Calibration(
         spec=spec, bar=bar, confusion=table, ungraded_by_judge=ungraded_by_judge,
         grades_digest=grades_digest, positions=positions, repeated_cards=repeated_cards,
-        inconsistent_repeats=inconsistent_repeats, cards=cards,
+        inconsistent_repeats=inconsistent_repeats, own_writing=own_writing, author_unknown=author_unknown,
+        cards=cards,
         use_agreement=(agree_reject + agree_use) / cards if cards else 0.0,
         use_agreement_low=low,
         reject_recall=reject_recall,
@@ -374,9 +493,15 @@ def calibrate(
     spec: JudgeSpec,
     bar: CalibrationBar = CalibrationBar(),
     *,
+    authors: Authors,
     shown: Optional[Mapping[str, str]] = None,
 ) -> Calibration:
     """Compare a judge's grades with a person's, counting each distinct card once.
+
+    Only cards the judge did not write count (``authors``): agreeing with a person
+    about its own cards says nothing about how it will grade anyone else's. A card
+    its model wrote, or one of unknown authorship, is left out before the bar is
+    applied, so the bar's counts are counts of cards that qualify.
 
     Both are keyed ``"<batch id>/<item key>"``: an item key alone is a position in
     one batch and repeats in every other. ``shown`` gives each key's card digest. The
@@ -389,7 +514,10 @@ def calibrate(
     """
     by_card: dict[str, dict[str, set[str]]] = {}
     places: Counter[str] = Counter()
+    allowed, left_out = independent_keys(spec, authors, {key: (shown or {}).get(key) or key for key in human})
     for key, grade in human.items():
+        if key not in allowed:
+            continue
         card = (shown or {}).get(key) or key
         entry = by_card.setdefault(card, {"person": set(), "judge": set()})
         entry["person"].add(three_way(grade))
@@ -416,6 +544,8 @@ def calibrate(
         positions=len(human),
         repeated_cards=sum(1 for n in places.values() if n > 1),
         inconsistent_repeats=inconsistent,
+        own_writing=left_out[OWN_WRITING],
+        author_unknown=left_out[AUTHOR_UNKNOWN],
     )
 
 
@@ -503,21 +633,25 @@ def judge_items(
     spec: JudgeSpec,
     client: Any,
     budget: JobBudget,
+    authors: Authors,
     known: Optional[Mapping[str, str]] = None,
 ) -> dict[str, Any]:
-    """The judge grades each distinct card once, in key order, until the cap refuses.
+    """The judge grades each distinct card it did not write, once, in key order, until the cap refuses.
 
-    ``known`` holds grades this same judge already gave, by card digest: a grade is
-    kept only for the very card it was given for, wherever that card now sits, and is
-    not paid for again. A key is never enough: the same key in another batch is
-    another card. One unreadable answer or failed request never ends the run.
+    ``authors`` says who wrote each card. A card the judge's own model wrote, or one
+    nobody can say who wrote, is never sent to it and gets no grade, even one saved
+    earlier. ``known`` holds grades this same judge already gave, by card digest: a
+    grade is kept only for the very card it was given for, wherever that card now
+    sits, and is not paid for again. A key is never enough: the same key in another
+    batch is another card. One unreadable answer or failed request never ends the run.
     """
     by_card: dict[str, str] = dict(known or {})
     failed: set[str] = set()
     grades: dict[str, str] = {}
     unreadable: list[str] = []
     stopped = ""
-    for key in sorted(items):
+    allowed, left_out = independent_keys(spec, authors, {key: card_digest(item) for key, item in items.items()})
+    for key in sorted(allowed):
         shown = card_digest(items[key])
         if shown not in by_card and shown not in failed and not stopped:
             try:
@@ -543,7 +677,8 @@ def judge_items(
             unreadable.append(key)
         if shown in by_card:
             grades[key] = by_card[shown]
-    return {"spec": asdict(spec), "by_card": by_card, "grades": grades, "unreadable": unreadable, "stopped": stopped}
+    return {"spec": asdict(spec), "by_card": by_card, "grades": grades, "unreadable": unreadable,
+            "stopped": stopped, "left_out": left_out}
 
 
 # ---------------------------------------------------------------------------
@@ -723,6 +858,7 @@ _CLAUSE_BREAK_RE = re.compile(
 #: in "A and B at 41%" or "A over B at 41%" nobody can say whose the number is.
 _STRONG_BREAK_RE = re.compile(r"[,;:()\u2014\u2013]|\s-\s")
 _MAX_WORDS_NAME_TO_PERCENT = 6
+_QUOTE_MARKS = "\"'`\u2018\u2019\u201c\u201d"
 
 
 def _same_clause(gap: str) -> bool:
@@ -756,25 +892,29 @@ def _attribution_faults(
     rivals rose to 41%" from "A rose to 41%". The writer is told not to restate a
     card's percents at all, so a line that does must fit a frame exactly.
 
-    A Yes/No board (``yes_no``) is read the same way with two differences. "Yes" and
-    "No" count as outcomes only when written with a capital, since "no" is an ordinary
-    word. And in a sentence that names neither side, a percent is the market's own
-    number, the Yes percent the card shows: it must be that one, unless the market's
-    own wording carries the figure (``excused``). So "Yes rose to 63% while No fell to
-    37%" beside a card showing Yes 37% is two faults, and "Now at 63%" is one.
+    A name is a name in any case, and with quotation marks around it: "'no' rose to
+    37%" names No just as "No rose to 37%" does.
 
-    A sentence that names a side is never read that second way. "No (37%) gained
-    ground" names No outside both frames: the figure is not the card's unnamed number,
-    and nothing says it is No's, so it is ``percent_not_attributable`` whichever
-    figure it is, exactly as on any other board.
+    A Yes/No board (``yes_no``) is read the same way with one difference: in a
+    sentence that holds neither word, a percent is the market's own number, the Yes
+    percent the card shows. It must be that one, unless the market's own wording
+    carries the figure (``excused``). So "Yes rose to 63% while No fell to 37%" beside
+    a card showing Yes 37% is two faults, and "Now at 63%" is one.
+
+    A sentence that holds "yes" or "no" is never read that second way, capital or
+    not: nothing here can tell the outcome from the ordinary word, so the word is
+    taken for the outcome. "No (37%) gained ground" and "support for no is up,
+    reaching 37%" hold No outside both frames: the figure is not the card's unnamed
+    number, and nothing says it is No's, so it is ``percent_not_attributable``
+    whichever figure it is, exactly as on any other board. "There is no change at 37%"
+    reads as No at 37%.
     """
     tokens: list[tuple[int, int, str, float, str]] = []  # start, end, kind, percent, text
     for name in sorted(by_name, key=len, reverse=True):
-        if yes_no:
-            pattern, flags = rf"(?<!\w)(?:{name.capitalize()}|{name.upper()})(?!\w)", 0
-        else:
-            pattern, flags = rf"(?<!\w){re.escape(name)}(?!\w)", re.IGNORECASE
-        for match in re.finditer(pattern, sentence, flags):
+        # A name in quotation marks takes both marks with it, so the closing one is not
+        # read as a possessive or a break between the name and its percent.
+        pattern = rf"(?<!\w)(?:[{_QUOTE_MARKS}]{re.escape(name)}[{_QUOTE_MARKS}]|{re.escape(name)})(?!\w)"
+        for match in re.finditer(pattern, sentence, re.IGNORECASE):
             if not any(match.start() < end and start < match.end() for start, end, *_ in tokens):
                 tokens.append((match.start(), match.end(), "name", by_name[name], name))
     outcome_values = set(by_name.values())
@@ -1075,12 +1215,28 @@ class CardLinesWriter:
         return int((frozen.get("data") or {})["id"])
 
     def handed(self, frozen: Mapping[str, Any]) -> list[tuple[str, Optional[float]]]:
-        out: list[tuple[str, Optional[float]]] = []
+        """Every outcome and percent the card shows, then any other the writer was handed.
+
+        The rows come from the card builder itself, never from a second reading of the
+        input: a Yes/No card handed only its Yes row still shows No at the remainder,
+        and a line is checked against what a reader will see beside it.
+        """
+        shown = card_lines_writer.build_discover_card_lines_item(
+            item_key="card", feed_item=frozen, name_line="-", second_line=""
+        )["card"]["preview_rows"]
+        out: list[tuple[str, Optional[float]]] = [
+            (str(row.get("label") or ""), None if row.get("percent") is None else float(row["percent"]))
+            for row in shown
+        ]
+        on_card = {name.strip().lower() for name, _ in out}
         for outcome in (frozen.get("data") or {}).get("top_outcomes") or ():
+            name = str(outcome.get("name") or "")
+            if name.strip().lower() in on_card:
+                continue
             pct = outcome.get("rendered_percent")
             if pct is None and outcome.get("probability") is not None:
                 pct = int(round(float(outcome["probability"]) * 100))
-            out.append((str(outcome.get("name") or ""), None if pct is None else float(pct)))
+            out.append((name, None if pct is None else float(pct)))
         return out
 
     def _source_text(self, frozen: Mapping[str, Any]) -> str:
@@ -1394,6 +1550,10 @@ def score_writers(
     a grade for one blind card item, or raises ``JudgeStopped`` when it may ask no
     more. The result is advice on which pair to put in front of a person, never a
     verdict: only a person's blind grades can back a change of default.
+
+    A judge never grades its own writing. A card the judge's model wrote, at any
+    effort, is counted under ``own_writing`` and not shown to it; so is the same
+    card written by another candidate. Score those with a judge that wrote none.
     """
     require_calibrated(calibration, spec, bar)
     if spec.task != results["task"]:
@@ -1407,13 +1567,23 @@ def score_writers(
     # is never asked about twice, so no candidate is covered where its twin is not.
     seen: dict[str, Optional[str]] = {}
     stopped = False
-    for row_key in sorted(results["rows"]):
+    cards = {
+        row_key: writer.card_item(inputs[row["input_id"]], row["fields"])
+        for row_key, row in sorted(results["rows"].items())
+        if _usable(row)
+    }
+    # A judge never grades its own writing: a card its model wrote is not shown to it,
+    # for that candidate or for any other that happened to write the very same card.
+    own = {card_digest(cards[row_key]) for row_key in cards if results["rows"][row_key].get("model") == spec.model}
+    for row_key, item in cards.items():
         row = results["rows"][row_key]
-        if not _usable(row):
-            continue
-        tally = scores.setdefault(row["label"], {"judged": 0, "great": 0, "keep": 0, "reject": 0, "not_judged": 0})
-        item = writer.card_item(inputs[row["input_id"]], row["fields"])
+        tally = scores.setdefault(
+            row["label"], {"judged": 0, "great": 0, "keep": 0, "reject": 0, "not_judged": 0, OWN_WRITING: 0}
+        )
         shown = card_digest(item)
+        if shown in own:
+            tally[OWN_WRITING] += 1
+            continue
         if shown not in seen and not stopped:
             try:
                 seen[shown] = three_way(judge(item))
@@ -1487,9 +1657,14 @@ def build_pair_manifest(
     # The id covers every card as shown and its key, so a person's grades for this
     # batch can never be read against another set or another order of cards.
     batch_id = f"label-{writer.key_prefix}-pair-{_digest([challenger, used_seed, public_items])[:12]}"
+    # Which model wrote each side stays in the private file, in the shape
+    # ``load_authors`` reads: a judge can then be kept away from its own cards without
+    # anything about authorship reaching the blind batch.
+    models = {label: rows[f"{input_id}/{label}"]["model"] for input_id in frozen_by_id(writer, results["frozen"])
+              for label in (DEFAULT_LABEL, challenger) if f"{input_id}/{label}" in rows}
     key_file = {
         "batch_id": batch_id, "task": results["task"], "challenger": challenger, "seed": used_seed,
-        "pairs": len(pairs), "left_out": dict(left_out), "items": private,
+        "pairs": len(pairs), "left_out": dict(left_out), "models": models, "items": private,
     }
     return {"batch_id": batch_id, "items": public_items}, key_file
 
@@ -1542,6 +1717,7 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     out_dir = private_dir(Path(args.out_dir))
     spec = judge_spec(args.task, args.judge, args.judge_effort or None)
     items = load_label_items([Path(p) for p in args.items], task=args.task)
+    authors = load_authors([Path(p) for p in args.authors])
     human = {k: g for k, g in load_person_grades(Path(args.grades), grader=args.owner_grader).items() if k in items}
     judged_path = out_dir / f"judged-{args.task}-{args.judge}.json"
     judged = _read(judged_path) if judged_path.exists() else {}
@@ -1550,15 +1726,20 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     if args.live:
         client = _judge_client(spec, True)
         with capped_spend(out_dir, float(args.max_usd)) as budget:
-            judged = judge_items(graded_items, spec=spec, client=client, budget=budget, known=by_card)
+            judged = judge_items(graded_items, spec=spec, client=client, budget=budget, authors=authors, known=by_card)
         _write(judged_path, judged)
         by_card = judged["by_card"]
     # A saved grade counts only for the very card it was given for, never for a key.
     shown = {key: card_digest(item) for key, item in graded_items.items()}
     judge_grades = {key: by_card[digest] for key, digest in shown.items() if digest in by_card}
-    calibration = calibrate(human, judge_grades, spec, shown=shown)
+    calibration = calibrate(human, judge_grades, spec, authors=authors, shown=shown)
     _write(out_dir / f"calibration-{args.task}-{args.judge}.json", calibration.to_json())
     print(f"distinct cards graded by both: {calibration.cards} (at {calibration.positions} places)")
+    if calibration.own_writing or calibration.author_unknown:
+        print(
+            f"left out, never shown to the judge: {calibration.own_writing} its own model wrote, "
+            f"{calibration.author_unknown} of unknown authorship"
+        )
     if calibration.repeated_cards:
         print(
             f"cards the person graded more than once: {calibration.repeated_cards}; "
@@ -1646,7 +1827,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.add_argument("--items", nargs="+", required=True, help="blind batch files the person graded")
     p.add_argument("--grades", required=True, help="a private export of the grades")
     p.add_argument("--owner-grader", required=True, help="the grader whose grades count")
-    p.add_argument("--judge", default="sonnet")
+    p.add_argument(
+        "--authors", nargs="+", required=True,
+        help="private files saying which model wrote each side of each batch; a judge never grades its own writing",
+    )
+    p.add_argument("--judge", default=DEFAULT_JUDGE)
     p.add_argument("--judge-effort", default="")
     spending(p)
     p.set_defaults(func=cmd_calibrate)
@@ -1658,7 +1843,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("score", help="a calibrated judge grades the cards that passed the checks")
-    p.add_argument("--judge", default="sonnet")
+    p.add_argument("--judge", default=DEFAULT_JUDGE)
     p.add_argument("--judge-effort", default="")
     spending(p)
     p.set_defaults(func=cmd_score)

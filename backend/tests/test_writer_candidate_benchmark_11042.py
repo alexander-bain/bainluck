@@ -131,8 +131,28 @@ def test_an_unknown_grade_is_refused_not_guessed():
 # --- a person first: calibration ----------------------------------------------
 
 
-def spec(task: str = bench.RODEO_TASK, label: str = "sonnet", effort=None) -> bench.JudgeSpec:
+def spec(task: str = bench.RODEO_TASK, label: str = "opus", effort=None) -> bench.JudgeSpec:
+    """A judge for the tests: by default the one that writes no candidate's cards."""
     return bench.judge_spec(task, label, effort)
+
+
+ANOTHER_WRITER = "a-writer-that-judges-nothing"
+
+
+def by_others(keys) -> bench.Authors:
+    """Every card at these places was written by a model that is nobody's judge."""
+    return bench.Authors(by_key={key: frozenset({ANOTHER_WRITER}) for key in keys})
+
+
+def authors_for(tmp_path, *batch_paths, model=ANOTHER_WRITER) -> list[str]:
+    """Private authorship files for these batch files, as the calibrate command reads them."""
+    files = []
+    for path in batch_paths:
+        batch_id = json.loads(Path(path).read_text())["batch_id"]
+        file = Path(tmp_path) / f"authors-{batch_id}.json"
+        file.write_text(json.dumps({"batch_id": batch_id, "models": {"either side": model}}))
+        files.append(str(file))
+    return files
 
 
 def graded(use: int, reject: int) -> dict[str, str]:
@@ -148,7 +168,7 @@ def judge_like(human: dict[str, str], *, wrong: tuple[str, ...] = ()) -> dict[st
 
 def test_a_judge_that_agrees_with_the_person_is_calibrated():
     human = graded(40, 30)
-    result = bench.calibrate(human, judge_like(human, wrong=("u001", "r001")), spec())
+    result = bench.calibrate(human, judge_like(human, wrong=("u001", "r001")), spec(), authors=by_others(human))
     assert result.calibrated and result.reasons == ()
     assert result.cards == 70
     assert result.use_agreement == pytest.approx(68 / 70)
@@ -159,7 +179,7 @@ def test_a_judge_that_agrees_with_the_person_is_calibrated():
 def test_great_against_keep_is_reported_but_is_not_what_the_bar_measures():
     human = graded(40, 30)
     judged = {k: ("keep" if g == "great" else g) for k, g in human.items()}
-    result = bench.calibrate(human, judged, spec())
+    result = bench.calibrate(human, judged, spec(), authors=by_others(human))
     assert result.calibrated
     assert result.use_agreement == 1.0
     assert result.three_way_agreement == pytest.approx(60 / 70)
@@ -185,32 +205,32 @@ def test_a_judge_short_of_the_bar_is_not_calibrated_and_says_why(human, judged, 
         answers = {key: "keep" for key in human}
     else:
         answers = {key: grade for key, grade in judge_like(human).items() if key not in sorted(human)[:10]}
-    result = bench.calibrate(human, answers, spec())
+    result = bench.calibrate(human, answers, spec(), authors=by_others(human))
     assert not result.calibrated
     assert any(reason in line for line in result.reasons), result.reasons
 
 
 def test_a_calibration_read_back_from_a_file_has_the_bar_applied_again():
     human = graded(40, 30)
-    failed = bench.calibrate(human, {key: "keep" for key in human}, spec())
+    failed = bench.calibrate(human, {key: "keep" for key in human}, spec(), authors=by_others(human))
     payload = json.loads(json.dumps(failed.to_json()))
     payload["reasons"], payload["calibrated"], payload["reject_recall"] = [], True, 1.0
     reread = bench.Calibration.from_json(payload)
     assert not reread.calibrated
     assert reread.fingerprint == failed.fingerprint
 
-    passed = bench.calibrate(human, judge_like(human), spec())
+    passed = bench.calibrate(human, judge_like(human), spec(), authors=by_others(human))
     assert bench.Calibration.from_json(json.loads(json.dumps(passed.to_json()))) == passed
 
     partial = {key: grade for key, grade in judge_like(human).items() if key not in ("u000", "r000")}
-    unfinished = bench.calibrate(human, partial, spec())
+    unfinished = bench.calibrate(human, partial, spec(), authors=by_others(human))
     reread = bench.Calibration.from_json(json.loads(json.dumps(unfinished.to_json())))
     assert reread == unfinished and not reread.calibrated and reread.ungraded_by_judge == 2
 
 
 def passing_calibration(judge: bench.JudgeSpec) -> bench.Calibration:
     human = graded(40, 30)
-    return bench.calibrate(human, judge_like(human), judge)
+    return bench.calibrate(human, judge_like(human), judge, authors=by_others(human))
 
 
 def test_only_this_judges_own_passing_calibration_is_accepted():
@@ -220,13 +240,13 @@ def test_only_this_judges_own_passing_calibration_is_accepted():
         bench.require_calibrated(None, judge)
     human = graded(40, 30)
     with pytest.raises(bench.UncalibratedJudge, match="did not reach the bar"):
-        bench.require_calibrated(bench.calibrate(human, {k: "keep" for k in human}, judge), judge)
+        bench.require_calibrated(bench.calibrate(human, {k: "keep" for k in human}, judge, authors=by_others(human)), judge)
 
 
 @pytest.mark.parametrize(
     "other",
     [
-        lambda: spec(label="opus"),
+        lambda: spec(label="sonnet"),
         lambda: spec(effort="low"),
         lambda: spec(task=bench.CARD_LINES_TASK),
         lambda: bench.JudgeSpec(**{**spec().__dict__, "prompt_digest": "0" * 16}),
@@ -241,7 +261,7 @@ def test_a_calibration_for_another_judge_does_not_carry_over(other):
 def test_a_calibration_made_against_a_looser_bar_does_not_count():
     human = graded(12, 12)
     loose = bench.CalibrationBar(min_cards=10, min_per_side=5, min_use_agreement_low=0.5, min_reject_recall=0.5)
-    lenient = bench.calibrate(human, judge_like(human), spec(), loose)
+    lenient = bench.calibrate(human, judge_like(human), spec(), loose, authors=by_others(human))
     assert lenient.calibrated
     with pytest.raises(bench.UncalibratedJudge, match="another bar"):
         bench.require_calibrated(lenient, spec())
@@ -336,13 +356,13 @@ def test_the_judge_grades_each_card_once_and_one_bad_answer_does_not_end_the_run
 
     clients = StandInClients(answer)
     known = {bench.card_digest(items["k0"]): "great"}
-    out = bench.judge_items(items, spec=spec(), client=clients.anthropic, budget=budget, known=known)
+    out = bench.judge_items(items, spec=spec(), client=clients.anthropic, budget=budget, known=known, authors=by_others(items))
     assert out["grades"] == {"k0": "great", "k2": "keep", "k4": "keep"}
     assert out["by_card"] == {bench.card_digest(items[k]): g for k, g in out["grades"].items()}
     assert out["unreadable"] == ["k1", "k3"]
     assert len(clients.sent) == 4 and out["stopped"] == ""
     sent = clients.sent[0]
-    assert sent["model"] == llm_models.CLAUDE_SONNET_MODEL
+    assert sent["model"] == llm_models.CLAUDE_OPUS_MODEL
     assert sent["system"] == bench.JUDGE_INSTRUCTIONS and sent["max_tokens"] == bench.JUDGE_MAX_OUTPUT_TOKENS
     assert sent["output_config"] == {"effort": "high"}
 
@@ -361,7 +381,7 @@ def test_an_answer_from_a_model_the_registry_swapped_in_is_never_taken_for_the_j
     another_model_answers(monkeypatch)
     items = {"k0": bench.RodeoWriter().card_item(rodeo_input(), {"prompt": "A statement", "sub": "S."})}
     clients = StandInClients(lambda payload: '{"grade": "keep"}')
-    out = bench.judge_items(items, spec=spec(), client=clients.anthropic, budget=budget)
+    out = bench.judge_items(items, spec=spec(), client=clients.anthropic, budget=budget, authors=by_others(items))
     assert out["grades"] == {} and "instead of the judge" in out["stopped"]
 
 
@@ -591,8 +611,9 @@ def test_on_a_yes_no_board_the_percent_is_the_markets_own():
     # with no side named, the number is the card's own: the Yes percent it shows
     assert bench.reader_text_faults(["Now at 63%."], handed=YES_NO) == ["percent_on_wrong_outcome:63"]
     assert bench.reader_text_faults(["63% for No"], handed=YES_NO) == []
-    # "no" is an ordinary word; only a capital makes it the outcome
-    assert bench.reader_text_faults(["There is no change at 37%."], handed=YES_NO) == []
+    # nothing here can tell the outcome from the ordinary word, so the word is taken for the outcome
+    assert bench.reader_text_faults(["There is no change at 37%."], handed=YES_NO) == ["percent_on_wrong_outcome:37"]
+    assert bench.reader_text_faults(["There is nothing new at 37%."], handed=YES_NO) == []
     assert bench.reader_text_faults(["Yes is at 37%. No is at 63%."], handed=YES_NO) == []
     # a figure from the market's own wording is not taken for a side's percent
     title = "Will turnout stay above 63%?"
@@ -690,6 +711,112 @@ def test_the_yes_figure_on_a_named_no_never_reaches_the_judge_or_the_blind_batch
     with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
         bench.build_pair_manifest(results, challenger="sonnet")
     assert wrong not in json.dumps(bench.build_pair_manifest(results, challenger="default-low")[0])
+
+
+QUOTED = [("'", "'"), ('"', '"'), ("\u2018", "\u2019"), ("\u201c", "\u201d"), ("`", "`"), ("", "")]
+
+
+@pytest.mark.parametrize("board", [NO_HIGH, YES_HIGH], ids=["no high", "yes high"])
+@pytest.mark.parametrize("side", ["yes", "no", "Yes", "NO"])
+@pytest.mark.parametrize("opening, closing", QUOTED, ids=["single", "double", "curly single", "curly double", "backtick", "bare"])
+def test_a_quoted_or_lowercase_side_is_the_outcome_all_the_same(board, side, opening, closing):
+    """The Checker's case: "Support for 'no' rose to 37%." took the Yes figure beside No 63%."""
+    own = int({name.lower(): pct for name, pct in board}[side.lower()])
+    other = 100 - own
+    line = f"Support for {opening}{side}{closing} rose to {{x}}%."
+    assert bench.reader_text_faults([line.format(x=own)], handed=board) == []
+    assert bench.reader_text_faults([line.format(x=other)], handed=board) == [f"percent_on_wrong_outcome:{other}"]
+
+
+def test_a_quoted_name_is_the_name_on_any_board():
+    assert bench.reader_text_faults(["'Marlow Owls' rose to 41%."], handed=HANDED) == []
+    assert bench.reader_text_faults(["\u201cMarlow Owls\u201d rose to 33%."], handed=HANDED) == [
+        "percent_on_wrong_outcome:33"
+    ]
+    # an apostrophe after a bare name is still a possessive, not a closing mark
+    assert bench.reader_text_faults(["Marlow Owls' rivals rose to 33%."], handed=HANDED) == [
+        "percent_not_attributable:33"
+    ]
+
+
+def yes_only(yes: int, form: str) -> dict:
+    frozen = lines_input()
+    row = {"name": "Yes", "rendered_percent": yes} if form == "rendered_percent" else {"name": "Yes", "probability": yes / 100}
+    frozen["data"]["top_outcomes"] = [row]
+    return frozen
+
+
+@pytest.mark.parametrize("form", ["rendered_percent", "probability"])
+@pytest.mark.parametrize("yes", [37, 63])
+def test_the_discover_writer_is_checked_against_the_rows_its_card_shows(yes, form):
+    """A Yes/No card handed only its Yes row still shows No at the remainder."""
+    frozen = yes_only(yes, form)
+    writer = bench.CardLinesWriter()
+    shown = writer.card_item(frozen, {"name_line": "A line", "second_line": ""})["card"]["preview_rows"]
+    assert [(row["label"], row["percent"]) for row in shown] == [("Yes", yes), ("No", 100 - yes)]
+    assert writer.handed(frozen) == [("Yes", float(yes)), ("No", float(100 - yes))]
+    both = lines_input()
+    both["data"]["top_outcomes"] = [{"name": "Yes", "rendered_percent": yes}, {"name": "No", "rendered_percent": 100 - yes}]
+    assert writer.handed(both) == writer.handed(frozen)
+
+
+def test_an_outcome_handed_to_the_writer_but_not_on_the_card_still_owns_its_percent():
+    frozen = field_input()
+    frozen["data"]["top_outcomes"] = [
+        {"name": name, "rendered_percent": pct}
+        for name, pct in (("Harbor Gulls", 31), ("Quill Otters", 26), ("Tessaly Herons", 17), ("Marlow Owls", 14),
+                          ("Cinder Rams", 9))
+    ]
+    handed = bench.CardLinesWriter().handed(frozen)
+    assert handed[-1] == ("Cinder Rams", 9.0) and len(handed) == 5
+    assert bench.reader_text_faults(["Cinder Rams rose to 9%."], handed=handed) == []
+    assert bench.reader_text_faults(["Cinder Rams rose to 31%."], handed=handed) == ["percent_on_wrong_outcome:31"]
+
+
+@pytest.mark.parametrize("form", ["rendered_percent", "probability"])
+@pytest.mark.parametrize("yes", [37, 63])
+@pytest.mark.parametrize(
+    "wording, right",
+    [("No rose to {x}%.", []), ("{x}% for No", []), ("No ({x}%) gained ground.", ["percent_not_attributable:{x}"]),
+     ("Support for \u2018no\u2019 rose to {x}%.", [])],
+    ids=["rose to", "for No", "in brackets", "quoted lowercase"],
+)
+def test_with_only_the_yes_row_handed_no_cannot_carry_the_yes_figure(budget, wording, right, yes, form):
+    """The Checker's case: "No rose to 37%." reached the blind pair beside a card showing No 63%."""
+    no = 100 - yes
+    frozen = yes_only(yes, form)
+    wrong, correct = wording.format(x=yes), wording.format(x=no)
+    title = "Marlow Owls to reach the 2021 Summit Series"
+
+    def answer(payload):
+        model = payload["model"]
+        line = wrong if model == llm_models.CLAUDE_SONNET_MODEL else correct if model == llm_models.REPLACEMENT_MODEL else ""
+        return json.dumps({"name_line": title, "second_line": line})
+
+    results = run(bench.CARD_LINES_TASK, [frozen], StandInClients(answer), budget)
+    assert results["rows"]["7001/sonnet"]["status"] == "rejected"
+    assert results["rows"]["7001/sonnet"]["faults"] == [
+        f"percent_not_attributable:{yes}" if right else f"percent_on_wrong_outcome:{yes}"
+    ]
+    assert results["rows"]["7001/replacement"]["faults"] == [fault.format(x=no) for fault in right]
+
+    judge = spec(task=bench.CARD_LINES_TASK)
+    judged = []
+
+    def grade(item):
+        judged.append(item["card"]["headline"])
+        return "keep"
+
+    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
+    assert wrong not in judged and "sonnet" not in scores
+    with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
+        bench.build_pair_manifest(results, challenger="sonnet")
+    if not right:
+        public, _ = bench.build_pair_manifest(results, challenger="replacement")
+        assert correct in json.dumps(public, ensure_ascii=False) and wrong not in json.dumps(public, ensure_ascii=False)
+        assert {(r["label"], r["percent"]) for i in public["items"] for r in i["card"]["preview_rows"]} == {
+            ("Yes", yes), ("No", no)
+        }
 
 
 # --- a stored verdict is never trusted: the stored answer is checked again -----
@@ -1420,8 +1547,8 @@ def test_an_uncalibrated_judge_is_refused_before_it_is_asked_anything(budget):
     human = graded(40, 30)
     cases = {
         "no calibration": None,
-        "did not reach the bar": bench.calibrate(human, {k: "keep" for k in human}, judge),
-        "another judge": passing_calibration(spec(label="opus")),
+        "did not reach the bar": bench.calibrate(human, {k: "keep" for k in human}, judge, authors=by_others(human)),
+        "another judge": passing_calibration(spec(label="sonnet")),
     }
     for message, calibration in cases.items():
         with pytest.raises(bench.UncalibratedJudge, match=message):
@@ -1461,7 +1588,7 @@ def test_a_calibrated_judge_grades_only_the_cards_that_passed_the_checks(budget)
     assert len(seen) == len(scores) == len(bench.candidates_for(bench.RODEO_TASK)) - 1
     assert seen[0]["card"]["headline"] == "The Harbor Gulls win the 2021 Coastal Series"
     assert scores["default"] == {
-        "judged": 1, "great": 1, "keep": 0, "reject": 0, "not_judged": 0, "use_rate": 1.0,
+        "judged": 1, "great": 1, "keep": 0, "reject": 0, "not_judged": 0, "own_writing": 0, "use_rate": 1.0,
         "use_rate_interval": scores["default"]["use_rate_interval"],
     }
     assert scores["sonnet"]["reject"] == 1 and scores["sonnet"]["use_rate"] == 0.0
@@ -1631,6 +1758,271 @@ def test_a_manifest_needs_a_real_challenger_and_at_least_one_whole_pair(budget):
         bench.build_pair_manifest(results, challenger="sonnet")
 
 
+# --- a judge never grades its own writing -------------------------------------
+
+
+def test_the_judge_asked_by_default_writes_no_candidates_cards():
+    """Both commands name this judge when none is given, so it must be able to score every candidate."""
+    judges = bench.judge_models()
+    for task in (bench.RODEO_TASK, bench.CARD_LINES_TASK):
+        writers = {bench.candidate_model(task, c) for c in bench.candidates_for(task)}
+        assert judges[bench.DEFAULT_JUDGE] not in writers
+        assert writers & set(judges.values()), "the other judges do write candidates' cards, which is why this matters"
+    parser_defaults = [
+        line for line in Path(bench.__file__).read_text().splitlines() if 'add_argument("--judge"' in line
+    ]
+    assert len(parser_defaults) == 2 and all("default=DEFAULT_JUDGE" in line for line in parser_defaults)
+
+
+def cards(count: int, start: int = 0) -> dict[str, dict]:
+    return {
+        f"batch/k{i:03d}": bench.RodeoWriter().card_item(rodeo_input(), {"prompt": f"Statement {i}", "sub": "S."})
+        for i in range(start, start + count)
+    }
+
+
+def test_a_judge_is_never_sent_a_card_its_own_model_wrote_or_one_nobody_can_place(budget):
+    judge = spec(label="sonnet")
+    items = cards(5)
+    authors = bench.Authors(by_key={
+        "batch/k000": frozenset({judge.model}),
+        "batch/k001": frozenset({ANOTHER_WRITER}),
+        "batch/k002": frozenset({ANOTHER_WRITER, judge.model}),  # either side may have written it
+        "batch/k003": frozenset({None}),  # no model wrote it
+    })  # k004 is on no record
+    clients = StandInClients(lambda payload: '{"grade": "keep"}')
+    saved = {bench.card_digest(items["batch/k000"]): "great"}  # a grade it once gave its own card
+    out = bench.judge_items(items, spec=judge, client=clients.anthropic, budget=budget, authors=authors, known=saved)
+    assert len(clients.sent) == 2
+    assert out["grades"] == {"batch/k001": "keep", "batch/k003": "keep"}
+    assert out["left_out"] == {"own_writing": 2, "author_unknown": 1}
+    assert not any("Statement 0" in sent["messages"][0]["content"] for sent in clients.sent)
+
+
+def test_a_card_that_sits_at_two_places_is_the_judges_own_if_its_model_wrote_either(budget):
+    judge = spec(label="sonnet")
+    one = bench.RodeoWriter().card_item(rodeo_input(), {"prompt": "The same statement", "sub": "S."})
+    items = {"first/k1": one, "second/k1": dict(one), "second/k2": cards(1)["batch/k000"]}
+    authors = bench.Authors(by_batch={"first": frozenset({ANOTHER_WRITER}), "second": frozenset({ANOTHER_WRITER})},
+                            by_key={"second/k1": frozenset({judge.model})})
+    clients = StandInClients(lambda payload: '{"grade": "keep"}')
+    out = bench.judge_items(items, spec=judge, client=clients.anthropic, budget=budget, authors=authors)
+    assert set(out["grades"]) == {"second/k2"} and out["left_out"]["own_writing"] == 1
+
+
+def test_calibration_counts_only_cards_the_judge_did_not_write():
+    """The Checker's case: 40 agreeing cards qualified a judge when 20 of them were its own."""
+    judge = spec(label="sonnet")
+    human = graded(20, 20)
+    agrees = judge_like(human)
+    own = {key for n, key in enumerate(sorted(human)) if n % 2}
+    mixed = bench.Authors(by_key={key: frozenset({judge.model if key in own else ANOTHER_WRITER}) for key in human})
+
+    result = bench.calibrate(human, agrees, judge, authors=mixed)
+    assert (result.cards, result.own_writing, result.author_unknown) == (20, 20, 0)
+    assert not result.calibrated and result.use_agreement == 1.0
+    assert any("only 20 cards" in r and "20 the judge's own model wrote" in r for r in result.reasons)
+    assert bench.calibrate(human, agrees, judge, authors=by_others(human)).calibrated
+    # the same cards and grades qualify a judge that wrote none of them
+    assert bench.calibrate(human, agrees, spec(), authors=mixed).calibrated
+
+    nobody_knows = bench.calibrate(human, agrees, judge, authors=bench.Authors())
+    assert (nobody_knows.cards, nobody_knows.author_unknown) == (0, 40) and not nobody_knows.calibrated
+    restored = bench.Calibration.from_json(json.loads(json.dumps(result.to_json())))
+    assert restored == result and restored.fingerprint != bench.calibrate(human, agrees, judge, authors=by_others(human)).fingerprint
+    # a file from before authorship was checked may hold the judge's own cards: it is no calibration
+    passing = bench.calibrate(human, agrees, judge, authors=by_others(human)).to_json()
+    for missing in ("own_writing", "author_unknown"):
+        older = {key: value for key, value in passing.items() if key != missing}
+        with pytest.raises(bench.UncalibratedJudge, match="does not record whose cards"):
+            bench.Calibration.from_json(older)
+
+
+def test_a_batch_level_record_keeps_a_judge_off_the_whole_batch_it_wrote_half_of():
+    judge = spec(label="sonnet")
+    human = {f"label-rodeo-pair-v1/{key}": grade for key, grade in graded(20, 20).items()}
+    agrees = judge_like(human)
+    for models, counted in (({judge.model, ANOTHER_WRITER}, 0), ({ANOTHER_WRITER, None}, 40)):
+        authors = bench.Authors(by_batch={"label-rodeo-pair-v1": frozenset(models)})
+        assert bench.calibrate(human, agrees, judge, authors=authors).cards == counted
+
+
+def test_authorship_comes_from_private_files_and_a_side_with_no_model_is_refused(tmp_path):
+    def write(name, payload):
+        path = tmp_path / name
+        path.write_text(json.dumps(payload))
+        return path
+
+    whole = write("a.json", {"batch_id": "label-rodeo-pair-v1", "models": {"current": "model-one", "challenger": "model-two"}})
+    keyed = write("b.json", {
+        "batch_id": "label-card-lines-pair-v1", "models": {"today": None, "writer": "model-three"},
+        "items": {"cl2l-001": {"variant": "today"}, "cl2l-002": {"writer": "writer"}},
+    })
+    authors = bench.load_authors([whole, keyed])
+    assert authors.of("label-rodeo-pair-v1/rh2h-007") == frozenset({"model-one", "model-two"})
+    assert authors.of("label-card-lines-pair-v1/cl2l-001") == frozenset({None})
+    assert authors.of("label-card-lines-pair-v1/cl2l-002") == frozenset({"model-three"})
+    assert authors.of("label-card-lines-pair-v1/cl2l-003") == frozenset({None, "model-three"})
+    assert authors.of("label-some-other-batch/k1") is None
+
+    for payload, message in (
+        ({"batch_id": "label-x", "models": {}}, "the model that wrote each side"),
+        ({"batch_id": "", "models": {"a": "m"}}, "the model that wrote each side"),
+        ({"batch_id": "label-x", "items": {"k": {"writer": "a"}}}, "the model that wrote each side"),
+        ({"batch_id": "label-x", "models": {"a": "m"}, "items": {"k": {"writer": "b"}}}, "names no model for the side 'b'"),
+    ):
+        with pytest.raises(bench.BenchmarkRefused, match=message):
+            bench.load_authors([write("bad.json", payload)])
+    with pytest.raises(bench.BenchmarkRefused, match="once"):
+        bench.load_authors([whole, whole])
+
+
+def test_the_private_key_file_says_who_wrote_each_side_and_the_blind_batch_does_not(tmp_path, budget):
+    results = paired_results(budget, bench.CARD_LINES_TASK)
+    public, private = bench.build_pair_manifest(results, challenger="sonnet")
+    default_model = llm_models.default_model_for_task(bench.CARD_LINES_TASK)
+    assert private["models"] == {"default": default_model, "sonnet": llm_models.CLAUDE_SONNET_MODEL}
+    shown = json.dumps(public)
+    for hidden in (default_model, llm_models.CLAUDE_SONNET_MODEL, "sonnet", "default", "writer", "model"):
+        assert hidden not in shown
+    path = tmp_path / "key_map.private.json"
+    path.write_text(json.dumps(private))
+    authors = bench.load_authors([path])
+    written = {authors.of(f"{public['batch_id']}/{item['item_key']}") for item in public["items"]}
+    assert written == {frozenset({default_model}), frozenset({llm_models.CLAUDE_SONNET_MODEL})}
+    for key, row in private["items"].items():
+        assert authors.of(f"{public['batch_id']}/{key}") == frozenset({private["models"][row["writer"]]})
+
+
+TWENTY = [
+    "Harbor Gulls", "Quill Otters", "Tessaly Herons", "Marlow Owls", "Pine Hollow Badgers", "Cinder Rams",
+    "Alder Creek Finches", "Brindle Wolves", "Copper Vale Lynx", "Dunmore Stags", "Elm Reach Kestrels",
+    "Fallow Moor Hares", "Garnet Bay Terns", "Hollin Ridge Foxes", "Ivel Marsh Herons", "Juniper Fell Ravens",
+    "Kestrel Point Seals", "Larkhill Martens", "Mossgate Otters", "Nettlecombe Swifts",
+]
+
+
+def test_a_judge_cannot_qualify_on_a_blind_batch_half_written_by_its_own_model(tmp_path, budget, capsys):
+    """The Checker's run: twenty inputs, the default and Sonnet writers, a Sonnet judge that agrees on all forty."""
+
+    def answer(payload):
+        club = next(c for c in TWENTY if c in payload["messages"][0]["content"])
+        lead = "set to reach" if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else "to reach"
+        return json.dumps({"name_line": f"{club} {lead} the 2021 Summit Series", "second_line": ""})
+
+    inputs = [lines_input(7001 + i, f"Will the {club} reach the 2021 Summit Series?") for i, club in enumerate(TWENTY)]
+    results = run(bench.CARD_LINES_TASK, inputs, StandInClients(answer), budget)
+    public, private = bench.build_pair_manifest(results, challenger="sonnet")
+    batch_path, key_path = tmp_path / "blind_batch.json", tmp_path / "key_map.private.json"
+    batch_path.write_text(json.dumps(public))
+    key_path.write_text(json.dumps(private))
+    items = bench.load_label_items([batch_path], task=bench.CARD_LINES_TASK)
+    authors = bench.load_authors([key_path])
+    assert len({bench.card_digest(item) for item in items.values()}) == 40
+    human = {key: ("keep" if n % 2 else "drop") for n, key in enumerate(sorted(items))}
+
+    sonnet = spec(task=bench.CARD_LINES_TASK, label="sonnet")
+    agreeing = StandInClients(lambda payload: json.dumps({"grade": human[next(
+        key for key, item in items.items()
+        if item["card"]["title"] == json.loads(payload["messages"][0]["content"])["card"]["title"]
+    )]}))
+    judged = bench.judge_items(items, spec=sonnet, client=agreeing.anthropic, budget=budget, authors=authors)
+    assert len(agreeing.sent) == 20 and judged["left_out"] == {"own_writing": 20, "author_unknown": 0}
+    assert not any("set to reach" in sent["messages"][0]["content"] for sent in agreeing.sent)
+    result = bench.calibrate(human, judged["grades"], sonnet, authors=authors)
+    assert (result.cards, result.own_writing, result.calibrated) == (20, 20, False)
+    # a judge handed grades for its own cards anyway still cannot count them
+    result = bench.calibrate(human, human, sonnet, authors=authors)
+    assert (result.cards, result.own_writing, result.calibrated) == (20, 20, False)
+
+    opus = spec(task=bench.CARD_LINES_TASK)
+    result = bench.calibrate(human, human, opus, authors=authors)
+    assert (result.cards, result.own_writing, result.calibrated) == (40, 0, True)
+
+    # and through the command, from saved grades for all forty cards
+    export = tmp_path / "grades.json"
+    export.write_text(json.dumps({"grades": [
+        {"slate_id": public["batch_id"], "item_key": key.split("/")[1], "grade": grade, "grader": "owner"}
+        for key, grade in human.items()
+    ]}))
+    out = tmp_path / "bench"
+    out.mkdir()
+    by_card = {bench.card_digest(items[key]): grade for key, grade in human.items()}
+    for judge in (sonnet, opus):
+        (out / f"judged-discover_card_lines-{judge.label}.json").write_text(
+            json.dumps({"spec": judge.__dict__, "by_card": by_card})
+        )
+    argv = ["calibrate", "--task", bench.CARD_LINES_TASK, "--items", str(batch_path), "--grades", str(export),
+            "--owner-grader", "owner", "--authors", str(key_path), "--out-dir", str(out)]
+    assert bench.main([*argv, "--judge", "sonnet"]) == 1
+    printed = capsys.readouterr().out
+    assert "20 its own model wrote" in printed and "NOT calibrated" in printed
+    saved = json.loads((out / "calibration-discover_card_lines-sonnet.json").read_text())
+    assert (saved["cards"], saved["own_writing"], saved["calibrated"]) == (20, 20, False)
+    assert bench.main(argv) == 0, "with no judge named, the one that wrote none of the cards is asked"
+    assert json.loads((out / "calibration-discover_card_lines-opus.json").read_text())["cards"] == 40
+
+
+def test_the_calibrate_command_needs_to_be_told_who_wrote_the_cards(tmp_path, capsys):
+    argv, _ = write_calibration_inputs(tmp_path, judge_agrees=True)
+    start = argv.index("--authors")
+    with pytest.raises(SystemExit):
+        bench.main(argv[:start] + argv[start + 2:])
+    assert "--authors" in capsys.readouterr().err
+    nobody = tmp_path / "nobody.json"
+    nobody.write_text(json.dumps({"batch_id": "label-some-other-batch", "models": {"a": ANOTHER_WRITER}}))
+    argv[start + 1] = str(nobody)
+    assert bench.main(argv) == 1
+    assert "70 of unknown authorship" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "label, own",
+    [("sonnet", {"sonnet"}), ("strongest", {"default", "default-high", "default-medium", "default-low"}),
+     ("haiku", {"haiku"}), ("opus", set())],
+)
+def test_a_judge_does_not_score_the_candidates_its_own_model_wrote(budget, label, own):
+    """The Checker's case: seven distinct cards, and each judge scored its own model's."""
+    results = distinct_results_for_scoring(budget)  # every candidate but the replacement model writes its own card
+    judge = spec(label=label)
+    wrote = {row["label"]: row["fields"]["prompt"] for row in results["rows"].values() if row["status"] == "written"}
+    seen = []
+
+    def grade(item):
+        seen.append(item["card"]["headline"])
+        return "keep"
+
+    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
+    assert sorted(seen) == sorted(statement for name, statement in wrote.items() if name not in own)
+    for name, tally in scores.items():
+        if name in own:
+            assert (tally["judged"], tally["own_writing"], tally["use_rate"]) == (0, 1, None)
+        else:
+            assert (tally["judged"], tally["own_writing"], tally["use_rate"]) == (1, 0, 1.0)
+    assert set(scores) == set(wrote)
+
+
+def test_a_card_the_judges_model_also_wrote_is_not_scored_for_anyone(budget):
+    """Identical cards share one outcome, and for the judge's own card that outcome is no judgment."""
+
+    def answer(payload):
+        verb = "claim" if payload["model"] == llm_models.CLAUDE_HAIKU_MODEL else "win"
+        return rodeo_answer(f"The Harbor Gulls {verb} the 2021 Coastal Series")
+
+    results = run(bench.RODEO_TASK, [rodeo_input()], StandInClients(answer), budget)
+    judge = spec(label="sonnet")
+    seen = []
+
+    def grade(item):
+        seen.append(item["card"]["headline"])
+        return "keep"
+
+    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
+    assert seen == ["The Harbor Gulls claim the 2021 Coastal Series"]
+    assert scores["haiku"]["judged"] == 1
+    assert all(tally["own_writing"] == 1 and tally["judged"] == 0 for name, tally in scores.items() if name != "haiku")
+
+
 # --- one card is one row, however many places it sits at ----------------------
 
 
@@ -1663,25 +2055,25 @@ def test_a_default_card_that_sits_in_two_batches_is_counted_once():
     """The Checker's case: 12 inputs, two challengers, 48 places, 36 distinct cards."""
     human, judged, shown = repeated_default(12)
     assert len(human) == 48 and len(set(shown.values())) == 36
-    result = bench.calibrate(human, judged, spec(), shown=shown)
+    result = bench.calibrate(human, judged, spec(), shown=shown, authors=by_others(human))
     assert (result.positions, result.cards, result.repeated_cards, result.inconsistent_repeats) == (48, 36, 12, 0)
     assert result.use_agreement == 1.0
     assert not result.calibrated and any("only 36 cards" in reason for reason in result.reasons)
-    by_place = bench.calibrate(human, judged, spec())
+    by_place = bench.calibrate(human, judged, spec(), authors=by_others(human))
     assert by_place.cards == 48, "without the cards' digests every place is its own card"
 
 
 def test_repeats_cannot_lift_agreement_over_the_bar():
     """20 inputs: 80 places, 60 distinct cards, the judge wrong on 13 challenger cards."""
     human, judged, shown = repeated_default(20, wrong_challengers=(7, 6))
-    result = bench.calibrate(human, judged, spec(), shown=shown)
+    result = bench.calibrate(human, judged, spec(), shown=shown, authors=by_others(human))
     assert (result.positions, result.cards) == (80, 60)
     assert result.use_agreement == pytest.approx(47 / 60)
     assert result.use_agreement_low == pytest.approx(0.664, abs=0.001)
     assert result.reject_recall == pytest.approx(24 / 30) and result.reject_recall >= 0.70
     assert not result.calibrated and any("lower bound of 0.66" in reason for reason in result.reasons)
 
-    by_place = bench.calibrate(human, judged, spec())
+    by_place = bench.calibrate(human, judged, spec(), authors=by_others(human))
     assert by_place.use_agreement == pytest.approx(67 / 80) and by_place.use_agreement_low > 0.74
     assert by_place.calibrated, "counted by place, the same grades would have passed"
 
@@ -1691,7 +2083,7 @@ def test_a_card_the_person_graded_both_ways_is_left_out_and_reported():
     for n in (0, 2, 4):
         human[f"two/default-{n:02d}"] = "drop"  # graded keep in batch one
     human["two/default-06"] = "great"  # great and keep are both use: still one consistent card
-    result = bench.calibrate(human, judged, spec(), shown=shown)
+    result = bench.calibrate(human, judged, spec(), shown=shown, authors=by_others(human))
     assert (result.positions, result.repeated_cards, result.inconsistent_repeats) == (120, 30, 3)
     assert result.cards == 90 - 3
     assert result.confusion["great"]["keep"] == 1
@@ -1701,7 +2093,7 @@ def test_a_card_the_person_graded_both_ways_is_left_out_and_reported():
 def test_two_judge_grades_for_one_card_count_as_none():
     human, judged, shown = repeated_default(30)
     judged["two/default-00"] = "drop"
-    result = bench.calibrate(human, judged, spec(), shown=shown)
+    result = bench.calibrate(human, judged, spec(), shown=shown, authors=by_others(human))
     assert result.ungraded_by_judge == 1 and result.cards == 89
     assert not result.calibrated
 
@@ -1735,11 +2127,12 @@ def test_the_calibrate_command_counts_a_shared_default_once(tmp_path, budget, ca
     export = tmp_path / "grades.json"
     export.write_text(json.dumps({"grades": rows}))
     judge = spec(task=bench.CARD_LINES_TASK)
-    (out / "judged-discover_card_lines-sonnet.json").write_text(json.dumps({"spec": judge.__dict__, "by_card": by_card}))
+    (out / "judged-discover_card_lines-opus.json").write_text(json.dumps({"spec": judge.__dict__, "by_card": by_card}))
 
     code = bench.main(["calibrate", "--task", bench.CARD_LINES_TASK, "--items", *paths, "--grades", str(export),
-                       "--owner-grader", "owner", "--judge", "sonnet", "--out-dir", str(out)])
-    saved = json.loads((out / "calibration-discover_card_lines-sonnet.json").read_text())
+                       "--authors", *authors_for(tmp_path, *paths),
+                       "--owner-grader", "owner", "--judge", "opus", "--out-dir", str(out)])
+    saved = json.loads((out / "calibration-discover_card_lines-opus.json").read_text())
     assert code == 1 and saved["calibrated"] is False
     assert (saved["positions"], saved["cards"], saved["repeated_cards"]) == (48, 36, 12)
     assert saved["use_agreement"] == 1.0
@@ -1766,7 +2159,7 @@ def test_the_same_card_under_two_keys_is_asked_once_whether_or_not_the_answer_ca
         return "no json" if "garbled" in text else '{"grade": "keep"}'
 
     clients = StandInClients(answer)
-    out = bench.judge_items(items, spec=spec(), client=clients.anthropic, budget=budget)
+    out = bench.judge_items(items, spec=spec(), client=clients.anthropic, budget=budget, authors=by_others(items))
     assert len(clients.sent) == 3
     assert out["grades"] == {"a/1": "keep", "b/1": "keep"}
     assert out["unreadable"] == ["a/2", "a/3", "b/2", "b/3"]
@@ -1822,7 +2215,7 @@ def test_a_judge_grade_saved_for_one_batch_is_never_reused_for_another_batchs_ca
     judge = spec(task=bench.CARD_LINES_TASK)
 
     agrees = StandInClients(lambda payload: '{"grade": "keep"}')
-    first = bench.judge_items(bench.load_label_items([path_one], task=bench.CARD_LINES_TASK), spec=judge, client=agrees.anthropic, budget=budget)
+    first = bench.judge_items(bench.load_label_items([path_one], task=bench.CARD_LINES_TASK), spec=judge, client=agrees.anthropic, budget=budget, authors=by_others(bench.load_label_items([path_one], task=bench.CARD_LINES_TASK)))
     assert len(agrees.sent) == len(one["items"]) == 12
 
     grades_two = {f"{two['batch_id']}/{key}": grade for key, grade in human_two.items()}
@@ -1834,11 +2227,11 @@ def test_a_judge_grade_saved_for_one_batch_is_never_reused_for_another_batchs_ca
         return json.dumps({"grade": "drop" if grades_two[key] == "keep" else "keep"})
 
     disagrees = StandInClients(inverse)
-    second = bench.judge_items(items_two, spec=judge, client=disagrees.anthropic, budget=budget, known=first["by_card"])
+    second = bench.judge_items(items_two, spec=judge, client=disagrees.anthropic, budget=budget, known=first["by_card"], authors=by_others(items_two))
     assert len(disagrees.sent) == 12, "every card of the second batch is new to the judge"
     assert all(second["grades"][key] != grade for key, grade in grades_two.items())
     loose = bench.CalibrationBar(min_cards=10, min_per_side=4)
-    result = bench.calibrate(grades_two, second["grades"], judge, loose)
+    result = bench.calibrate(grades_two, second["grades"], judge, loose, authors=by_others(grades_two))
     assert not result.calibrated and result.use_agreement == 0.0
 
 
@@ -1850,13 +2243,14 @@ def test_the_calibrate_command_ignores_saved_grades_for_cards_it_is_not_shown(tm
     out.mkdir()
     judge = spec(task=bench.CARD_LINES_TASK)
     saved = {bench.card_digest(item): human_one[item["item_key"]] for item in one["items"]}
-    judged_path = out / "judged-discover_card_lines-sonnet.json"
+    judged_path = out / "judged-discover_card_lines-opus.json"
     judged_path.write_text(json.dumps({"spec": judge.__dict__, "by_card": saved, "grades": {}}))
 
     def calibrate(items, export):
         code = bench.main(["calibrate", "--task", bench.CARD_LINES_TASK, "--items", str(items), "--grades",
-                           str(export), "--owner-grader", "owner", "--judge", "sonnet", "--out-dir", str(out)])
-        return code, json.loads((out / "calibration-discover_card_lines-sonnet.json").read_text())
+                           str(export), "--authors", *authors_for(tmp_path, items),
+                           "--owner-grader", "owner", "--judge", "opus", "--out-dir", str(out)])
+        return code, json.loads((out / "calibration-discover_card_lines-opus.json").read_text())
 
     code, same_batch = calibrate(path_one, export_one)
     assert same_batch["cards"] == 12 and same_batch["use_agreement"] == 1.0
@@ -1877,8 +2271,9 @@ def test_a_persons_grades_for_one_batch_never_count_for_another(tmp_path, budget
 
     out = tmp_path / "bench"
     assert bench.main(["calibrate", "--task", bench.CARD_LINES_TASK, "--items", str(path_two), "--grades",
-                       str(export_one), "--owner-grader", "owner", "--judge", "sonnet", "--out-dir", str(out)]) == 1
-    saved = json.loads((out / "calibration-discover_card_lines-sonnet.json").read_text())
+                       str(export_one), "--authors", *authors_for(tmp_path, path_two),
+                       "--owner-grader", "owner", "--judge", "opus", "--out-dir", str(out)]) == 1
+    saved = json.loads((out / "calibration-discover_card_lines-opus.json").read_text())
     assert saved["cards"] == 0 and saved["ungraded_by_judge"] == 0
 
 
@@ -1897,10 +2292,10 @@ def test_the_same_cards_in_another_order_keep_the_judges_grades_and_drop_the_per
         return json.dumps({"grade": "great" if "set to reach" in title else "dull"})
 
     asked = StandInClients(by_title)
-    saved = bench.judge_items(bench.load_label_items([path_first], task=bench.CARD_LINES_TASK), spec=judge, client=asked.anthropic, budget=budget)
+    saved = bench.judge_items(bench.load_label_items([path_first], task=bench.CARD_LINES_TASK), spec=judge, client=asked.anthropic, budget=budget, authors=by_others(bench.load_label_items([path_first], task=bench.CARD_LINES_TASK)))
     silent = StandInClients(lambda payload: pytest.fail("a card the judge already graded was paid for again"))
     items_again = bench.load_label_items([path_again], task=bench.CARD_LINES_TASK)
-    resumed = bench.judge_items(items_again, spec=judge, client=silent.anthropic, budget=budget, known=saved["by_card"])
+    resumed = bench.judge_items(items_again, spec=judge, client=silent.anthropic, budget=budget, known=saved["by_card"], authors=by_others(items_again))
     assert silent.sent == [] and len(resumed["grades"]) == 12
     for key, item in items_again.items():
         assert resumed["grades"][key] == ("great" if "set to reach" in item["card"]["title"] else "dull")
@@ -1973,11 +2368,12 @@ def test_the_calibrate_command_cannot_qualify_a_judge_on_another_writers_cards(t
     }
     for task in (bench.CARD_LINES_TASK, bench.RODEO_TASK):
         judge = spec(task=task)
-        (out / f"judged-{task}-sonnet.json").write_text(json.dumps({"spec": judge.__dict__, "by_card": agreeing}))
+        (out / f"judged-{task}-opus.json").write_text(json.dumps({"spec": judge.__dict__, "by_card": agreeing}))
 
     def calibrate(task, *paths):
         code = bench.main(["calibrate", "--task", task, "--items", *map(str, paths), "--grades", str(export),
-                           "--owner-grader", "owner", "--judge", "sonnet", "--out-dir", str(out)])
+                           "--authors", *authors_for(tmp_path, *paths),
+                           "--owner-grader", "owner", "--judge", "opus", "--out-dir", str(out)])
         return code, capsys.readouterr()
 
     for task, own, other in ((bench.CARD_LINES_TASK, path_lines, path_rodeo), (bench.RODEO_TASK, path_rodeo, path_lines)):
@@ -1985,9 +2381,9 @@ def test_the_calibrate_command_cannot_qualify_a_judge_on_another_writers_cards(t
         assert code == 2 and "not a batch of" in printed.err, "40 cards across two writers must not pass"
         code, printed = calibrate(task, other)
         assert code == 2 and "not a batch of" in printed.err, "zero cards of the requested writer must not pass"
-        assert not (out / f"calibration-{task}-sonnet.json").exists()
+        assert not (out / f"calibration-{task}-opus.json").exists()
         code, printed = calibrate(task, own)
-        saved = json.loads((out / f"calibration-{task}-sonnet.json").read_text())
+        saved = json.loads((out / f"calibration-{task}-opus.json").read_text())
         assert code == 1 and saved["cards"] == 20 and saved["calibrated"] is False
 
 
@@ -2045,18 +2441,19 @@ def write_calibration_inputs(tmp_path, *, judge_agrees: bool):
     out = tmp_path / "bench"
     out.mkdir(exist_ok=True)
     judged = human if judge_agrees else {key: "keep" for key in human}
-    (out / "judged-guess_rodeo_writer-sonnet.json").write_text(json.dumps({
+    (out / "judged-guess_rodeo_writer-opus.json").write_text(json.dumps({
         "spec": spec().__dict__, "by_card": {bench.card_digest(items[key]): grade for key, grade in judged.items()},
         "grades": {}, "unreadable": [], "stopped": "",
     }))
     return ["calibrate", "--task", bench.RODEO_TASK, "--items", str(batch), "--grades", str(grades),
-            "--owner-grader", "owner", "--judge", "sonnet", "--out-dir", str(out)], out
+            "--authors", *authors_for(tmp_path, batch),
+            "--owner-grader", "owner", "--judge", "opus", "--out-dir", str(out)], out
 
 
 def test_calibrate_reads_saved_judge_grades_and_asks_nobody_without_live(tmp_path, capsys):
     argv, out = write_calibration_inputs(tmp_path, judge_agrees=True)
     assert bench.main(argv) == 0
-    saved = json.loads((out / "calibration-guess_rodeo_writer-sonnet.json").read_text())
+    saved = json.loads((out / "calibration-guess_rodeo_writer-opus.json").read_text())
     assert saved["calibrated"] is True and saved["cards"] == 70
     assert "calibrated" in capsys.readouterr().out
     assert not (out / "spend.json").exists()
@@ -2066,27 +2463,27 @@ def test_calibrate_exits_non_zero_for_a_judge_short_of_the_bar(tmp_path, capsys)
     argv, out = write_calibration_inputs(tmp_path, judge_agrees=False)
     assert bench.main(argv) == 1
     assert "NOT calibrated" in capsys.readouterr().out
-    assert json.loads((out / "calibration-guess_rodeo_writer-sonnet.json").read_text())["calibrated"] is False
+    assert json.loads((out / "calibration-guess_rodeo_writer-opus.json").read_text())["calibrated"] is False
 
 
 def test_judge_grades_saved_for_another_judge_are_not_used(tmp_path):
     argv, out = write_calibration_inputs(tmp_path, judge_agrees=True)
-    argv[argv.index("sonnet")] = "opus"
-    (out / "judged-guess_rodeo_writer-sonnet.json").rename(out / "judged-guess_rodeo_writer-opus.json")
+    argv[argv.index("opus")] = "sonnet"
+    (out / "judged-guess_rodeo_writer-opus.json").rename(out / "judged-guess_rodeo_writer-sonnet.json")
     assert bench.main(argv) == 1
-    assert json.loads((out / "calibration-guess_rodeo_writer-opus.json").read_text())["cards"] == 0
+    assert json.loads((out / "calibration-guess_rodeo_writer-sonnet.json").read_text())["cards"] == 0
 
 
 def test_score_refuses_without_a_passing_calibration_before_it_looks_for_a_key(tmp_path, budget, capsys, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     argv, out = write_calibration_inputs(tmp_path, judge_agrees=False)
     (out / "results.json").write_text(json.dumps(results_for_scoring(budget)))
-    assert bench.main(["score", "--judge", "sonnet", "--out-dir", str(out), "--live"]) == 2
+    assert bench.main(["score", "--judge", "opus", "--out-dir", str(out), "--live"]) == 2
     assert "no calibration" in capsys.readouterr().err
     assert bench.main(argv) == 1
-    assert bench.main(["score", "--judge", "sonnet", "--out-dir", str(out), "--live"]) == 2
+    assert bench.main(["score", "--judge", "opus", "--out-dir", str(out), "--live"]) == 2
     assert "did not reach the bar" in capsys.readouterr().err
-    assert not (out / "scores-sonnet.json").exists()
+    assert not (out / "scores-opus.json").exists()
 
 
 @pytest.mark.parametrize(
@@ -2119,9 +2516,9 @@ def test_run_and_score_ask_nobody_from_a_test_even_with_live(tmp_path, budget, c
     argv, out = write_calibration_inputs(tmp_path, judge_agrees=True)
     assert bench.main(argv) == 0
     (out / "results.json").write_text(json.dumps(results_for_scoring(budget)))
-    assert bench.main(["score", "--judge", "sonnet", "--out-dir", str(out), "--live"]) == 2
+    assert bench.main(["score", "--judge", "opus", "--out-dir", str(out), "--live"]) == 2
     assert reason in capsys.readouterr().err
-    assert not (out / "scores-sonnet.json").exists() and not (out / "spend.json").exists()
+    assert not (out / "scores-opus.json").exists() and not (out / "spend.json").exists()
     assert bench.main([*argv, "--live"]) == 2
     assert reason in capsys.readouterr().err
 
