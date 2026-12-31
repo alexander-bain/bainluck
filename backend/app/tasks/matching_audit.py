@@ -29,6 +29,15 @@ from app.tasks.base import get_task_session
 logger = logging.getLogger(__name__)
 
 
+def _audit_status(asked: int, answered: int) -> str:
+    """``success`` only when a verdict came back for something that was asked (#11042).
+
+    A run whose every verdict was refused finds no issues, and so does a clean one.
+    The first checked nothing and must not read as the second.
+    """
+    return "no_verdicts" if asked and not answered else "success"
+
+
 # =========================================================================
 # Audit 1: Canonical Key Dedup
 # =========================================================================
@@ -40,6 +49,7 @@ async def _audit_canonical_keys_impl(limit: int = 50) -> dict:
 
     findings = []
     sampled = 0
+    asked = answered = 0
 
     async with get_task_session() as session:
         # Phase 1: Verify existing groups (false positive detection)
@@ -107,9 +117,11 @@ async def _audit_canonical_keys_impl(limit: int = 50) -> dict:
                 "\"suggested_rule\": \"deterministic rule to prevent this, or null\"}"
             )
 
+            asked += 1
             result = llm.audit_match(prompt)
             if not result:
                 continue
+            answered += 1
 
             if not result.get("same_market", True):
                 findings.append({
@@ -194,9 +206,11 @@ async def _audit_canonical_keys_impl(limit: int = 50) -> dict:
                 "\"suggested_rule\": \"rule_or_null\"}"
             )
 
+            asked += 1
             result = llm.audit_match(prompt)
             if not result:
                 continue
+            answered += 1
 
             matched_key = result.get("matches_key")
             if matched_key and matched_key != "null" and result.get("confidence", 0) >= 0.7:
@@ -220,17 +234,21 @@ async def _audit_canonical_keys_impl(limit: int = 50) -> dict:
                 "audit_type": "canonical_key",
                 "run_at": datetime.now(timezone.utc).isoformat(),
                 "sampled": sampled,
+                "asked": asked,
+                "answered": answered,
                 "issues_found": len(findings),
                 "findings": findings,
             },
-            explanation=f"Canonical key audit: {sampled} sampled, {len(findings)} issues found",
+            explanation=f"Canonical key audit: {sampled} sampled, {answered} of {asked} checks answered, {len(findings)} issues found",
             expires_at=datetime.now(timezone.utc) + timedelta(days=7),
         )
         session.add(audit_row)
 
     return {
-        "status": "success",
+        "status": _audit_status(asked, answered),
         "sampled": sampled,
+        "asked": asked,
+        "answered": answered,
         "issues_found": len(findings),
         "findings": findings[:20],  # Limit response size
     }
@@ -247,6 +265,7 @@ async def _audit_prediction_market_links_impl(limit: int = 50) -> dict:
 
     findings = []
     sampled = 0
+    asked = answered = 0
 
     async with get_task_session() as session:
         # Phase 1: Verify existing links (false link detection)
@@ -274,9 +293,11 @@ async def _audit_prediction_market_links_impl(limit: int = 50) -> dict:
                 "\"suggested_rule\": \"rule_or_null\"}"
             )
 
+            asked += 1
             result = llm.audit_match(prompt)
             if not result:
                 continue
+            answered += 1
 
             if not result.get("correct_link", True):
                 findings.append({
@@ -327,9 +348,11 @@ async def _audit_prediction_market_links_impl(limit: int = 50) -> dict:
                 "\"suggested_rule\": \"rule_or_null\"}"
             )
 
+            asked += 1
             result = llm.audit_match(prompt)
             if not result:
                 continue
+            answered += 1
 
             if result.get("is_game_level") and result.get("confidence", 0) >= 0.7:
                 findings.append({
@@ -354,17 +377,21 @@ async def _audit_prediction_market_links_impl(limit: int = 50) -> dict:
                 "audit_type": "prediction_market_link",
                 "run_at": datetime.now(timezone.utc).isoformat(),
                 "sampled": sampled,
+                "asked": asked,
+                "answered": answered,
                 "issues_found": len(findings),
                 "findings": findings,
             },
-            explanation=f"Prediction market link audit: {sampled} sampled, {len(findings)} issues found",
+            explanation=f"Prediction market link audit: {sampled} sampled, {answered} of {asked} checks answered, {len(findings)} issues found",
             expires_at=datetime.now(timezone.utc) + timedelta(days=7),
         )
         session.add(audit_row)
 
     return {
-        "status": "success",
+        "status": _audit_status(asked, answered),
         "sampled": sampled,
+        "asked": asked,
+        "answered": answered,
         "issues_found": len(findings),
         "findings": findings[:20],
     }
@@ -389,6 +416,7 @@ async def _audit_related_futures_impl(limit: int = 30) -> dict:
 
     findings = []
     sampled = 0
+    asked = answered = 0
 
     async with get_task_session() as session:
         # Phase 1: Coverage check — do major-sport events have championship futures?
@@ -463,9 +491,11 @@ async def _audit_related_futures_impl(limit: int = 30) -> dict:
                     "\"suggested_rule\": \"rule_or_null\"}"
                 )
 
+                asked += 1
                 result = llm.audit_match(prompt)
                 if not result:
                     continue
+                answered += 1
 
                 if not result.get("home_coverage_ok", True) or not result.get("away_coverage_ok", True):
                     findings.append({
@@ -517,9 +547,11 @@ async def _audit_related_futures_impl(limit: int = 30) -> dict:
                 "\"suggested_rule\": \"rule_or_null\"}"
             )
 
+            asked += 1
             result = llm.audit_match(prompt)
             if not result:
                 continue
+            answered += 1
 
             team_name = result.get("team_name")
             if team_name and team_name != "null" and result.get("confidence", 0) >= 0.8:
@@ -544,17 +576,21 @@ async def _audit_related_futures_impl(limit: int = 30) -> dict:
                 "audit_type": "related_futures",
                 "run_at": datetime.now(timezone.utc).isoformat(),
                 "sampled": sampled,
+                "asked": asked,
+                "answered": answered,
                 "issues_found": len(findings),
                 "findings": findings,
             },
-            explanation=f"Related futures audit: {sampled} sampled, {len(findings)} issues found",
+            explanation=f"Related futures audit: {sampled} sampled, {answered} of {asked} checks answered, {len(findings)} issues found",
             expires_at=datetime.now(timezone.utc) + timedelta(days=7),
         )
         session.add(audit_row)
 
     return {
-        "status": "success",
+        "status": _audit_status(asked, answered),
         "sampled": sampled,
+        "asked": asked,
+        "answered": answered,
         "issues_found": len(findings),
         "findings": findings[:20],
     }

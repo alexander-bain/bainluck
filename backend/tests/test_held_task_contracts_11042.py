@@ -29,6 +29,7 @@ import asyncio
 import functools
 import inspect
 import json
+import sys
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -490,6 +491,91 @@ def test_the_audit_script_reads_only_a_finished_object(monkeypatch, capsys):
             client_answering(monkeypatch, answer)
             assert script.ask_llm_judge("Return JSON") is None
     assert "stopped: length" in capsys.readouterr().out
+
+
+def _audit_script():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("audit_script", BACKEND / "scripts/audit_matching_quality.py")
+    script = importlib.util.module_from_spec(spec)
+    sys.modules["audit_script"] = script  # its dataclasses look their module up
+    spec.loader.exec_module(script)
+    return script
+
+
+LABEL_ANSWER = {"judgments": [{"item_number": 1, "verdict": "misleading", "reason": "Vague", "suggestion": None}]}
+TEAM_ANSWER = {"judgments": [{"item_number": 1, "verdict": "incorrect", "issue": "wrong_team", "reason": "Rival"}]}
+
+
+def _audit_run(monkeypatch, tmp_path, capsys, label, team, *flags):
+    """One offline ``--compare --save`` run of the script over one invented item."""
+    script = _audit_script()
+    future = {"clean_label": "Cup", "market_name": "River Cup", "outcome_name": "Marlow Owls", "source": "s",
+              "_team": "Marlow Owls", "_side": "home", "display_category": "Title"}
+
+    def detail(event, report, verbose, skip_llm):
+        if not skip_llm:
+            script.check_label_clarity_llm([future], "sport", report, verbose)
+            script.check_team_matching_llm([future], "Marlow Owls", "Tarn Foxes", "sport", report, verbose)
+
+    replies = iter((label, team))
+    monkeypatch.setattr(script, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(script, "find_audit_event", lambda _id: {"id": 1})
+    monkeypatch.setattr(script, "audit_event_detail", detail)
+    monkeypatch.setattr(script, "ask_llm_judge", lambda _prompt: next(replies))
+    monkeypatch.setattr(script.time, "sleep", lambda _s: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    monkeypatch.setattr(sys, "argv", ["audit", "--skip-grid", "--compare", "--save", *flags])
+    script.main()
+    return capsys.readouterr().out, json.loads((tmp_path / "latest.json").read_text())
+
+
+@pytest.mark.parametrize("label, team, lost", [
+    (LABEL_ANSWER, None, 1),
+    (None, None, 2),
+    ({"judgments": None}, {"judgments": []}, 2),
+    ({"judgments": [{"item_number": "1", "verdict": "misleading"}]}, TEAM_ANSWER, 1),
+    ({"judgments": [{"item_number": True, "verdict": "misleading"}]}, TEAM_ANSWER, 1),
+    ({"judgments": [{"item_number": 1, "verdict": "mislabeled"}]}, TEAM_ANSWER, 1),
+    ({"judgments": LABEL_ANSWER["judgments"] * 2}, TEAM_ANSWER, 1),
+    ({"judgments": ["1"]}, TEAM_ANSWER, 1),
+])
+def test_an_audit_check_that_did_not_finish_fixes_nothing(monkeypatch, tmp_path, capsys, label, team, lost):
+    """The Checker's case: a cut-short check read as fixed and became the next baseline."""
+    _, first = _audit_run(monkeypatch, tmp_path, capsys, LABEL_ANSWER, TEAM_ANSWER)
+    assert first["health_score"] == 87 and first["summary"]["total"] == 2 and first["unchecked"] == {}
+
+    said, kept = _audit_run(monkeypatch, tmp_path, capsys, label, team)
+    assert kept == first and "Baseline NOT saved" in said
+    assert "FIXED" not in said and f"NOT RECHECKED: {lost}" in said and "partial:" in said
+
+    said, _ = _audit_run(monkeypatch, tmp_path, capsys, LABEL_ANSWER, TEAM_ANSWER)
+    assert "NEW findings" not in said and "Persistent: 2" in said
+
+
+def test_a_finished_clean_audit_still_says_fixed(monkeypatch, tmp_path, capsys):
+    _audit_run(monkeypatch, tmp_path, capsys, LABEL_ANSWER, TEAM_ANSWER)
+    clean = ({"judgments": [{"item_number": 1, "verdict": "clear"}]}, {"judgments": [{"item_number": 1, "verdict": "correct"}]})
+    said, saved = _audit_run(monkeypatch, tmp_path, capsys, *clean)
+    assert "FIXED since last run: 2" in said and saved["health_score"] == 100
+
+
+def test_a_run_that_skips_the_judge_says_so(monkeypatch, tmp_path, capsys):
+    _audit_run(monkeypatch, tmp_path, capsys, LABEL_ANSWER, TEAM_ANSWER)
+    said, saved = _audit_run(monkeypatch, tmp_path, capsys, None, None, "--skip-llm")
+    assert "FIXED" not in said and "NOT RECHECKED: 2" in said and set(saved["unchecked"].values()) == {"skipped"}
+    said, _ = _audit_run(monkeypatch, tmp_path, capsys, LABEL_ANSWER, TEAM_ANSWER)
+    assert "NEW findings" not in said and "Not comparable: 2" in said
+
+
+def test_a_server_audit_counts_what_was_answered():
+    from app.tasks import matching_audit
+
+    assert matching_audit._audit_status(2, 0) == "no_verdicts"
+    assert matching_audit._audit_status(2, 1) == matching_audit._audit_status(0, 0) == "success"
+    source = inspect.getsource(matching_audit)
+    assert source.count("asked += 1") == source.count("answered += 1") == source.count("llm.audit_match(prompt)") == 6
+    assert source.count('"status": _audit_status(asked, answered)') == 3
 
 
 @pytest.mark.parametrize("field", ["entities", "hook_facts"])

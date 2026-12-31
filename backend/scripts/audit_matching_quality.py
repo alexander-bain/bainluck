@@ -84,6 +84,9 @@ class AuditReport:
     event_name: str = ""
     grid_league: str = ""
     findings: list = field(default_factory=list)
+    #: Checks that ran no verdict, or not all of them: ``skipped`` was asked for,
+    #: ``incomplete`` was not. A finding of theirs that is absent is unknown, not fixed.
+    unchecked: dict = field(default_factory=dict)
 
     def add(self, finding: AuditFinding):
         self.findings.append(finding)
@@ -126,7 +129,9 @@ class AuditReport:
         # Health score with delta
         score = self.health_score
         score_line = f"Health Score: {score}/100"
-        if baseline:
+        if self.unchecked:
+            score_line += f"  (partial: {', '.join(sorted(self.unchecked))} not fully checked)"
+        if baseline and set(self.unchecked) == set(baseline.get("unchecked", {})):
             prev_score = baseline.get("health_score", 100)
             delta = score - prev_score
             arrow = "↑" if delta > 0 else "↓" if delta < 0 else "→"
@@ -147,6 +152,21 @@ class AuditReport:
             fixed = prev_fps - curr_fps
             new = curr_fps - prev_fps
             persistent = prev_fps & curr_fps
+
+            # A check that did not finish cannot say a finding is gone, and one the
+            # last run did not finish cannot say a finding is new (#11042).
+            checks = {_fingerprint_from_dict(pf): pf.get("check") for pf in baseline.get("findings", [])}
+            unknown = {fp for fp in fixed if checks.get(fp) in self.unchecked}
+            fixed -= unknown
+            was_unchecked = set(baseline.get("unchecked", {}))
+            first = {_fingerprint(f) for f in self.findings if f.check in was_unchecked} & new
+            new -= first
+            if unknown:
+                lines.append(f"❔ NOT RECHECKED: {len(unknown)} (their check did not finish this run)")
+                lines.append("")
+            if first:
+                lines.append(f"❔ Not comparable: {len(first)} (the last run did not finish this check)")
+                lines.append("")
 
             if fixed:
                 lines.append(f"✅ FIXED since last run: {len(fixed)}")
@@ -195,6 +215,7 @@ class AuditReport:
             "event_name": self.event_name,
             "grid_league": self.grid_league,
             "health_score": self.health_score,
+            "unchecked": dict(sorted(self.unchecked.items())),
             "summary": {
                 "total": len(self.findings),
                 "critical": self.critical_count,
@@ -568,6 +589,23 @@ def check_cross_source_display_dupes(all_futures: list, team_name: str, report: 
 # RELATED FUTURES: LLM checks
 # ---------------------------------------------------------------------------
 
+def _batch_judgments(result: Optional[dict], size: int, verdicts: tuple) -> Optional[list]:
+    """The batch's judgments, one per item asked about, or ``None`` when they are not that.
+
+    An item with no judgment, two, or a verdict word the prompt did not offer was not
+    judged. Reading it as fine is how a cut-short batch became a clean one.
+    """
+    rows = result.get("judgments") if isinstance(result, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(j, dict) for j in rows):
+        return None
+    numbers = [j.get("item_number") for j in rows]
+    if any(type(n) is not int for n in numbers) or sorted(numbers) != list(range(1, size + 1)):
+        return None
+    if any(j.get("verdict") not in verdicts for j in rows):
+        return None
+    return rows
+
+
 def check_label_clarity_llm(futures: list, sport_key: str, report: AuditReport, verbose: bool):
     """Ask LLM to evaluate whether market labels are clear to a casual fan."""
     # Collect unique clean_labels
@@ -625,12 +663,14 @@ Return a JSON object with key "judgments" — an array of objects, one per item:
   "reason": string (1 sentence)
 """
 
-        result = ask_llm_judge(prompt)
-        if not result:
+        judgments = _batch_judgments(ask_llm_judge(prompt), len(batch), ("clear", "unclear", "misleading"))
+        if judgments is None:
+            print("  label_clarity: a batch came back without a verdict for every item; not counted")
+            report.unchecked["label_clarity"] = "incomplete"
             continue
 
-        for j in result.get("judgments", []):
-            item_num = j.get("item_number", 0)
+        for j in judgments:
+            item_num = j["item_number"]
             if 1 <= item_num <= len(batch):
                 item = batch[item_num - 1]
                 verdict = j.get("verdict", "clear")
@@ -732,12 +772,14 @@ Return JSON with key "judgments" — array of objects:
   "reason": string (1 sentence)
 """
 
-        result = ask_llm_judge(prompt)
-        if not result:
+        judgments = _batch_judgments(ask_llm_judge(prompt), len(batch), ("correct", "incorrect", "uncertain"))
+        if judgments is None:
+            print("  team_matching: a batch came back without a verdict for every item; not counted")
+            report.unchecked["team_matching"] = "incomplete"
             continue
 
-        for j in result.get("judgments", []):
-            item_num = j.get("item_number", 0)
+        for j in judgments:
+            item_num = j["item_number"]
             if 1 <= item_num <= len(batch):
                 f = batch[item_num - 1]
                 verdict = j.get("verdict", "uncertain")
@@ -1414,6 +1456,8 @@ Examples:
         sys.exit(1)
 
     report = AuditReport(grid_league=args.grid)
+    if args.skip_llm or args.skip_event:
+        report.unchecked = {"label_clarity": "skipped", "team_matching": "skipped"}
 
     # --- Event audit ---
     if not args.skip_event:
@@ -1440,7 +1484,9 @@ Examples:
         print(report.summary(baseline=baseline))
 
     # --- Save baseline ---
-    if args.save:
+    if args.save and "incomplete" in report.unchecked.values():
+        print("Baseline NOT saved: a check did not finish, so the last baseline is kept")
+    elif args.save:
         path = save_baseline(report)
         print(f"Baseline saved: {path}")
 
