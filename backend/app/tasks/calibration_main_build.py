@@ -3107,14 +3107,26 @@ def classify_futures_restage_catchup(
     if not has_served:
         return True, "no_served_bank"
 
-    committed_count = len(committed) if isinstance(committed, list) else 0
-    # Wait for the next scheduled publish pass to promote a completed rebuild bank.
-    if (
-        isinstance(planned, list)
-        and len(planned) > 0
-        and committed_count >= len(planned)
-    ):
-        return False, "rebuild_ready_to_promote"
+    planned_set = (
+        {u for u in planned if isinstance(u, str)}
+        if isinstance(planned, list)
+        else set()
+    )
+    committed_set = (
+        {u for u in committed if isinstance(u, str)}
+        if isinstance(committed, list)
+        else set()
+    )
+    # Wait for the next scheduled publish pass once every unit in the current
+    # rebuild plan is banked (never compare against len(served), which misses
+    # refinements that expand a 128-unit served bank into e.g. 131 planned units).
+    if planned_set:
+        if planned_set.issubset(committed_set):
+            return False, "rebuild_ready_to_promote"
+        if committed_set:
+            return True, "restage_in_flight"
+    elif committed_set:
+        return True, "restage_in_flight"
 
     ref = time.time() if now_epoch is None else float(now_epoch)
     served_fresh = (
@@ -3124,12 +3136,10 @@ def classify_futures_restage_catchup(
         and (ref - float(served_at)) <= RESTAGE_FRESH_MAX_AGE_S
     )
     drift_zero = isinstance(drift, int) and not isinstance(drift, bool) and drift == 0
-    if served_fresh and drift_zero and committed_count == 0:
+    if served_fresh and drift_zero and not committed_set:
         return False, "bank_complete"
-    if drift_zero and committed_count >= len(served):
-        return False, "bank_complete"
-    if committed_count < len(served) and (not served_fresh or not drift_zero):
-        return True, "restage_in_flight"
+    if not served_fresh or not drift_zero:
+        return True, "restage_in_flight" if committed_set else "served_stale_or_drifted"
     return True, "served_stale_or_drifted"
 
 

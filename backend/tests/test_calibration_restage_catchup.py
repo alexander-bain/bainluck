@@ -83,6 +83,48 @@ def test_classify_restage_catchup_fails_closed_when_unreadable():
     ) == (False, "cursor_unreadable")
 
 
+def test_classify_restage_catchup_refinement_continues_past_old_served_count():
+    """128 served units refined to 131 planned units must keep running at 128-130."""
+    served = [f"u-{i}" for i in range(128)]
+    planned = [f"u-{i}" for i in range(131)]
+    for banked in (126, 127, 128, 129, 130):
+        payload = {
+            "served_units": served,
+            "planned_units": planned,
+            "committed_units": planned[:banked],
+            "roster_drift_units": 0,
+            "served_at": NOW - 600,
+        }
+        assert cmb.classify_futures_restage_catchup("ok", payload, now_epoch=NOW) == (
+            True,
+            "restage_in_flight",
+        )
+
+    ready_payload = {
+        "served_units": served,
+        "planned_units": planned,
+        "committed_units": planned,
+        "roster_drift_units": 0,
+        "served_at": NOW - 600,
+    }
+    assert cmb.classify_futures_restage_catchup("ok", ready_payload, now_epoch=NOW) == (
+        False,
+        "rebuild_ready_to_promote",
+    )
+
+    # Same cardinality (128) with one mismatched unit ID outside planned_units stays in flight.
+    mismatched_payload = {
+        "served_units": served,
+        "planned_units": served,
+        "committed_units": served[:-1] + ["u-foreign"],
+        "roster_drift_units": 0,
+        "served_at": NOW - 600,
+    }
+    assert cmb.classify_futures_restage_catchup(
+        "ok", mismatched_payload, now_epoch=NOW
+    ) == (True, "restage_in_flight")
+
+
 def test_classify_restage_catchup_runs_when_missing_or_empty_served():
     assert cmb.classify_futures_restage_catchup("missing", None, now_epoch=NOW) == (
         True,
@@ -217,6 +259,89 @@ async def test_rebuild_futures_stands_down_when_overlap_lock_held(monkeypatch):
     assert staged.await_count == 0
 
 
+@pytest.mark.asyncio
+async def test_rebuild_futures_skips_on_locked_reread_refusal(monkeypatch):
+    monkeypatch.setattr(
+        cmb,
+        "read_futures_restage_catchup_decision",
+        AsyncMock(return_value=(True, "restage_in_flight", {"served_units": 544})),
+    )
+    runner = SimpleNamespace(
+        checkpoint_reason="fresh",
+        ledger=SimpleNamespace(
+            stages={
+                "staged:cursor_refuse": 0,
+                "staged:cursor_reason:version_mismatch": 0,
+            }
+        ),
+        tag_rebuild_session=AsyncMock(),
+    )
+    monkeypatch.setattr(cmb, "build_runner", AsyncMock(return_value=(runner, "fresh")))
+
+    @contextlib.asynccontextmanager
+    async def _session():
+        yield SimpleNamespace(execute=AsyncMock())
+
+    import app.tasks.base as base_mod
+    import app.tasks.task_checkpoint as tc_mod
+
+    monkeypatch.setattr(base_mod, "get_task_session", _session)
+    monkeypatch.setattr(tc_mod, "try_acquire_overlap_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(tc_mod, "release_overlap_lock", AsyncMock())
+    monkeypatch.setattr(pc, "_run_staged_futures", AsyncMock(return_value=None))
+
+    res = await pc._rebuild_futures_calibration_bank()
+    assert res["status"] == "skipped"
+    assert res["reason"] == "cursor_refused:version_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_rebuild_futures_fails_on_unbanked_or_missing_beat_gauge(monkeypatch):
+    monkeypatch.setattr(
+        cmb,
+        "read_futures_restage_catchup_decision",
+        AsyncMock(return_value=(True, "restage_in_flight", {"served_units": 544})),
+    )
+    import app.tasks.base as base_mod
+    import app.tasks.task_checkpoint as tc_mod
+
+    @contextlib.asynccontextmanager
+    async def _session():
+        yield SimpleNamespace(execute=AsyncMock())
+
+    monkeypatch.setattr(base_mod, "get_task_session", _session)
+    monkeypatch.setattr(tc_mod, "try_acquire_overlap_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(tc_mod, "release_overlap_lock", AsyncMock())
+    monkeypatch.setattr(pc, "_run_staged_futures", AsyncMock(return_value=None))
+
+    # Case 1: unbanked completions > 0 even if gauge is present.
+    runner_unbanked = SimpleNamespace(
+        checkpoint_reason="fresh",
+        ledger=SimpleNamespace(
+            stages={"staged:rebuild_units_this_beat": 2, "staged:units_done": 34}
+        ),
+        tag_rebuild_session=AsyncMock(),
+    )
+    monkeypatch.setattr(cmb, "build_runner", AsyncMock(return_value=(runner_unbanked, "fresh")))
+    monkeypatch.setattr(cmb, "unbanked_unit_completions", lambda: 1)
+    res1 = await pc._rebuild_futures_calibration_bank()
+    assert res1["status"] == "failed"
+    assert res1["reason"] == "cursor_save_failed"
+    assert res1["unbanked_completions"] == 1
+
+    # Case 2: missing staged:rebuild_units_this_beat gauge.
+    runner_missing_gauge = SimpleNamespace(
+        checkpoint_reason="fresh",
+        ledger=SimpleNamespace(stages={}),
+        tag_rebuild_session=AsyncMock(),
+    )
+    monkeypatch.setattr(cmb, "build_runner", AsyncMock(return_value=(runner_missing_gauge, "fresh")))
+    monkeypatch.setattr(cmb, "unbanked_unit_completions", lambda: 0)
+    res2 = await pc._rebuild_futures_calibration_bank()
+    assert res2["status"] == "failed"
+    assert res2["reason"] == "cursor_save_failed"
+
+
 def test_beat_schedule_wiring_and_disable_switch():
     assert "app.tasks.rebuild_futures_calibration_bank" in HEAVY_TASKS
     entry = celery_app.conf.beat_schedule[CALIBRATION_RESTAGE_BEAT_ENTRY]
@@ -225,7 +350,8 @@ def test_beat_schedule_wiring_and_disable_switch():
     assert entry["schedule"].minute == {15}
     # Clear of 03:07-05:42 Daily card writes, 06:40-08:00 sentinels,
     # 10:05-10:58 backup, 11:00/11:30 precomputes, 12:15 main publish, and 01/07/13/19.
-    assert entry["schedule"].hour == {2, 4, 8, 9, 14, 15, 16, 17}
+    assert entry["schedule"].hour == {2, 8, 9, 14, 15, 16, 17, 18}
+    assert entry["schedule"].hour.isdisjoint({3, 4, 5, 6, 7, 10, 11, 12, 13, 19})
 
     sched = {
         CALIBRATION_BEAT_ENTRY: {"task": "app.tasks.precompute_calibration_main"},

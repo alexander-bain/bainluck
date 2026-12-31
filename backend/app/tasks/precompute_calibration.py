@@ -10666,6 +10666,7 @@ async def _rebuild_futures_calibration_bank() -> dict:
     from app.tasks.calibration_main_build import (
         build_runner,
         read_futures_restage_catchup_decision,
+        unbanked_unit_completions,
     )
     from app.tasks.task_checkpoint import release_overlap_lock, try_acquire_overlap_lock
     from app.utils.calibration_phase_ledger import MAIN_BUILD_TASK, REFUSE
@@ -10711,15 +10712,59 @@ async def _rebuild_futures_calibration_bank() -> dict:
             await release_overlap_lock(db, MAIN_BUILD_TASK)
 
     elapsed_ms = int((time.monotonic() - started) * 1000)
+    stages = runner.ledger.stages
+    rebuild_units = int(stages.get("staged:rebuild_units_this_beat", 0) or 0)
+    units_done = int(stages.get("staged:units_done", 0) or 0)
+    units_planned = int(stages.get("staged:units_planned", 0) or 0)
+    if "staged:cursor_refuse" in stages:
+        refuse_reason = next(
+            (
+                key.removeprefix("staged:cursor_reason:")
+                for key in stages
+                if key.startswith("staged:cursor_reason:")
+            ),
+            "cursor_refused",
+        )
+        logger.info(
+            "calibration restage catch-up: skipped after locked reread (%s)",
+            refuse_reason,
+        )
+        return {
+            "status": "skipped",
+            "reason": f"cursor_refused:{refuse_reason}",
+            "elapsed_ms": elapsed_ms,
+            "rebuild_units_this_beat": rebuild_units,
+            "units_done": units_done,
+            "units_planned": units_planned,
+            **counts,
+        }
+
+    unbanked = int(unbanked_unit_completions() or 0)
+    if unbanked > 0 or "staged:rebuild_units_this_beat" not in stages:
+        logger.warning(
+            "calibration restage catch-up: cursor save failed "
+            "(unbanked=%s, has_beat_gauge=%s)",
+            unbanked,
+            "staged:rebuild_units_this_beat" in stages,
+        )
+        return {
+            "status": "failed",
+            "reason": "cursor_save_failed",
+            "elapsed_ms": elapsed_ms,
+            "unbanked_completions": unbanked,
+            "rebuild_units_this_beat": rebuild_units,
+            "units_done": units_done,
+            "units_planned": units_planned,
+            **counts,
+        }
+
     return {
         "status": "ok",
         "reason": reason,
         "elapsed_ms": elapsed_ms,
-        "rebuild_units_this_beat": int(
-            runner.ledger.stages.get("staged:rebuild_units_this_beat", 0) or 0
-        ),
-        "units_done": int(runner.ledger.stages.get("staged:units_done", 0) or 0),
-        "units_planned": int(runner.ledger.stages.get("staged:units_planned", 0) or 0),
+        "rebuild_units_this_beat": rebuild_units,
+        "units_done": units_done,
+        "units_planned": units_planned,
         **counts,
     }
 

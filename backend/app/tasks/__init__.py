@@ -11740,7 +11740,7 @@ celery_app.conf.beat_schedule = {
         # 10:05-10:58 nightly DB backup, 11:00/11:30 heavy admin precomputes,
         # 12:15 main publish, and 01/07/13/19 time-horizon/fair-fight precomputes.
         # Self-extinguishing: exits idle in <10 ms once the served bank is caught up.
-        "schedule": crontab(minute=15, hour="2,4,8,9,14,15,16,17"),
+        "schedule": crontab(minute=15, hour="2,8,9,14,15,16,17,18"),
         "options": {"queue": "heavy"},
     },
     "prewarm-calibration-examples": {
