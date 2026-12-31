@@ -574,11 +574,127 @@ def test_no_wording_lets_a_number_through_on_an_outcome_it_is_not():
     assert accepted_true >= 6 * 10
 
 
+YES_NO = [("Yes", 37.0), ("No", 63.0)]
+BOTH_SIDES = [
+    "{a} rose to {x}% while {b} fell to {y}%.",
+    "{a} at {x}%, {b} at {y}%",
+    "{a} at {x}% and {b} at {y}%",
+    "{a}: {x}%, {b}: {y}%",
+    "{a} {x}%, {b} {y}%",
+]
+
+
 def test_on_a_yes_no_board_the_percent_is_the_markets_own():
-    handed = [("Yes", 37.0), ("No", 63.0)]
-    assert bench.reader_text_faults(["Up to 37% this week."], handed=handed) == []
-    assert bench.reader_text_faults(["Yes climbs to 63%."], handed=handed) == ["percent_on_wrong_outcome:63"]
-    assert bench.reader_text_faults(["Up to 38% this week."], handed=handed) == ["percent_not_handed:38"]
+    assert bench.reader_text_faults(["Up to 37% this week."], handed=YES_NO) == []
+    assert bench.reader_text_faults(["Yes climbs to 63%."], handed=YES_NO) == ["percent_on_wrong_outcome:63"]
+    assert bench.reader_text_faults(["Up to 38% this week."], handed=YES_NO) == ["percent_not_handed:38"]
+    # with no side named, the number is the card's own: the Yes percent it shows
+    assert bench.reader_text_faults(["Now at 63%."], handed=YES_NO) == ["percent_on_wrong_outcome:63"]
+    assert bench.reader_text_faults(["63% for No"], handed=YES_NO) == []
+    # "no" is an ordinary word; only a capital makes it the outcome
+    assert bench.reader_text_faults(["There is no change at 37%."], handed=YES_NO) == []
+    assert bench.reader_text_faults(["Yes is at 37%. No is at 63%."], handed=YES_NO) == []
+    # a figure from the market's own wording is not taken for a side's percent
+    title = "Will turnout stay above 63%?"
+    assert bench.reader_text_faults(["Turnout stays above 63%"], source_text=title, handed=YES_NO) == []
+    assert bench.reader_text_faults(["Turnout stays above 63%"], handed=YES_NO) == ["percent_on_wrong_outcome:63"]
+
+
+@pytest.mark.parametrize("wording", BOTH_SIDES)
+@pytest.mark.parametrize("first, second", [(YES_NO[0], YES_NO[1]), (YES_NO[1], YES_NO[0])], ids=["yes first", "no first"])
+def test_a_line_naming_both_sides_of_a_yes_no_card_cannot_swap_them(wording, first, second):
+    """The Checker's case: both orders, five wordings, the swap and the correct control."""
+    (a, a_pct), (b, b_pct) = first, second
+    right = wording.format(a=a, x=int(a_pct), b=b, y=int(b_pct))
+    swapped = wording.format(a=a, x=int(b_pct), b=b, y=int(a_pct))
+    assert bench.reader_text_faults([right], handed=YES_NO) == []
+    assert bench.reader_text_faults([swapped], handed=YES_NO) == [
+        "percent_on_wrong_outcome:37", "percent_on_wrong_outcome:63",
+    ]
+
+
+def test_a_yes_no_card_that_contradicts_itself_never_reaches_the_judge_or_the_blind_batch(budget):
+    """Through the real two-line writer checks, beside a card showing Yes 37% and No 63%."""
+    swapped, correct = "Yes rose to 63% while No fell to 37%.", "Yes rose to 37% while No fell to 63%."
+    title = "Marlow Owls to reach the 2021 Summit Series"
+
+    def answer(payload):
+        line = swapped if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else correct
+        return json.dumps({"name_line": title, "second_line": line})
+
+    results = run(bench.CARD_LINES_TASK, [lines_input()], StandInClients(answer), budget)
+    assert results["rows"]["7001/sonnet"]["status"] == "rejected"
+    assert results["rows"]["7001/sonnet"]["faults"] == ["percent_on_wrong_outcome:37", "percent_on_wrong_outcome:63"]
+    assert results["rows"]["7001/default"]["status"] == "written"
+
+    judge = spec(task=bench.CARD_LINES_TASK)
+    judged = []
+
+    def grade(item):
+        judged.append(item["card"]["headline"])
+        return "keep"
+
+    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
+    assert judged == [correct] and "sonnet" not in scores
+    with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
+        bench.build_pair_manifest(results, challenger="sonnet")
+    public, _ = bench.build_pair_manifest(results, challenger="default-low")
+    assert swapped not in json.dumps(public)
+    assert {row["percent"] for item in public["items"] for row in item["card"]["preview_rows"]} == {37, 63}
+
+
+# --- one input per market -----------------------------------------------------
+
+
+def test_two_inputs_with_one_id_are_refused_before_anything_is_asked(tmp_path, budget):
+    """The Checker's case: a repeated id left one row for two inputs, paid twice and paired twice."""
+    clients = StandInClients(lambda payload: GOOD_LINES)
+    twice = [lines_input(), lines_input()]
+    with pytest.raises(bench.BenchmarkRefused, match="share the id 7001"):
+        run(bench.CARD_LINES_TASK, twice, clients, budget)
+    assert clients.sent == []
+    with pytest.raises(bench.BenchmarkRefused, match="share the id 9001"):
+        run(bench.RODEO_TASK, [rodeo_input(), {**rodeo_input(), "outcome_name": "No"}], clients, budget)
+    assert clients.sent == []
+
+    frozen = tmp_path / "frozen.json"
+    frozen.write_text(json.dumps({"task": bench.CARD_LINES_TASK, "frozen_at": "2021-01-05T12:00:00Z", "inputs": twice}))
+    task, frozen_at, inputs = bench.load_frozen_inputs(frozen)
+    with pytest.raises(bench.BenchmarkRefused, match="share the id 7001"):
+        bench.run_writers(task, inputs, bench.candidates_for(task), clients=clients.both(), budget=budget,
+                          frozen_at=frozen_at)
+    assert clients.sent == []
+
+
+def test_results_that_carry_a_repeated_id_are_not_scored_or_paired(budget):
+    results = run(bench.CARD_LINES_TASK, [lines_input()], StandInClients(lambda payload: GOOD_LINES), budget)
+    doubled = {**results, "frozen": [*results["frozen"], *results["frozen"]]}
+    judge = spec(task=bench.CARD_LINES_TASK)
+    with pytest.raises(bench.BenchmarkRefused, match="share the id 7001"):
+        bench.score_writers(doubled, judge=never_asked, spec=judge, calibration=passing_calibration(judge))
+    with pytest.raises(bench.BenchmarkRefused, match="share the id 7001"):
+        bench.build_pair_manifest(doubled, challenger="sonnet")
+
+
+def test_distinct_inputs_each_keep_their_own_answers_and_their_own_pair(budget):
+    inputs = [lines_input(7002, "Will the Tessaly Herons reach the 2021 Summit Series?"), lines_input()]
+
+    def answer(payload):
+        club = "Tessaly Herons" if "Tessaly Herons" in payload["messages"][0]["content"] else "Marlow Owls"
+        lead = "set to reach" if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else "to reach"
+        return json.dumps({"name_line": f"{club} {lead} the 2021 Summit Series", "second_line": ""})
+
+    clients = StandInClients(answer)
+    results = run(bench.CARD_LINES_TASK, inputs, clients, budget)
+    candidates = bench.candidates_for(bench.CARD_LINES_TASK)
+    assert len(clients.sent) == len(results["rows"]) == 2 * len(candidates)
+    assert all(tally["asked"] == 2 for tally in bench.summarize(results).values())
+    public, private = bench.build_pair_manifest(results, challenger="sonnet")
+    assert private["pairs"] == 2
+    assert sorted(item["card"]["title"] for item in public["items"]) == [
+        "Marlow Owls set to reach the 2021 Summit Series", "Marlow Owls to reach the 2021 Summit Series",
+        "Tessaly Herons set to reach the 2021 Summit Series", "Tessaly Herons to reach the 2021 Summit Series",
+    ]
 
 
 def field_input(market_id: int = 7101) -> dict:

@@ -726,17 +726,22 @@ _MAX_WORDS_NAME_TO_PERCENT = 6
 
 
 def _same_clause(gap: str) -> bool:
+    if gap.strip() == ":":  # a label: "A: 41%"
+        return True
     return not _CLAUSE_BREAK_RE.search(gap) and len(gap.split()) <= _MAX_WORDS_NAME_TO_PERCENT
 
 
-def _attribution_faults(sentence: str, by_name: Mapping[str, float]) -> list[str]:
+def _attribution_faults(
+    sentence: str, by_name: Mapping[str, float], *, yes_no: bool = False, excused: frozenset[float] = frozenset()
+) -> list[str]:
     """Outcome percents in one sentence that are not plainly their own outcome's.
 
     A percent is an outcome's only in one of two tight frames:
 
-    - **name, then percent, in one clause**: "A rose to 41%", "A at 41% lead B". The
-      name and the percent are a few words apart with no comma, dash, possessive or
-      joining word between them. "After A lost, it's 41%" is not this frame.
+    - **name, then percent, in one clause**: "A rose to 41%", "A at 41% lead B", "A:
+      41%". The name and the percent are a few words apart with no comma, dash,
+      possessive or joining word between them. "After A lost, it's 41%" is not this
+      frame.
     - **percent, a linking word, then name**: "41% for A", "41% back A".
 
     One frame, one outcome: that outcome owns the percent, and a percent that is
@@ -750,10 +755,21 @@ def _attribution_faults(sentence: str, by_name: Mapping[str, float]) -> list[str
     This is strict on purpose and still not a reading of English: it cannot tell "A
     rivals rose to 41%" from "A rose to 41%". The writer is told not to restate a
     card's percents at all, so a line that does must fit a frame exactly.
+
+    A Yes/No board (``yes_no``) is read the same way with two differences. "Yes" and
+    "No" count as outcomes only when written with a capital, since "no" is an ordinary
+    word. And a percent with no owner is the market's own number, the Yes percent the
+    card shows: it must be that one, unless the market's own wording carries the
+    figure (``excused``). So "Yes rose to 63% while No fell to 37%" beside a card
+    showing Yes 37% is two faults, and "Now at 63%" is one.
     """
     tokens: list[tuple[int, int, str, float, str]] = []  # start, end, kind, percent, text
     for name in sorted(by_name, key=len, reverse=True):
-        for match in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", sentence, re.IGNORECASE):
+        if yes_no:
+            pattern, flags = rf"(?<!\w)(?:{name.capitalize()}|{name.upper()})(?!\w)", 0
+        else:
+            pattern, flags = rf"(?<!\w){re.escape(name)}(?!\w)", re.IGNORECASE
+        for match in re.finditer(pattern, sentence, flags):
             if not any(match.start() < end and start < match.end() for start, end, *_ in tokens):
                 tokens.append((match.start(), match.end(), "name", by_name[name], name))
     outcome_values = set(by_name.values())
@@ -784,7 +800,10 @@ def _attribution_faults(sentence: str, by_name: Mapping[str, float]) -> list[str
             if _PERCENT_THEN_NAME_RE.fullmatch(sentence[end : tokens[i + 1][0]]):
                 after.append(tokens[i + 1][3])
         owners = before + after
-        if len(owners) != 1:
+        if yes_no and not owners:
+            if value != by_name.get("yes", value) and value not in excused:
+                faults.append(f"percent_on_wrong_outcome:{text}")
+        elif len(owners) != 1:
             faults.append(f"percent_not_attributable:{text}")
         elif owners[0] != value:
             faults.append(f"percent_on_wrong_outcome:{text}")
@@ -804,16 +823,15 @@ def reader_text_faults(
     word, a price format or a word for "question" is a fault when the writer brought
     it in, not when the market's own name carries it. A percent on the card must be a
     handed percent, exactly, and an outcome's percent must be plainly that outcome's
-    (``_attribution_faults``). On a Yes/No board the names are ordinary words and the
-    percent is the market's own, so only this is checked there: a sentence that names
-    one side does not carry the other side's percent.
+    (``_attribution_faults``, which also says how a Yes/No board is read).
     """
     faults: set[str] = set()
     source = str(source_text or "")
     source_low = source.lower()
-    allowed = {float(pct) for _, pct in handed if pct is not None} | percents_in(source)
+    source_percents = frozenset(percents_in(source))
+    allowed = {float(pct) for _, pct in handed if pct is not None} | source_percents
     by_name = {name.strip().lower(): float(pct) for name, pct in handed if name.strip() and pct is not None}
-    yes_no_board = set(by_name) <= {"yes", "no"}
+    yes_no_board = bool(by_name) and set(by_name) <= {"yes", "no"}
     for text in texts:
         clean = str(text or "")
         for label, pattern in (
@@ -825,16 +843,10 @@ def reader_text_faults(
                 if match.group(0).lower() not in source_low:
                     faults.add(f"{label}:{match.group(0).lower()}")
         for sentence in _SENTENCE_SPLIT_RE.split(clean):
-            low = sentence.lower()
-            named = [name for name in by_name if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", low)]
             for match in _PERCENT_RE.finditer(sentence):
-                value = float(match.group(1))
-                if value not in allowed:
+                if float(match.group(1)) not in allowed:
                     faults.add(f"percent_not_handed:{match.group(1)}")
-                elif yes_no_board and len(named) == 1 and value in by_name.values() and by_name[named[0]] != value:
-                    faults.add(f"percent_on_wrong_outcome:{match.group(1)}")
-            if not yes_no_board:
-                faults.update(_attribution_faults(sentence, by_name))
+            faults.update(_attribution_faults(sentence, by_name, yes_no=yes_no_board, excused=source_percents))
     return sorted(faults)
 
 
@@ -1149,6 +1161,22 @@ def writer_for(task: str):
     )
 
 
+def frozen_by_id(writer: Any, frozen_inputs: Iterable[Mapping[str, Any]]) -> dict[int, Mapping[str, Any]]:
+    """Frozen inputs by id, in id order. Two inputs with one id are refused.
+
+    Every answer is kept under its input's id, so a repeated id would leave one row
+    for two inputs: paid for twice, counted once, and paired twice from the last
+    answer. One input per market.
+    """
+    by_id: dict[int, Mapping[str, Any]] = {}
+    for frozen in frozen_inputs:
+        input_id = writer.input_id(frozen)
+        if input_id in by_id:
+            raise BenchmarkRefused(f"two frozen inputs share the id {input_id}; give each market once")
+        by_id[input_id] = frozen
+    return dict(sorted(by_id.items()))
+
+
 def load_frozen_inputs(path: Path) -> tuple[str, datetime, list[dict[str, Any]]]:
     """``{"task", "frozen_at", "inputs": [...]}``: saved market inputs and the moment they were saved."""
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -1199,7 +1227,7 @@ def run_writers(
     the same thing.
     """
     writer = writer_for(task)
-    ordered = sorted(frozen_inputs, key=writer.input_id)
+    ordered = list(frozen_by_id(writer, frozen_inputs).values())  # refuses a repeated id before any request
     rows: dict[str, dict[str, Any]] = {}
     stopped = ""
     for frozen in ordered:
@@ -1326,7 +1354,7 @@ def score_writers(
     if spec.task != results["task"]:
         raise UncalibratedJudge(f"this judge was calibrated on {spec.task} cards, not {results['task']}")
     writer = writer_for(results["task"])
-    frozen_by_id = {writer.input_id(f): f for f in results["frozen"]}
+    inputs = frozen_by_id(writer, results["frozen"])
     scores: dict[str, dict[str, Any]] = {}
     # Candidates that wrote the same card share one outcome, whatever it is: one
     # judgment, one unreadable answer, or none once the judge has had to stop. A card
@@ -1338,7 +1366,7 @@ def score_writers(
         if not _usable(row):
             continue
         tally = scores.setdefault(row["label"], {"judged": 0, "great": 0, "keep": 0, "reject": 0, "not_judged": 0})
-        item = writer.card_item(frozen_by_id[row["input_id"]], row["fields"])
+        item = writer.card_item(inputs[row["input_id"]], row["fields"])
         shown = card_digest(item)
         if shown not in seen and not stopped:
             try:
@@ -1390,8 +1418,7 @@ def build_pair_manifest(
     writer = writer_for(results["task"])
     rows = results["rows"]
     pairs, left_out = [], Counter()
-    for frozen in results["frozen"]:
-        input_id = writer.input_id(frozen)
+    for input_id, frozen in frozen_by_id(writer, results["frozen"]).items():
         ours, theirs = rows.get(f"{input_id}/{DEFAULT_LABEL}"), rows.get(f"{input_id}/{challenger}")
         for side, row in ((DEFAULT_LABEL, ours), ("challenger", theirs)):
             if not _usable(row):
