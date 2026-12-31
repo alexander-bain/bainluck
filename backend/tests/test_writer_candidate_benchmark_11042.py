@@ -562,6 +562,173 @@ def test_a_percent_from_the_markets_own_wording_may_be_repeated_unless_the_card_
     assert bench.reader_text_faults(["No sits at 63%"], source_text=title, handed=YES_HIGH) == ["percent_restated:63"]
 
 
+WRITTEN_AS_A_PERCENT = [
+    "{x}%", "{x} %", "{x}\u00a0%", "{x}\uFF05", "{x} percent", "{x}-percent", "{x}\u2011percent", "{x}\u2013percent",
+    "{x} -percent", "{x}percent", "{x} per cent", "{x} per-cent", "{x}-per-cent", "{x} pct", "{x}-pct", "{x} p.c.",
+    "{x} in 100", "{x} in a hundred", "{x} out of 100", "{x}/100", "{x} PERCENT",
+]
+
+
+@pytest.mark.parametrize("written", WRITTEN_AS_A_PERCENT)
+def test_a_percent_is_read_however_it_is_joined_to_its_sign_or_word(written):
+    """The Checker's case: "a 63-percent chance" passed beside Yes 37%, and "a 12-percent chance" came from nowhere."""
+    for x, fault in ((63, "percent_restated:63"), (37, "percent_restated:37"), (12, "percent_not_handed:12")):
+        line = f"The Owls have a {written.format(x=x)} chance of advancing."
+        assert bench.reader_text_faults([line], handed=YES_NO) == [fault], line
+    assert bench.percents_in(f"over {written.format(x=50)} of their games") == {50.0}
+
+
+@pytest.mark.parametrize(
+    "line", ["Up 63 points since Feb 18.", "Game 63 of the season.", "Settles June 30, 2021.", "63 games in, the race is open."]
+)
+def test_a_number_that_is_not_written_as_a_percent_is_not_read_as_one(line):
+    assert bench.reader_text_faults([line], handed=YES_NO) == []
+
+
+@pytest.mark.parametrize("rows", ["yes alone, rendered", "yes alone, probability", "both rows"])
+@pytest.mark.parametrize("yes", [37, 63])
+@pytest.mark.parametrize("figure", ["the other side's", "invented"])
+@pytest.mark.parametrize("hyphen", ["-", "\u2011"], ids=["hyphen", "nonbreaking hyphen"])
+def test_a_hyphenated_percent_never_reaches_the_judge_or_the_blind_batch(budget, hyphen, figure, yes, rows):
+    if rows == "both rows":
+        frozen = lines_input()
+        frozen["data"]["top_outcomes"] = [
+            {"name": "Yes", "rendered_percent": yes}, {"name": "No", "rendered_percent": 100 - yes},
+        ]
+    else:
+        frozen = yes_only(yes, "rendered_percent" if rows.endswith("rendered") else "probability")
+    x = 100 - yes if figure == "the other side's" else 12
+    line = f"The Owls have a {x}{hyphen}percent chance of advancing."
+    results, judged, scores = through_the_writer(budget, frozen, line)
+    assert results["rows"]["7001/sonnet"]["faults"] == [
+        f"percent_restated:{x}" if figure == "the other side's" else "percent_not_handed:12"
+    ]
+    never_shown(results, judged, scores, line, 7001)
+
+
+SHARE_TITLE = "Will the Marlow Owls win over 50% of their games?"
+FAITHFUL, UNIT_LOST = "Marlow Owls to win over 50% of their games", "Marlow Owls to win over 50 games"
+
+
+def share_input(yes: int, market_id: int = 7001) -> dict:
+    frozen = lines_input(market_id, SHARE_TITLE)
+    frozen["data"]["top_outcomes"] = [{"name": "Yes", "rendered_percent": yes}, {"name": "No", "rendered_percent": 100 - yes}]
+    return frozen
+
+
+@pytest.mark.parametrize("loses_the_unit", ["sonnet", "everyone else"])
+def test_a_name_line_keeps_the_titles_percent_as_a_percent(budget, loses_the_unit):
+    """The Checker's case at 37/63: "over 50 games" passed for "over 50% of their games". The writer's own
+    guard checks the number survives; nothing checked it was still a percent."""
+
+    def answer(payload):
+        sonnet = payload["model"] == llm_models.CLAUDE_SONNET_MODEL
+        return json.dumps({"name_line": UNIT_LOST if sonnet == (loses_the_unit == "sonnet") else FAITHFUL,
+                           "second_line": ""})
+
+    results = run(bench.CARD_LINES_TASK, [share_input(37)], StandInClients(answer), budget)
+    for row in results["rows"].values():
+        lost = (row["label"] == "sonnet") == (loses_the_unit == "sonnet")
+        assert (row["status"], row["faults"]) == (("rejected", ["title_percent_lost:50"]) if lost else ("written", []))
+    for written in ("50-percent", "50 per cent", "50 pct"):
+        kept = bench.CardLinesWriter().check(
+            json.dumps({"name_line": f"Marlow Owls to win over {written} of their games", "second_line": ""}),
+            share_input(37), FROZEN_AT,
+        )
+        assert not [fault for fault in kept.faults if fault.startswith("title_percent_lost")]
+
+    judge = spec(task=bench.CARD_LINES_TASK)
+    judged = []
+
+    def grade(item):
+        judged.append(item["card"]["title"])
+        return "keep"
+
+    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
+    assert judged == [FAITHFUL]
+    assert ("sonnet" in scores) == (loses_the_unit != "sonnet")
+
+
+def test_an_input_whose_title_percent_is_also_a_card_percent_is_left_out_for_every_candidate(budget):
+    """The Checker's case at 50/50: the faithful title was refused and the one that lost its unit was scored."""
+    writer = bench.CardLinesWriter()
+    assert writer.ineligible(share_input(37)) == "" and writer.ineligible(lines_input()) == ""
+    assert "50%" in writer.ineligible(share_input(50))
+    assert bench.RodeoWriter().ineligible(rodeo_input()) == ""
+
+    # alone: nobody is asked, whichever name line a candidate would have written
+    silent = StandInClients(never_answers)
+    results = run(bench.CARD_LINES_TASK, [share_input(50)], silent, budget)
+    assert silent.sent == [] and results["stopped"] == ""
+    assert {row["status"] for row in results["rows"].values()} == {"ineligible"}
+    assert list(results["ineligible"]) == ["7001"] and "50%" in results["ineligible"]["7001"]
+    assert all(tally["asked"] == 0 and tally["passed_checks"] == 0 for tally in bench.summarize(results).values())
+    judge = spec(task=bench.CARD_LINES_TASK)
+    assert bench.score_writers(results, judge=never_asked, spec=judge, calibration=passing_calibration(judge)) == {}
+    with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
+        bench.build_pair_manifest(results, challenger="sonnet")
+
+    # beside an input that can be written: one pair, and the other counted as left out on both sides
+    def answer(payload):
+        lead = "set to reach" if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else "to reach"
+        return json.dumps({"name_line": f"Marlow Owls {lead} the 2021 Summit Series", "second_line": ""})
+
+    clients = StandInClients(answer)
+    results = run(bench.CARD_LINES_TASK, [share_input(50, 7002), lines_input()], clients, budget)
+    candidates = bench.candidates_for(bench.CARD_LINES_TASK)
+    assert len(clients.sent) == len(candidates)
+    assert all(SHARE_TITLE not in sent["messages"][0]["content"] for sent in clients.sent)
+    assert all(tally["asked"] == 1 and tally["statuses"]["ineligible"] == 1 for tally in bench.summarize(results).values())
+    public, private = bench.build_pair_manifest(results, challenger="sonnet")
+    assert private["pairs"] == 1 and private["left_out"] == {"default:ineligible": 1, "challenger:ineligible": 1}
+    assert "50" not in json.dumps([item["card"]["title"] for item in public["items"]])
+
+
+@pytest.mark.parametrize("name_line", [SHARE_TITLE, FAITHFUL, UNIT_LOST, "Will the Marlow Owls win over 50 games?"])
+def test_a_card_stored_for_an_input_that_is_ineligible_is_never_scored_or_paired(budget, name_line):
+    """Results from before the rule: whichever name line was stored as good, the input is out for everyone."""
+    stored = json.loads(json.dumps(run(
+        bench.CARD_LINES_TASK, [share_input(37)],
+        StandInClients(lambda payload: json.dumps({"name_line": FAITHFUL, "second_line": ""})), budget,
+    )))
+    stored["frozen"] = [share_input(50)]
+    for row in stored["rows"].values():
+        row.update(status="written", faults=[], fields={"name_line": name_line, "second_line": ""},
+                   raw=json.dumps({"name_line": name_line, "second_line": ""}))
+    assert {row["status"] for row in bench.rechecked(stored)["rows"].values()} == {"ineligible"}
+    judge = spec(task=bench.CARD_LINES_TASK)
+    assert bench.score_writers(stored, judge=never_asked, spec=judge, calibration=passing_calibration(judge)) == {}
+    with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
+        bench.build_pair_manifest(stored, challenger="sonnet")
+    silent = StandInClients(never_answers)
+    again = run(bench.CARD_LINES_TASK, [share_input(50)], silent, budget, reuse=stored["rows"])
+    assert silent.sent == [] and {row["status"] for row in again["rows"].values()} == {"ineligible"}
+
+
+@pytest.mark.parametrize("faithful", ["sonnet", "everyone else"])
+def test_at_fifty_fifty_neither_the_faithful_title_nor_the_one_that_lost_its_unit_is_scored(budget, faithful):
+    """Both writer orders: on the board where the title's percent is a card percent, nobody's card counts."""
+    stored = json.loads(json.dumps(run(
+        bench.CARD_LINES_TASK, [share_input(37)],
+        StandInClients(lambda payload: json.dumps({"name_line": FAITHFUL, "second_line": ""})), budget,
+    )))
+    stored["frozen"] = [share_input(50)]
+    for row in stored["rows"].values():
+        name_line = FAITHFUL if (row["label"] == "sonnet") == (faithful == "sonnet") else UNIT_LOST
+        answer = {"name_line": name_line, "second_line": ""}
+        row.update(status="written", faults=[], fields=answer, raw=json.dumps(answer))
+    # the checks alone would refuse the faithful title and pass the other: that was the fault
+    writer = bench.CardLinesWriter()
+    kept = writer.check(json.dumps({"name_line": FAITHFUL, "second_line": ""}), share_input(50), FROZEN_AT)
+    lost = writer.check(json.dumps({"name_line": UNIT_LOST, "second_line": ""}), share_input(50), FROZEN_AT)
+    assert list(kept.faults) == ["percent_restated:50"] and list(lost.faults) == ["title_percent_lost:50"]
+    judge = spec(task=bench.CARD_LINES_TASK)
+    assert bench.score_writers(stored, judge=never_asked, spec=judge, calibration=passing_calibration(judge)) == {}
+    for challenger in ("sonnet", "default-low"):
+        with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
+            bench.build_pair_manifest(stored, challenger=challenger)
+
+
 def yes_only(yes: int, form: str) -> dict:
     frozen = lines_input()
     row = {"name": "Yes", "rendered_percent": yes} if form == "rendered_percent" else {"name": "Yes", "probability": yes / 100}

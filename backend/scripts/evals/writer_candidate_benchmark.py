@@ -847,8 +847,14 @@ BETTING_WORD_RE = re.compile(
 PRICE_FORMAT_RE = re.compile(r"(?<![\w.,])[+\u2212-]\d{3,4}(?![\w%]|[.,]\d)")
 #: A market is a market. "question" is kept for a sentence that asks one.
 MARKET_CALLED_A_QUESTION_RE = re.compile(r"\b(?:questions?|quer(?:y|ies)|quiz(?:zes)?)\b", re.IGNORECASE)
+#: A figure written as a percent: a number, then a percent sign, word or abbreviation, or
+#: "in 100" / "out of 100" / "/100", joined by nothing, a space or a hyphen of any kind
+#: ("63%", "63 percent", "63-percent", "63 per cent", "63 pct", "63 in 100").
+_JOIN = r"[\s\-\u2010-\u2015\u2212]{0,2}"
 _PERCENT_RE = re.compile(
-    r"(?<![\w.])(\d{1,3}(?:\.\d+)?)\s?(?:[%\uFF05\u066A]|percent\b|per[ -]cent\b|pct\b)", re.IGNORECASE
+    r"(?<![\w.])(\d{1,3}(?:\.\d+)?)" + _JOIN + r"(?:[%\uFF05\u066A]|percent\b|per" + _JOIN + r"cent\b|pct\b|p\.c\.|"
+    r"(?:in|out\s+of)\s+(?:a\s+|one\s+)?(?:100|hundred)\b|/\s?100\b)",
+    re.IGNORECASE,
 )
 
 
@@ -881,8 +887,10 @@ def reader_text_faults(
     refused when it is a card percent too. Any other percent must come from the
     market's own wording (``percent_not_handed``).
 
-    A percent is a figure written as one (%, percent, per cent, pct). A bare number, a
-    number of points or a spelled-out figure is not read.
+    A percent is a figure written as one (``_PERCENT_RE``: a sign, the word with or
+    without a hyphen, pct, "in 100"). A bare number, a number of points, a fraction
+    or a figure in words ("two in three") is not read: nothing here can, and the
+    person grading sees the card beside the line.
     """
     faults: set[str] = set()
     source = str(source_text or "")
@@ -949,6 +957,10 @@ class RodeoWriter:
 
     def input_id(self, frozen: Mapping[str, Any]) -> int:
         return int(frozen["market_id"])
+
+    def ineligible(self, frozen: Mapping[str, Any]) -> str:
+        """Empty: a Rodeo card is handed no percent, so no input sets two rules against each other."""
+        return ""
 
     def _market(self, frozen: Mapping[str, Any]) -> Any:
         market = self._h2h._build_market_ns(dict(frozen))
@@ -1151,6 +1163,23 @@ class CardLinesWriter:
             out.append((name, None if pct is None else float(pct)))
         return out
 
+    def ineligible(self, frozen: Mapping[str, Any]) -> str:
+        """Why no candidate can write a card for this input; empty when one can.
+
+        The name line must keep every percent of the market's own title, and no line
+        may restate a percent the card shows. A title whose percent is also a card
+        percent ("win over 50% of their games" at 50%) cannot satisfy both: a faithful
+        name line would be refused and one that drops the figure or its unit would
+        not. So the input is left out for every candidate alike, before anyone is
+        asked, instead of going to whichever candidate was least faithful.
+        """
+        title = percents_in(str((frozen.get("data") or {}).get("name") or ""))
+        clash = sorted(title & {pct for _, pct in self.handed(frozen) if pct is not None})
+        if not clash:
+            return ""
+        return (f"the market's own title carries {clash[0]:g}%, which is also a percent on its card: "
+                "no name line can keep the one without restating the other")
+
     def _source_text(self, frozen: Mapping[str, Any]) -> str:
         name = str((frozen.get("data") or {}).get("name") or "")
         today = card_lines_writer.normalize_today_second_line(
@@ -1184,13 +1213,19 @@ class CardLinesWriter:
         except Exception as exc:  # noqa: BLE001 - any unreadable answer is the same rejection
             return Written("rejected", {}, (f"parse_error:{type(exc).__name__}",))
         fields = {"name_line": name_line, "second_line": second_line}
+        title = str((frozen.get("data") or {}).get("name") or "").strip()
         faults = card_lines_writer.validate_card_lines(
-            source_title=str((frozen.get("data") or {}).get("name") or "").strip(),
+            source_title=title,
             name_line=name_line,
             second_line=second_line,
         )
+        # The writer's brief keeps every percent of the title. The writer's own guard
+        # checks that the number survives; this checks that it is still a percent:
+        # "over 50% of their games" is not "over 50 games".
+        kept = percents_in(name_line)
         faults = [
             *faults,
+            *(f"title_percent_lost:{value:g}" for value in sorted(percents_in(title) - kept)),
             *reader_text_faults(
                 [name_line, second_line], source_text=self._source_text(frozen), handed=self.handed(frozen)
             ),
@@ -1297,7 +1332,8 @@ def run_writers(
     paid for again, but only if it came from the same model at the same effort for the
     same prompt, and only its answer is kept: the answer is checked again here, so a
     card an older rule let through is not carried forward as good. A row with no
-    stored answer is asked again. A label is a name, and what it names can change (a new default, a
+    stored answer is asked again. An input no candidate can write a card for
+    (``writer.ineligible``) is left out for all of them before anyone is asked. A label is a name, and what it names can change (a new default, a
     changed prompt): an old answer is never passed off as the new candidate's. A refusal by the budget stops the run, and what was not asked is
     recorded as ``not_run``. The prompt is built as of ``frozen_at``, so a rerun asks
     the same thing.
@@ -1305,15 +1341,23 @@ def run_writers(
     writer = writer_for(task)
     ordered = list(frozen_by_id(writer, frozen_inputs).values())  # refuses a repeated id before any request
     rows: dict[str, dict[str, Any]] = {}
+    left_out: dict[str, str] = {}
     stopped = ""
     for frozen in ordered:
         prompt = writer.prompt(frozen, frozen_at)
+        why_not = writer.ineligible(frozen)
+        if why_not:
+            left_out[str(writer.input_id(frozen))] = why_not
         for candidate in candidates:
             row_key = f"{writer.input_id(frozen)}/{candidate.label}"
             model = candidate_model(task, candidate)
             provider = MODELS[model].provider
             base = {"input_id": writer.input_id(frozen), "label": candidate.label, "model": model,
                     "effort": candidate.effort, "prompt_digest": _digest(prompt)[:16]}
+            if why_not:
+                # Left out for every candidate alike, before anyone is asked or paid.
+                rows[row_key] = {**base, "status": INELIGIBLE, "detail": why_not}
+                continue
             earlier = (reuse or {}).get(row_key)
             if (
                 earlier
@@ -1367,12 +1411,15 @@ def run_writers(
         "frozen": ordered,
         "candidates": [asdict(c) for c in candidates],
         "rows": rows,
+        "ineligible": left_out,
         "stopped": stopped,
     }
 
 
 #: A row that holds a model's answer. Its verdict is worked out from ``raw``, never trusted as stored.
 _ANSWERED = ("written", "rejected", "skipped")
+#: A row for an input no candidate can write a card for (``writer.ineligible``): nobody is asked.
+INELIGIBLE = "ineligible"
 
 
 def _verdict(written: Written) -> dict[str, Any]:
@@ -1396,7 +1443,10 @@ def rechecked(results: Mapping[str, Any]) -> dict[str, Any]:
     rows: dict[str, dict[str, Any]] = {}
     for row_key, row in results["rows"].items():
         row = dict(row)
-        if row.get("status") in _ANSWERED:
+        why = writer.ineligible(inputs[row["input_id"]]) if row.get("input_id") in inputs else ""
+        if why and row.get("status") in (*_ANSWERED, INELIGIBLE):
+            row.update(status=INELIGIBLE, fields={}, faults=[], detail=why)
+        elif row.get("status") in _ANSWERED:
             raw = row.get("raw")
             if isinstance(raw, str) and row.get("input_id") in inputs:
                 row.update(_verdict(writer.check(raw, inputs[row["input_id"]], frozen_at)))
@@ -1421,8 +1471,8 @@ def summarize(results: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             "seconds": [], "cost_usd": 0.0, "cost_unknown": 0,
         })
         tally["statuses"][row["status"]] += 1
-        if row["status"] == "not_run":
-            continue
+        if row["status"] in ("not_run", INELIGIBLE):
+            continue  # nobody was asked: an input left out for every candidate is no candidate's miss
         tally["asked"] += 1
         tally["passed_checks"] += int(_usable(row))
         tally["faults"].update(str(fault).split(":")[0] for fault in row.get("faults") or ())
