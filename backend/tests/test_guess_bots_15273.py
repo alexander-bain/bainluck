@@ -409,6 +409,28 @@ def test_the_app_and_the_schedule_have_them():
     assert beat["schedule"].hour == {8, 10, 13}
 
 
+def test_they_play_before_the_backlog_and_never_beside_the_scout():
+    """On `background` the first night's run was still queued hours into the day (#15273)."""
+    from app.tasks import SCOUT_NIGHTLY_QUEUE, _HEAVY_KEEP_ON_BACKGROUND, celery_app
+
+    beats = celery_app.conf.beat_schedule
+    beat, scout = beats["play-guess-bots"], beats["discover-fun-scout-nightly"]
+    assert beat["options"]["queue"] == SCOUT_NIGHTLY_QUEUE == scout["options"]["queue"]
+    assert celery_app.conf.task_routes[beat["task"]] == {"queue": SCOUT_NIGHTLY_QUEUE}
+    assert beat["task"] not in _HEAVY_KEEP_ON_BACKGROUND
+
+    def starts(entry):
+        when = entry["schedule"]
+        return [hour * 60 + minute for hour in when.hour for minute in when.minute]
+
+    def longest(entry):
+        return celery_app.tasks[entry["task"]].time_limit / 60
+
+    for bots_at in starts(beat):
+        for scout_at in starts(scout):
+            assert bots_at + longest(beat) <= scout_at or scout_at + longest(scout) <= bots_at
+
+
 def test_each_bot_is_asked_at_low_effort_in_its_own_makers_shape(monkeypatch):
     """One registered effort for the task: the night's cost rests on it, and "max" is the
     first model's own default."""
