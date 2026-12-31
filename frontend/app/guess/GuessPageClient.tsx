@@ -25,7 +25,15 @@ import {
 } from "@/lib/guess/storage";
 import type { GamePack, PackCard, VersusCard } from "@/lib/guess/types";
 import { isPaidAdLink } from "@/lib/guess/adLink";
-import { adOpenerAnswer, adOpenerFrom, askedOpenerFrom, fetchAdOpener, keepAdOpenerAnswered } from "@/lib/guess/adOpener";
+import {
+  adOpenerAnswer,
+  adOpenerFrom,
+  askedOpenerFrom,
+  fetchAdOpener,
+  isCardOneToo,
+  keepAdOpenerAnswered,
+} from "@/lib/guess/adOpener";
+import { adPickFor, adPickMarked, hasAdPick, inAdSearch, markAdPick } from "@/lib/guess/adPick";
 import { hasTwoAnswers } from "@/lib/guess/engine";
 import { loadFriendAnswers } from "@/lib/guess/friendAnswers";
 import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "@/lib/guess/oneQuestion";
@@ -63,7 +71,15 @@ interface ResolvedEdition {
   autoStartFromDoor: boolean;
   startedFromAd: boolean;
   /** The question this visitor's ad asked, answered before the day's cards. */
-  adOpener?: { name: string; card: VersusCard; theirs: number | null; answered: number | null } | null;
+  adOpener?: {
+    name: string;
+    card: VersusCard;
+    picked: number | null;
+    theirs: number | null;
+    answered: number | null;
+  } | null;
+  /** Their answer to card 1, given by the side of the ad they tapped. */
+  adPick?: number | null;
   /** A friend sent that question, so this is a friend's game after it. */
   startedFromFriend?: boolean;
   friendPick?: number | null;
@@ -178,12 +194,27 @@ export default function GuessPage({
       const kept = asked === null ? null : loadFriendAnswers(resp.pack).find((old) => old.index === asked.index)?.pick ?? null;
       const earlierPick = asked === null ? null : savedGame?.here[0]?.guesses[asked.index] ?? kept;
       // An ad visitor on a new game draws their versions. One already on their way isn't in the tests,
-      // and one whose ad asks its own question first is in no test of how card 1 looks.
+      // and one whose ad asks its own question first, or takes the answer itself, is in no test of
+      // how card 1 looks.
       const newAdGame =
         fromPaidAd && isToday && asked === null && !loadGame(resp.pack) && !loadPendingGroup(resp.pack.id);
+      const sideTapped = newAdGame && hasAdPick(params);
+      // Some days the ad's question is card 1 itself. That visitor starts on card 1, and isn't asked twice.
+      const firstCard = (read: VersusCard | null) =>
+        newAdGame && read && isCardOneToo(read, resp.pack.cards[0]) ? null : read;
+      // The side they tapped is an answer only to the very card they would see first.
+      let openerCard = sideTapped && openerRequest ? firstCard(await openerRequest) : null;
+      if (activeRequest.current !== request) return;
+      const picked = sideTapped ? adPickFor(params, openerCard ?? resp.pack.cards[0]) : null;
+      if (picked !== null) {
+        markAdPick(resp.pack.id, window.location.search);
+        if (openerCard && openerName) keepAdOpenerAnswered(openerName, picked);
+      }
+      // A saved game may hold the pick of another ad. This visit is then not that ad's.
+      const answeredInAd = fromPaidAd && adPickMarked(resp.pack.id, window.location.search);
       if (newAdGame) drawVersion(SURPRISE_SEND_TEST, SURPRISE_SEND_VERSIONS, resp.pack.id);
       if (newAdGame && openerName) drawVersion(OPENER_SEND_TEST, OPENER_SEND_VERSIONS, resp.pack.id);
-      if (newAdGame && !params.has("opener") && resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0])) {
+      if (newAdGame && !params.has("opener") && !sideTapped && resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0])) {
         drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, resp.pack.id);
         if (hasShortQuestion(resp.pack.cards[0])) {
           drawVersion(CARD_ONE_WORDS_TEST, CARD_ONE_WORDS_VERSIONS, resp.pack.id);
@@ -192,13 +223,17 @@ export default function GuessPage({
         resumeVersions();
       }
       const openerAnswer = askedOpener ? adOpenerAnswer(askedOpener.name) : null;
+      const search = answeredInAd
+        ? inAdSearch(window.location.search)
+        : earlierPick === null && openerAnswer === null
+          ? window.location.search
+          : alreadyAnsweredSearch(window.location.search);
       if (isToday || asked !== null) {
-        recordDailyFunnelStep("landing", {
-          roundKey: resp.pack.id,
-          search: earlierPick === null && openerAnswer === null ? window.location.search : alreadyAnsweredSearch(window.location.search),
-        });
+        // Also when this page has counted its landing already: the steps after it go to the same row.
+        captureDailyFunnelAttribution(search);
+        recordDailyFunnelStep("landing", { roundKey: resp.pack.id, search });
       }
-      const openerCard = (newAdGame || (askedOpener && isToday)) && openerRequest ? await openerRequest : null;
+      if (((newAdGame && !sideTapped) || (askedOpener && isToday)) && openerRequest) openerCard = firstCard(await openerRequest);
       if (activeRequest.current !== request) return;
       if (validGroup) {
         savePendingGroup(resp.pack.id, validGroup);
@@ -258,8 +293,9 @@ export default function GuessPage({
         startedFromFriend: theirs !== null && !answeredMidGame,
         adOpener:
           openerName && openerCard && !answeredMidGame && (newAdGame || theirs !== null)
-            ? { name: openerName, card: openerCard, theirs, answered: openerAnswer }
+            ? { name: openerName, card: openerCard, picked, theirs, answered: openerAnswer }
             : null,
+        adPick: openerCard ? null : picked,
         friendPick,
         friendCard,
         alreadyAnswered:
@@ -437,6 +473,7 @@ export default function GuessPage({
           name={edition.adOpener.name}
           card={edition.adOpener.card}
           pack={edition.pack}
+          picked={edition.adOpener.picked}
           theirs={edition.adOpener.theirs}
           answered={edition.adOpener.answered}
           onAnswered={(mine) => keepAdOpenerAnswered(edition.adOpener?.name ?? "", mine)}
@@ -456,6 +493,7 @@ export default function GuessPage({
           isToday={edition.isToday && !previousEdition}
           autoStartFromDoor={edition.autoStartFromDoor}
           startedFromAd={edition.startedFromAd}
+          adPick={edition.adPick ?? null}
           startedFromFriend={edition.startedFromFriend}
           friendPick={edition.friendPick ?? null}
           keptAnswer={edition.keptAnswer ?? null}

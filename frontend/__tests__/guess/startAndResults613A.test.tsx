@@ -284,6 +284,7 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     // Winner leads in "You" voice, Decision 633 challenge card sits before StepTable / unnamed-board-rename / PublicBoard / surveys.
     const winnerEl = host.querySelector('[data-testid="winner"]') as HTMLElement;
     const shareEl = host.querySelector('[data-testid="share"]') as HTMLElement;
+    const detailsEl = host.querySelector('[data-testid="results-more-details"]') as HTMLElement;
     const stepTableEl = host.querySelector('[data-testid="step-table"]') as HTMLElement;
     const unnamedRenameEl = host.querySelector('[data-testid="unnamed-board-rename"]') as HTMLElement;
     const publicBoardEl = host.querySelector('[data-testid="public-board"]') as HTMLElement;
@@ -291,18 +292,26 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     const checkInEl = host.querySelector('[data-testid="daily-check-in"]') as HTMLElement;
     expect(winnerEl.textContent ?? "").toBe("You beat Pure Luck.");
     expect(winnerEl.textContent ?? "").not.toContain("You wins");
-    expect(shareEl.textContent).toMatch(/Which friend could beat \d+\? 🤔/);
-    expect(shareEl.textContent).not.toContain("You set the bar. Send it.");
-    expect(shareEl.textContent).not.toContain("Send it on.");
+    expect(shareEl.textContent).toContain("Send 1 card");
+    expect(shareEl.textContent).toContain("Challenge on all 15");
     expect(unnamedRenameEl.textContent).toContain(`You are on this group's board as ${autoNick}`);
     expect(unnamedRenameEl.textContent).toContain("Your name and score show on today's board. Up to 12 characters.");
     expect(unnamedRenameEl.textContent).not.toContain("assigns a separate name");
     expect(Boolean(winnerEl.compareDocumentPosition(shareEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(Boolean(shareEl.compareDocumentPosition(stepTableEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(Boolean(stepTableEl.compareDocumentPosition(unnamedRenameEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(Boolean(unnamedRenameEl.compareDocumentPosition(funVoteEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(Boolean(funVoteEl.compareDocumentPosition(checkInEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(Boolean(checkInEl.compareDocumentPosition(publicBoardEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(shareEl.compareDocumentPosition(publicBoardEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(publicBoardEl.compareDocumentPosition(unnamedRenameEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(unnamedRenameEl.compareDocumentPosition(checkInEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(checkInEl.compareDocumentPosition(detailsEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(detailsEl.contains(stepTableEl)).toBe(true);
+    expect(detailsEl.contains(funVoteEl)).toBe(true);
+
+    // Switch to all-15 challenge mode to inspect the full group share link.
+    await act(async () => {
+      (host.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement).click();
+    });
+    expect(shareEl.textContent).toMatch(/Which friend could beat \d+\? 🤔/);
+    expect(shareEl.textContent).not.toContain("You set the bar. Send it.");
+    expect(shareEl.textContent).not.toContain("Send it on.");
 
     // Call 136 copy & banned-word cleanup.
     expect(shareEl.textContent).toContain("against this group board");
@@ -372,6 +381,9 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     });
     await flushUi(6);
 
+    await act(async () => {
+      (host.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement | null)?.click();
+    });
     const shareValue = (host.querySelector('[data-testid="share-panel-text"]') as HTMLTextAreaElement).value;
     const urlMatch = shareValue.match(/https?:\/\/\S+/);
     expect(urlMatch).not.toBeNull();
@@ -568,6 +580,9 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
       await flushUi();
     }
 
+    await act(async () => {
+      (host.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement | null)?.click();
+    });
     const shareValue = (host.querySelector('[data-testid="share-panel-text"]') as HTMLTextAreaElement).value;
     const urlMatch = shareValue.match(/https?:\/\/\S+/);
     expect(urlMatch).not.toBeNull();

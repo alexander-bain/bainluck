@@ -29,6 +29,7 @@ import { DOTS } from "./DailyBoard";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { AdVisitorIdentity } from "./FirstScreenHero";
 import { FriendAsk, SendRow } from "./OneQuestion";
+import { PickedInAd, QuestionAfterResult } from "./PickedInAd";
 import { PinnedNext } from "./PinnedNext";
 import { PANEL, PRIMARY } from "./playStyles";
 
@@ -36,6 +37,7 @@ export function AdOpenerCard({
   name,
   card,
   pack,
+  picked = null,
   theirs = null,
   answered = null,
   onAnswered,
@@ -50,10 +52,12 @@ export function AdOpenerCard({
   answered?: number | null;
   /** Today's game, which this comes before. */
   pack: GamePack;
+  /** The side of the ad they tapped, which is their answer. It isn't counted as one given here. */
+  picked?: number | null;
   onAnswered: (mine: number) => void;
   onPlay: () => void;
 }) {
-  const [mine, setMine] = useState<number | null>(answered);
+  const [mine, setMine] = useState<number | null>(picked ?? answered);
 
   const answer = (place: number) => {
     // The first card this visitor answers, though it is none of the day's fifteen.
@@ -94,12 +98,18 @@ export function AdOpenerCard({
       Play today&apos;s cards
     </button>
   );
+  // Their visit starts on this screen. On a short phone the result goes above the line on what the
+  // game is, as it does on card 1, so that it and the button both fit.
+  const inTheAd = picked !== null ? " mt-2 [@media(max-width:767px)_and_(max-height:700px)]:order-first" : "";
+  // There the button would cover what stands under the answers, so both are said above or below them.
+  const underTheAnswers = picked !== null ? " [@media(max-width:767px)_and_(max-height:700px)]:hidden" : "";
   return (
     <div
-      className="mx-auto max-w-md px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4"
+      className="mx-auto flex max-w-md flex-col px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4"
       data-testid="ad-opener-answered"
     >
-      <section className={`${PANEL} space-y-3`}>
+      {picked !== null && <AdVisitorIdentity gameDay={pack.id} scoreAfter={pack.cards.length > pack.perRound ? pack.perRound : null} />}
+      <section className={`${PANEL} space-y-3${inTheAd}${picked !== null ? " [@media(max-width:767px)_and_(max-height:700px)]:space-y-2" : ""}`}>
         <p
           className={`flex items-center gap-2 text-2xl font-black leading-tight ${right ? "text-kit-accent" : "text-text-primary"}`}
           role="status"
@@ -108,18 +118,28 @@ export function AdOpenerCard({
           <VerdictCircleMark outcome={right ? "right" : "wrong"} />
           {right ? "Good guess!" : "Not this time"}
         </p>
+        {picked !== null && (
+          <PickedInAd
+            side={card.options[picked].short}
+            next={
+              pack.cards.length > pack.perRound
+                ? `That was a warm-up: ${pack.perRound} guesses, then your score.`
+                : "That was a warm-up. Your score starts on the next card."
+            }
+          />
+        )}
         {theirs !== null && (
           <p className="text-base font-black text-text-primary" data-testid="friend-compare">
             {comparePicks(mine, theirs, fullGuess(card))}
           </p>
         )}
-        <CardReveal card={card} slots={slots} />
+        <CardReveal card={card} slots={slots} tight={picked !== null} />
         {card.context && (
-          <p className="text-sm leading-snug text-text-secondary" data-testid="context">
+          <p className={`text-sm leading-snug text-text-secondary${underTheAnswers}`} data-testid="context">
             {card.context}
           </p>
         )}
-        <p className="text-base font-bold text-text-primary" data-testid="ad-opener-warm-up">
+        <p className={`text-base font-bold text-text-primary${underTheAnswers}`} data-testid="ad-opener-warm-up">
           That was a warm-up. Your score starts on the next card.
         </p>
         {theirs !== null || openerSendVersion(pack.id) === "b" ? (
@@ -145,6 +165,7 @@ export function AdOpenerCard({
             <FirstMomentShield>{play}</FirstMomentShield>
           </PinnedNext>
         )}
+        {picked !== null && <QuestionAfterResult prompt={card.prompt} context={card.context} />}
       </section>
     </div>
   );

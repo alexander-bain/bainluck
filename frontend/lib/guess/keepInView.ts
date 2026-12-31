@@ -30,20 +30,24 @@ function showsEnough(t: Span, clear: Span): boolean {
 }
 
 /**
- * How far down to move the page so the targets can be tapped. 0 when they already can.
+ * How far down to move the page so the targets can be read and tapped. 0 when they already can.
  *
  * `clear` is the part of the screen nothing sticks over. `anchorTop` is the top of what must
  * stay on screen (the card): the page never moves so far that it would leave the clear area.
+ * `words` are what the targets say. A tall button can show enough of itself to tap while the name
+ * at its foot is covered, so the names have to clear the bars too. For them alone the anchor may
+ * give up the air above it.
  */
-export function scrollToShow(targets: readonly Span[], anchorTop: number, clear: Span): number {
+export function scrollToShow(targets: readonly Span[], anchorTop: number, clear: Span, words: readonly Span[] = []): number {
   const shown = targets.filter((t) => t.bottom > t.top);
   if (shown.length === 0 || clear.bottom <= clear.top) return 0;
-  if (shown.every((t) => showsEnough(t, clear))) return 0;
+  const covered = Math.max(0, ...words.map((w) => w.bottom - clear.bottom));
+  if (covered === 0 && shown.every((t) => showsEnough(t, clear))) return 0;
   const lowest = Math.max(...shown.map((t) => t.bottom));
   const wanted = lowest + VIEW_MARGIN_PX - clear.bottom;
-  const most = anchorTop - VIEW_MARGIN_PX - clear.top;
-  if (wanted <= 0 || most <= 0) return 0;
-  return Math.round(Math.min(wanted, most));
+  const room = anchorTop - clear.top;
+  const forWords = covered > 0 ? Math.min(covered + VIEW_MARGIN_PX, room) : 0;
+  return Math.max(0, Math.round(Math.max(Math.min(wanted, room - VIEW_MARGIN_PX), forWords)));
 }
 
 function spanOf(el: Element | null): Span | null {
@@ -111,11 +115,18 @@ export function scrollToShowOnPage(doc: Document, viewportHeight: number, target
   if (!anchorSpan) return 0;
   const anchorTop = (anchorSpan as Span).top;
   const spans: Span[] = [];
+  const words: Span[] = [];
   doc.querySelectorAll(targets).forEach((el) => {
     const span = spanOf(el);
-    if (span) spans.push(span);
+    if (!span) return;
+    spans.push(span);
+    // An answer's picture and its lines are the button's own children.
+    for (const child of Array.from(el.children)) {
+      const line = spanOf(child);
+      if (line) words.push(line);
+    }
   });
-  return scrollToShow(spans, anchorTop, clearArea(doc, viewportHeight, anchorTop));
+  return scrollToShow(spans, anchorTop, clearArea(doc, viewportHeight, anchorTop), words);
 }
 
 /** An answer's percentages and the words that explain them: what the button under it must not cover. */

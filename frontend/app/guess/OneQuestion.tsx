@@ -5,7 +5,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 import { recordSurpriseForVersions } from "@/lib/guess/dailyFunnelAttribution";
-import { fullGuess } from "@/lib/guess/engine";
+import { fullGuess, isTap } from "@/lib/guess/engine";
 import { comparePicks, ONE_QUESTION_TAG, pickInWords, questionInWords } from "@/lib/guess/oneQuestion";
 import type { GamePack, PackCard } from "@/lib/guess/types";
 import { buildOutgoingShareUrl, shareContent } from "@/lib/share";
@@ -123,7 +123,9 @@ export function FriendAsk({ card, pick }: { card: PackCard; pick: number }) {
       <p className="text-lg font-black leading-tight text-text-primary">
         Your friend said {pickInWords(card, pick)} What do you think?
       </p>
-      <p className="mt-0.5 text-sm leading-tight text-text-primary">Tap your answer. It&apos;s a free daily guessing game.</p>
+      <p className="mt-0.5 text-sm leading-tight text-text-primary">
+        {isTap(card) ? "Tap your answer." : "Pick your chance."} It&apos;s a free daily guessing game.
+      </p>
     </div>
   );
 }
@@ -143,7 +145,7 @@ export function AlreadyAnswered({ card, mine, theirs }: { card: PackCard; mine: 
       <p className="mt-1 text-sm text-text-primary">
         Your friend said {pickInWords(card, theirs)} You said {pickInWords(card, mine)}
       </p>
-      <p className="mt-1 text-base font-black text-text-primary">{comparePicks(mine, theirs, fullGuess(card))}</p>
+      <p className="mt-1 text-base font-black text-text-primary">{comparePicks(mine, theirs, fullGuess(card), card)}</p>
     </div>
   );
 }

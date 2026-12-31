@@ -1966,6 +1966,8 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
       });
       await flushUi(10);
 
+      const all15Btn = host.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement | null;
+      if (all15Btn) await act(async () => { all15Btn.click(); });
       const shareBtn = host.querySelector('[data-testid="share-panel"] button') as HTMLButtonElement | null;
       expect(shareBtn).not.toBeNull();
       await act(async () => {
@@ -2183,6 +2185,8 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
     expect(publicBoardUrls.some((u) => u.includes("entry_id=999"))).toBe(false);
     expect(host.querySelector('[data-testid="save-error"]')).toBeNull();
     expect(host.querySelector('[data-testid="add-my-game-btn"]')).not.toBeNull();
+    const all15Btn = host.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement | null;
+    if (all15Btn) await act(async () => { all15Btn.click(); });
     const copyInput = host.querySelector('[data-testid="share-panel"] input') as HTMLInputElement | null;
     if (copyInput) {
       expect(copyInput.value).not.toContain("e=999");
@@ -3075,6 +3079,8 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
         expect(savedAfter1?.groupEntries?.[groupB]).toBeUndefined();
         expect(savedAfter1?.groupCode).not.toBe(groupB);
 
+        const all15Btn1 = host.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement | null;
+        if (all15Btn1) await act(async () => { all15Btn1.click(); });
         const shareBtn1 = host.querySelector('[data-testid="share-panel"] button') as HTMLButtonElement | null;
         if (shareBtn1) {
           await act(async () => { shareBtn1.click(); });
@@ -4462,6 +4468,8 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
         ownerUid: "u-544-mix",
       });
 
+      const all15Btn = host.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement | null;
+      if (all15Btn) await act(async () => { all15Btn.click(); });
       const shareBtn = host.querySelector('[data-testid="share-panel"] button') as HTMLButtonElement | null;
       if (shareBtn) {
         await act(async () => { shareBtn.click(); });

@@ -15,38 +15,9 @@ from app.utils.guess_rodeo_rules import (
     machine_sub_faults,
     statement_faults,
 )
+from scripts.stage_derived_cu_candidates import _safe
 
 STAMP = "Practice · January 2027 · simulated"
-
-
-# These title leaks can occur even without a number or an explicit probability.
-_TITLE_LEAN = re.compile(
-    r"\b(?:favou?rites?|favoured|odds[\s‑-]on|shoo[\s-]?in|sure thing|safe bet|"
-    r"(?:almost|all but|virtually) certain|too close to call|(?:tipped|projected|poised) to win|"
-    r"(?:slim|outside|little|no) chance|underdogs?|guaranteed|certain to win)\b",
-    re.IGNORECASE,
-)
-
-
-def _text(value):
-    return isinstance(value, str) and bool(value.strip()) and value.isprintable()
-
-
-def _safe(line, percents=(), *, allow_event_year=False):
-    # Apply the stricter ranking-leak guard to titles, names and composed copy alike.
-    return (
-        _text(line)
-        and not _TITLE_LEAN.search(line)
-        and not has_context_lean_language(line)
-        and not is_disallowed_rodeo_subject(line)
-        and not statement_faults(line)
-        and not context_line_faults(
-            line,
-            card_kind="one_of_two",
-            component_percents=percents,
-            allowed_numbers=re.findall(r"\b20\d{2}\b", line) if allow_event_year else (),
-        )
-    )
 
 
 def _normalize(text: str) -> str:
@@ -70,21 +41,32 @@ def _members(candidate: dict) -> tuple[int, ...]:
     return ()
 
 
-def copy_faults(
-    card: dict, candidate: dict, *, titles: dict[int, str] | None = None
-) -> set[str]:
-    """Recheck the exact visible text after composing milestones and fields."""
+def copy_faults(card: dict, candidate: dict | None = None) -> set[str]:
+    """Check a raw staged candidate or the exact preview supplied with its evidence."""
+    if candidate is None:
+        candidate = card
+        try:
+            card = review._draft(candidate, synthetic=False)["card"]
+        except (KeyError, TypeError, ValueError):
+            return {"invalid_candidate"}
+
     faults = set()
     sub = card["sub_text"]
     claims = _claims(card)
     duel = candidate["card_kind"] == review.DUEL
     fixed_question = duel and card["prompt_text"] == "Which is more likely?"
     if duel:
-        percents = [candidate[k]["percent"] for k in ("side_a", "side_b")]
+        percents = [candidate[k].get("percent") for k in ("side_a", "side_b")]
         if not fixed_question or len(claims) != 2:
             faults.add("duel_shape")
+    elif candidate["card_kind"] == "group_by_fact" or "answer_rp" in candidate:
+        percents = [candidate.get("answer_rp")]
     else:
-        percents = [candidate["answer_rp"]]
+        # Ordinary Rodeo specs omit the answer. Still forbid every ungrounded number.
+        percents = []
+    if any(type(p) is not int or not 0 <= p <= 100 for p in percents):
+        return {"missing_evidence"}
+
     # The hint guard treats the neutral question's “more likely” as a lean.
     # Validate that fixed question exactly. Screen every variable line, even
     # when a side happens to contain the same words.
@@ -98,22 +80,16 @@ def copy_faults(
             faults.add("off_brand")
         if has_context_lean_language(line):
             faults.add("spoiler")
-    # Only claims can use a year, and only from their own source market.
-    sources = [candidate["side_a"], candidate["side_b"]] if duel else [candidate]
-    for index, line in enumerate([sub, *claims]):
-        allowed = ()
-        if titles and 0 < index <= len(sources):
-            source = titles[sources[index - 1]["market_id"]]
-            allowed = re.findall(r"\b20\d{2}\b", source)
+    for line in [sub, *claims]:
         reasons = context_line_faults(
-            line, card_kind="one_of_two", component_percents=percents, allowed_numbers=allowed
+            line, card_kind="one_of_two", component_percents=percents
         )
         if any(
             reason.startswith("spoiler") or "ranking_leak" in reason
             for reason in reasons
         ):
             faults.add("spoiler")
-        if reasons or not _safe(line, percents, allow_event_year=bool(allowed)):
+        if reasons or not _safe(line, percents):
             faults.add("unsafe_copy")
     if machine_sub_faults(sub) or any(statement_faults(line, sub) for line in claims):
         faults.add("statement")

@@ -24,7 +24,6 @@ from app.utils.guess_rodeo_rules import (
     has_context_lean_language,
     is_disallowed_rodeo_subject,
 )
-from scripts import stage_derived_cu_candidates as staging
 from scripts.derived_cu_fixtures import synthetic_markets
 from scripts.january_cu_fixtures import DUELS, GROUPS
 from scripts.january_cu_quality import STAMP as JANUARY
@@ -33,6 +32,8 @@ from scripts.stage_flagship_event_hubs import flagship_review_batch, synthetic_s
 from scripts.stage_january_derived_cu import _first_rehearsal, _january
 from scripts.staged_draft_reopen import verify_reopen
 from scripts.wave_three_fixtures import STAMP, wave_three
+
+from scripts import stage_derived_cu_candidates as staging
 
 # Identify the original, unmodified inbox payloads independently of the new wave.
 _PRIOR = ("3e233db047ac2f5d48d077ac", "5fcfccf900d8f28d61598022", "00a080fc52636f4a53282923")
@@ -53,14 +54,14 @@ _FOOTBALL = re.compile(r"\b(?:super\s*bowl|nfl|pro football|gridiron)\b", re.IGN
 
 
 def _first_evidence(catalog: dict, cards: list[dict]) -> None:
-    """Recover member sets and verify first-rehearsal prices without altering drafts."""
+    """Recover prices omitted by the first rehearsal without altering its drafts."""
     markets = {m["id"]: m for m in synthetic_markets(catalog)}
     for card in cards:
         sides = [card["side_a"], card["side_b"]] if card["card_kind"] == review.DUEL else [card]
         fields = [markets[side["market_id"]] for side in sides]
         card["competitions"] = tuple(m["name"] for m in fields)
         card["worlds"] = tuple("culture" if m["domain"] == "awards" else "sports" for m in fields)
-        if card["card_kind"] not in (review.DUEL, "group_by_fact"):
+        if card["card_kind"] != review.DUEL and "answer_rp" not in card:
             field, _ = staging._field(fields[0], catalog)
             people = {row["id"]: row["seed_id"] for row in field["outcomes"]}
             formula = card["formula"]
@@ -75,8 +76,9 @@ def _first_evidence(catalog: dict, cards: list[dict]) -> None:
                 s.answer_rp for s in staging.propose_derived_market_rodeo_specs(field)
                 if s.card_kind == card["card_kind"] and s.formula == card["formula"]
             ]
-            if matches != [card["answer_rp"]]:
+            if len(matches) != 1:
                 raise ValueError("missing_evidence")
+            card["answer_rp"] = matches[0]
 
 
 def rehearsals() -> tuple[list[dict], list[list[dict]]]:

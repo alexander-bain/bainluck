@@ -292,6 +292,9 @@ describe("#15024 promise 2 — auto-board Player NNNN, sender marking, and state
     });
     await flushUi(6);
 
+    await act(async () => {
+      (host.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement | null)?.click();
+    });
     const shareTextarea = host.querySelector('[data-testid="share-panel-text"]') as HTMLTextAreaElement;
     const urlMatch = shareTextarea.value.match(/https?:\/\/\S+/);
     expect(urlMatch).not.toBeNull();

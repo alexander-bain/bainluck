@@ -17,6 +17,8 @@ import {
 } from "@/lib/guess/engine";
 import { cleanDailyNickname, formatOrdinal, DAILY_PACK_CHANGED_COPY, isAllowedNicknameChars } from "@/lib/guess/api";
 import { shareMessage } from "@/lib/guess/link";
+import { buildCallSheet, highlightShareText, type CallHighlight } from "@/lib/guess/callHighlights";
+import { RESULTS_HIGHLIGHT_TAG } from "@/lib/guess/oneQuestion";
 import {
   CARD_RATING_QUEUE_CHANGED,
   flushPendingCardRatings,
@@ -45,6 +47,8 @@ import { tintFor } from "./CardFace";
 import { buildChartData, GameChartsPair } from "./DailyBoard";
 import { BotsResult } from "./BotsResult";
 import { EditionNotices, Header } from "./DailyHeader";
+import LiveCallsPulseCard from "./LiveCallsPulseCard";
+import { AskAFriend, questionShareUrl } from "./OneQuestion";
 import { PANEL, PRIMARY, QUIET } from "./playStyles";
 import { PublicBoardPanel } from "./PublicBoardPanel";
 import PureLuckFace, { pureLuckResultPose } from "./PureLuckFace";
@@ -78,6 +82,131 @@ function RatingDeliveryStatus({ day }: { day: string }) {
       )}
       {counts.dropped > 0 && <p>Some feedback from this game didn’t reach us.</p>}
     </div>
+  );
+}
+
+/** Two-mode share panel on the 15-card Call Sheet: default to 1-card highlight, toggle to all 15. */
+function CallSheetShareSection({
+  pack,
+  isLegacyPack,
+  isToday,
+  groupCode,
+  challengeScore,
+  dayPossessive,
+  hashPart,
+  isUnnamedSolo,
+  boardNickname,
+  highlightCard,
+  renderAll15,
+}: {
+  pack: Daily["pack"];
+  isLegacyPack: boolean;
+  isToday: boolean;
+  groupCode: string | null;
+  challengeScore: number;
+  dayPossessive: string;
+  hashPart: string;
+  isUnnamedSolo: boolean;
+  boardNickname: string | null;
+  highlightCard: CallHighlight | null;
+  renderAll15: () => React.ReactNode;
+}) {
+  const [mode, setMode] = useState<"highlight" | "all15">(highlightCard ? "highlight" : "all15");
+  const activeMode = highlightCard ? mode : "all15";
+
+  return (
+    <section className={PANEL} data-testid="share">
+      {highlightCard && (
+        <div
+          className="mb-3 grid grid-cols-2 gap-1.5 rounded-2xl border border-surface-border bg-surface-elevated p-1"
+          role="tablist"
+          aria-label="Share options"
+          data-testid="share-mode-toggle"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === "highlight"}
+            data-testid="share-mode-highlight"
+            onClick={() => setMode("highlight")}
+            className={`min-h-[38px] rounded-xl px-2 text-xs font-black transition-colors ${
+              activeMode === "highlight"
+                ? "bg-text-primary text-surface-deep"
+                : "text-text-secondary hover:text-text-primary"
+            }`}
+          >
+            Send 1 card
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === "all15"}
+            data-testid="share-mode-all15"
+            onClick={() => setMode("all15")}
+            className={`min-h-[38px] rounded-xl px-2 text-xs font-black transition-colors ${
+              activeMode === "all15"
+                ? "bg-text-primary text-surface-deep"
+                : "text-text-secondary hover:text-text-primary"
+            }`}
+          >
+            Challenge on all 15
+          </button>
+        </div>
+      )}
+
+      {activeMode === "highlight" && highlightCard ? (
+        <div data-testid="share-highlight-panel">
+          <div className="text-sm font-black text-text-primary">
+            Send your standout call to a friend
+          </div>
+          <p className="mt-1 text-sm text-text-secondary">
+            They see only this card and your pick, never your score.
+          </p>
+          <div className="my-2.5 rounded-2xl border border-surface-border bg-surface-elevated px-3 py-2">
+            <p className="line-clamp-2 text-sm font-bold leading-snug text-text-primary">
+              {highlightCard.card.prompt}
+            </p>
+            <p className="mt-1 text-xs font-semibold text-text-secondary">
+              Your call: {highlightCard.yourCallLabel}
+            </p>
+          </div>
+          <AskAFriend
+            label="Send this card to a friend"
+            text={highlightShareText(highlightCard.card, highlightCard.pick)}
+            url={questionShareUrl(pack, highlightCard.pick, RESULTS_HIGHLIGHT_TAG, highlightCard.index)}
+            onSent={(method) => {
+              recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+              if (!isLegacyPack && isToday) {
+                recordDailyFunnelStep("question_share", { roundKey: pack.id });
+              }
+              trackGuessLinkShare({
+                guess_day: pack.id,
+                share_method: method,
+                share_surface: "one_question",
+                has_group: Boolean(groupCode),
+                is_legacy_pack: isLegacyPack,
+              });
+            }}
+          />
+        </div>
+      ) : (
+        <div data-testid="share-all15-panel">
+          <div className="text-sm font-black text-text-primary">
+            Which friend could beat {challengeScore}? 🤔
+          </div>
+          <p className="mt-1 text-sm text-text-secondary">
+            {isLegacyPack
+              ? hashPart
+                ? "Whoever opens the link plays the same cards and sees your guess after each one. They can send it on, and the link keeps everyone."
+                : "Whoever opens the link plays the same cards."
+              : isUnnamedSolo && !boardNickname
+                ? `Whoever opens this link plays ${dayPossessive} cards.`
+                : `Whoever opens this link plays ${dayPossessive} cards against this group board and lands on the same standings when finished.`}
+          </p>
+          {renderAll15()}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -133,6 +262,12 @@ export function dailyResults(daily: Daily) {
   const byStep = stepWins(pack, visiblePeople);
   const solo = visiblePeople.length === 1;
   const me = game.here[0];
+  const callSheet = me ? buildCallSheet(pack, me.guesses) : null;
+  const bestTopic = solo && wins.length > 0
+    ? wins.slice().sort((a, b) => b.average - a.average)[0]
+    : null;
+  const groupHumanRows = stepRows.filter((r) => !r.isHouse);
+  const isSoloResults = Boolean(solo && !pendingJoinBoard && groupHumanRows.length < 2);
 
   const { pointSeries, chanceSeries, topPoints } = buildChartData(pack, visiblePeople, board, total, ownEntryIdSet, boardSkills);
 
@@ -201,6 +336,24 @@ export function dailyResults(daily: Daily) {
       ? "You are the first to play today."
       : `You were the first on ${dayLabel}.`
     : null;
+  const showPublicBoardInline = Boolean(
+    !isLegacyPack &&
+      !fullDayOverlap &&
+      (inlineLeaderboardOpen || (isSoloResults && !isOnlyPlayerOnDayBoard)),
+  );
+  const rawGlobalStanding = (() => {
+    if (isLegacyPack) return null;
+    if (readyPublicBoard?.me) {
+      return `${formatOrdinal(readyPublicBoard.me.rank)} of ${readyPublicBoard.total_count} ${overlapNoun}`;
+    }
+    return formatTodayRankLabel(
+      publicBoard?.score_curve,
+      challengeScore,
+      publicBoard?.me?.points ?? null,
+    );
+  })();
+  const globalStandingPill =
+    rawGlobalStanding && rawGlobalStanding !== "--" ? rawGlobalStanding : null;
   const everyoneTodayLinkLabel =
     readyPublicBoard && !isOnlyPlayerOnDayBoard && readyPublicBoard.total_count > 0
       ? readyPublicBoard.me
@@ -533,6 +686,31 @@ export function dailyResults(daily: Daily) {
           </section>
         )}
         {(() => {
+          const markGridNode =
+            callSheet && callSheet.marks.length > 0 ? (
+              <div
+                className="mx-auto mt-3 grid max-w-[168px] grid-cols-5 gap-1.5"
+                aria-label="Spoiler-free card marks"
+                data-testid="results-mark-grid"
+              >
+                {callSheet.marks.map((mark, idx) => (
+                  <span
+                    key={idx}
+                    role="img"
+                    aria-label={`Card ${idx + 1}: ${mark === "hit" ? "hit" : mark === "close" ? "close" : "miss"}`}
+                    data-mark={mark}
+                    className={`h-4 w-full rounded-md ${
+                      mark === "hit"
+                        ? "bg-accent-live"
+                        : mark === "close"
+                          ? "bg-accent-warning"
+                          : "border-2 border-surface-border bg-surface-elevated"
+                    }`}
+                  />
+                ))}
+              </div>
+            ) : null;
+
           if (senderEntry && me) {
             const myTotal = totalPoints(pack, me);
             const senderTotal = totalPoints(pack, senderEntry);
@@ -543,7 +721,7 @@ export function dailyResults(daily: Daily) {
                   ? `${senderEntry.name} beat you, ${senderTotal} to ${myTotal}.`
                   : `You and ${senderEntry.name} tied at ${myTotal}.`;
             return (
-              <div className="text-center">
+              <div className="min-h-[176px] text-center" data-testid="results-hero-summary">
                 {myTotal >= senderTotal && (
                   <div className="text-5xl" aria-hidden="true">
                     {myTotal > senderTotal ? "🏆" : "🤝"}
@@ -555,6 +733,17 @@ export function dailyResults(daily: Daily) {
                 <p className="mt-1 text-base text-text-primary" data-testid="results-totals-line">
                   {pureLuckChanceText}
                 </p>
+                {globalStandingPill && (
+                  <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                    <span
+                      className="rounded-full border border-surface-border bg-surface-card px-2.5 py-0.5 text-xs font-black text-text-primary"
+                      data-testid="results-global-rank-pill"
+                    >
+                      {globalStandingPill}
+                    </span>
+                  </div>
+                )}
+                {markGridNode}
               </div>
             );
           }
@@ -601,6 +790,27 @@ export function dailyResults(daily: Daily) {
                 <p className="mt-1 text-sm text-text-primary" data-testid="results-pure-luck-chance">
                   {pureLuckChanceText}
                 </p>
+                {(globalStandingPill || bestTopic) && (
+                  <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                    {globalStandingPill && (
+                      <span
+                        className="rounded-full border border-surface-border bg-surface-card px-2.5 py-0.5 text-xs font-black text-text-primary"
+                        data-testid="results-global-rank-pill"
+                      >
+                        {globalStandingPill}
+                      </span>
+                    )}
+                    {bestTopic && (
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-black ${tintFor(bestTopic.topic).chip}`}
+                        data-testid="results-best-topic-pill"
+                      >
+                        Best: {bestTopic.topic}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {markGridNode}
               </div>
             );
           }
@@ -628,6 +838,17 @@ export function dailyResults(daily: Daily) {
               <p className="mt-1 text-sm text-text-primary" data-testid="results-pure-luck-chance">
                 {pureLuckChanceText}
               </p>
+              {globalStandingPill && (
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                  <span
+                    className="rounded-full border border-surface-border bg-surface-card px-2.5 py-0.5 text-xs font-black text-text-primary"
+                    data-testid="results-global-rank-pill"
+                  >
+                    {globalStandingPill}
+                  </span>
+                </div>
+              )}
+              {markGridNode}
             </div>
           );
         })()}
@@ -640,25 +861,84 @@ export function dailyResults(daily: Daily) {
           </p>
         )}
 
+        {callSheet && (callSheet.sharpestCall || callSheet.biggestTwist) && (
+          <section className={PANEL} data-testid="call-sheet-highlights">
+            <div className="text-sm font-black text-text-primary">Your Call Sheet</div>
+            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {callSheet.sharpestCall && (
+                <div
+                  className="rounded-2xl border border-surface-border bg-surface-elevated p-3"
+                  data-testid="highlight-sharpest"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black uppercase tracking-wide text-kit-accent">
+                      Best call
+                    </span>
+                    <span className="text-xs font-black tabular-nums text-text-primary">
+                      +{callSheet.sharpestCall.points}
+                    </span>
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-sm font-bold leading-snug text-text-primary">
+                    {callSheet.sharpestCall.card.prompt}
+                  </p>
+                  <p className="mt-1 text-xs text-text-secondary">
+                    You: {callSheet.sharpestCall.yourCallLabel} · World: {callSheet.sharpestCall.worldLabel}
+                  </p>
+                  <p className="mt-0.5 text-xs font-bold text-text-primary">
+                    {callSheet.sharpestCall.summaryLine}
+                  </p>
+                </div>
+              )}
+              {callSheet.biggestTwist && (
+                <div
+                  className="rounded-2xl border border-surface-border bg-surface-elevated p-3"
+                  data-testid="highlight-twist"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black uppercase tracking-wide text-accent-warning">
+                      {callSheet.biggestTwist.summaryLine === "Tough close call"
+                        ? "Closest call"
+                        : "Biggest twist"}
+                    </span>
+                    <span className="text-xs font-black tabular-nums text-text-primary">
+                      +{callSheet.biggestTwist.points}
+                    </span>
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-sm font-bold leading-snug text-text-primary">
+                    {callSheet.biggestTwist.card.prompt}
+                  </p>
+                  <p className="mt-1 text-xs text-text-secondary">
+                    You: {callSheet.biggestTwist.yourCallLabel} · World: {callSheet.biggestTwist.worldLabel}
+                  </p>
+                  <p className="mt-0.5 text-xs font-bold text-text-primary">
+                    {callSheet.biggestTwist.summaryLine}
+                  </p>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Beat 2/3 integration slot: reserved for #17007 BotsResult (AI bot rivals after card 15). */}
+
         {!isLegacyPack && effectiveReturnStage === "first_return" && returnSettlementLine && !settledOnHomeThisVisit && (
           <section className={PANEL} data-testid="return-settlement">
             <p className="text-sm font-bold text-text-primary">{returnSettlementLine}</p>
           </section>
         )}
 
-        <section className={PANEL} data-testid="share">
-          <div className="text-sm font-black text-text-primary">
-            Which friend could beat {challengeScore}? 🤔
-          </div>
-          <p className="mt-1 text-sm text-text-secondary">
-            {isLegacyPack
-              ? hashPart
-                ? "Whoever opens the link plays the same cards and sees your guess after each one. They can send it on, and the link keeps everyone."
-                : "Whoever opens the link plays the same cards."
-              : isUnnamedSolo && !boardNickname
-                ? `Whoever opens this link plays ${dayPossessive} cards.`
-                : `Whoever opens this link plays ${dayPossessive} cards against this group board and lands on the same standings when finished.`}
-          </p>
+        <CallSheetShareSection
+          pack={pack}
+          isLegacyPack={isLegacyPack}
+          isToday={isToday}
+          groupCode={groupCode}
+          challengeScore={challengeScore}
+          dayPossessive={dayPossessive}
+          hashPart={hashPart}
+          isUnnamedSolo={isUnnamedSolo}
+          boardNickname={boardNickname}
+          highlightCard={callSheet?.shareableCard ?? null}
+          renderAll15={() => (
           <SharePanel
             message={message}
             shareUrl={url}
@@ -805,7 +1085,8 @@ export function dailyResults(daily: Daily) {
               });
             }}
           />
-        </section>
+          )}
+        />
 
         {(!isLegacyPack || boardContextLine) && (
           <div className="flex min-h-[20px] items-center px-1" data-testid="board-context-slot">
@@ -836,18 +1117,20 @@ export function dailyResults(daily: Daily) {
           </button>
         )}
 
-        <StepTable
-          pack={pack}
-          rows={stepRows}
-          shown={pack.steps.length}
-          pureLuckPose={game.here.length > 0 ? pureLuckResultPose(challengeScore, coinPoints) : "idle"}
-          adminModeration={boardAdminModeration}
-          boardReport={boardReport}
-          boardBlock={boardBlock}
-          hiddenBlockedNames={hiddenGroupBlockedNames}
-        />
+        {!isSoloResults && (
+          <StepTable
+            pack={pack}
+            rows={stepRows}
+            shown={pack.steps.length}
+            pureLuckPose={game.here.length > 0 ? pureLuckResultPose(challengeScore, coinPoints) : "idle"}
+            adminModeration={boardAdminModeration}
+            boardReport={boardReport}
+            boardBlock={boardBlock}
+            hiddenBlockedNames={hiddenGroupBlockedNames}
+          />
+        )}
 
-        {!isLegacyPack && (
+        {!isLegacyPack && !(isSoloResults && showPublicBoardInline) && (
           <div className="flex min-h-[44px] items-center px-1" data-testid="day-rank-slot">
             {fullOverlapRankLine ? (
               <p className="text-sm font-semibold text-text-primary" data-testid="group-day-rank-line">
@@ -880,7 +1163,7 @@ export function dailyResults(daily: Daily) {
           </div>
         )}
 
-        {!isLegacyPack && !fullDayOverlap && inlineLeaderboardOpen && (
+        {!isLegacyPack && !fullDayOverlap && showPublicBoardInline && (
           <div ref={everyoneTodayRef} id="everyone-today">
             <PublicBoardPanel
               pack={pack}
@@ -1045,6 +1328,7 @@ export function dailyResults(daily: Daily) {
           );
         })()}
 
+        {!isLegacyPack && <LiveCallsPulseCard key={pack.id} dayPt={pack.id} />}
         {!isLegacyPack && SHOW_WEBSITE_GET_APP_ROW && (
           <ComeBackAskCard
             done={
@@ -1158,32 +1442,6 @@ export function dailyResults(daily: Daily) {
           </a>
         </section>
 
-        <section className={PANEL} data-testid="fun-vote">
-          <div className="text-sm font-black text-text-primary">Which step was the most fun?</div>
-          <div className="mt-2 grid grid-cols-3 gap-2">
-            {pack.steps.map((info, i) => {
-              const on = me?.fun === i + 1;
-              return (
-                <button
-                  key={info.name}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => voteFun(i + 1)}
-                  data-testid={`fun-${i + 1}`}
-                  className={`min-h-[48px] rounded-2xl border-2 px-2 text-sm font-black active:scale-95 ${
-                    on ? "border-text-primary bg-text-primary text-white" : "border-surface-border bg-surface-card text-text-primary"
-                  }`}
-                >
-                  {info.name}
-                </button>
-              );
-            })}
-          </div>
-          {Boolean(hashPart) && !(!isLegacyPack && groupCode && game.phase === "results") && (
-            <p className="mt-2 text-sm text-text-secondary">Your pick travels with the link you send.</p>
-          )}
-        </section>
-
         {checkInState.status !== "skipped" && (
           <section className={PANEL} data-testid="daily-check-in">
             <div className="flex items-start justify-between gap-2">
@@ -1265,7 +1523,20 @@ export function dailyResults(daily: Daily) {
             </span>
           </summary>
           <div className="space-y-4 pt-1">
-            {!isLegacyPack && !fullDayOverlap && !inlineLeaderboardOpen && (
+            {isSoloResults && (
+              <StepTable
+                pack={pack}
+                rows={stepRows}
+                shown={pack.steps.length}
+                pureLuckPose={game.here.length > 0 ? pureLuckResultPose(challengeScore, coinPoints) : "idle"}
+                adminModeration={boardAdminModeration}
+                boardReport={boardReport}
+                boardBlock={boardBlock}
+                hiddenBlockedNames={hiddenGroupBlockedNames}
+              />
+            )}
+
+            {!isLegacyPack && !fullDayOverlap && !showPublicBoardInline && (
               <div ref={everyoneTodayRef} id="everyone-today">
                 <PublicBoardPanel
                   pack={pack}
@@ -1294,6 +1565,32 @@ export function dailyResults(daily: Daily) {
                 />
               </div>
             )}
+
+            <section className={PANEL} data-testid="fun-vote">
+              <div className="text-sm font-black text-text-primary">Which step was the most fun?</div>
+              <div className="mt-2 grid grid-cols-3 gap-2">
+                {pack.steps.map((info, i) => {
+                  const on = me?.fun === i + 1;
+                  return (
+                    <button
+                      key={info.name}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => voteFun(i + 1)}
+                      data-testid={`fun-${i + 1}`}
+                      className={`min-h-[48px] rounded-2xl border-2 px-2 text-sm font-black active:scale-95 ${
+                        on ? "border-text-primary bg-text-primary text-white" : "border-surface-border bg-surface-card text-text-primary"
+                      }`}
+                    >
+                      {info.name}
+                    </button>
+                  );
+                })}
+              </div>
+              {Boolean(hashPart) && !(!isLegacyPack && groupCode && game.phase === "results") && (
+                <p className="mt-2 text-sm text-text-secondary">Your pick travels with the link you send.</p>
+              )}
+            </section>
 
             {!solo && (
               <section className={PANEL} data-testid="step-wins">

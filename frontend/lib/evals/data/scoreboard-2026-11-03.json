@@ -2151,7 +2151,7 @@
     "legacy": 0,
     "legacy_names": [],
     "registered": 114,
-    "unregistered": 10,
+    "unregistered": 11,
     "unregistered_names": [
       "card_judge_agreement",
       "entity_search_replay",
@@ -2162,7 +2162,8 @@
       "guess_daily_eval_runner",
       "owner_card_ratings",
       "search_practice",
-      "verify_trial_manifest"
+      "verify_trial_manifest",
+      "writer_candidate_benchmark"
     ]
   },
   "schema_version": "eval-scoreboard/v1"

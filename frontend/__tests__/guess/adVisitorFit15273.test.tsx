@@ -467,7 +467,7 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     const sliderCard = PACK.cards[10];
     const game = { phase: "play" as const, index: 0, turn: 0, here: [you], link: [] };
     const ad = { adGame: true, adFiveCards: false, game, card: tapCard };
-    const words = '[data-testid="card1-intro-box"], [data-testid="card"] [data-testid="prompt"]';
+    const words = '[data-testid="card1-intro-box"], [data-testid="five-card-bar"], [data-testid="card"] [data-testid="prompt"]';
     // The first card is the screen the ad opens on: it is never moved.
     expect(adScreenToFit(ad)).toBeNull();
     expect(adScreenToFit({ ...ad, game: { ...game, index: 1 } })).toEqual({

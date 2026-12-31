@@ -30,9 +30,9 @@ const CARD = '[data-testid="card"]';
 const PROMPT = `${CARD} [data-testid="prompt"]`;
 /**
  * What the page never moves off the screen: the box over card 2 that says there is no betting
- * here (ruling 912), and the card's words. The box is drawn on no later card.
+ * here (ruling 912), the five-card score in its bar over card 6, and the card's words.
  */
-const STAYS = `[data-testid="card1-intro-box"], ${PROMPT}`;
+const STAYS = `[data-testid="card1-intro-box"], [data-testid="five-card-bar"], ${PROMPT}`;
 
 /** What has to be reachable on the screen now up, and what must stay above it. Null: leave the page be. */
 export function adScreenToFit(daily: Pick<Daily, "adGame" | "adFiveCards" | "game" | "card">): {

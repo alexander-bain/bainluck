@@ -95,7 +95,8 @@ function TickMark({ className }: { className: string }) {
  * They land on the card and never see the hero below. Where a score comes after the first few
  * cards, it says how short that is, in place of the two lines on what the game is. Otherwise a
  * short phone drops the last line, so both answers still show. With `clover`, the ad's clover is on
- * the card below, and the line is the ad's own dare.
+ * the card below, and the line is the ad's own dare. `answered` is how many of those cards the
+ * visitor has answered already, by tapping a side of the ad.
  *
  * An ad visitor who played yesterday gets yesterday's score in the same line instead, so nothing
  * moves. A friend sent one question shares this line, and gets it with no `gameDay` and no look back.
@@ -104,10 +105,12 @@ export function AdVisitorIdentity({
   gameDay,
   scoreAfter,
   clover = false,
+  answered = 0,
 }: {
   gameDay: string | null;
   scoreAfter: number | null;
   clover?: boolean;
+  answered?: number;
 }) {
   const [yesterday, setYesterday] = useState<string | null>(null);
   useEffect(() => {
@@ -144,7 +147,7 @@ export function AdVisitorIdentity({
                 ? "A free daily guessing game"
                 : clover
                   ? `Beat this clover in ${scoreAfter} guesses`
-                  : `${scoreAfter} quick guesses, then your score`)}
+                  : `${scoreAfter - answered}${answered > 0 ? " more" : ""} quick guesses, then your score`)}
           </span>
         </li>
       </ul>

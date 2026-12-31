@@ -5,12 +5,11 @@
 
 import { CROWD_CARDS } from "@/lib/guess/crowd";
 import { stepScore } from "@/lib/guess/engine";
-import { afterFiveVersion } from "@/lib/guess/versions";
 
-import { cardMarkOutcome } from "./CardProgressMarks";
 import { Header } from "./DailyHeader";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { FiveCardAppLink } from "./FiveCardAppLink";
+import { FiveCardMarks } from "./FiveCardMarks";
 import { FiveCardRemindMe } from "./FiveCardRemindMe";
 import { FiveCardShare } from "./FiveCardShare";
 import { PANEL, PRIMARY } from "./playStyles";
@@ -29,14 +28,12 @@ export function pureLuckLine(mine: number, pureLuck: number): string {
  */
 export function fiveCardResult(daily: Daily) {
   const {
-    pack, isLegacyPack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak, crowd,
+    pack, isLegacyPack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak, adScoreInBar, crowd,
   } = daily;
 
   const me = game.here[0];
   const { right, cards } = stepScore(pack, me, 0);
   const pureLuck = stepScore(pack, coin, 0).right;
-  // Three ways on from here run at the same time (`lib/guess/versions.ts`).
-  const wayOn = isToday ? afterFiveVersion(pack.id) : "a";
   const nextFew = Math.min(pack.perRound, total - cards);
 
   return (
@@ -48,32 +45,13 @@ export function fiveCardResult(daily: Daily) {
           <h2 className="text-4xl font-black leading-tight text-text-primary" data-testid="five-card-score">
             You got {right} of {cards}
           </h2>
-          <ul className="flex justify-center gap-2" aria-label="Your five cards">
-            {pack.cards.slice(0, cards).map((card, i) => {
-              const isRight = cardMarkOutcome(card, me.guesses[i] ?? null) === "right";
-              return (
-                <li
-                  key={card.id}
-                  data-testid={`five-card-mark-${i + 1}`}
-                  aria-label={`Card ${i + 1}: ${isRight ? "right" : "missed"}`}
-                  className={`flex h-7 w-7 items-center justify-center text-white ${
-                    isRight ? "rounded-full bg-accent-live" : "rounded-md bg-accent-danger"
-                  }`}
-                >
-                  <svg className="h-4 w-4" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d={isRight ? "M2.5 6.5L5 9l4.5-6" : "M3 3l6 6M9 3L3 9"} />
-                  </svg>
-                </li>
-              );
-            })}
-          </ul>
+          <FiveCardMarks pack={pack} guesses={me.guesses} />
           <p className="text-base font-semibold leading-snug text-text-primary" data-testid="five-card-pure-luck">
             {pureLuckLine(right, pureLuck)}
           </p>
         </section>
 
-        {/* On a short phone, card 6's question takes this line's room, so the share stays above the banner. */}
-        <div className={`text-center text-sm text-text-primary${wayOn === "b" ? " [@media(max-height:599px)]:hidden" : ""}`}>
+        <div className="text-center text-sm text-text-primary">
           <p>
             <span className="font-semibold" data-testid="five-card-played">
               You&apos;ve played {dayPossessive} game.
@@ -92,37 +70,22 @@ export function fiveCardResult(daily: Daily) {
         {/* A double tap on "See your score" must not press any of these. */}
         <FirstMomentShield className="space-y-3 [@media(max-height:599px)]:space-y-2">
         <div>
-          {wayOn === "b" && (
-            <p className="mb-2 text-center text-lg font-black leading-snug text-text-primary [@media(max-height:599px)]:mb-1 [@media(max-height:599px)]:line-clamp-2 [@media(max-height:599px)]:text-base [@media(max-height:599px)]:leading-tight" data-testid="five-card-next-question">
-              {pack.cards[cards].prompt}
-            </p>
-          )}
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
-            {wayOn === "b" ? `Answer card ${cards + 1}` : wayOn === "c" ? `Play ${nextFew} more` : `Play ${total - cards} more to rank`}
+            Play {nextFew} more
           </button>
           {crowd ? (
-            // On a short phone card 6's question has taken this line's room.
-            <p
-              className={`mt-1 text-center text-sm font-semibold text-text-primary${wayOn === "b" ? " [@media(max-height:599px)]:hidden" : ""}`}
-              data-testid="five-card-next-rival"
-            >
+            <p className="mt-1 text-center text-sm font-semibold text-text-primary" data-testid="five-card-next-rival">
               Can you beat the crowd? See after card {CROWD_CARDS}.
             </p>
-          ) : wayOn !== "b" && (
+          ) : (
             <p className="mt-1 text-center text-sm text-text-primary" data-testid="five-card-rank-note">
-              {wayOn === "c" ? (
-                <>
-                  Then you get your next score.
-                  <span className="[@media(max-height:599px)]:hidden"> All {total} put you on {dayPossessive} leaderboard.</span>
-                </>
-              ) : (
-                `Finish all ${total} to get on ${dayPossessive} leaderboard.`
-              )}
+              Then you get your next score.
+              <span className="[@media(max-height:599px)]:hidden"> All {total} put you on {dayPossessive} leaderboard.</span>
             </p>
           )}
         </div>
 
-        <FiveCardShare pack={pack} guesses={me.guesses} right={right} isToday={isToday} isLegacyPack={isLegacyPack} />
+        <FiveCardShare pack={pack} guesses={me.guesses} right={right} isToday={isToday} isLegacyPack={isLegacyPack} fromBar={adScoreInBar} />
         <FiveCardAppLink roundKey={pack.id} isToday={isToday} />
         <FiveCardRemindMe roundKey={pack.id} isToday={isToday} />
         </FirstMomentShield>
