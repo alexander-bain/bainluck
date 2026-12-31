@@ -181,8 +181,8 @@ export function scrollForAnswerOnPage(cta: HTMLElement | null, inItsPlace: boole
   const answer = cta?.closest?.("section");
   if (!cta || !win || !read || !answer) return 0;
   const button = spanOf(cta);
-  const verdict = spanOf(answer.querySelector('[data-testid="reveal-verdict"]'));
-  const first = Math.min(read.top, verdict?.top ?? read.top);
+  // The top of the panel, not a line looked up by name: each answer screen opens with its own.
+  const first = Math.min(read.top, spanOf(answer)?.top ?? read.top);
   // The board counts as stuck over the page when it is above the answer, and never otherwise.
   const under = boardIsAbove(answer) ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
   return scrollForAnswer(first, inItsPlace ? button : null, clearArea(cta.ownerDocument, win.innerHeight, under));

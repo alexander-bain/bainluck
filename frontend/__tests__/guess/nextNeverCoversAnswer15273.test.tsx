@@ -23,6 +23,8 @@ let answerEnds = 0;
 let scrolled = 0;
 /** Where the button is on the page when it isn't pinned. */
 let ownPlace = 0;
+/** Where the panel with the answer starts, when that is higher than its first percentage. */
+let panelStarts: number | null = null;
 /** The board of scores: how tall it is, and whether the answer is drawn above it. Null: no board. */
 let board: { height: number; answerFirst: boolean } | null = null;
 let scrollBy: jest.Mock;
@@ -56,6 +58,7 @@ beforeEach(() => {
   scrolled = 0;
   ownPlace = 0;
   board = null;
+  panelStarts = null;
   scrollBy = jest.fn();
   Object.defineProperty(window, "scrollBy", { value: scrollBy, configurable: true });
   Object.defineProperty(window, "scrollY", { get: () => scrolled, configurable: true });
@@ -63,6 +66,7 @@ beforeEach(() => {
     if (this.getAttribute("data-testid") === "next") return box(ownPlace - scrolled, ownPlace + BUTTON - scrolled);
     // Stuck under the site's header, wherever the page is.
     if (this.getAttribute("data-testid") === "board") return box(56, 56 + board!.height);
+    if (this.tagName === "SECTION" && panelStarts !== null) return box(panelStarts - scrolled, answerEnds - scrolled);
     return box(answerEnds - 60 - scrolled, answerEnds - scrolled);
   });
   const real = window.getComputedStyle.bind(window);
@@ -158,6 +162,17 @@ describe("the button under an answer", () => {
     scrolled = 230;
     screen(667);
     expect(scrollBy.mock.calls[0]?.[0].top ?? 0).toBe(Math.min(0, 300 - 60 - 230 - 8 - lid));
+  });
+
+  it("keeps whatever the panel opens with on screen, though no screen names that line the same", () => {
+    // A question from a friend: a verdict and a comparison above the first percentage. The button
+    // and the percentages alone would fit, and moving that far would hide both lines.
+    panelStarts = 74;
+    answerEnds = 480;
+    ownPlace = 577;
+    screen(553);
+    expect(pinned()).toBe(false);
+    expect(scrollBy).not.toHaveBeenCalled();
   });
 
   it("steps aside at any width: a phone on its side is as wide as a small tablet", () => {
