@@ -15,7 +15,7 @@ import { fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
-import { resetVersionsForTests, RIVALS_TEST } from "@/lib/guess/versions";
+import { AFTER_FIVE_TEST, resetVersionsForTests, RIVALS_TEST, VERSIONS_STORE } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -87,6 +87,11 @@ describe("#15273: the crowd is the rival after card 10", () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     resetVersionsForTests();
+    // The five-card score on its own screen. `afterFiveVersions15273` has the bar above card 6.
+    window.sessionStorage.setItem(
+      VERSIONS_STORE,
+      JSON.stringify({ [AFTER_FIVE_TEST]: { round: DAY, version: "a", owed: [], told: [] } }),
+    );
     resetDailyFunnelAttributionForTests();
     saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
@@ -247,7 +252,8 @@ describe("#15273: the crowd is the rival after card 10", () => {
   test.each(["look", "words"])("a tab opened with ?%s adds nothing, and a real game after it counts", async (name) => {
     await open(`${AD}&${name}=b`);
     await playFive();
-    await click("round-button");
+    // `look=b` also shows the bar, which has no stop after card 5.
+    if (find("round-button")) await click("round-button");
     await playFive();
     expect(sent()).toEqual([]);
     expect(window.localStorage.getItem(CROWD_SENT_KEY)).toBeNull();

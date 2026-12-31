@@ -40,9 +40,13 @@ export const CARD_ONE_NUDGE_TEST = "card_one_3";
 export const CARD_ONE_NUDGE_VERSIONS = ["a", "b"] as const;
 export type CardOneNudgeVersion = (typeof CARD_ONE_NUDGE_VERSIONS)[number];
 
-/** The way on from the five-card score. a: ten more to rank. b: card 6's question. c: five more. */
-export const AFTER_FIVE_TEST = "after_five_1";
-export const AFTER_FIVE_VERSIONS = ["a", "b", "c"] as const;
+/**
+ * Where the five-card score shows. a: on a screen of its own, before card 6. b: in a slim bar above
+ * card 6, so the game never stops, and a tap on the bar opens that same screen. `after_five_1` was
+ * three buttons on the screen.
+ */
+export const AFTER_FIVE_TEST = "after_five_2";
+export const AFTER_FIVE_VERSIONS = ["a", "b"] as const;
 export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
 
 /**
