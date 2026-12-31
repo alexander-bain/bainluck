@@ -655,15 +655,18 @@ _STATUS_NOTE = re.compile(
     r"\s(?:ML|ATS|DNF|DNS|DQ|WD|MC|CUT|KO|TKO|T\d+)$"
     r"|(?i:\s(?:has won|have won|by k\.?o\.?|by decision|long ?shot|fav\w*|\d+(?:st|nd|rd|th)|doubtful|"
     r"disqualified|questionable|probable|clinch(?:es|ed)|repeats|seeded|unseeded|retiring|withdrew)$)"
-    r"|(?i:^(?:champions?|defending|reigning)\s)"
     r"|(?i:\s(?:beats|defeats|def\.?|x)\s)"
     r"|\([^)]*\)\s*$|[*\u2020\u2021]"
 )
 
 
+_STATUS_LEAD = re.compile(r"(?:champions?|defending|reigning)\s", re.IGNORECASE)
+
+
 def has_status_note(name: str) -> bool:
     """Whether a name carries a note on its standing: "(WD)", "ML", "2nd", "has won", "*"."""
-    return bool(_STATUS_NOTE.search(plain_name(name)))
+    text = plain_name(name)
+    return bool(_STATUS_NOTE.search(text) or _STATUS_LEAD.match(text))
 
 
 def _leg(name: str) -> str | None:
