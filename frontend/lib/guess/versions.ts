@@ -96,7 +96,8 @@ const COUNTED = new Set([
   "card_1_waited",
 ]);
 
-/** Steps that only one test counts, so another test's messages never carry them. */
+/** Steps that only one test counts, so another test's messages never carry them.
+ *  `question_share` is strictly a pre-score send for `share_2` (`guess_versions.py:14-15`). */
 const COUNTED_BY: Record<string, string> = {
   surprise: SURPRISE_SEND_TEST,
   question_share: SURPRISE_SEND_TEST,
@@ -265,6 +266,8 @@ export function countVersionStep(step: string, round: string, tags: AdTags): voi
   };
   for (const [test, one] of rows) {
     if (one.left || counted(one, step)) continue;
+    // `share_2.question_share` is strictly a pre-score send (`guess_versions.py:14-15`).
+    if (test === SURPRISE_SEND_TEST && step === "question_share" && counted(one, "card_15_finish")) continue;
     one.tags ??= first;
     one.owed.push(step);
     keep();
