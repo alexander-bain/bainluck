@@ -32,6 +32,8 @@ import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "
 import { friendScoreFrom } from "@/lib/guess/scoreBack";
 import { hasShortQuestion } from "@/lib/guess/shortQuestion";
 import {
+  CARD_ONE_NUDGE_TEST,
+  CARD_ONE_NUDGE_VERSIONS,
   CARD_ONE_TEST,
   CARD_ONE_VERSIONS,
   CARD_ONE_WORDS_TEST,
@@ -183,6 +185,9 @@ export default function GuessPage({
         fromPaidAd && isToday && asked === null && !loadGame(resp.pack) && !loadPendingGroup(resp.pack.id);
       if (newAdGame) drawVersion(SURPRISE_SEND_TEST, SURPRISE_SEND_VERSIONS, resp.pack.id);
       if (newAdGame && openerName) drawVersion(OPENER_SEND_TEST, OPENER_SEND_VERSIONS, resp.pack.id);
+      if (newAdGame && (openerName || (resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0])))) {
+        drawVersion(CARD_ONE_NUDGE_TEST, CARD_ONE_NUDGE_VERSIONS, resp.pack.id);
+      }
       if (newAdGame && !params.has("opener") && resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0])) {
         drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, resp.pack.id);
         if (hasShortQuestion(resp.pack.cards[0])) {

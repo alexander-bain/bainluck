@@ -100,8 +100,11 @@ export function withoutClosingMarket(text: string): string {
     TRADED_MARKET.test(before) ? found : `${before}guess ${closes}`);
 }
 
-/** A card to answer, and the same card once it is answered. */
-export function dailyCard(daily: Daily) {
+/**
+ * A card to answer, and the same card once it is answered. `nudged`: an ad visitor has looked at
+ * card 1 for a while with no tap (`useCardOneNudge.ts`).
+ */
+export function dailyCard(daily: Daily, nudged = false) {
   const {
     pack, isLegacyPack, isToday, betCheckYesPct, isDesktop, game, canShare, groupCode, boardError,
     returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, betCheckAnswer,
@@ -299,14 +302,15 @@ export function dailyCard(daily: Daily) {
             )}
             {cardHead(false)}
             {splitScreen && hasTwoAnswers(card) ? (
-              <CardOneSplit card={card} onAnswer={answerInOneTap} clover={cloverOnCard} short={shortWords} />
+              <CardOneSplit card={card} onAnswer={answerInOneTap} clover={cloverOnCard} short={shortWords} nudged={nudged} />
             ) : (
-              <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} big={look === "b"} short={shortWords} />
+              <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} big={look === "b"} short={shortWords} nudged={nudged} />
             )}
           </section>
           {splitScreen ? null : answersInOneTap ? (
             <p className="mt-3 text-center text-base font-bold text-text-primary" data-testid="one-tap-hint">
-              Tap your answer
+              {/* As tall as the plain line, so nothing under it moves. */}
+              {nudged ? <span className="-my-1 inline-block rounded-full bg-text-primary px-4 py-1 text-white">Tap your guess</span> : "Tap your answer"}
             </p>
           ) : (
             <div className={(answersFirst || tellNoBetting) && !ready ? "mt-3" : GAME_STICKY_CTA_CLASS} data-testid="lock-button-sticky">

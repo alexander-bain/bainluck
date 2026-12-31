@@ -9,6 +9,7 @@ import { useRef } from "react";
 import type { SideCard, VersusCard } from "@/lib/guess/types";
 
 import PureLuckFace from "./PureLuckFace";
+import { nudgeClass } from "./useCardOneNudge";
 
 const HALVES = ["bg-blue-700", "bg-fuchsia-800"];
 
@@ -52,12 +53,15 @@ export default function CardOneSplit({
   onAnswer,
   clover = false,
   short = false,
+  nudged = false,
 }: {
   card: SideCard | VersusCard;
   onAnswer: (place: number) => void;
   clover?: boolean;
   /** Each of two answers by its short name, with its full words small under it. */
   short?: boolean;
+  /** Nothing tapped for a while: the halves move a little, and the mark between them says what to do. */
+  nudged?: boolean;
 }) {
   const fullWordsUnder = short && card.kind === "versus";
   // A short name with its full words under it is taller. On a short phone the emoji moves into the name's
@@ -84,7 +88,7 @@ export default function CardOneSplit({
             fullWordsUnder ? "px-3 [@media(max-height:599px)]:gap-0.5" : "px-5"
           } ${i === 0 ? topRoom : bottomRoom} ${card.kind === "side" ? HALF_HEIGHT_UNDER_A_QUESTION : HALF_HEIGHT} ${
             HALVES[i % HALVES.length]
-          }`}
+          }${nudgeClass(nudged, i === 1)}`}
         >
           {!fullWordsUnder && (
             <span className={`leading-none ${clover || half.small ? "text-4xl" : "text-5xl"}`} aria-hidden="true">
@@ -106,11 +110,15 @@ export default function CardOneSplit({
         </button>
       ))}
       <span
-        className={`pointer-events-none absolute left-1/2 top-1/2 flex ${clover ? "h-14 w-14" : "h-11 w-11"} -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-surface-card text-sm font-black text-text-primary`}
+        // With words on it, it looks like a button. A tap on it must not answer for whichever half is under it.
+        className={`absolute left-1/2 top-1/2 flex ${clover ? "h-14" : "h-11"} ${
+          nudged ? `gap-1.5 whitespace-nowrap ${clover ? "pl-1.5 pr-4" : "px-4"}` : `pointer-events-none ${clover ? "w-14" : "w-11"}`
+        } -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-surface-card text-sm font-black text-text-primary`}
         aria-hidden="true"
         data-testid="between-halves"
       >
-        {clover ? <PureLuckFace pose="picking" size={42} className="clover-picks" /> : "OR"}
+        {clover ? <PureLuckFace pose="picking" size={42} className="clover-picks" /> : nudged ? null : "OR"}
+        {nudged && <span className="text-base">Tap your guess</span>}
       </span>
     </div>
   );

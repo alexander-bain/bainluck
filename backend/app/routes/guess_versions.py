@@ -14,6 +14,8 @@ device, session or address, and no answer (608: A). Any other field is refused.
 - Only ``share_2`` counts ``surprise``, a miss by ten points or more on one of the first five
   cards, and ``question_share``, one card sent to a friend before the score.
 - Only ``share_3`` counts ``rival_share``, an ad's own question sent to a friend.
+- Only ``card_one_3`` counts ``nudge_due``: a first card still unanswered after the nudge's wait,
+  in the version that nudges and in the one that doesn't.
 """
 
 from __future__ import annotations
@@ -56,6 +58,7 @@ VERSION_STEPS: Tuple[str, ...] = (
     "surprise",
     "question_share",
     "rival_share",
+    "nudge_due",
 )
 VersionStep = Literal[
     "landing",
@@ -72,6 +75,7 @@ VersionStep = Literal[
     "surprise",
     "question_share",
     "rival_share",
+    "nudge_due",
 ]
 
 SNAPSHOT_PREFIX = "guess-versions:"
