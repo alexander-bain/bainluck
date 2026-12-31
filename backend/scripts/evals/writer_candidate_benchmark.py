@@ -708,45 +708,69 @@ def percents_in(text: str) -> set[float]:
     return {float(match.group(1)) for match in _PERCENT_RE.finditer(str(text or ""))}
 
 
-def _paired_percent_faults(sentence: str, by_name: Mapping[str, float]) -> list[str]:
-    """Percents that cannot each be read beside their own outcome, in a sentence naming several.
+#: Words that hand a percent to the outcome named right after it: "41% for A".
+_PERCENT_THEN_NAME_RE = re.compile(r"\s*(?:for|to|on|of|behind|back|backs|backing)\s+(?:the\s+)?", re.IGNORECASE)
+
+
+def _attribution_faults(sentence: str, by_name: Mapping[str, float]) -> list[str]:
+    """Outcome percents in one sentence that are not plainly their own outcome's.
 
     The sentence is read as a row of outcome names and outcome percents in the order
-    they appear. Every percent must sit next to a name in that row (nothing but words
-    between them), no name serving two percents, and be that outcome's own. "A leads at
-    41%, B trails at 33%" and "41% for A and 33% for B" read that way; "A rose to 33%
-    while B slipped to 41%" does not, whichever neighbour each percent is given. A line
-    that cannot be read that way is a fault for every outcome percent in it: a reader
-    cannot tell which number belongs to whom either.
+    they appear, and each percent has exactly one owner:
+
+    - the one outcome named between the previous percent (or the start) and it
+      ("A rose to 41%", "A at 41% lead B"), or, only when none is named there,
+    - the outcome named right after it behind a linking word ("41% for A").
+
+    A name before the percent always wins: "A rose to 33% after beating B" and "A
+    slipped to 33% behind B" both put the number on A, however near B stands, and a
+    percent that is another outcome's is ``percent_on_wrong_outcome``. A percent with no
+    owner, or with two outcomes to choose from ("A lead B at 41%", "They sit at 41%"),
+    is ``percent_not_attributable``: a reader could not tell whose it is either. The
+    rule is strict on purpose. The writer is told not to restate a card's percents at
+    all, so a line that does must leave no doubt.
     """
-    tokens: list[tuple[int, int, str, float]] = []  # start, end, kind, the outcome's percent or the value shown
+    tokens: list[tuple[int, int, str, float, str]] = []  # start, end, kind, percent, text
     for name in sorted(by_name, key=len, reverse=True):
         for match in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", sentence, re.IGNORECASE):
-            if not any(match.start() < end and start < match.end() for start, end, _, _ in tokens):
-                tokens.append((match.start(), match.end(), "name", by_name[name]))
+            if not any(match.start() < end and start < match.end() for start, end, *_ in tokens):
+                tokens.append((match.start(), match.end(), "name", by_name[name], name))
     outcome_values = set(by_name.values())
-    shown: dict[int, str] = {}
     for match in _PERCENT_RE.finditer(sentence):
         value = float(match.group(1))
-        if value in outcome_values:
-            tokens.append((match.start(), match.end(), "percent", value))
-            shown[match.start()] = match.group(1)
+        # A percent that is no outcome's is not checked here, but it still ends the
+        # run of names before it: the name it follows has been spoken for.
+        kind = "percent" if value in outcome_values else "other percent"
+        tokens.append((match.start(), match.end(), kind, value, match.group(1)))
     tokens.sort()
-    percents = [i for i, token in enumerate(tokens) if token[2] == "percent"]
 
-    def readable(at: int, used: frozenset[int]) -> bool:
-        if at == len(percents):
-            return True
-        i = percents[at]
-        for j in (i - 1, i + 1):
-            if 0 <= j < len(tokens) and j not in used and tokens[j][2] == "name" and tokens[j][3] == tokens[i][3]:
-                if readable(at + 1, used | {j}):
-                    return True
-        return False
-
-    if readable(0, frozenset()):
-        return []
-    return [f"percent_on_wrong_outcome:{shown[tokens[i][0]]}" for i in percents]
+    faults: list[str] = []
+    since_last_percent: list[float] = []  # the outcomes named since the previous percent
+    taken: set[int] = set()  # names already given to the percent before them
+    for i, (_, end, kind, value, text) in enumerate(tokens):
+        if kind == "name":
+            if i not in taken:
+                since_last_percent.append(value)
+            continue
+        if kind == "other percent":
+            since_last_percent = []
+            continue
+        following = tokens[i + 1] if i + 1 < len(tokens) else None
+        owners = since_last_percent
+        if (
+            not owners
+            and following is not None
+            and following[2] == "name"
+            and _PERCENT_THEN_NAME_RE.fullmatch(sentence[end : following[0]])
+        ):
+            owners = [following[3]]
+            taken.add(i + 1)
+        if len(owners) != 1:
+            faults.append(f"percent_not_attributable:{text}")
+        elif owners[0] != value:
+            faults.append(f"percent_on_wrong_outcome:{text}")
+        since_last_percent = []
+    return faults
 
 
 def reader_text_faults(
@@ -761,15 +785,17 @@ def reader_text_faults(
     context); ``handed`` is every (outcome name, percent) it was handed. A betting
     word, a price format or a word for "question" is a fault when the writer brought
     it in, not when the market's own name carries it. A percent on the card must be a
-    handed percent, exactly. Where a sentence names exactly one handed outcome, a
-    percent in it that belongs to another outcome is a fault. Where it names several,
-    every outcome percent must sit beside its own outcome (``_paired_percent_faults``).
+    handed percent, exactly, and an outcome's percent must be plainly that outcome's
+    (``_attribution_faults``). On a Yes/No board the names are ordinary words and the
+    percent is the market's own, so only this is checked there: a sentence that names
+    one side does not carry the other side's percent.
     """
     faults: set[str] = set()
     source = str(source_text or "")
     source_low = source.lower()
     allowed = {float(pct) for _, pct in handed if pct is not None} | percents_in(source)
     by_name = {name.strip().lower(): float(pct) for name, pct in handed if name.strip() and pct is not None}
+    yes_no_board = set(by_name) <= {"yes", "no"}
     for text in texts:
         clean = str(text or "")
         for label, pattern in (
@@ -787,10 +813,10 @@ def reader_text_faults(
                 value = float(match.group(1))
                 if value not in allowed:
                     faults.add(f"percent_not_handed:{match.group(1)}")
-                elif len(named) == 1 and value in by_name.values() and by_name[named[0]] != value:
+                elif yes_no_board and len(named) == 1 and value in by_name.values() and by_name[named[0]] != value:
                     faults.add(f"percent_on_wrong_outcome:{match.group(1)}")
-            if len(named) > 1:
-                faults.update(_paired_percent_faults(sentence, by_name))
+            if not yes_no_board:
+                faults.update(_attribution_faults(sentence, by_name))
     return sorted(faults)
 
 

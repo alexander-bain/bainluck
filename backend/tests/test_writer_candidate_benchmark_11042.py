@@ -458,10 +458,24 @@ SWAPPED = ["percent_on_wrong_outcome:33", "percent_on_wrong_outcome:41"]
         # three outcomes
         ("Marlow Owls hold 41%, Tessaly Herons 33% and Quill Otters 26%", []),
         ("Marlow Owls hold 41%, Tessaly Herons 26% and Quill Otters 33%",
-         ["percent_on_wrong_outcome:26", "percent_on_wrong_outcome:33", "percent_on_wrong_outcome:41"]),
-        # one percent, several names: fine when it sits beside its own outcome
+         ["percent_on_wrong_outcome:26", "percent_on_wrong_outcome:33"]),
+        # one percent, several names: the name before it owns it, however near another stands
         ("Marlow Owls at 41% lead Tessaly Herons and Quill Otters", []),
-        ("Marlow Owls lead Tessaly Herons at 41%", ["percent_on_wrong_outcome:41"]),
+        ("Marlow Owls at 33% lead Tessaly Herons and Quill Otters", ["percent_on_wrong_outcome:33"]),
+        ("Marlow Owls rose to 41% after beating Tessaly Herons.", []),
+        ("Marlow Owls rose to 33% after beating Tessaly Herons.", ["percent_on_wrong_outcome:33"]),
+        ("Marlow Owls slipped to 33% behind Tessaly Herons", ["percent_on_wrong_outcome:33"]),
+        ("Marlow Owls rose to 33% for the first time since Tessaly Herons led", ["percent_on_wrong_outcome:33"]),
+        ("Marlow Owls rose to 33% for Tessaly Herons", ["percent_on_wrong_outcome:33"]),
+        # nobody, or two outcomes, to give the percent to: a reader could not tell either
+        ("Marlow Owls lead Tessaly Herons at 41%", ["percent_not_attributable:41"]),
+        ("They now sit at 41%.", ["percent_not_attributable:41"]),
+        ("A 41% chance, the highest of the three.", ["percent_not_attributable:41"]),
+        ("Roughly 41% back Marlow Owls", []),
+        # a percent ahead of a name counts as its own only behind a linking word
+        ("Hovering near 33%, Tessaly Herons trail", ["percent_not_attributable:33"]),
+        ("Hovering near 33% for Tessaly Herons", []),
+        ("Roughly 33% back Marlow Owls", ["percent_on_wrong_outcome:33"]),
         # a percent that is nobody's stays the other fault
         ("Marlow Owls rose to 42% while Tessaly Herons slipped to 33%", ["percent_not_handed:42"]),
         # split into two sentences, each is checked alone
@@ -470,6 +484,23 @@ SWAPPED = ["percent_on_wrong_outcome:33", "percent_on_wrong_outcome:41"]
 )
 def test_in_a_line_naming_several_outcomes_each_percent_sits_beside_its_own(text, faults):
     assert bench.reader_text_faults([text], handed=HANDED) == faults
+
+
+@pytest.mark.parametrize("subject, other", [(a, b) for a in HANDED for b in HANDED if a != b])
+def test_a_percent_goes_to_the_outcome_the_sentence_puts_it_on(subject, other):
+    """The Checker's case, all six ordered pairs: the opponent's figure on the subject, then its own."""
+    (name, own), (rival, theirs) = subject, other
+    wrong = f"{name} rose to {int(theirs)}% after beating {rival}."
+    right = f"{name} rose to {int(own)}% after beating {rival}."
+    assert bench.reader_text_faults([wrong], handed=HANDED) == [f"percent_on_wrong_outcome:{int(theirs)}"]
+    assert bench.reader_text_faults([right], handed=HANDED) == []
+
+
+def test_on_a_yes_no_board_the_percent_is_the_markets_own():
+    handed = [("Yes", 37.0), ("No", 63.0)]
+    assert bench.reader_text_faults(["Up to 37% this week."], handed=handed) == []
+    assert bench.reader_text_faults(["Yes climbs to 63%."], handed=handed) == ["percent_on_wrong_outcome:63"]
+    assert bench.reader_text_faults(["Up to 38% this week."], handed=handed) == ["percent_not_handed:38"]
 
 
 def field_input(market_id: int = 7101) -> dict:
@@ -489,15 +520,21 @@ def field_input(market_id: int = 7101) -> dict:
 
 
 @pytest.mark.parametrize(
-    "second_line",
+    "second_line, correct, faults",
     [
-        "Marlow Owls rose to 33% while Tessaly Herons slipped to 41%",
-        "Tessaly Herons slipped to 41% while Marlow Owls rose to 33%",
+        ("Marlow Owls rose to 33% while Tessaly Herons slipped to 41%",
+         "Marlow Owls rose to 41% while Tessaly Herons slipped to 33%", SWAPPED),
+        ("Tessaly Herons slipped to 41% while Marlow Owls rose to 33%",
+         "Marlow Owls rose to 41% while Tessaly Herons slipped to 33%", SWAPPED),
+        ("Marlow Owls rose to 33% after beating Tessaly Herons.",
+         "Marlow Owls rose to 41% after beating Tessaly Herons.", ["percent_on_wrong_outcome:33"]),
+        ("Marlow Owls lead Tessaly Herons at 41%.",
+         "Marlow Owls rose to 41% after beating Tessaly Herons.", ["percent_not_attributable:41"]),
     ],
+    ids=["swapped", "swapped, other order", "one wrong figure", "ambiguous"],
 )
-def test_a_swapped_line_never_reaches_the_judge_or_the_blind_batch(budget, second_line):
+def test_a_wrong_or_ambiguous_line_never_reaches_the_judge_or_the_blind_batch(budget, second_line, correct, faults):
     """Through the real two-line writer checks: only the correct line is scored or paired."""
-    correct = "Marlow Owls rose to 41% while Tessaly Herons slipped to 33%"
 
     def answer(payload):
         line = second_line if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else correct
@@ -505,7 +542,7 @@ def test_a_swapped_line_never_reaches_the_judge_or_the_blind_batch(budget, secon
 
     results = run(bench.CARD_LINES_TASK, [field_input()], StandInClients(answer), budget)
     swapped = results["rows"]["7101/sonnet"]
-    assert swapped["status"] == "rejected" and swapped["faults"] == SWAPPED
+    assert swapped["status"] == "rejected" and swapped["faults"] == faults
     assert results["rows"]["7101/default"]["status"] == "written"
     assert results["rows"]["7101/default"]["fields"]["second_line"] == correct
 
