@@ -110,6 +110,16 @@ async function tap(testId: string): Promise<void> {
   await act(async () => find(testId)?.click());
 }
 
+/** The browser is full: only the tab's own store takes anything. Returns what makes room again. */
+function fillLocalStorage(): () => void {
+  const setItem = Storage.prototype.setItem;
+  const full = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+    if (this === window.localStorage) throw new DOMException("full", "QuotaExceededError");
+    setItem.call(this, key, value);
+  });
+  return () => full.mockRestore();
+}
+
 beforeEach(() => {
   jest.useFakeTimers({
     doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setTimeout", "clearTimeout", "queueMicrotask"],
@@ -214,11 +224,7 @@ describe("#15273: tapping a side of an ad answers card 1", () => {
   });
 
   it("stays on that row after a reload when the browser has no room left", async () => {
-    const setItem = Storage.prototype.setItem;
-    jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
-      if (this === window.localStorage) throw new DOMException("full", "QuotaExceededError");
-      setItem.call(this, key, value);
-    });
+    const makeRoom = fillLocalStorage();
     await open(`/guess?${AD}&${BEARS}`);
     await tap("next-button");
     await open(`/guess?${AD}&${BEARS}`);
@@ -227,7 +233,7 @@ describe("#15273: tapping a side of an ad answers card 1", () => {
     expect(steps().slice(1)).toEqual(["landing:two_sides_in_ad", "card_2:two_sides_in_ad"]);
 
     // There is room again. The game's next save is one that every tab reads, and so is the row.
-    jest.mocked(Storage.prototype.setItem).mockRestore();
+    makeRoom();
     await tap("next-button");
     window.sessionStorage.clear();
     await open(`/guess?${AD}&${BEARS}`);
@@ -319,6 +325,20 @@ describe("#15273: tapping a side of an ad that asks its own question", () => {
       "card_1_tap:two_sides_in_ad",
       "card_1:two_sides_in_ad",
     ]);
+  });
+
+  it("keeps the row for a new tab once a full browser has room again", async () => {
+    const makeRoom = fillLocalStorage();
+    await open(`/guess?${AD}&opener=celtics&${TESLA}`);
+    await tap("ad-opener-play");
+    makeRoom();
+    await tap("tap-0");
+    await tap("next-button");
+    window.sessionStorage.clear();
+    await open(`/guess?${AD}&opener=celtics&${TESLA}`);
+    expect(find("card")?.textContent).toContain(pack.cards[1].prompt);
+    await tap("tap-0");
+    expect(steps().slice(-2)).toEqual(["landing:two_sides_in_ad", "card_2:two_sides_in_ad"]);
   });
 
   it("asks that question as usual when the side isn't one of its two", async () => {

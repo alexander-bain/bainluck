@@ -1690,7 +1690,8 @@ export function useDailyGame({
           ...game,
         }),
       );
-      if (pickedInAd) keepAdPickWithGame();
+      // Also after an ad's own question, whose pick is no part of this game.
+      if (adGame) keepAdPickWithGame();
     } else {
       setBrowserSaved(false);
     }
