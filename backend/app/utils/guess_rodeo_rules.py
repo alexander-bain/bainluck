@@ -1037,6 +1037,58 @@ def _half_point_covered_by_whole_number(
     return found_any
 
 
+def _extract_entity_groups(source_title: str) -> list[list[str]]:
+    """Return contiguous proper-name token groups from ``source_title`` (#17023)."""
+    from app.utils.card_lines_writer import (
+        _CAPITALIZED_WORD_RE,
+        _ENTITY_STOPWORDS,
+        _QUOTED_RE,
+        _canonical_month,
+        _fold_ascii,
+    )
+
+    folded = _fold_ascii(source_title)
+    cleaned = re.sub(r"\((?:HIGH|LOW)\)", " ", folded)
+    cleaned = re.sub(r"\b([A-Za-z][A-Za-z0-9&'.+-]{2,})\s*\([A-Z]{2,6}\)", r"\1", cleaned)
+
+    groups: list[list[str]] = []
+    current: list[str] = []
+    clause_break_re = re.compile(r"[,;:?!/—–]")
+
+    for raw in cleaned.split():
+        parts = clause_break_re.split(raw)
+        has_break = len(parts) > 1
+        token = parts[0]
+        base = re.sub(r"['’]s$", "", token).strip(".,:;!?()[]{}\"'")
+        is_entity = False
+        if base and not base.isdigit() and len(base) > 1 and _CAPITALIZED_WORD_RE.fullmatch(base):
+            low = base.lower()
+            if (
+                low not in _ENTITY_STOPWORDS
+                and _canonical_month(low) is None
+                and not re.fullmatch(r"\d+(?:\.\d+)?[kmtb+%]+", low)
+            ):
+                is_entity = True
+        if is_entity:
+            current.append(base)
+        elif current:
+            groups.append(current)
+            current = []
+        if has_break and current:
+            groups.append(current)
+            current = []
+    if current:
+        groups.append(current)
+
+    seen_single = {g[0].lower() for g in groups if len(g) == 1}
+    for quoted in _QUOTED_RE.findall(folded):
+        clean_q = quoted.strip()
+        if clean_q and clean_q.lower() not in seen_single:
+            groups.append([clean_q])
+            seen_single.add(clean_q.lower())
+    return groups
+
+
 def rodeo_statement_grounding_faults(
     prompt: Any,
     sub: Any = "",
@@ -1059,16 +1111,33 @@ def rodeo_statement_grounding_faults(
     if not handed:
         return []
 
-    from app.utils.card_lines_writer import _fold_ascii, written_title_preserves_market_facts
+    from app.utils.card_lines_writer import (
+        _extract_entities,
+        _fold_ascii,
+        _token_present_in_written,
+        written_title_preserves_market_facts,
+    )
 
     sub_folded = _fold_ascii(sub_clean)
+    prompt_folded = _fold_ascii(prompt_clean).lower()
+    prompt_compact = re.sub(r"[^a-z0-9]+", "", prompt_folded)
+    handed_folded = _fold_ascii(" ".join(handed)).lower()
+    handed_compact = re.sub(r"[^a-z0-9]+", "", handed_folded)
+    prompt_foreign_entities = [
+        ent
+        for ent in _extract_entities(prompt_clean)
+        if not _token_present_in_written(ent, handed_folded, handed_compact)
+    ]
+
     faults: list[str] = []
     for source in handed:
+        entity_groups = _extract_entity_groups(source)
         _, reasons = written_title_preserves_market_facts(source, prompt_clean)
         for reason in reasons:
             kind, _, detail = reason.partition(":")
             if (
                 kind == "missing_name"
+                and not prompt_foreign_entities
                 and sub_folded
                 and re.search(
                     rf"(?<![A-Za-z0-9]){re.escape(detail)}(?![A-Za-z0-9])",
@@ -1076,7 +1145,21 @@ def rodeo_statement_grounding_faults(
                     re.IGNORECASE,
                 )
             ):
-                continue
+                detail_low = detail.lower()
+                # Only let the second line complete a shortened multi-word entity
+                # whose sibling token already appears in the primary statement.
+                has_sibling_in_prompt = any(
+                    len(group) > 1
+                    and any(tok.lower() == detail_low for tok in group)
+                    and any(
+                        tok.lower() != detail_low
+                        and _token_present_in_written(tok, prompt_folded, prompt_compact)
+                        for tok in group
+                    )
+                    for group in entity_groups
+                )
+                if has_sibling_in_prompt:
+                    continue
             if kind in {"missing_number", "missing_name"} and _half_point_covered_by_whole_number(
                 detail, prompt_clean, source
             ):

@@ -210,7 +210,9 @@ def test_rodeo_grounding_rejects_off_subject_team_and_outcome_and_accepts_ground
         == []
     )
 
-    # Proper name supplied in the second line keeps grounding valid.
+    # Proper name supplied in the second line keeps grounding valid when
+    # the primary statement already names part of the same entity and
+    # introduces no contradictory subject.
     assert (
         rodeo_statement_grounding_faults(
             "The Otters win the 2021 Coastal Series",
@@ -220,6 +222,47 @@ def test_rodeo_grounding_rejects_off_subject_team_and_outcome_and_accepts_ground
         )
         == []
     )
+
+    # Contradictory primary subject on 170231 cannot be cleared by a grounded second line.
+    assert rodeo_statement_grounding_faults(
+        "The Harbor Gulls win the 2021 Coastal Series",
+        "The Quill Otters need to win by June 30, 2021.",
+        market_name="Will the Quill Otters win the 2021 Coastal Series?",
+        outcome_name="Yes",
+    ) == [
+        "not_grounded:missing_name:Otters",
+        "not_grounded:missing_name:Quill",
+    ]
+
+    # Contradictory primary subject on 170232 cannot be cleared by a grounded second line.
+    assert rodeo_statement_grounding_faults(
+        "The Quill Otters win the 2021 Summit Series",
+        "The Marlow Owls need to win by June 30, 2021.",
+        market_name="Will the Marlow Owls win the 2021 Summit Series?",
+        outcome_name="Yes",
+    ) == [
+        "not_grounded:missing_name:Marlow",
+        "not_grounded:missing_name:Owls",
+    ]
+
+    # Partial token overlap with a contradictory foreign word still rejects.
+    assert rodeo_statement_grounding_faults(
+        "The Harbor Otters win the 2021 Coastal Series",
+        "The Quill Otters need to win by June 30, 2021.",
+        market_name="Will the Quill Otters win the 2021 Coastal Series?",
+        outcome_name="Yes",
+    ) == ["not_grounded:missing_name:Quill"]
+
+    # Multi-outcome market: wrong prompt subject cannot be cleared by naming the outcome in sub.
+    assert rodeo_statement_grounding_faults(
+        "The Harbor Gulls win the 2021 Coastal Series",
+        "Tessaly Herons need to win by June 30, 2021.",
+        market_name="Who wins the 2021 Coastal Series?",
+        outcome_name="Tessaly Herons",
+    ) == [
+        "not_grounded:missing_name:Herons",
+        "not_grounded:missing_name:Tessaly",
+    ]
 
     # Half-point count line written as its whole-number equivalent remains grounded.
     assert (
@@ -231,6 +274,132 @@ def test_rodeo_grounding_rejects_off_subject_team_and_outcome_and_accepts_ground
         )
         == []
     )
+
+
+@pytest.mark.asyncio
+async def test_rodeo_bank_admission_rejects_contradictory_primary_subject_with_grounded_sub():
+    """Checker #8253405074: grounded market_name + resolution_date sub must not clear wrong prompt."""
+    now = datetime(2021, 1, 5, 22, 0, 0, tzinfo=timezone.utc)
+    res_dt = datetime(2021, 6, 30, 0, 0, 0, tzinfo=timezone.utc)
+
+    # Case 170231: wrong prompt (Harbor Gulls) + grounded sub naming Quill Otters and resolution date.
+    db1, sync_db1 = _make_session()
+    try:
+        _seed_market(
+            sync_db1,
+            market_id=170231,
+            name="Will the Quill Otters win the 2021 Coastal Series?",
+            resolution_date=res_dt,
+            last_updated=now - timedelta(minutes=10),
+        )
+        client_bad_170231 = _fake_client(
+            lambda _msg: {
+                "prompt": "The Harbor Gulls win the 2021 Coastal Series",
+                "sub": "The Quill Otters need to win by June 30, 2021.",
+                "sub_sources": ["market_name", "resolution_date"],
+            }
+        )
+        summary_bad_1 = await refresh_guess_rodeo_cards_bank(
+            db1, now_utc=now, client=client_bad_170231, max_per_topic=5
+        )
+        assert summary_bad_1["llm_rejected"] == 1
+        assert summary_bad_1["cards_written_new"] == 0
+        row_bad_1 = sync_db1.scalar(
+            select(GuessRodeoCard).where(GuessRodeoCard.market_id == 170231)
+        )
+        assert row_bad_1 is not None and row_bad_1.active is False
+        rejected_1 = set(row_bad_1.tags.get("rejected_faults") or [])
+        assert "not_grounded:missing_name:Quill" in rejected_1
+        assert "not_grounded:missing_name:Otters" in rejected_1
+    finally:
+        sync_db1.close()
+
+    # Case 170232: wrong prompt (Quill Otters from 170231) + grounded sub naming Marlow Owls and resolution date.
+    db2, sync_db2 = _make_session()
+    try:
+        _seed_market(
+            sync_db2,
+            market_id=170232,
+            name="Will the Marlow Owls win the 2021 Summit Series?",
+            resolution_date=res_dt,
+            last_updated=now - timedelta(minutes=10),
+        )
+        client_bad_170232 = _fake_client(
+            lambda _msg: {
+                "prompt": "The Quill Otters win the 2021 Summit Series",
+                "sub": "The Marlow Owls need to win by June 30, 2021.",
+                "sub_sources": ["market_name", "resolution_date"],
+            }
+        )
+        summary_bad_2 = await refresh_guess_rodeo_cards_bank(
+            db2, now_utc=now, client=client_bad_170232, max_per_topic=5
+        )
+        assert summary_bad_2["llm_rejected"] == 1
+        assert summary_bad_2["cards_written_new"] == 0
+        row_bad_2 = sync_db2.scalar(
+            select(GuessRodeoCard).where(GuessRodeoCard.market_id == 170232)
+        )
+        assert row_bad_2 is not None and row_bad_2.active is False
+        rejected_2 = set(row_bad_2.tags.get("rejected_faults") or [])
+        assert "not_grounded:missing_name:Marlow" in rejected_2
+        assert "not_grounded:missing_name:Owls" in rejected_2
+    finally:
+        sync_db2.close()
+
+    # Matching controls on both 170231 and 170232 with the exact same grounded sub pass.
+    db3, sync_db3 = _make_session()
+    try:
+        _seed_market(
+            sync_db3,
+            market_id=170231,
+            name="Will the Quill Otters win the 2021 Coastal Series?",
+            resolution_date=res_dt,
+            last_updated=now - timedelta(minutes=10),
+        )
+        client_ok_170231 = _fake_client(
+            lambda _msg: {
+                "prompt": "The Quill Otters win the 2021 Coastal Series",
+                "sub": "The Quill Otters need to win by June 30, 2021.",
+                "sub_sources": ["market_name", "resolution_date"],
+            }
+        )
+        summary_ok_1 = await refresh_guess_rodeo_cards_bank(
+            db3, now_utc=now, client=client_ok_170231, max_per_topic=5
+        )
+        assert summary_ok_1["cards_written_new"] == 1
+        row_ok_1 = sync_db3.scalar(
+            select(GuessRodeoCard).where(GuessRodeoCard.market_id == 170231)
+        )
+        assert row_ok_1 is not None and row_ok_1.active is True
+    finally:
+        sync_db3.close()
+
+    db4, sync_db4 = _make_session()
+    try:
+        _seed_market(
+            sync_db4,
+            market_id=170232,
+            name="Will the Marlow Owls win the 2021 Summit Series?",
+            resolution_date=res_dt,
+            last_updated=now - timedelta(minutes=10),
+        )
+        client_ok_170232 = _fake_client(
+            lambda _msg: {
+                "prompt": "The Marlow Owls win the 2021 Summit Series",
+                "sub": "The Marlow Owls need to win by June 30, 2021.",
+                "sub_sources": ["market_name", "resolution_date"],
+            }
+        )
+        summary_ok_2 = await refresh_guess_rodeo_cards_bank(
+            db4, now_utc=now, client=client_ok_170232, max_per_topic=5
+        )
+        assert summary_ok_2["cards_written_new"] == 1
+        row_ok_2 = sync_db4.scalar(
+            select(GuessRodeoCard).where(GuessRodeoCard.market_id == 170232)
+        )
+        assert row_ok_2 is not None and row_ok_2.active is True
+    finally:
+        sync_db4.close()
 
 
 @pytest.mark.asyncio
