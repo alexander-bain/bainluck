@@ -2,7 +2,7 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 
-// Ad visitors here see every screen as it was. `shareAtTheSurprise15273` has the button beside "Next card".
+// Ad visitors here are in no half of a test. `shareAtTheSurprise15273` has the button beside "Next card".
 jest.mock("@/lib/guess/versions", () => ({ ...jest.requireActual("@/lib/guess/versions"), drawVersion: jest.fn() }));
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
@@ -22,7 +22,7 @@ import {
 } from "@/lib/guess/oneQuestion";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { buildGuessShareMetadata, ONE_QUESTION_DESCRIPTION } from "@/lib/guess/sharePreview";
-import { hasAnsweredBetCheck, saveGame } from "@/lib/guess/storage";
+import { hasAnsweredBetCheck, saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { GamePack, PackCard, VersusCard } from "@/lib/guess/types";
 import { resetVersionsForTests } from "@/lib/guess/versions";
 
@@ -142,21 +142,21 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
       .mockRejectedValueOnce(Object.assign(new Error("closed"), { name: "AbortError" }))
       .mockResolvedValue(undefined);
     setSharing(share, undefined);
-    await open("/guess?utm_source=meta&utm_medium=paid_social&utm_campaign=made_up&utm_content=card_1");
-    // One of card 1's versions takes no tap in its first moment.
-    jest.setSystemTime(Date.now() + 1000);
+    saveBetCheckAnswer("no");
+    await open("/guess?from=start");
     expect(find("ask-a-friend")).toBeNull();
     await click(find("tap-0"));
+    await click(find("lock-button"));
     jest.setSystemTime(Date.now() + 1000);
 
-    // Everyone but a friend who was sent the question has the button where it was.
+    // Only a friend who was sent the question has the button beside a comparison.
     expect(find("friend-pass-on")).toBeNull();
     expect(find("ask-a-friend-send")?.textContent).toBe("Ask a friend this one");
     await click(find("ask-a-friend-send"));
     expect(steps()).not.toContain("question_share");
     await click(find("ask-a-friend-send"));
     await settle(() => steps().includes("question_share"));
-    expect(counted().at(-1)).toMatchObject({ step: "question_share", utm_source: "meta", utm_content: "card_1" });
+    expect(counted().at(-1)?.step).toBe("question_share");
 
     const sent = share.mock.calls[1][0] as { text: string; url: string };
     expect(sent.text).toBe("Which is more likely? A kite record, or a pie shortage. I said “A kite record.” What do you think?");
@@ -173,6 +173,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     await click(find("next-button"));
     jest.setSystemTime(Date.now() + 1000);
     await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
+    await click(find("lock-button"));
     expect(find("reveal")).not.toBeNull();
     expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
     expect(find("ask-a-friend")).toBeNull();
@@ -181,10 +182,10 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
   it("copies the message where there is no share sheet, and shows the link when copying is blocked", async () => {
     const writeText = jest.fn().mockRejectedValueOnce(new Error("blocked")).mockResolvedValue(undefined);
     setSharing(undefined, { writeText });
-    await open("/guess?utm_medium=paid");
-    // One of card 1's versions takes no tap in its first moment.
-    jest.setSystemTime(Date.now() + 1000);
+    saveBetCheckAnswer("no");
+    await open("/guess?from=start");
     await click(find("tap-1"));
+    await click(find("lock-button"));
     await click(find("ask-a-friend-send"));
     await settle(() => (find("ask-a-friend")?.textContent ?? "").includes("Sharing is blocked here."));
     expect(find("ask-a-friend")?.querySelector("input")?.value).toContain("ask=1");
@@ -194,6 +195,24 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     await settle(() => steps().includes("question_share"));
     expect(find("ask-a-friend-send")?.textContent).toBe("Copied. Now paste it to a friend");
     expect(writeText).toHaveBeenLastCalledWith(expect.stringMatching(/I said “Pie shortage\.” What do you think\?\nhttps:\/\//));
+  });
+
+  it("doesn't ask an ad visitor to send card 1, right or wrong", async () => {
+    for (const [pick, tag] of [["tap-0", "right"], ["tap-1", "wrong"]]) {
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      resetVersionsForTests();
+      await open(`/guess?utm_source=meta&utm_medium=paid_social&utm_campaign=made_up&utm_content=${tag}`);
+      // One of card 1's versions takes no tap in its first moment.
+      jest.setSystemTime(Date.now() + 1000);
+      await click(find(pick));
+      expect(find("reveal")).not.toBeNull();
+      expect(find("next-button")).not.toBeNull();
+      expect(find("ask-a-friend")).toBeNull();
+      expect(find("send-row-button")).toBeNull();
+      await act(async () => root?.unmount());
+      root = null;
+    }
   });
 
   it("opens a friend on the question, compares the two answers, and carries on into the game", async () => {

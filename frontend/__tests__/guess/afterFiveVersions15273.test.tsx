@@ -12,7 +12,6 @@ import GuessPageClient from "@/app/guess/GuessPageClient";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { coinEntry, emptyEntry, stepScore } from "@/lib/guess/engine";
-import { INVITE_TEST } from "@/lib/guess/fiveCardInvite";
 import { saveBetCheckAnswer } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 import { AFTER_FIVE_TEST, resetVersionsForTests } from "@/lib/guess/versions";
@@ -73,12 +72,12 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
   }
 
   /** What was counted for this test: version, then steps. */
-  function counted(test: string = AFTER_FIVE_TEST): string[][] {
+  function counted(): string[][] {
     return jest
       .mocked(globalThis.fetch)
       .mock.calls.filter(([input]) => String(input).includes("/api/guess/versions/step"))
       .map(([, init]) => JSON.parse(String(init?.body)))
-      .filter((message) => message.test === test)
+      .filter((message) => message.test === AFTER_FIVE_TEST)
       .map((message) => [message.version, ...message.steps]);
   }
 
@@ -135,7 +134,6 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(find("round-button")?.textContent).toBe("Play 5 more");
     expect(find("five-card-rank-note")?.textContent).toBe("Then you get your next score. All 15 put you on today's leaderboard.");
     expect(counted()).toEqual([["a", "five_card_result"]]);
-    expect(counted(INVITE_TEST)).toEqual([["a", "five_card_result"]]);
 
     // Counted for everyone as card_6, and as five_card_continue for a visit that had its score.
     await click("round-button");
@@ -164,9 +162,8 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     // The bar takes the place of the board and the marks, so the answers stay as high as before.
     expect(find("board")).toBeNull();
     expect(find("card-progress-marks")).toBeNull();
-    // The score was reached, so both versions divide by the same step. Nobody drew an invitation.
+    // The score was reached, so both versions divide by the same step.
     expect(counted()).toEqual([["b", "five_card_result"]]);
-    expect(counted(INVITE_TEST)).toEqual([]);
     expect(funnel().filter((step) => step === "five_card_result")).toHaveLength(1);
 
     // Only card 6 has it.
@@ -182,7 +179,7 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(find("five-card-bar")).toBeNull();
   });
 
-  it("b: the bar opens the whole score, with the share and Pure Luck, and its button leads back", async () => {
+  it("b: the bar opens the whole score, with Pure Luck, and its button leads back", async () => {
     jest.spyOn(Math, "random").mockReturnValue(0.9);
     await open(AD);
     await playToScore();
@@ -190,12 +187,6 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(find("five-card-score")?.textContent).toBe(`You got ${RIGHT} of 5`);
     const pureLuck = stepScore(PACK, coinEntry(PACK), 0).right;
     expect(find("five-card-pure-luck")?.textContent).toContain(pureLuck === RIGHT ? "You tied" : `got ${pureLuck}.`);
-    // Not in the test of the three ways to ask, so the friend must not arrive as one of theirs.
-    const share = jest.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "share", { configurable: true, value: share });
-    await click("ask-a-friend-send");
-    Reflect.deleteProperty(navigator, "share");
-    expect(new URL(share.mock.calls[0][0].url).searchParams.get("utm_content")).toBe("five_card_surprise_bar");
     expect(find("five-card-stop-note")?.textContent).toBe("You can stop here.");
 
     await click("round-button");
@@ -203,20 +194,16 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(find("five-card-bar")).not.toBeNull();
     // None of the five answers was lost or asked for again, and nothing was counted twice.
     expect(find("five-card-bar-score")?.textContent).toBe(`You got ${RIGHT} of 5`);
-    expect(counted()).toEqual([["b", "five_card_result"], ["b", "five_card_share"]]);
+    expect(counted()).toEqual([["b", "five_card_result"]]);
     expect(funnel().filter((step) => step === "five_card_result")).toHaveLength(1);
   });
 
-  it("a bar shown by the link's own ?look=b counts nobody, on either side of a share", async () => {
+  it("a bar shown by the link's own ?look=b counts nobody", async () => {
     jest.spyOn(Math, "random").mockReturnValue(0);
     await open(`${AD}&look=b`);
     await playToScore();
     await click("five-card-bar-open");
-    const share = jest.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "share", { configurable: true, value: share });
-    await click("ask-a-friend-send");
-    Reflect.deleteProperty(navigator, "share");
-    expect(new URL(share.mock.calls[0][0].url).searchParams.get("utm_content")).toBe("five_card_surprise_other");
+    expect(find("five-card-score")).not.toBeNull();
     expect(counted()).toEqual([]);
   });
 
