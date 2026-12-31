@@ -39,7 +39,7 @@ export default function DailyGame(props: DailyGameProps) {
     return null;
   }
   // A reloaded ad link goes back to its card, not to a screen with a Carry on button.
-  if (carryingOn) {
+  if (carryingOn || daily.openingOnAdResult) {
     return null;
   }
 

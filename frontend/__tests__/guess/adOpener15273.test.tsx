@@ -169,6 +169,17 @@ describe("#15273: an ad's own question comes before the day's cards", () => {
     expect(find("card")?.textContent).toContain(versus.options[0].label);
   });
 
+  it.each([
+    ["in the same order", versus.options],
+    ["with its sides swapped", [versus.options[1], versus.options[0]]],
+  ])("starts on card 1 when card 1 asks the ad's question itself, %s", async (_, options) => {
+    opener = async () => reply(200, { name: "boston", card: { ...OPENER, options } });
+    await open(`/guess?${AD}&opener=boston`);
+    expect(calls("/api/guess/openers/")).toHaveLength(1);
+    expect(find("ad-opener")).toBeNull();
+    expect(find("card")?.textContent).toContain(versus.options[0].label);
+  });
+
   it("changes nothing for a link without it, and nothing for one that is no ad's", async () => {
     await open(`/guess?${AD}`);
     expect(find("card")).not.toBeNull();
