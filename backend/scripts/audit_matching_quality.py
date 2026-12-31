@@ -268,7 +268,7 @@ def load_baseline() -> Optional[dict]:
 def ask_llm_judge(prompt: str) -> Optional[dict]:
     """Ask the registered matching judge for a structured JSON verdict."""
     from app.services.llm import _get_client
-    from app.services.llm_request import complete_chat
+    from app.services.llm_request import complete_chat, finished_text, stop_reason
 
     client = _get_client()
     if client is None:
@@ -284,8 +284,15 @@ def ask_llm_judge(prompt: str) -> Optional[dict]:
             temperature=0,
             response_format={"type": "json_object"},
         )
-        raw = response.choices[0].message.content.strip()
-        return json.loads(raw)
+        raw = finished_text(response)
+        if raw is None:
+            # Stopped at the limit or a filter: a batch cut short can still close
+            # its JSON, a few judgments short (#11042).
+            raise ValueError(f"no finished verdict (stopped: {stop_reason(response) or 'no text'})")
+        verdict = json.loads(raw.strip())
+        if not isinstance(verdict, dict):
+            raise ValueError("the verdict is not a JSON object")
+        return verdict
     except Exception as e:
         print(f"  LLM error: {e}")
         return None

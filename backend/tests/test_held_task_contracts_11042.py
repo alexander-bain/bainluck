@@ -383,8 +383,10 @@ def test_a_content_understanding_profile_is_never_made_from_a_non_answer():
     for empty in ("{}", '{"error": "cannot classify"}', '{"topic": null}', '{"topic": " "}', '{"topic": 3}'):
         with pytest.raises(ValueError, match="has no topic"):
             answer(reply(empty))
-    with pytest.raises(json.JSONDecodeError):
+    with pytest.raises(ValueError, match=r"did not finish its profile \(stopped: length\)"):
         answer(reply('{"topic": "sports", "stakes":', finish="length"))
+    with pytest.raises(json.JSONDecodeError):
+        answer(reply('{"topic": "sports", "stakes":'))
     with pytest.raises(ValueError, match="must be a JSON object"):
         answer(reply('["sports"]'))
 
@@ -397,6 +399,135 @@ def test_the_content_understanding_task_reads_its_answer_through_that_check():
     read, write = task.index("raw = _cu_v2_answer(response)"), task.index("update(_FUTURES_MARKETS_CU_WRITE)")
     handler = task.index('stats["errors"] += 1')
     assert read < write < handler
+
+
+# --- 3b. an answer the model did not finish, and a field of the wrong type ----------
+
+#: Every stated reason a reply can end for other than the model finishing it.
+UNFINISHED = ("length", "content_filter", "tool_calls", "function_call")
+WHOLE_VERDICT = '{"same_market": false, "confidence": 0.9, "reason": "r"}'
+WHOLE_PROFILE = '{"topic": "sports", "entities": [], "hook_facts": []}'
+
+
+@pytest.mark.parametrize("reason", UNFINISHED)
+@pytest.mark.parametrize("model", BOTH_MODELS)
+def test_a_reply_the_model_did_not_finish_is_no_answer_however_whole_it_looks(monkeypatch, model, reason):
+    """The Checker's cases: a blurb stopped by a content filter was published, a whole
+    verdict marked "length" reached findings, and the radar took a well-formed report
+    marked "length". The stop reason decides, not the shape of the text."""
+    for task in ("oscars_category_preview", "oscars_movers_summary"):
+        assert ask(monkeypatch, task, model, reply(GOOD_BLURB, finish=reason))[1] is None
+        assert ask(monkeypatch, task, model, reply(GOOD_BLURB, finish="stop"))[1] == GOOD_BLURB
+    assert ask(monkeypatch, "audit_match", model, reply(WHOLE_VERDICT, finish=reason))[1] is None
+    assert ask(monkeypatch, "audit_match", model, reply(WHOLE_VERDICT, finish="stop"))[1] is not None
+    assert ask(monkeypatch, "radar_scout_report", model, reply(GOOD_REPORT, finish=reason))[1] is None
+    assert ask(monkeypatch, "radar_scout_report", model, reply(GOOD_REPORT, finish="stop"))[1] == GOOD_REPORT
+    with pytest.raises(ValueError, match=f"did not finish its profile \\(stopped: {reason}\\)"):
+        enrich_markets._cu_v2_answer(reply(WHOLE_PROFILE, finish=reason))
+    assert enrich_markets._cu_v2_answer(reply(WHOLE_PROFILE, finish="stop"))["topic"] == "sports"
+
+
+def test_a_reply_that_states_no_stop_reason_is_read_as_finished():
+    """Older stand-ins and some SDK objects carry none; that is not a reason to refuse."""
+    bare = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Whole."))])
+    assert llm_request.finished_text(bare) == "Whole."
+    assert llm_request.finished_text(reply("Whole.", finish=None)) == "Whole."
+    assert llm_request.finished_text(reply(None)) is None
+    assert llm_request.finished_text(reply(["not", "text"])) is None
+
+
+@pytest.mark.parametrize("field", ["entities", "hook_facts"])
+@pytest.mark.parametrize("value", [True, 1, "marlow owls", {"name": "marlow owls"}])
+def test_a_profile_whose_list_is_not_a_list_is_not_a_profile(field, value):
+    """The Checker's case: ``entities: true`` was written, marked fresh, and broke the
+    numbered Search read of every market beside it."""
+    with pytest.raises(ValueError, match=f"{field} is not a list"):
+        enrich_markets._cu_v2_answer(reply(json.dumps({"topic": "sports", field: value})))
+    for fine in ([], [{"name": "marlow owls", "type": "team"}], None):
+        assert enrich_markets._cu_v2_answer(reply(json.dumps({"topic": "sports", field: fine})))[field] == fine
+    assert field not in enrich_markets._cu_v2_answer(reply('{"topic": "sports"}'))
+
+
+@pytest.mark.parametrize("field", ["subtopic", "geography", "story_key", "temporal", "recurrence", "arc"])
+@pytest.mark.parametrize("value", [True, 7, ["elections"], {"is": "elections"}])
+def test_a_profile_whose_text_is_not_text_is_not_a_profile(field, value):
+    with pytest.raises(ValueError, match=f"{field} is not text"):
+        enrich_markets._cu_v2_answer(reply(json.dumps({"topic": "politics", field: value})))
+    for fine in ("elections", None):
+        assert enrich_markets._cu_v2_answer(reply(json.dumps({"topic": "politics", field: fine})))[field] == fine
+
+
+def test_every_profile_field_is_checked_cleaned_or_coerced_before_anyone_reads_it():
+    """Each field the writer stores is typed here, cleaned on the way in, or coerced where it is read."""
+    task = inspect.getsource(enrich_markets.enrich_cu_v2_profiles)
+    stored = set(__import__("re").findall(r'raw\.get\("([a-z_]+)"', task))
+    typed = {"topic", *enrich_markets._CU_V2_LIST_FIELDS, *enrich_markets._CU_V2_TEXT_FIELDS}
+    cleaned = {"frame", "junk_flags", "series_key", "event_date"}  # sanitize_cu_frame, cu_junk_flags, _cu_series_key, cu_unlinked_event_date
+    coerced_on_read = {"stakes", "breadth", "oddity"}  # coerce_v2_rating
+    unread_number = {"confidence"}  # stored for the record; no reader compares it
+    assert stored == typed | cleaned | coerced_on_read | unread_number
+    from app.utils.discover_llm_view import coerce_v2_rating
+
+    assert [coerce_v2_rating(v) for v in ("3", 9, [1], None, "high")] == [3, 5, None, None, None]
+
+
+def test_the_audit_script_reads_only_a_finished_object(monkeypatch, capsys):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("audit_script", BACKEND / "scripts/audit_matching_quality.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    whole = '{"judgments": [{"item_number": 1, "verdict": "clear"}]}'
+    for model in BOTH_MODELS:
+        use(monkeypatch, "audit_match", model)
+        client = client_answering(monkeypatch, reply(whole))
+        assert script.ask_llm_judge("Return JSON") == json.loads(whole)
+        assert client.sent[0]["response_format"] == JSON_MODE
+        for reason in UNFINISHED:
+            client_answering(monkeypatch, reply(whole, finish=reason))
+            assert script.ask_llm_judge("Return JSON") is None, reason
+        for answer in (*NO_ANSWER.values(), reply("[1]"), reply('{"judgments": [')):
+            client_answering(monkeypatch, answer)
+            assert script.ask_llm_judge("Return JSON") is None
+    assert "stopped: length" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("field", ["entities", "hook_facts"])
+@pytest.mark.parametrize("value", [True, 1, 2.5])
+def test_a_stored_profile_with_a_broken_list_does_not_break_its_readers(field, value):
+    """A profile stored before the writer checked: one bad row must not take its neighbours' read with it."""
+    from app.utils.discover_llm_view import v2_profile_as_v1_shape
+
+    broken = {"schema_version": 2, "topic": "sports", "stakes": 2, "breadth": 2,
+              "entities": [{"name": "marlow owls"}], "hook_facts": [{"type": "stat", "text": "A fact."}], field: value}
+    view = v2_profile_as_v1_shape(broken)
+    assert view["topic"] == "sports"
+    assert view["entities"] == ([] if field == "entities" else ["marlow owls"])
+    assert view["why_interesting"] == ("" if field == "hook_facts" else "A fact.")
+
+
+AUDIT_TEXT_FIELDS = ("pattern_category", "reason", "suggested_rule", "matches_key", "team_a", "team_b", "team_name")
+
+
+@pytest.mark.parametrize("field", AUDIT_TEXT_FIELDS)
+def test_an_audit_verdict_whose_text_is_not_text_is_no_verdict(monkeypatch, field):
+    """The Checker's case: a one-element list for ``pattern_category`` reached the report
+    and failed there as an unhashable key, for all six kinds of finding."""
+    def verdict(value):
+        content = json.dumps({"same_market": False, "confidence": 0.9, field: value})
+        return ask(monkeypatch, "audit_match", REPLACEMENT_MODEL, reply(content))[1]
+
+    for not_text in (["dated_bucket"], {"id": "dated_bucket"}, 7, True):
+        assert verdict(not_text) is None, not_text
+    assert verdict("dated_bucket")[field] == "dated_bucket"
+    assert verdict(None)[field] is None
+
+
+def test_every_text_field_the_audit_reads_is_typed():
+    source = (BACKEND / "app/tasks/matching_audit.py").read_text(encoding="utf-8")
+    read = set(__import__("re").findall(r'result\.get\("([a-z_]+)"', source))
+    assert read == set(llm._AUDIT_VERDICT_BOOLEANS) | set(llm._AUDIT_VERDICT_TEXT) | {"confidence"}
+    assert set(AUDIT_TEXT_FIELDS) == set(llm._AUDIT_VERDICT_TEXT)
 
 
 # --- 4. the cost ----------------------------------------------------------------

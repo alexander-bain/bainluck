@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 from functools import lru_cache
 
-from app.services.llm_request import complete_chat
+from app.services.llm_request import complete_chat, finished_text, stop_reason
 
 logger = logging.getLogger(__name__)
 
@@ -1372,13 +1372,11 @@ Explanation:"""
 def _whole_reader_text(response: Any) -> Optional[str]:
     """A model's sentence for a reader, or ``None`` when it did not finish one (#11042).
 
-    A reply that stopped at the token limit is cut off mid-sentence, and it used to
-    go to the page as written. No text is the caller's existing "no blurb this run".
+    A reply that stopped at the token limit or at a content filter is cut off, and
+    it used to go to the page as written. No text is the caller's existing "no
+    blurb this run".
     """
-    choice = response.choices[0]
-    if getattr(choice, "finish_reason", None) == "length":
-        return None
-    result = (choice.message.content or "").strip()
+    result = (finished_text(response) or "").strip()
     if result.startswith('"') and result.endswith('"'):
         result = result[1:-1]
     return result or None
@@ -1631,10 +1629,12 @@ def audit_match(prompt: str) -> Optional[dict]:
             response_format={"type": "json_object"},
         )
 
-        raw = response.choices[0].message.content.strip()
+        raw = finished_text(response)
+        if raw is None:
+            raise ValueError(f"the model gave no finished verdict (stopped: {stop_reason(response) or 'no text'})")
 
         import json
-        return _typed_audit_verdict(json.loads(raw))
+        return _typed_audit_verdict(json.loads(raw.strip()))
 
     except Exception as e:
         logger.error(f"Audit match LLM error: {e}")
@@ -1649,13 +1649,21 @@ _AUDIT_VERDICT_BOOLEANS = (
 )
 
 
+#: The text fields the audit reads. The combined report keys a table on
+#: ``pattern_category``, so a list there failed the whole report as an unhashable key.
+_AUDIT_VERDICT_TEXT = (
+    "pattern_category", "reason", "suggested_rule", "matches_key", "team_a", "team_b", "team_name",
+)
+
+
 def _typed_audit_verdict(verdict: Any) -> dict:
     """An audit verdict with the types its readers compare against, or a raise (#11042).
 
     JSON mode promises a JSON object, not the types inside it. The audit compares
     ``confidence`` with a number and reads each yes-or-no field as a boolean: a
-    confidence of ``"0.9"`` raised in the middle of an audit, and ``"false"`` read
-    as yes. The exact strings ``"true"``, ``"false"`` and a numeric string are taken
+    confidence of ``"0.9"`` raised in the middle of an audit, ``"false"`` read as
+    yes, and a list where a category was asked for failed the report that counts
+    categories. The exact strings ``"true"``, ``"false"`` and a numeric string are taken
     for what they say. Anything else is not a verdict: the caller logs it and gets
     ``None``, the same as an answer that did not parse.
     """
@@ -1669,6 +1677,9 @@ def _typed_audit_verdict(verdict: Any) -> dict:
         if said not in ("true", "false"):
             raise ValueError(f"the audit verdict's {key} is neither true nor false")
         typed[key] = said == "true"
+    for key in _AUDIT_VERDICT_TEXT:
+        if typed.get(key) is not None and not isinstance(typed[key], str):
+            raise ValueError(f"the audit verdict's {key} is not text")
     if "confidence" in typed:
         value = typed["confidence"]
         if isinstance(value, str):
