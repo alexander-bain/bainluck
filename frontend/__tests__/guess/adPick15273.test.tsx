@@ -213,6 +213,33 @@ describe("#15273: tapping a side of an ad answers card 1", () => {
     expect(await gameSteps()).toContain("first_card_answered");
   });
 
+  it("stays on that row after a reload when the browser has no room left", async () => {
+    const setItem = Storage.prototype.setItem;
+    jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (this === window.localStorage) throw new DOMException("full", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+    await open(`/guess?${AD}&${BEARS}`);
+    await tap("next-button");
+    await open(`/guess?${AD}&${BEARS}`);
+    expect(find("card")?.textContent).toContain(pack.cards[1].prompt);
+    await tap("tap-0");
+    expect(steps().slice(1)).toEqual(["landing:two_sides_in_ad", "card_2:two_sides_in_ad"]);
+  });
+
+  it("says what is next beside the pick on a short phone, where the page's own line is off the screen", async () => {
+    await open(`/guess?${AD}&${MARS}`);
+    const short = "[@media(max-width:767px)_and_(max-height:700px)]";
+    expect(find("picked-in-ad-next")?.textContent?.trim()).toBe(`${pack.perRound - 1} more quick guesses, then your score.`);
+    expect(find("picked-in-ad-next")?.className).toBe(`hidden ${short}:inline`);
+    // The question and its explanation go under the button there, once.
+    expect(find("prompt")?.parentElement?.parentElement?.className).toBe(`${short}:hidden`);
+    expect(find("question-after-result")?.textContent).toContain(LEAD.prompt);
+    expect(find("next-button-sticky")?.compareDocumentPosition(find("question-after-result") as Node)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
   it.each([
     ["without a pick", ""],
     ["with a pick for another question", `&${TESLA}`],
@@ -266,6 +293,8 @@ describe("#15273: tapping a side of an ad that asks its own question", () => {
     expect(find("ad-opener")).toBeNull();
     expect(find("ad-opener-answered")?.textContent).toContain("In the ad you picked “Tesla delivers a Roadster”.");
     expect(find("ad-opener-verdict")?.textContent).toContain("Good guess!");
+    expect(find("picked-in-ad-next")?.textContent).toContain(`${pack.perRound} quick guesses, then your score.`);
+    expect(find("ad-opener-warm-up")?.className).toContain(":hidden");
     expect(find("ad-visitor-identity")?.textContent).toContain(`${pack.perRound} quick guesses, then your score`);
     expect(steps()).toEqual(["landing:two_sides_in_ad"]);
     expect(testsDrawn().sort()).toEqual([

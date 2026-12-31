@@ -63,28 +63,49 @@ let marked: AdPickMark | null = null;
 
 const adOf = (search: string): string => Object.values(parseDailyFunnelUtmFromSearch(search)).join("|");
 
+function readMark(store: () => Storage): AdPickMark | null {
+  try {
+    const kept = JSON.parse(store().getItem(STORE) ?? "null") as Partial<AdPickMark> | null;
+    if (typeof kept?.round === "string" && typeof kept.ad === "string") return { round: kept.round, ad: kept.ad };
+  } catch {
+    // Nothing readable: no ad took an answer here.
+  }
+  return null;
+}
+
+function clearTabCopy(): void {
+  try {
+    window.sessionStorage.removeItem(STORE);
+  } catch {
+    // Nothing was kept.
+  }
+}
+
 /**
  * Remembers which ad took that day's answer, beside the saved game, so that a reload or a new tab
  * stays on the same row.
  */
 export function markAdPick(round: string, search: string): void {
   marked = { round, ad: adOf(search) };
+  const text = JSON.stringify(marked);
   try {
-    window.localStorage.setItem(STORE, JSON.stringify(marked));
+    window.localStorage.setItem(STORE, text);
+    clearTabCopy();
   } catch {
-    // A browser that keeps nothing still has it until the page is reloaded.
+    // The game goes to the tab's own store when the browser is full (`storage.ts`), and so does this.
+    try {
+      window.sessionStorage.setItem(STORE, text);
+    } catch {
+      // A browser that keeps nothing still has it until the page is reloaded.
+    }
   }
 }
 
 /** Whether the ad behind this link took an answer on that day. Another ad's visit is that ad's own. */
 export function adPickMarked(round: string, search: string): boolean {
   if (marked === null) {
-    try {
-      const kept = JSON.parse(window.localStorage.getItem(STORE) ?? "null") as Partial<AdPickMark> | null;
-      if (typeof kept?.round === "string" && typeof kept.ad === "string") marked = { round: kept.round, ad: kept.ad };
-    } catch {
-      // Nothing readable: no ad took an answer here.
-    }
+    // The tab's copy is there only when the browser refused a newer one.
+    marked = readMark(() => window.sessionStorage) ?? readMark(() => window.localStorage);
   }
   return marked?.round === round && marked.ad === adOf(search);
 }
@@ -97,6 +118,7 @@ export function resetAdPickForTests(): void {
 /** The player started over, so card 1 is theirs to answer here. */
 export function forgetAdPick(): void {
   marked = null;
+  clearTabCopy();
   try {
     window.localStorage.removeItem(STORE);
   } catch {

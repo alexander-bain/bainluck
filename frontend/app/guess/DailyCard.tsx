@@ -41,7 +41,7 @@ import { FirstMomentShield } from "./FirstMomentShield";
 import { AdVisitorIdentity } from "./FirstScreenHero";
 import { AskAFriend, CountSurprise, FriendAsk, questionShareUrl, SendRow } from "./OneQuestion";
 import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
-import { PickedInAd } from "./PickedInAd";
+import { PickedInAd, QuestionAfterResult } from "./PickedInAd";
 import { PinnedNext } from "./PinnedNext";
 import PureLuckFace from "./PureLuckFace";
 import { ReturnForecastCard } from "./ReturnForecastCard";
@@ -479,7 +479,7 @@ export function dailyCard(daily: Daily) {
           ) : (
             aboveReveal
           )}
-          <section className={`${PANEL} space-y-3${answerFirst}`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
+          <section className={`${PANEL} space-y-3${answerFirst}${adAnswered ? " [@media(max-width:767px)_and_(max-height:700px)]:space-y-2" : ""}`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
             {keptHere && (
               <p className="text-sm font-semibold text-text-primary" data-testid="kept-answer-note">
                 You already answered this one, from your friend&apos;s link.
@@ -487,7 +487,12 @@ export function dailyCard(daily: Daily) {
             )}
             {/* Nothing was tapped here, so on a short phone the words must be up top too. */}
             <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} label={adAnswered ? note : selfVerdictMissLabel} />
-            {adAnswered && selfGuess !== null && <PickedInAd side={guessLabel(card, selfGuess)} />}
+            {adAnswered && selfGuess !== null && (
+              <PickedInAd
+                side={guessLabel(card, selfGuess)}
+                next={adScoreAfterFive ? `${pack.perRound - 1} more quick guesses, then your score.` : null}
+              />
+            )}
             {askedPick !== null && selfGuess !== null && (
               <div className="space-y-2" data-testid="friend-pass-on">
                 <p className="text-center text-base font-black text-text-primary" data-testid="friend-compare">
@@ -497,7 +502,7 @@ export function dailyCard(daily: Daily) {
                 <FirstMomentShield>{sendCardOne}</FirstMomentShield>
               </div>
             )}
-            {cardHead(true)}
+            {adAnswered ? <div className="[@media(max-width:767px)_and_(max-height:700px)]:hidden">{cardHead(true)}</div> : cardHead(true)}
             <CardReveal card={card} slots={slots} />
             {note && askedPick === null && !adAnswered && (
               <p className="text-center text-base font-black text-text-primary" data-testid="tap-note">
@@ -539,6 +544,7 @@ export function dailyCard(daily: Daily) {
                 )}
               </PinnedNext>
             )}
+            {adAnswered && <QuestionAfterResult prompt={card.prompt} context={context} />}
             {askedPick === null && sendCardOne}
             <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
             {!isLegacyPack && browserSaved && game.index === 0 && (
