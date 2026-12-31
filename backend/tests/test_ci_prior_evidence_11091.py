@@ -92,7 +92,7 @@ def fixture():
     jobs.extend(
         [
             {**success(name), "conclusion": "skipped", "steps": []}
-            for name in ("deploy-after-full", "release-required", "flaky-canary", "post-deploy-smoke")
+            for name in ("deploy-after-full", "release-required", "flaky-canary")
         ]
     )
     checks = [

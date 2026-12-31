@@ -33,7 +33,6 @@ REQUIRED_JOBS = {
     "e2e-contract",
     "release-required",
     "deploy-after-full",
-    "post-deploy-smoke",
 }
 DEPLOY_AFTER_FULL_NEEDS = {
     "backend-tests",

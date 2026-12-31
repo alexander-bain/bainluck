@@ -169,7 +169,8 @@ class WorkflowTests(unittest.TestCase):
         workflow = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
         self.assertNotIn('deploy', workflow['jobs'])
         job = workflow['jobs']['deploy-after-full']
-        self.assertEqual(job['steps'][-1]['run'].strip(), 'bash .github/scripts/heroku-deploy.sh')
+        deploy_step = next(s for s in job['steps'] if s.get('id') == 'heroku_deploy')
+        self.assertEqual(deploy_step['run'].strip(), 'bash .github/scripts/heroku-deploy.sh')
         self.assertEqual(job['env']['GH_TOKEN'], '${{ github.token }}')
         run = (ROOT / '.github/scripts/heroku-deploy.sh').read_text()
         self.assertIn("python3 - <<'SOURCE_VETO'", run, 'Heroku release ignores failed-source receipts')
