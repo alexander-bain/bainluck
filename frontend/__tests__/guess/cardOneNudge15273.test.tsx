@@ -10,6 +10,7 @@ jest.mock("@/hooks", () => ({
 
 import GuessPageClient from "@/app/guess/GuessPageClient";
 import { NUDGE_AFTER_MS } from "@/app/guess/useCardOneNudge";
+import { resetAdPickForTests } from "@/lib/guess/adPick";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import type { GamePack, SideCard, VersusCard } from "@/lib/guess/types";
@@ -33,7 +34,7 @@ const OPENER = {
   ...versus,
   id: "ad_question",
   prompt: "Which of the ad's two is more likely?",
-  options: versus.options.map((option, place) => ({ ...option, label: `The ad's side ${place + 1}` })),
+  options: versus.options.map((option, place) => ({ ...option, label: `The ad's side ${place + 1}`, short: `Side ${place + 1}` })),
 } as VersusCard;
 
 const realFetch = globalThis.fetch;
@@ -74,7 +75,7 @@ async function open(address: string): Promise<void> {
   window.history.replaceState(null, "", address);
   root = createRoot(host);
   await act(async () => root?.render(<GuessPageClient />));
-  const up = ["ad-opener", "card", "guess-home-container"];
+  const up = ["ad-opener", "ad-opener-answered", "card", "guess-home-container"];
   for (let i = 0; i < 35 && !up.some((id) => find(id)); i++) await pass(1);
 }
 
@@ -85,6 +86,7 @@ beforeEach(() => {
   });
   window.localStorage.clear();
   window.sessionStorage.clear();
+  resetAdPickForTests();
   resetVersionsForTests();
   resetDailyFunnelAttributionForTests();
   window.scrollTo = jest.fn();
@@ -208,6 +210,28 @@ describe("#15273: a nudge on an ad visitor's first card", () => {
     expect(find("card")).not.toBeNull();
     expect(moving()).toBe(0);
     expect(steps()).toEqual([]);
+  });
+
+  it("is over for a tab that comes back with the ad's question answered in the ad", async () => {
+    draw(0.9);
+    await open(`${AD}&opener=boston`);
+    await pass(NUDGE_AFTER_MS + 100);
+    expect(steps()).toEqual(["b:landing", "b:nudge_due"]);
+    await act(async () => root?.unmount());
+    resetAdPickForTests();
+    resetVersionsForTests();
+    resetDailyFunnelAttributionForTests();
+
+    // The same tab, now on the link of the side they tapped. The day's card 1 is another question.
+    await open(`${AD}&opener=boston&pick=side-1&over=side-2`);
+    expect(find("ad-opener-answered")).not.toBeNull();
+    await tap("ad-opener-play");
+    await pass(NUDGE_AFTER_MS + 100);
+    expect(find("card")).not.toBeNull();
+    expect(moving()).toBe(0);
+    await tap("tap-0");
+    expect(find("reveal")).not.toBeNull();
+    expect(steps()).toEqual(["b:landing", "b:nudge_due"]);
   });
 
   it("waits for someone who has left for another app", async () => {

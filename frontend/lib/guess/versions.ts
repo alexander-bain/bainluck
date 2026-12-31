@@ -204,6 +204,13 @@ export function drawVersion(test: string, versions: readonly string[], round: st
   keep();
 }
 
+/** From here on this tab is in that test no more. What it counted before stays counted. */
+export function leaveTest(test: string): void {
+  if (typeof window === "undefined" || !all()[test]) return;
+  delete all()[test];
+  keep();
+}
+
 /** The version to show. Anyone who isn't in the test sees `a`, the screen as it was. */
 export function versionOf<V extends string>(test: string, versions: readonly V[], round: string): V | "a" {
   if (typeof window === "undefined") return "a";

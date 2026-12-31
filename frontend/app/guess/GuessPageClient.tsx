@@ -47,6 +47,7 @@ import {
   CARD_ONE_WORDS_TEST,
   CARD_ONE_WORDS_VERSIONS,
   drawVersion,
+  leaveTest,
   resumeVersions,
   SURPRISE_SEND_TEST,
   SURPRISE_SEND_VERSIONS,
@@ -227,6 +228,9 @@ export default function GuessPage({
       } else if (fromPaidAd) {
         resumeVersions();
       }
+      // This tab may have waited on the ad's question before, on a link with no pick. That question is
+      // answered now, so the day's card 1 is another card, and no part of the nudge's test.
+      if (picked !== null) leaveTest(CARD_ONE_NUDGE_TEST);
       const openerAnswer = askedOpener ? adOpenerAnswer(askedOpener.name) : null;
       const search = answeredInAd
         ? inAdSearch(window.location.search)
