@@ -412,14 +412,14 @@ struct DailyGameView12619: View {
             gameOnScreen = true
             vm.setGameVisible(scenePhase == .active)
             AnalyticsService.trackScreen(name: "daily_game", type: "daily_game")
-            if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : nil {
+            let validGroup = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : nil
+            if let incoming = validGroup {
                 latestRouteGroupCode545 = incoming
                 latestRouteGroupCode548 = incoming
                 groupStore.saveKeptGroupCode(incoming)
                 keptGroupCodeState = incoming
-            } else {
-                vm.routeToFriendCardIfEligible15273(friendCardLink15273)
             }
+            vm.routeToFriendCardIfEligible15273(validGroup == nil ? friendCardLink15273 : nil)
         }
         .onDisappear {
             gameOnScreen = false
@@ -467,6 +467,7 @@ struct DailyGameView12619: View {
                 groupStore.saveKeptGroupCode(incoming)
                 keptGroupCodeState = incoming
             }
+            vm.routeToFriendCardIfEligible15273(validIncoming == nil ? friendCardLink15273 : nil)
         }
         .onChange(of: vm.isPlayedToday) { played in
             guard played else { return }
@@ -483,9 +484,8 @@ struct DailyGameView12619: View {
             displayedFriendCardLink15273 = nil
         }
         .onChange(of: friendCardLink15273) { _, newLink in
-            if !DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) {
-                vm.routeToFriendCardIfEligible15273(newLink)
-            }
+            let validGroup = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode)
+            vm.routeToFriendCardIfEligible15273(validGroup ? nil : newLink)
         }
         .onChange(of: vm.phase) { oldPhase, newPhase in
             switch newPhase {
@@ -513,9 +513,8 @@ struct DailyGameView12619: View {
                 displayedFriendCardLink15273 = nil
             case .betCheckGate, .playingCard:
                 displayedFriendCardLink15273 = nil
-                if !DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) {
-                    vm.routeToFriendCardIfEligible15273(friendCardLink15273)
-                }
+                let validGroup = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode)
+                vm.routeToFriendCardIfEligible15273(validGroup ? nil : friendCardLink15273)
             case .revealedCard:
                 break
             }

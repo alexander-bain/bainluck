@@ -1069,6 +1069,164 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
         }
     }
 
+    func testPlayTabHostBackFromFriendCardThenGroupInviteResetsToNormalGroupStart() async throws {
+        let edition = try makeFifteenCardEditionWithLaterTap()
+        let card7URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=7&ask=3"))
+        let card13URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=13&ask=90"))
+        let groupURL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?group=crew15273&day=\(edition.day)"))
+
+        // 1. Fresh guest (bet-check due): Play tab host opens card=7 tap -> Back to Play -> group invite
+        //    must reset abandoned standalone card 7 to normal group bet-check start (and Card 1 after bet-check).
+        do {
+            let coordinator = NavigationCoordinator()
+            coordinator.dailyGameEnabledForTabRouting = true
+            let auth = AuthManager()
+            XCTAssertTrue(coordinator.handleURL(card7URL))
+
+            let (defaults, suite) = makeDefaults("TabHostBackGroupTap7")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let vm = DailyGameViewModel12619(
+                loader: { edition },
+                tracker: tracker,
+                runClockLoop: false,
+                todayDayPT: edition.day
+            )
+            let hosted = mount(
+                DailyGameTabHost12619(
+                    vm: vm,
+                    initialNotificationAuthorizationStatus: .notDetermined,
+                    notificationAuthStatusReader: { .notDetermined }
+                )
+                .environmentObject(auth)
+                .environmentObject(coordinator),
+                size: .large,
+                height: 1100
+            )
+            defer { hosted.tearDown() }
+
+            let onCard7 = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == 6
+                    && rectsById(in: hosted.host.view)["dailyGame12619.friendCardHeader"] != nil
+            }
+            XCTAssertTrue(onCard7, "Play tab host must land directly on standalone card 7")
+
+            // Tap Back to Play tab before answering.
+            coordinator.playDoorPath = []
+            await hosted.layout(loops: 4)
+            XCTAssertEqual(vm.activeFriendCardTargetIndex15273, 6)
+
+            // Open same-day group invitation link -> must reset to normal group start with bet-check due.
+            XCTAssertTrue(coordinator.handleURL(groupURL))
+            XCTAssertEqual(coordinator.activeDailyGameGroupCode, "crew15273")
+            XCTAssertNil(coordinator.pendingDailyFriendCardLink15273)
+
+            let resetToGroupBetCheck = await pumpUntil(hosted) {
+                vm.activeFriendCardTargetIndex15273 == nil
+                    && vm.currentIndex == 0
+                    && vm.phase == .betCheckGate
+                    && rectsById(in: hosted.host.view)["dailyGame12619.betCheckCard"] != nil
+            }
+            XCTAssertTrue(resetToGroupBetCheck, "Group invite after Back from card 7 must reset to normal group bet-check start")
+            XCTAssertNil(rectsById(in: hosted.host.view)["dailyGame12619.friendCardHeader"])
+
+            // Answering bet-check proceeds to Card 1 (not abandoned card 7).
+            vm.selectBetCheck(.no)
+            XCTAssertEqual(vm.phase, .playingCard)
+            XCTAssertEqual(vm.currentIndex, 0)
+            XCTAssertNil(vm.activeFriendCardTargetIndex15273)
+        }
+
+        // 2. Guest who already answered bet-check: card=13 slider -> Back to Play -> group invite
+        //    must reset abandoned standalone card 13 directly to normal Card 1 (not card 13 slider).
+        do {
+            let coordinator = NavigationCoordinator()
+            coordinator.dailyGameEnabledForTabRouting = true
+            let auth = AuthManager()
+            XCTAssertTrue(coordinator.handleURL(card13URL))
+
+            let (defaults, suite) = makeDefaults("TabHostBackGroupSlider13")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            tracker.recordBetCheckAnswered()
+            let vm = DailyGameViewModel12619(
+                loader: { edition },
+                tracker: tracker,
+                runClockLoop: false,
+                todayDayPT: edition.day
+            )
+            let hosted = mount(
+                DailyGameTabHost12619(
+                    vm: vm,
+                    initialNotificationAuthorizationStatus: .notDetermined,
+                    notificationAuthStatusReader: { .notDetermined }
+                )
+                .environmentObject(auth)
+                .environmentObject(coordinator),
+                size: .large,
+                height: 1100
+            )
+            defer { hosted.tearDown() }
+
+            let onCard13 = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == 12
+                    && rectsById(in: hosted.host.view)["dailyGame12619.chanceSlider"] != nil
+            }
+            XCTAssertTrue(onCard13, "Play tab host must land directly on standalone card 13 slider")
+
+            coordinator.playDoorPath = []
+            await hosted.layout(loops: 4)
+            XCTAssertEqual(vm.activeFriendCardTargetIndex15273, 12)
+
+            XCTAssertTrue(coordinator.handleURL(groupURL))
+            let resetToCard1 = await pumpUntil(hosted) {
+                vm.activeFriendCardTargetIndex15273 == nil
+                    && vm.currentIndex == 0
+                    && vm.phase == .playingCard
+                    && rectsById(in: hosted.host.view)["dailyGame12619.chanceSlider"] == nil
+            }
+            XCTAssertTrue(resetToCard1, "Group invite after Back from card 13 must reset to normal Card 1")
+            XCTAssertNil(rectsById(in: hosted.host.view)["dailyGame12619.friendCardHeader"])
+        }
+
+        // 3. Saved in-progress run through Play tab host stays intact on group invitation.
+        do {
+            let coordinator = NavigationCoordinator()
+            coordinator.dailyGameEnabledForTabRouting = true
+            let auth = AuthManager()
+
+            let (defaults, suite) = makeDefaults("TabHostGroupPreservesSaved")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            tracker.recordBetCheckAnswered()
+            let vm = DailyGameViewModel12619(
+                loader: { edition },
+                tracker: tracker,
+                runClockLoop: false,
+                todayDayPT: edition.day
+            )
+            vm.seedForTesting(edition, startAtIndex: 2, answers: [1, 0], phase: .playingCard, betCheckCompletedOnDevice: true)
+            XCTAssertTrue(coordinator.handleURL(groupURL))
+
+            let hosted = mount(
+                DailyGameTabHost12619(
+                    vm: vm,
+                    initialNotificationAuthorizationStatus: .notDetermined,
+                    notificationAuthStatusReader: { .notDetermined }
+                )
+                .environmentObject(auth)
+                .environmentObject(coordinator),
+                size: .large,
+                height: 1100
+            )
+            defer { hosted.tearDown() }
+            await hosted.layout(loops: 6)
+            XCTAssertEqual(vm.currentIndex, 2, "Group invite must never discard saved in-progress answers")
+            XCTAssertEqual(vm.answers, [1, 0])
+            XCTAssertEqual(vm.phase, .playingCard)
+        }
+    }
+
     // MARK: - Simulator UI tests (390pt default + AX5)
 
     func testHeroRankPillHoldsStillAndCallSheetDualShareKeepsSoloLeaderboardExpanded() async throws {
