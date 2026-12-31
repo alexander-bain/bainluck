@@ -276,6 +276,7 @@ _OTHER_FORMS = {
     "dubs": "warriors", "philly": "philadelphia", "barca": "barcelona", "avs": "avalanche", "isles": "islanders",
     "fins": "dolphins", "phins": "dolphins", "boys": "cowboys", "buccos": "pirates", "dbacks": "diamondbacks",
     "backs": "diamondbacks", "halos": "angels", "skins": "redskins", "vikes": "vikings", "bravos": "braves",
+    "griz": "grizzlies", "wiz": "wizards", "pack": "packers",
     # one place spelled two ways
     "st": "saint", "ste": "sainte", "mt": "mount", "ft": "fort", "n": "north", "s": "south", "e": "east", "w": "west",
 }
@@ -283,8 +284,13 @@ _SHORT_SPELLINGS = tuple(
     (re.compile(rf"\b{short}$", re.IGNORECASE), full)
     for short, full in (("A's", "Athletics"), ("O's", "Orioles"), ("M's", "Mariners"), ("D-?backs", "Diamondbacks"))
 )
-# Fans' words that more than one club answers to.
-_SLANG = frozenset({"bolts", "birds", "bombers", "stripes", "guys", "hogs"})
+# Fans' words that more than one club answers to, with the clubs that do.
+_SLANG = {
+    "sox": ("sox red", "sox white"),
+    "bolts": ("chargers", "lightning"),
+    "birds": ("eagles", "falcons", "ravens", "cardinals", "seahawks", "orioles", "jays"),
+    "bombers": ("yankees",),
+}
 _SINGULAR_NICKNAMES = frozenset({
     "heat", "magic", "jazz", "thunder", "wild", "avalanche", "lightning", "kraken", "mammoth",
 })
@@ -377,38 +383,46 @@ def _may_be_a_club(member, alias):
 
 
 def _club_words(name):
-    """A club's place and nickname, spelled out: ("New Pell", "A's") is [New, Pell], athletics."""
-    text = _without_article(name).replace("\u2019", "'")
+    """A club's place and nickname, spelled out: ("New Pell", "A's") is [New, Pell], athletics.
+
+    Either half can be missing. A name with no nickname is all place.
+    """
+    text = _without_article(name).replace("\u2019", "'").strip()
     for short, full in _SHORT_SPELLINGS:
         text = short.sub(full, text)
     words = re.findall(r"[^\W_]+", text)
-    if len(words) < 2:
-        return words, None
+    if not words:
+        return [], None
     place, last = words[:-1], words[-1].casefold()
     last = _OTHER_FORMS.get(last, last)
-    if last == "sox":
-        colour = place[-1].casefold()
-        # "Chi Sox" could be either club. "sox red" is no short form of "reds".
-        return (place[:-1], f"sox {colour}") if colour in ("red", "white") else (words, None)
+    if last == "sox" and place and place[-1].casefold() in ("red", "white"):
+        # "sox red" is no short form of "reds".
+        return place[:-1], f"sox {place[-1].casefold()}"
     plural = last.endswith("s") and last not in _PLACES_IN_S and len(last) >= 4
-    if last in _SLANG or not (plural or last in _SINGULAR_NICKNAMES):
-        return words, None
-    return place, last
+    if last in _SLANG or plural or last in _SINGULAR_NICKNAMES:
+        return place, last
+    return words, None
+
+
+def _cut(word):
+    return word.isupper() and len(word) < 4
 
 
 def _club_nickname(name):
     """The nickname that ends a club's full name, or None when the name is not full.
 
     Clubs are plural but for a few. A name that ends any other way is taken for the
-    place alone, which another club or another sport can share. A place cut to its
-    initials is not full either.
+    place alone, which another club or another sport can share. A nickname alone, a
+    place cut to its initials and fans' slang are not full either.
     """
     place, nickname = _club_words(name)
-    return None if any(w.isupper() and len(w) < 4 for w in place) else nickname
+    return None if not place or nickname in _SLANG or any(map(_cut, place)) else nickname
 
 
 def _one_nickname(a, b):
     """Whether one nickname may be the other cut short: Mavs, Timberwolves and Wolves."""
+    if a in _SLANG or b in _SLANG:
+        return a == b or a in _SLANG.get(b, ()) or b in _SLANG.get(a, ())
     short, long = sorted((a, b), key=len)
     stem = short.removesuffix("s")
     return short == long or (len(stem) >= 3 and long.startswith(stem)) or (
@@ -417,19 +431,31 @@ def _one_nickname(a, b):
 
 
 def _one_club(a, b):
-    """Two spellings that may be one club: related nicknames, and places that can agree."""
+    """Two spellings that may be one club, however much of either name is there.
+
+    What both give has to agree: related nicknames, and places by their words or initials.
+    """
     (place_a, nick_a), (place_b, nick_b) = (
         _club_words(str(m.get("primary_entity") or "")) for m in (a, b)
     )
-    if not nick_a or not nick_b or not _one_nickname(nick_a, nick_b):
+    coded = any(map(_cut, (*place_a, *place_b)))
+    if nick_a and nick_b:
+        if not _one_nickname(nick_a, nick_b):
+            return False
+        # A missing place or a code ("NP", "CLE") cannot tell related nicknames apart.
+        one, two = ({w.casefold() for w in place} for place in (place_a, place_b))
+        return coded or one.issubset(two) or one.issuperset(two)
+    clubs = [_may_be_a_club(m, _subject_name(m.get("alias_subject_id"))) for m in (a, b)]
+    if all(clubs) and bool(nick_a) != bool(nick_b) and not (place_a and place_b):
+        return True  # "New Pell" and "the Foxes" share nothing to tell them apart by
+    # One of them is a place alone. Its code may stand for the other's place.
+    if not coded or not any(clubs):
         return False
 
     def initials(place):
-        return "".join(w if w.isupper() and len(w) < 4 else w[0] for w in place).casefold()
+        return "".join(w if _cut(w) else w[0] for w in place).casefold()
 
-    one, two = ({w.casefold() for w in place} for place in (place_a, place_b))
-    cut = any(w.isupper() and len(w) < 4 for w in (*place_a, *place_b))
-    return one <= two or two <= one or (cut and initials(place_a) == initials(place_b))
+    return initials(place_a) == initials(place_b)
 
 
 def _story(member):

@@ -824,6 +824,73 @@ def test_one_club_spelled_two_ways_is_not_two_contenders(db, league, reverse, pr
     assert not _pairs(db, "G1_parallel_family") and not semantic_shortlist(db)
 
 
+@pytest.mark.parametrize(
+    ("one", "two", "kinds", "distinct"),
+    [
+        ("New Pell", "Foxes", ("team", "team"), False),  # a place and a nickname: one club or two
+        ("NP", "Foxes", ("team", "team"), False),
+        ("NP", "New Pell Foxes", ("team", "team"), False),
+        ("NP", "Tarn Valley Foxes", ("team", "team"), True),
+        ("Ada Tarn", "Foxes", ("person", "team"), True),
+        ("AI", "Ada Ito", ("topic", "person"), True),
+        ("New Pell", "Tarn Valley", ("team", "team"), True),
+    ],
+)
+def test_half_a_name_is_compared_with_the_half_that_is_there(one, two, kinds, distinct):
+    from tools.research_loop.combo_engine import _distinct_subjects
+
+    rows = [{"primary_entity": n, "primary_entity_type": k} for n, k in zip((one, two), kinds)]
+    assert _distinct_subjects(rows) is distinct and _distinct_subjects(rows[::-1]) is distinct
+
+
+def _atomize(tmp_path, titles):
+    """Two independent markets through the real atomizer: its aliases, stories and folds."""
+    from tools.research_loop.atomize import atomize_catalog
+
+    catalog, out = tmp_path / "catalog.sqlite", tmp_path / "atoms.sqlite"
+    for path in (catalog, out):
+        path.unlink(missing_ok=True)
+    with closing(sqlite3.connect(catalog)) as conn, conn:
+        conn.execute(
+            "CREATE TABLE markets (market_id INTEGER, source TEXT, market_external_id TEXT, market_title TEXT, category TEXT,"
+            " llm_sport_category TEXT, market_type TEXT, group_id TEXT, mutually_exclusive INTEGER, event_linked INTEGER,"
+            " status TEXT, resolution_date TEXT, volume_24h REAL)")
+        conn.execute(
+            "CREATE TABLE outcomes (market_id INTEGER, outcome_external_id TEXT, outcome_title TEXT, raw_probability REAL)")
+        for n, title in enumerate(titles):
+            conn.execute("INSERT INTO markets VALUES (?,'fixture',?,?,'sports','sports','binary',NULL,0,0,'open',NULL,100)",
+                         (n, f"m{n}", title))
+            for name, p in (("Yes", 0.4), ("No", 0.6)):
+                conn.execute("INSERT INTO outcomes VALUES (?,?,?,?)", (n, f"o{n}{name}", name, p))
+    atomize_catalog(catalog, out)
+    with closing(sqlite3.connect(out)) as conn:
+        return conn.execute(
+            "SELECT alias_subject_id,story_cluster_id,twin_equivalence_id,entailment_group_id FROM market_atoms ORDER BY external_id"
+        ).fetchall()
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("full, short", [("Athletics", "A's"), ("Mariners", "M's"), ("Orioles", "O's"), ("Diamondbacks", "D-backs")])
+def test_a_bare_short_name_in_another_story_is_the_same_club(db, tmp_path, full, short, reverse, prices):
+    """The Checker's case: the second title names no league, so the two are in two stories."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    def rows(second):
+        return [(f"Will the New Pell {full} reach the MLB playoffs?", f"New Pell {full}", _PLAYOFFS),
+                (f"Can the {second} qualify for baseball's postseason?", second, _PLAYOFFS)]
+
+    stories = _atomize(tmp_path, [r[0] for r in rows(short)])
+    assert [s[0] for s in stories] == ["mlb", None] and stories[0][1] != stories[1][1]
+    _club_atoms(db, rows(short), reverse=reverse, prices=prices)
+    assert not _pairs(db, "G1_parallel_family") and not semantic_shortlist(db)
+    other = db.with_name("other.sqlite")
+    with closing(init_warehouse(other)) as conn, conn:
+        conn.execute("INSERT INTO catalog_snapshots VALUES ('s','t','x',0,0,NULL)")
+    _club_atoms(other, rows("Valley Owls"), reverse=reverse, prices=prices)
+    assert _pairs(other, "G1_parallel_family") == [{"0", "1"}] and semantic_shortlist(other)
+
+
 @pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL"])
 def test_two_clubs_reach_the_shortlist_from_the_real_story(db, league):
     from tools.research_loop.combo_engine import semantic_shortlist
@@ -840,6 +907,7 @@ def test_two_clubs_reach_the_shortlist_from_the_real_story(db, league):
         ("Pell Red Sox", "Tarn White Sox", False),
         ("Pell Red Sox", "Tarn Reds", False),
         ("Pell Sox", "Tarn White Sox", True),  # either club
+        ("New Pell Sox", "Tarn White Sox", True),
         ("Pell Vikings", "Tarn Vikes", True),
         ("Pell Red Sox", "Tarn Red Sox", True),
         ("Pell Foxes", "The Pell Foxes", True),
@@ -1017,7 +1085,17 @@ def test_a_name_two_subjects_carry_never_links_them(left, right):
         ("N.P. Mavs", "New Pell Mavericks", False),
         ("Pell Wolves", "New Pell Timberwolves", False),
         ("Pell Nucks", "New Pell Canucks", False),
-        ("NP Wolves", "Tarn Valley Timberwolves", True),
+        ("NP Wolves", "Tarn Valley Timberwolves", False),  # a code cannot say which place
+        ("NP Wolves", "Tarn Valley Owls", True),
+        ("A's", "New Pell Athletics", False),
+        ("the M's", "New Pell Mariners", False),
+        ("O's", "New Pell Orioles", False),
+        ("D-backs", "New Pell Diamondbacks", False),
+        ("Nucks", "New Pell Canucks", False),
+        ("Bolts", "New Pell Lightning", False),
+        ("Bolts", "New Pell Owls", True),
+        ("Sox", "New Pell Red Sox", False),
+        ("A's", "Valley Owls", True),
         ("Maple Harbor Eagles", "Valley Eagles", True),
         ("Sixers", "Philadelphia 76ers", False),
         ("Steph Tarn", "Stephen Tarn", False),
