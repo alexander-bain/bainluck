@@ -758,10 +758,15 @@ def _attribution_faults(
 
     A Yes/No board (``yes_no``) is read the same way with two differences. "Yes" and
     "No" count as outcomes only when written with a capital, since "no" is an ordinary
-    word. And a percent with no owner is the market's own number, the Yes percent the
-    card shows: it must be that one, unless the market's own wording carries the
-    figure (``excused``). So "Yes rose to 63% while No fell to 37%" beside a card
-    showing Yes 37% is two faults, and "Now at 63%" is one.
+    word. And in a sentence that names neither side, a percent is the market's own
+    number, the Yes percent the card shows: it must be that one, unless the market's
+    own wording carries the figure (``excused``). So "Yes rose to 63% while No fell to
+    37%" beside a card showing Yes 37% is two faults, and "Now at 63%" is one.
+
+    A sentence that names a side is never read that second way. "No (37%) gained
+    ground" names No outside both frames: the figure is not the card's unnamed number,
+    and nothing says it is No's, so it is ``percent_not_attributable`` whichever
+    figure it is, exactly as on any other board.
     """
     tokens: list[tuple[int, int, str, float, str]] = []  # start, end, kind, percent, text
     for name in sorted(by_name, key=len, reverse=True):
@@ -778,6 +783,7 @@ def _attribution_faults(
         kind = "percent" if value in outcome_values else "other percent"
         tokens.append((match.start(), match.end(), kind, value, match.group(1)))
     tokens.sort()
+    side_named = any(kind == "name" for _, _, kind, _, _ in tokens)
 
     faults: list[str] = []
     for i, (start, end, kind, value, text) in enumerate(tokens):
@@ -800,7 +806,7 @@ def _attribution_faults(
             if _PERCENT_THEN_NAME_RE.fullmatch(sentence[end : tokens[i + 1][0]]):
                 after.append(tokens[i + 1][3])
         owners = before + after
-        if yes_no and not owners:
+        if yes_no and not owners and not side_named:
             if value != by_name.get("yes", value) and value not in excused:
                 faults.append(f"percent_on_wrong_outcome:{text}")
         elif len(owners) != 1:
@@ -1221,7 +1227,9 @@ def run_writers(
     client is recorded as not run. ``reuse`` holds rows from an earlier run of the same
     inputs, keyed ``"<input id>/<label>"``: an answered row is kept instead of being
     paid for again, but only if it came from the same model at the same effort for the
-    same prompt. A label is a name, and what it names can change (a new default, a
+    same prompt, and only its answer is kept: the answer is checked again here, so a
+    card an older rule let through is not carried forward as good. A row with no
+    stored answer is asked again. A label is a name, and what it names can change (a new default, a
     changed prompt): an old answer is never passed off as the new candidate's. A refusal by the budget stops the run, and what was not asked is
     recorded as ``not_run``. The prompt is built as of ``frozen_at``, so a rerun asks
     the same thing.
@@ -1241,10 +1249,13 @@ def run_writers(
             earlier = (reuse or {}).get(row_key)
             if (
                 earlier
-                and earlier.get("status") in ("written", "rejected", "skipped")
+                and earlier.get("status") in _ANSWERED
+                and isinstance(earlier.get("raw"), str)
                 and all(earlier.get(name) == base[name] for name in ("model", "effort", "prompt_digest"))
             ):
-                rows[row_key] = dict(earlier)
+                # The answer is kept, so it is not paid for twice. Its verdict is not:
+                # the stored answer is checked again by the rules as they stand.
+                rows[row_key] = {**earlier, **_verdict(writer.check(earlier["raw"], frozen, frozen_at))}
                 continue
             if stopped:
                 rows[row_key] = {**base, "status": "not_run", "detail": stopped}
@@ -1269,13 +1280,11 @@ def run_writers(
                 rows[row_key] = {**base, "status": "error", "detail": f"the registry asked {result.model} instead",
                                  "cost_usd": result.cost_usd}
                 continue
-            written = writer.check(_response_text(result.response) or "{}", frozen, frozen_at)
+            raw = _response_text(result.response) or "{}"
             rows[row_key] = {
                 **base,
-                "status": written.status,
-                "fields": dict(written.fields),
-                "faults": list(written.faults),
-                "detail": written.detail,
+                **_verdict(writer.check(raw, frozen, frozen_at)),
+                "raw": raw,
                 "cost_usd": result.cost_usd,
                 "seconds": round(elapsed, 3),
             }
@@ -1292,6 +1301,42 @@ def run_writers(
         "rows": rows,
         "stopped": stopped,
     }
+
+
+#: A row that holds a model's answer. Its verdict is worked out from ``raw``, never trusted as stored.
+_ANSWERED = ("written", "rejected", "skipped")
+
+
+def _verdict(written: Written) -> dict[str, Any]:
+    return {"status": written.status, "fields": dict(written.fields), "faults": list(written.faults),
+            "detail": written.detail}
+
+
+def rechecked(results: Mapping[str, Any]) -> dict[str, Any]:
+    """The same results with every answer checked again, as of the frozen moment.
+
+    A stored verdict is only as good as the rules that gave it: a card accepted
+    before a rule was added would otherwise stay accepted. So what is kept is the
+    model's answer (``raw``), and whoever scores or pairs cards reads the verdict
+    off that answer with the rules as they stand. No model is asked. A row that
+    claims an answer but holds none cannot be checked, and is ``unchecked``: it is
+    never scored or paired.
+    """
+    writer = writer_for(results["task"])
+    inputs = frozen_by_id(writer, results["frozen"])
+    frozen_at = datetime.fromisoformat(str(results["frozen_at"]))
+    rows: dict[str, dict[str, Any]] = {}
+    for row_key, row in results["rows"].items():
+        row = dict(row)
+        if row.get("status") in _ANSWERED:
+            raw = row.get("raw")
+            if isinstance(raw, str) and row.get("input_id") in inputs:
+                row.update(_verdict(writer.check(raw, inputs[row["input_id"]], frozen_at)))
+            else:
+                row.update(status="unchecked", fields={}, faults=[],
+                           detail="no stored answer to check again; run it again")
+        rows[row_key] = row
+    return {**results, "rows": rows}
 
 
 def _usable(row: Optional[Mapping[str, Any]]) -> bool:
@@ -1353,6 +1398,7 @@ def score_writers(
     require_calibrated(calibration, spec, bar)
     if spec.task != results["task"]:
         raise UncalibratedJudge(f"this judge was calibrated on {spec.task} cards, not {results['task']}")
+    results = rechecked(results)  # a stored verdict is never what gets a card in front of the judge
     writer = writer_for(results["task"])
     inputs = frozen_by_id(writer, results["frozen"])
     scores: dict[str, dict[str, Any]] = {}
@@ -1415,6 +1461,7 @@ def build_pair_manifest(
     """
     if challenger == DEFAULT_LABEL:
         raise BenchmarkRefused("the challenger is compared against the default; name another candidate")
+    results = rechecked(results)  # nor what gets one in front of a person
     writer = writer_for(results["task"])
     rows = results["rows"]
     pairs, left_out = [], Counter()

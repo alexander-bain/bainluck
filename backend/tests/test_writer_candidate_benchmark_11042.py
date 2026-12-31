@@ -613,6 +613,159 @@ def test_a_line_naming_both_sides_of_a_yes_no_card_cannot_swap_them(wording, fir
     ]
 
 
+NO_HIGH, YES_HIGH = YES_NO, [("Yes", 63.0), ("No", 37.0)]
+ONE_SIDE_IN_A_FRAME = ["{a} rose to {x}%.", "{a}: {x}%", "{x}% for {a}"]
+#: The Checker's four: one side named, and punctuation or a possessive between it and the figure.
+ONE_SIDE_OUT_OF_FRAME = [
+    "{a} ({x}%) gained ground.",
+    "{a}, now at {x}%, gained ground.",
+    "{a}\u2019s share rose to {x}%.",
+    "{a}'s share rose to {x}%.",
+    "Support for {a} is up this week, reaching {x}%.",
+]
+
+
+@pytest.mark.parametrize("board", [NO_HIGH, YES_HIGH], ids=["no high", "yes high"])
+@pytest.mark.parametrize("side", ["Yes", "No"])
+@pytest.mark.parametrize("wording", ONE_SIDE_IN_A_FRAME)
+def test_one_named_side_in_a_frame_takes_only_its_own_percent(board, side, wording):
+    own = int(dict(board)[side])
+    other = 100 - own
+    assert bench.reader_text_faults([wording.format(a=side, x=own)], handed=board) == []
+    assert bench.reader_text_faults([wording.format(a=side, x=other)], handed=board) == [
+        f"percent_on_wrong_outcome:{other}"
+    ]
+
+
+@pytest.mark.parametrize("board", [NO_HIGH, YES_HIGH], ids=["no high", "yes high"])
+@pytest.mark.parametrize("side", ["Yes", "No"])
+@pytest.mark.parametrize("wording", ONE_SIDE_OUT_OF_FRAME)
+def test_a_named_side_no_frame_reads_is_never_given_the_yes_figure(board, side, wording):
+    """The Checker's case: "No (37%) gained ground." passed beside a card showing No 63%.
+
+    A side is named, so the figure is not the card's own unnamed number. No frame
+    says whose it is, so neither figure passes: the same answer on both sides and
+    on both boards.
+    """
+    for figure in (37, 63):
+        assert bench.reader_text_faults([wording.format(a=side, x=figure)], handed=board) == [
+            f"percent_not_attributable:{figure}"
+        ]
+
+
+def test_a_named_side_is_not_excused_by_a_figure_in_the_markets_own_wording():
+    title = "Will turnout stay above 63%?"
+    assert bench.reader_text_faults(["Yes (63%) gained ground."], source_text=title, handed=YES_NO) == [
+        "percent_not_attributable:63"
+    ]
+
+
+@pytest.mark.parametrize("yes, no", [(37, 63), (63, 37)])
+@pytest.mark.parametrize("wording", ONE_SIDE_OUT_OF_FRAME)
+def test_the_yes_figure_on_a_named_no_never_reaches_the_judge_or_the_blind_batch(budget, wording, yes, no):
+    """Fresh results through the real two-line writer checks, with the fixture's own title."""
+    frozen = lines_input()
+    frozen["data"]["top_outcomes"] = [{"name": "Yes", "rendered_percent": yes}, {"name": "No", "rendered_percent": no}]
+    wrong, correct = wording.format(a="No", x=yes), f"No rose to {no}%."
+    title = "Marlow Owls to reach the 2021 Summit Series"
+
+    def answer(payload):
+        line = wrong if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else correct
+        return json.dumps({"name_line": title, "second_line": line})
+
+    results = run(bench.CARD_LINES_TASK, [frozen], StandInClients(answer), budget)
+    assert results["rows"]["7001/sonnet"]["status"] == "rejected"
+    assert results["rows"]["7001/sonnet"]["faults"] == [f"percent_not_attributable:{yes}"]
+    assert results["rows"]["7001/default"]["status"] == "written"
+
+    judge = spec(task=bench.CARD_LINES_TASK)
+    judged = []
+
+    def grade(item):
+        judged.append(item["card"]["headline"])
+        return "keep"
+
+    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
+    assert judged == [correct] and "sonnet" not in scores
+    with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
+        bench.build_pair_manifest(results, challenger="sonnet")
+    assert wrong not in json.dumps(bench.build_pair_manifest(results, challenger="default-low")[0])
+
+
+# --- a stored verdict is never trusted: the stored answer is checked again -----
+
+
+def accepted_by_older_rules(budget) -> tuple[dict, str]:
+    """Results in which a swapped line was stored as a good card, as an older set of rules left it."""
+    swapped, correct = "Yes rose to 63% while No fell to 37%.", "Yes rose to 37% while No fell to 63%."
+    title = "Marlow Owls to reach the 2021 Summit Series"
+
+    def answer(payload):
+        line = swapped if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else correct
+        return json.dumps({"name_line": title, "second_line": line})
+
+    results = json.loads(json.dumps(run(bench.CARD_LINES_TASK, [lines_input()], StandInClients(answer), budget)))
+    row = results["rows"]["7001/sonnet"]
+    assert row["status"] == "rejected" and json.loads(row["raw"])["second_line"] == swapped
+    row.update(status="written", faults=[], detail="", fields={"name_line": title, "second_line": swapped})
+    return results, swapped
+
+
+def never_answers(payload):
+    pytest.fail("an answer already stored was paid for again")
+
+
+def test_an_earlier_answer_is_kept_but_checked_again_by_todays_rules(budget):
+    """The Checker's note: reusing an earlier accepted swap with the same prompt skipped validation."""
+    earlier, swapped = accepted_by_older_rules(budget)
+    silent = StandInClients(never_answers)
+    again = run(bench.CARD_LINES_TASK, [lines_input()], silent, budget, reuse=earlier["rows"])
+    assert silent.sent == []
+    row = again["rows"]["7001/sonnet"]
+    assert row["status"] == "rejected"
+    assert row["faults"] == ["percent_on_wrong_outcome:37", "percent_on_wrong_outcome:63"]
+    assert row["cost_usd"] == earlier["rows"]["7001/sonnet"]["cost_usd"]
+    assert again["rows"]["7001/default"] == earlier["rows"]["7001/default"]
+    assert bench.summarize(again)["sonnet"]["passed_checks"] == 0
+
+
+def test_a_stored_good_verdict_is_checked_again_before_it_is_scored_or_paired(budget):
+    stale, swapped = accepted_by_older_rules(budget)
+    judge = spec(task=bench.CARD_LINES_TASK)
+    judged = []
+
+    def grade(item):
+        judged.append(item["card"]["headline"])
+        return "keep"
+
+    scores = bench.score_writers(stale, judge=grade, spec=judge, calibration=passing_calibration(judge))
+    assert swapped not in judged and "sonnet" not in scores and scores["default"]["judged"] == 1
+    with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
+        bench.build_pair_manifest(stale, challenger="sonnet")
+    public, private = bench.build_pair_manifest(stale, challenger="default-low")
+    assert swapped not in json.dumps(public) and private["pairs"] == 1
+
+
+def test_a_row_with_no_stored_answer_is_asked_again_and_is_never_scored_or_paired(budget):
+    """A verdict that cannot be checked again is no verdict: results from before answers were kept."""
+    earlier = json.loads(json.dumps(
+        run(bench.CARD_LINES_TASK, [lines_input()], StandInClients(lambda payload: GOOD_LINES), budget)
+    ))
+    del earlier["rows"]["7001/sonnet"]["raw"]
+    asked = StandInClients(lambda payload: GOOD_LINES)
+    again = run(bench.CARD_LINES_TASK, [lines_input()], asked, budget, reuse=earlier["rows"])
+    assert [p["model"] for p in asked.sent] == [llm_models.CLAUDE_SONNET_MODEL]
+    assert again["rows"]["7001/sonnet"]["status"] == "written" and again["rows"]["7001/sonnet"]["raw"] == GOOD_LINES
+
+    judge = spec(task=bench.CARD_LINES_TASK)
+    scores = bench.score_writers(earlier, judge=lambda item: "keep", spec=judge, calibration=passing_calibration(judge))
+    assert "sonnet" not in scores and scores["default"]["judged"] == 1
+    with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
+        bench.build_pair_manifest(earlier, challenger="sonnet")
+    assert bench.build_pair_manifest(earlier, challenger="default-low")[1]["left_out"] == {}
+    assert bench.rechecked(earlier)["rows"]["7001/sonnet"]["status"] == "unchecked"
+
+
 def test_a_yes_no_card_that_contradicts_itself_never_reaches_the_judge_or_the_blind_batch(budget):
     """Through the real two-line writer checks, beside a card showing Yes 37% and No 63%."""
     swapped, correct = "Yes rose to 63% while No fell to 37%.", "Yes rose to 37% while No fell to 63%."
@@ -906,8 +1059,24 @@ def test_every_answer_is_checked_as_of_the_frozen_moment(budget, monkeypatch):
 
     seen = []
     monkeypatch.setattr(guess_rodeo_bank, "_market_edition_year", lambda market, now: seen.append(now))
-    run(bench.RODEO_TASK, [rodeo_input()], StandInClients(lambda payload: GOOD_RODEO), budget)
+    results = run(bench.RODEO_TASK, [rodeo_input()], StandInClients(lambda payload: GOOD_RODEO), budget)
     assert seen and set(seen) == {FROZEN_AT}
+    # and again wherever a stored answer is checked a second time, also read back from a file
+    stored = json.loads(json.dumps(results))
+    for check_again in (
+        lambda: run(bench.RODEO_TASK, [rodeo_input()], StandInClients(never_answers), budget, reuse=stored["rows"]),
+        lambda: bench.rechecked(stored),
+    ):
+        seen.clear()
+        check_again()
+        assert seen and set(seen) == {FROZEN_AT}
+
+
+def test_a_row_that_carries_a_fault_is_never_counted_as_passing(budget):
+    results = run(bench.RODEO_TASK, [rodeo_input()], StandInClients(lambda payload: GOOD_RODEO), budget)
+    assert bench.summarize(results)["default"]["passed_checks"] == 1
+    results["rows"]["9001/default"]["faults"] = ["betting_word:bet"]
+    assert bench.summarize(results)["default"]["passed_checks"] == 0
 
 
 def test_a_statement_the_owner_already_graded_is_left_out_of_a_blind_set(monkeypatch):
@@ -1457,7 +1626,7 @@ def test_a_manifest_needs_a_real_challenger_and_at_least_one_whole_pair(budget):
         bench.build_pair_manifest(results, challenger="default")
     with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
         bench.build_pair_manifest(results, challenger="nobody")
-    results["rows"]["9001/default"]["faults"] = ["betting_word:bet"]
+    results["rows"]["9001/default"]["raw"] = "not an answer"
     with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
         bench.build_pair_manifest(results, challenger="sonnet")
 
@@ -1742,7 +1911,8 @@ def test_one_changed_word_on_one_card_makes_a_new_batch_and_a_new_card(budget):
     results = paired_results(budget, bench.CARD_LINES_TASK)
     before = bench.build_pair_manifest(results, challenger="sonnet", seed=7)[0]
     changed = json.loads(json.dumps(results))
-    changed["rows"]["7001/sonnet"]["fields"]["second_line"] = "A new line."
+    answer = {**changed["rows"]["7001/sonnet"]["fields"], "second_line": "A new line."}
+    changed["rows"]["7001/sonnet"]["raw"] = json.dumps(answer)
     after = bench.build_pair_manifest(changed, challenger="sonnet", seed=7)[0]
     assert after["batch_id"] != before["batch_id"]
     assert [i["item_key"] for i in after["items"]] == [i["item_key"] for i in before["items"]]
