@@ -441,16 +441,34 @@ def _one_nickname(a, b):
 
 
 def _place_fits(words, club):
-    """Whether the words before a nickname, or alone, can be where a listed club plays. No words fit any."""
+    """Whether the words before a nickname, or alone, can be where a listed club plays.
+
+    No words fit any club. A word may be cut short, as in "San Fran", "Phila." and "Okla. City".
+    """
     code = code_of(" ".join(words))
     if code:
         tables = CLUB_CODES.values()
         return any(t.get(code) == club for t in tables) or halves(club)[0] in PLACE_CODES.get(code, ())
-    said = Counter(_OTHER_FORMS.get(w.casefold(), w.casefold()) for w in words)
+    said = [_OTHER_FORMS.get(w.casefold(), w.casefold()) for w in words]
     return any(
-        not said - Counter(_OTHER_FORMS.get(w, w) for w in re.findall(r"[^\W_]+", home.casefold()))
+        _cut_short(said, [_OTHER_FORMS.get(w, w) for w in re.findall(r"[^\W_]+", home.casefold())])
         for home in homes(club)
     )
+
+
+def _cut_short(said, home):
+    """Every word said is a word of the place, whole or cut after three letters or more.
+
+    The cut is of the word as it is written. "Saints" is not "Saint" Louis, and "Angels"
+    is not Los "Angeles".
+    """
+    left = list(home)
+    for word in said:
+        match = next((w for w in left if w == word or (len(word) >= 3 and w.startswith(word))), None)
+        if match is None:
+            return False
+        left.remove(match)
+    return True
 
 
 @lru_cache(maxsize=65536)
@@ -491,7 +509,7 @@ def _league(member):
 
 def _listed_clubs(member):
     """The listed clubs a member can be. AZ the company is no club, whatever its letters."""
-    if _NOT_A_CLUB.search(_norm_entity(member.get("primary_entity_type"))):
+    if _not_a_club(member):
         return frozenset()
     return _clubs_meant(str(member.get("primary_entity") or ""), _league(member))
 
@@ -512,14 +530,19 @@ def _listed_apart(a, b):
     return True
 
 
-def _readings(member):
+def _not_a_club(member):
+    return bool(_NOT_A_CLUB.search(_norm_entity(member.get("primary_entity_type"))))
+
+
+def _readings(member, beside=None):
     """The names a member may go by beside one the list does not account for.
 
     A code is spelled out as its clubs. Unless its own league has it, it may be neither
-    ("POR" beside "Portugal"), so it is also read as it stands.
+    ("POR" beside "Portugal"), so it is also read as it stands. Beside a company or a
+    person it is only read as it stands: ATL is not "Atlanta" in "Atlanta Labs".
     """
     name = _without_article(str(member.get("primary_entity") or ""))
-    if _NOT_A_CLUB.search(_norm_entity(member.get("primary_entity_type"))):
+    if _not_a_club(member) or (beside is not None and _not_a_club(beside)):
         return [name]
     code = code_of(name)
     clubs = sorted(_listed_clubs(member)) if code else []
@@ -551,7 +574,7 @@ def _one_club(a, b):
     What both give has to agree: related nicknames, and places by their words or codes.
     A person is never a club: "Tessa J. Brooks" has no place code and no nickname.
     """
-    if any(_NOT_A_CLUB.search(_norm_entity(m.get("primary_entity_type"))) for m in (a, b)):
+    if _not_a_club(a) or _not_a_club(b):
         return False
     clubs = [_may_be_a_club(m, _subject_name(m.get("alias_subject_id"))) for m in (a, b)]
     return any(_one_club_name(x, y, clubs) for x in _readings(a) for y in _readings(b))
@@ -647,8 +670,8 @@ def _short_form(a, b):
     A team's code has to be a whole word of it as it stands: DEN does not begin Denzel.
     """
     whole = any(code_of(str(m.get("primary_entity") or "")) and _may_be_a_club(m, _league(m)) for m in (a, b))
-    for x in _readings(a):
-        for y in _readings(b):
+    for x in _readings(a, b):
+        for y in _readings(b, a):
             one, two = _bare_words(x), _bare_words(y)
             if not one or not two:
                 continue

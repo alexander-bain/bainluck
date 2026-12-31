@@ -866,6 +866,13 @@ def test_one_club_spelled_two_ways_is_not_two_contenders(db, league, reverse, pr
         ("LA", "the Dodgers", ("team", "team"), False),
         ("LA", "LAD", ("team", "team"), False),
         ("LAR", "Los Angeles Dodgers", ("team", "team"), True),
+        ("LAR", "Saints", ("team", "team"), True),  # not "Saint" Louis, where the Rams played
+        ("LAD", "Angels", ("team", "team"), True),  # not Los "Angeles"
+        ("Phila. Eagles", "PHI", ("team", "team"), False),
+        ("Phila. Eagles", "PIT", ("team", "team"), True),
+        ("Okla. City Thunder", "OKC", ("team", "team"), False),
+        ("Minn. Wild", "MIN", ("team", "team"), False),
+        ("Minn. Wild", "Minnesota Vikings", ("team", "team"), True),
         ("SD", "Los Angeles Dodgers", ("team", "team"), True),
         ("CHI", "Chicago Cubs", ("team", "team"), False),
         ("DC", "Washington Wizards", ("team", "team"), False),
@@ -888,6 +895,8 @@ def test_one_club_spelled_two_ways_is_not_two_contenders(db, league, reverse, pr
         ("AZ", "AZ Systems", (None, None), False),
         ("AZ", "Tarn Systems", ("company", "company"), True),
         ("AZ", "Arizona Foods", ("company", "company"), True),
+        ("AZ", "Arizona Cardinals", ("company", "team"), True),  # the company is not the club its letters spell
+        ("ATL", "Atlanta Labs", ("team", "company"), True),
         ("Suns", "Phoenix", ("company", "company"), True),
         ("Suns", "Phoenix", ("team", "team"), False),
         ("LAL", "LA Clippers", ("team", "team"), True),
@@ -1044,6 +1053,69 @@ def test_codes_and_full_names_need_no_league(league):
         rows = [{"primary_entity": n, "primary_entity_type": "team"} for n in (one, two)]
         distinct = club != other and frozenset((one, two)) not in unsure
         assert _distinct_subjects(rows) is distinct and _distinct_subjects(rows[::-1]) is distinct, (one, two)
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("league, short, code, other", [
+    ("NFL", "San Fran 49ers", "SFO", "LAC"), ("NFL", "Phila. Eagles", "PHI", "LAC"), ("NBA", "Okla. City Thunder", "OKC", "LAL"),
+    ("NFL", "San Fran 49ers", "SF", "LAC"), ("NBA", "Philly 76ers", "PHI", "LAL"), ("NHL", "Vegas Golden Knights", "VGK", "LAK"),
+])
+def test_a_club_with_its_place_cut_short_does_not_face_its_own_code(db, league, short, code, other, prices, reverse):
+    """The Checker's case: "San Fran 49ers" and SFO were shown as two clubs."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    for second in (code, other):
+        path = db.with_name(f"{second}.sqlite")
+        with closing(init_warehouse(path)) as conn, conn:
+            conn.execute("INSERT INTO catalog_snapshots VALUES ('s','t','x',0,0,NULL)")
+        rows = [(f"Will {short} reach the {league} playoffs?", short, _PLAYOFFS),
+                (f"Can {second} qualify for the {league} postseason?", second, _PLAYOFFS)]
+        _club_atoms(path, rows, reverse=reverse, prices=prices)
+        assert bool(_pairs(path, "G1_parallel_family")) is (second == other)
+        assert bool(semantic_shortlist(path)) is (second == other)
+
+
+@pytest.mark.parametrize("league", ["nba", "nfl", "mlb", "nhl"])
+def test_every_place_cut_short_is_still_its_club_and_no_other(league):
+    """Each word of a club's place cut to four letters, with and without a stop."""
+    from tools.research_loop.club_codes import CLUB_CODES, PLACE_CODES, halves
+    from tools.research_loop.combo_engine import _distinct_subjects
+
+    codes = CLUB_CODES[league]
+    seen = 0
+    for club in sorted(set(codes.values())):
+        place, nickname = halves(club)
+        cut = [w[:4] for w in place.split()]
+        if not place or cut == place.split():
+            continue
+        for short in (f"{' '.join(cut)} {nickname}", f"{'. '.join(cut)}. {nickname}"):
+            for code, theirs in codes.items():
+                for alias in (league, None):
+                    rows = [{"primary_entity": short, "primary_entity_type": "team", "alias_subject_id": alias},
+                            {"primary_entity": code, "primary_entity_type": "team", "alias_subject_id": league}]
+                    # A code that is also the club's city, as LA is the Chargers', faces neither.
+                    distinct = theirs != club and place not in PLACE_CODES.get(code, ())
+                    assert _distinct_subjects(rows) is distinct and _distinct_subjects(rows[::-1]) is distinct, (short, code)
+                    seen += 1
+    assert seen > 1000
+
+
+@pytest.mark.parametrize("which", range(4))
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("team, company, distinct", [
+    ("ATL", "Atlanta Labs", True), ("Atlanta Hawks", "Atlanta Labs", True), ("ATL", "Atlantis Labs", True),
+    ("ATL", "ATL Labs", False),
+])
+def test_a_team_code_is_not_its_city_in_a_companys_name(db, team, company, distinct, which, reverse):
+    """The Checker's case: ATL was read as Atlanta, and "Atlanta Labs" was dropped as the same subject."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    prices = ((0.32, 0.34), (0.34, 0.32), (0.62, 0.64), (0.64, 0.62))[which]
+    rows = [(f"Will {team} win the league title?", team, _WINS), (f"Will {company} go public?", company, ("ipo_listing", 1))]
+    _club_atoms(db, rows, reverse=reverse, prices=prices, kind=("team", "company"), domains=("sports", "tech_ai"))
+    assert bool(_pairs(db, "G5a_contested_yardstick")) is distinct
+    assert bool(semantic_shortlist(db)) is distinct
 
 
 @pytest.mark.parametrize("league, distinct", [("nba", True), (None, False)])
