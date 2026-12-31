@@ -122,7 +122,8 @@ describe("#15210: answers to an account ask, by the moment that asked", () => {
     // The game's result asks in its own words; no account button there goes uncounted.
     const game = playSource("app/guess/DailyGame.tsx");
     const asks = game.split('acceptReturnAsk("account");').slice(1).map((after) => after.trimStart().split("\n")[0]);
-    expect(asks).toHaveLength(4);
+    // Apple and Google in each of three places: the AI bots' record, the stats card and the checklist for tomorrow.
+    expect(asks).toHaveLength(6);
     for (const line of asks) expect(line).toContain('signInFromMoment("first_guess_finish"');
   });
 });
