@@ -9,7 +9,7 @@ reserves budget, bounds concurrency and owns retries (slice 3).
 import os
 import logging
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 from functools import lru_cache
 
 from app.services.llm_request import complete_chat
@@ -1369,6 +1369,21 @@ Explanation:"""
         return None
 
 
+def _whole_reader_text(response: Any) -> Optional[str]:
+    """A model's sentence for a reader, or ``None`` when it did not finish one (#11042).
+
+    A reply that stopped at the token limit is cut off mid-sentence, and it used to
+    go to the page as written. No text is the caller's existing "no blurb this run".
+    """
+    choice = response.choices[0]
+    if getattr(choice, "finish_reason", None) == "length":
+        return None
+    result = (choice.message.content or "").strip()
+    if result.startswith('"') and result.endswith('"'):
+        result = result[1:-1]
+    return result or None
+
+
 def generate_oscars_category_preview(
     category_name: str,
     nominees: list[dict],
@@ -1423,10 +1438,7 @@ Preview:"""
             "oscars_category_preview", client, max_output_tokens=150, temperature=0.2,
             messages=[{"role": "user", "content": prompt}],
         )
-        result = response.choices[0].message.content.strip()
-        if result.startswith('"') and result.endswith('"'):
-            result = result[1:-1]
-        return result
+        return _whole_reader_text(response)
     except Exception as e:
         logger.error(f"Oscars category preview error: {e}")
         return None
@@ -1476,10 +1488,7 @@ Summary:"""
             "oscars_movers_summary", client, max_output_tokens=100, temperature=0.2,
             messages=[{"role": "user", "content": prompt}],
         )
-        result = response.choices[0].message.content.strip()
-        if result.startswith('"') and result.endswith('"'):
-            result = result[1:-1]
-        return result
+        return _whole_reader_text(response)
     except Exception as e:
         logger.error(f"Oscars movers summary error: {e}")
         return None
@@ -1625,11 +1634,52 @@ def audit_match(prompt: str) -> Optional[dict]:
         raw = response.choices[0].message.content.strip()
 
         import json
-        return json.loads(raw)
+        return _typed_audit_verdict(json.loads(raw))
 
     except Exception as e:
         logger.error(f"Audit match LLM error: {e}")
         return None
+
+
+#: The yes-or-no fields the matching audit's prompts ask for. Each is read with a
+#: default that means "nothing to report", so a value that is not a real boolean must
+#: not be read at all: the string "false" is truthy.
+_AUDIT_VERDICT_BOOLEANS = (
+    "same_market", "correct_link", "is_game_level", "home_coverage_ok", "away_coverage_ok",
+)
+
+
+def _typed_audit_verdict(verdict: Any) -> dict:
+    """An audit verdict with the types its readers compare against, or a raise (#11042).
+
+    JSON mode promises a JSON object, not the types inside it. The audit compares
+    ``confidence`` with a number and reads each yes-or-no field as a boolean: a
+    confidence of ``"0.9"`` raised in the middle of an audit, and ``"false"`` read
+    as yes. The exact strings ``"true"``, ``"false"`` and a numeric string are taken
+    for what they say. Anything else is not a verdict: the caller logs it and gets
+    ``None``, the same as an answer that did not parse.
+    """
+    if not isinstance(verdict, dict):
+        raise ValueError("the audit verdict is not a JSON object")
+    typed = dict(verdict)
+    for key in _AUDIT_VERDICT_BOOLEANS:
+        if key not in typed or isinstance(typed[key], bool):
+            continue
+        said = typed[key].strip().lower() if isinstance(typed[key], str) else None
+        if said not in ("true", "false"):
+            raise ValueError(f"the audit verdict's {key} is neither true nor false")
+        typed[key] = said == "true"
+    if "confidence" in typed:
+        value = typed["confidence"]
+        if isinstance(value, str):
+            try:
+                value = float(value.strip())
+            except ValueError:
+                value = None
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+            raise ValueError("the audit verdict's confidence is not a number from 0 to 1")
+        typed["confidence"] = float(value)
+    return typed
 
 
 def enrich_event_taxonomy(

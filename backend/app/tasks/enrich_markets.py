@@ -132,6 +132,29 @@ def _json_from_llm_response(text: str) -> dict[str, Any]:
     return data
 
 
+def _cu_v2_answer(response: Any) -> dict[str, Any]:
+    """The model's profile for one market, or a raise when it gave none (#11042).
+
+    A reply with no content (the model refused, or sent nothing) used to be read as
+    ``{}`` and written as a profile: every field blank, over whatever profile the
+    market had, and fresh for a day. A blank profile is not "this market is about
+    nothing"; it is a call that failed. So is a JSON object with no topic, the one
+    field every profile has. Either raises, the caller counts an error, nothing is
+    written and the market is tried again on the next run. How often a model
+    answers this way is not something the writer may assume: it differs by model.
+    """
+    message = response.choices[0].message
+    content = (getattr(message, "content", None) or "").strip()
+    if not content:
+        refused = " (it refused)" if getattr(message, "refusal", None) else ""
+        raise ValueError(f"the model returned no profile{refused}")
+    raw = _json_from_llm_response(content)
+    topic = raw.get("topic")
+    if not isinstance(topic, str) or not topic.strip():
+        raise ValueError("the model's answer has no topic, so it is not a profile")
+    return raw
+
+
 def _sanitize_discover_llm_metadata(
     data: dict[str, Any], *, now: datetime, model: str | None = None
 ) -> dict[str, Any]:
@@ -2012,8 +2035,9 @@ async def enrich_cu_v2_profiles(limit: int = 125):
                     stats["output_tokens"] += usage.completion_tokens
                     stats["estimated_cost_usd"] += cost
 
-                content = response.choices[0].message.content or "{}"
-                raw = _json_from_llm_response(content)
+                # A non-answer raises here and is counted as an error below:
+                # nothing is written over the market's existing profile.
+                raw = _cu_v2_answer(response)
 
                 liveness = _compute_liveness(item["outcome_probs"], item["status"])
 
