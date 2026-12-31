@@ -458,6 +458,11 @@ def progress_line(number: int, steps: Sequence[Mapping[str, Any]], *, first: boo
 # ── One edition's summary, what moved since the last one, and its words ─────
 
 
+def guess_numbers(answers: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The numbers of an edition that are about guessing."""
+    return {"accuracy": topic_accuracy(answers), "bias": bucket_bias(answers)}
+
+
 def build_summary(
     answers: Sequence[Mapping[str, Any]],
     picks: Sequence[Mapping[str, Any]],
@@ -466,8 +471,7 @@ def build_summary(
     """Every number of one edition. This, and nothing else, is what a model is shown."""
     return {
         "counts": clean_counts(counts),
-        "accuracy": topic_accuracy(answers),
-        "bias": bucket_bias(answers),
+        **guess_numbers(answers),
         "taste": taste_radar(picks),
     }
 

@@ -9,10 +9,12 @@ What it holds to:
 * Every read is by the account number of the person asking. Nobody's row but their
   own is ever selected, and nothing about the person is sent to a model: only the
   finished numbers of one edition.
-* An edition is kept as it was when it was earned, in one small document per person.
-  Reading the radar is one document, four counts and what was played since. A model is
-  asked at most twice per edition, only from ``refresh``, never from a read and never
-  from the feed.
+* Only the first guess on a market counts, in every number and every sentence: after
+  it the market's number was shown. An edition saved before this rule is put right once.
+* An edition is otherwise kept as it was when it was earned, in one small document per
+  person. Reading the radar is that document, four counts, what was played since and
+  what is waiting to be played. A model is asked at most twice per edition, only from
+  ``refresh``, never from a read and never from the feed.
 * A market this person has played is never offered to them, whichever game it was in,
   and neither is one that waits in a game they have open: the card prints its number.
   When that cannot be read, no market is offered.
@@ -44,6 +46,7 @@ from app.models.models import (
 )
 from app.services import friends_round_service as rounds
 from app.services import radar_niches_service as niche_facts
+from app.services import taste_arena_service as arena
 from app.services.guess_markets import daily_card_markets, markets_behind
 from app.services.durable_snapshots import (
     STATUS_CAS_MISS,
@@ -312,7 +315,8 @@ async def load_played(
 
 async def load_waiting(db: AsyncSession, user_id: int) -> set[int]:
     """Markets on cards this person may be about to guess: today's Daily, and the pairs
-    they were dealt. Theirs is an open number, and a radar card would give it away."""
+    they were dealt in the friends round, the Arena and its Practice. Theirs is an open
+    number, and a radar card would give it away."""
     editions = (
         await db.execute(
             select(GuessDailyEdition.source_snapshot).where(
@@ -327,7 +331,20 @@ async def load_waiting(db: AsyncSession, user_id: int) -> set[int]:
         for market in found
     }
     state, _generation = await rounds.load_state(db, user_id)
-    return waiting.union(int(market) for market in state["seen"])
+    waiting.update(int(market) for market in state["seen"])
+    # A pair left open can be answered for as long as its page stays open, so every card
+    # ever dealt counts. The few newest pairs are kept whole as well.
+    profile = await arena.load_profile(db, user_id)
+    dealt = list(profile["offered_card_ids"])
+    for pair in profile["served_duels"].values():
+        for side in ("card_a", "card_b"):
+            card = pair.get(side) if isinstance(pair, Mapping) else None
+            dealt.append(card.get("id") if isinstance(card, Mapping) else None)
+    return waiting.union(
+        market
+        for card in dealt
+        if (market := _parse_real_arena_market_id(card)) is not None
+    )
 
 
 async def load_market_topics(
@@ -436,6 +453,20 @@ def _specific_owed(edition: Mapping[str, Any] | None) -> bool:
     return tries < MAX_SPECIFIC_TRIES
 
 
+def _reasons_from(edition: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The edition's numbers as the reasons for its markets may use them.
+
+    An edition from before only first guesses counted has guesses in it that were made
+    with the number known. Until that is put right it gives no reason about skill.
+    """
+    summary = edition["summary"]
+    if edition.get("first_tries"):
+        return summary
+    accuracy = summary["accuracy"]
+    topics = [{**row, "enough": False} for row in accuracy["topics"]]
+    return {**summary, "accuracy": {**accuracy, "topics": topics}}
+
+
 def _edition_view(edition: Mapping[str, Any]) -> dict[str, Any]:
     summary, number = edition["summary"], int(edition["number"])
     specific = _specific(edition)
@@ -480,6 +511,8 @@ def scout_model_on() -> bool:
 def _scout_owed(edition: Mapping[str, Any] | None) -> bool:
     if edition is None or not scout_model_on():
         return False
+    if not edition.get("first_tries"):  # its numbers may still have to be put right
+        return False
     scout = edition["scout"]
     return scout["source"] == PLAIN and int(scout["attempts"]) < MAX_SCOUT_ATTEMPTS
 
@@ -518,7 +551,7 @@ async def _wheelhouse(
         return niches.choose_picks(
             niche_facts.live_cards(pool),
             _specific(edition),
-            edition["summary"],
+            _reasons_from(edition),
             seen=(await load_waiting(db, user_id)).union(played),
         )
     except Exception:  # the card goes without its three markets, nothing else
@@ -622,6 +655,7 @@ async def _beside_the_summary(
     user_id: int,
     edition: Mapping[str, Any],
     answers: list[dict[str, Any]],
+    behind: list[tuple[int, ...]],
     picks: list[dict[str, Any]],
     *,
     tries: int,
@@ -639,7 +673,6 @@ async def _beside_the_summary(
         now = datetime.now(UTC).isoformat()
         played = await _played(db, user_id, edition)
         kept |= {"seen": played[:MAX_SEEN], "seen_at": now}
-        behind = await markets_behind(db, answers)
         kept["specific"] = await niche_facts.work_out(db, answers, behind, picks)
     except Exception:
         logger.exception("probability radar: no niches for account %d", user_id)
@@ -652,8 +685,13 @@ async def _new_edition(
     counts: Mapping[str, int],
     last: Mapping[str, Any] | None,
 ) -> Callable[[State], Awaitable[None]]:
-    """Work an edition out now, and return the edit that adds it if it is still earned."""
+    """Work an edition out now, and return the edit that adds it if it is still earned.
+
+    It counts the first guess on each market. When it cannot be read which markets the
+    guesses were about, there is no edition yet, sooner than one that counts a retry.
+    """
     answers = await load_answers(db, user_id)
+    behind = await markets_behind(db, answers)
     picks = await load_picks(db, user_id)
     markets = {
         market
@@ -663,7 +701,7 @@ async def _new_edition(
     }
     topics = await load_market_topics(db, markets)
     summary = radar.build_summary(
-        answers,
+        [answer for answer, _markets in niches.first_tries(answers, behind)],
         [
             {
                 "verdict": pick["verdict"],
@@ -675,7 +713,7 @@ async def _new_edition(
         counts,
     )
     beside = await _beside_the_summary(
-        db, user_id, last or {}, answers, picks, tries=1
+        db, user_id, last or {}, answers, behind, picks, tries=1
     )
     # Reading is done. Nothing is held open while the document is changed.
     await db.rollback()
@@ -693,7 +731,11 @@ async def _new_edition(
             raise _Unchanged
         number = int(state["count"]) + 1
         made = dict(summary)
-        made["delta"] = radar.edition_delta(latest["summary"] if latest else None, made)
+        before = latest["summary"] if latest else None
+        if before and not latest.get("first_tries"):
+            # It counted guesses in another way, which would read as a move.
+            before = {**before, "accuracy": {}}
+        made["delta"] = radar.edition_delta(before, made)
         state["count"] = number
         state["editions"] = [
             # Only the newest one is asked what was played.
@@ -703,6 +745,7 @@ async def _new_edition(
                 "unlocked_at": datetime.now(UTC).isoformat(),
                 "counts": radar.clean_counts(counts),
                 "summary": made,
+                "first_tries": True,
                 **beside,
                 "scout": {
                     "text": radar.fallback_scout_report(made, number=number),
@@ -721,7 +764,8 @@ async def _add_specific(
     """Give an edition its counts by niche, from the rows it was worked out from.
 
     For an edition saved before there were niches, and for one whose niches could not
-    be read the first time. Its own numbers do not change.
+    be read the first time. Its own numbers change only when it is from before and has
+    guesses in it that were not the first on their market: then it is put right.
     """
     number = int(edition["number"])
     tries = int((edition.get("specific") or {}).get("tries") or 0) + 1
@@ -729,12 +773,16 @@ async def _add_specific(
     try:
         answers = await load_answers(db, user_id, until=earned_at)
         picks = await load_picks(db, user_id, until=earned_at)
+        behind = await markets_behind(db, answers)
     except Exception as exc:
         raise RadarUnavailable("rows") from exc
     found = await _beside_the_summary(
-        db, user_id, edition, answers, picks, tries=tries
+        db, user_id, edition, answers, behind, picks, tries=tries
     )
     await db.rollback()
+    firsts = [answer for answer, _markets in niches.first_tries(answers, behind)]
+    first_numbers = radar.guess_numbers(firsts)
+    retried = first_numbers != radar.guess_numbers(answers)
 
     async def add(state: State) -> None:
         latest = _latest(state)
@@ -745,6 +793,17 @@ async def _add_specific(
         ):
             raise _Unchanged
         latest.update(found)
+        if retried and not latest.get("first_tries"):
+            # What those numbers had moved by, and any words about them, go with them.
+            kept = latest["summary"]
+            moves = [m for m in kept.get("delta") or () if m["kind"] != "accuracy"]
+            latest["summary"] = {**kept, **first_numbers, "delta": moves}
+            latest["scout"] = {
+                **latest["scout"],
+                "text": radar.fallback_scout_report(latest["summary"], number=number),
+                "source": PLAIN,
+            }
+        latest["first_tries"] = True
 
     await _change(db, user_id, add)
 
@@ -852,10 +911,11 @@ async def refresh_radar(
     elif _specific_owed(latest):
         try:
             await _add_specific(db, user_id, latest)
+            state, _generation = await load_state(db, user_id)
         except RadarUnavailable:
             # The edition stands as it was. Its niches can come later.
             logger.warning("probability radar: niches for account %d not saved", user_id)
-            await db.rollback()
+        await db.rollback()
     if _scout_owed(_latest(state)):
         try:
             await _scout(db, user_id)

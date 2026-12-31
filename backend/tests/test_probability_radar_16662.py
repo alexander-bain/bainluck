@@ -21,6 +21,7 @@ import asyncio
 import ast
 import copy
 import dataclasses
+import json
 import pathlib
 import time
 from datetime import UTC, date, datetime, timedelta
@@ -53,11 +54,13 @@ from app.services import friends_round_service as rounds
 from app.services import get_db, get_db_rw
 from app.services import probability_radar_service as service
 from app.services import radar_niches_service as niche_facts
+from app.services import taste_arena_service as arena
 from app.services.durable_snapshots import STATUS_CAS_MISS, STATUS_OK
 from app.services.guess_markets import markets_behind
 from app.services.llm_models import TASKS
 from app.services.taste_arena_service import TASTE_ARENA_SURFACE
 from app.utils import friends_round as rules
+from app.utils import probability_radar as radar
 from app.utils.durable_state import MISSING, OK, UNAVAILABLE, EnvelopeRead
 from app.utils.ranking_grade_card import build_ranking_grade
 
@@ -241,9 +244,13 @@ class World:
 
     def game(
         self, who: str, kind: str = "daily", day: date = TODAY, cards: int = 5,
-        served: list[int] | None = None, named: list[str] | None = None, **answer,
+        served: list[int] | None = None, named: list[str] | None = None,
+        first: int = 20, **answer,
     ):
         """One finished round of ``cards`` slider cards, all guessed 70 against 80.
+
+        The cards name their markets outright, from ``first`` on: a second round on
+        the same markets is a second try at each of them.
 
         ``served`` are Rodeo-bank card numbers. They are saved the way the website
         saves a Rodeo or Showdown answer: the card id is ``srv-<card>`` and the
@@ -279,11 +286,11 @@ class World:
                         card_id=(
                             f"srv-{served[index]}" if served
                             else named[index] if named
-                            else f"m-{20 + index}-x"
+                            else f"m-{first + index}-x"
                         ),
                         card_kind="chance",
                         market_id=(
-                            served[index] if served else None if named else 20 + index
+                            served[index] if served else None if named else first + index
                         ),
                         topic=row["topic"],
                         categories_snapshot=[],
@@ -332,6 +339,7 @@ def world(monkeypatch) -> World:
     made = World()
     monkeypatch.setattr(service, "read_snapshot", made.read)
     monkeypatch.setattr(rounds, "read_snapshot", made.read)
+    monkeypatch.setattr(arena, "read_snapshot", made.read)
     monkeypatch.setattr(service, "publish_cas_snapshot_in_txn", made.publish)
     monkeypatch.setattr(service, "load_market_topics", made.topics)
     monkeypatch.setattr(niche_facts, "load_facts", made.load_facts)
@@ -473,10 +481,10 @@ async def test_the_next_edition_takes_six_pairs_ten_picks_or_one_daily(client, w
 
 async def test_a_new_edition_says_what_moved_since_the_last(client, world):
     world.game("player", cards=6, topic="Sports", guess=70, answer=80)
-    world.game("player", kind="rodeo", cards=6, topic="Sports", guess=30, answer=80)
+    world.game("player", kind="rodeo", cards=6, first=30, topic="Sports", guess=30, answer=80)
     first = (await page(client))["edition"]
     assert (first["number"], first["delta"], first["delta_line"]) == (1, [], None)
-    world.game("player", kind="rodeo", cards=12, topic="Sports", guess=70, answer=80)
+    world.game("player", kind="rodeo", cards=12, first=40, topic="Sports", guess=70, answer=80)
     second = (await page(client))["edition"]
     assert second["number"] == 2
     assert second["delta_line"] == "Since Edition 1, you went from 50% to 75% right on sports."
@@ -1083,7 +1091,7 @@ async def test_no_market_is_offered_when_what_was_played_cannot_be_read(client, 
 def as_saved_before(world, who: str = "player") -> dict:
     """The newest edition as the version before this one saved it."""
     edition = world.edition(who)
-    for key in ("specific", "seen_at"):
+    for key in ("specific", "seen_at", "first_tries"):
         edition.pop(key, None)
     edition["seen"] = edition["seen"][:1]
     return edition
@@ -1153,8 +1161,8 @@ async def test_a_failed_read_of_what_was_played_does_not_cost_the_edition(client
     async def broken(*_a, **_k):
         raise RuntimeError("connection reset")
 
-    whole = service.markets_behind
-    monkeypatch.setattr(service, "markets_behind", broken)
+    whole = service.load_played
+    monkeypatch.setattr(service, "load_played", broken)
     monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(20, 90001)))
     world.facts = {n: facts("area:awards") for n in range(20, 26)}
     world.game("player", cards=6)
@@ -1163,11 +1171,162 @@ async def test_a_failed_read_of_what_was_played_does_not_cost_the_edition(client
     assert got["edition"]["specific_edges"] == [] and got["wheelhouse"] == []
     assert got["refresh"] is True
     # The next visit puts it right.
-    monkeypatch.setattr(service, "markets_behind", whole)
+    monkeypatch.setattr(service, "load_played", whole)
     got = await page(client)
     assert got["edition"]["number"] == 1 and got["refresh"] is False
     assert [e["key"] for e in got["edition"]["specific_edges"]] == ["area:awards"]
     assert [c["market_id"] for c in got["wheelhouse"]] == [90001]
+
+
+async def test_no_edition_is_made_while_a_retry_cannot_be_told_from_a_first_guess(client, world, monkeypatch):
+    async def broken(*_a, **_k):
+        raise RuntimeError("connection reset")
+
+    whole = service.markets_behind
+    monkeypatch.setattr(service, "markets_behind", broken)
+    world.game("player")
+    assert (await refresh(client)).status_code == 503
+    waiting = await read(client)
+    assert waiting.status_code == 200 and waiting.json()["edition"] is None
+    assert waiting.json()["refresh"] is True and world.documents == {}
+    monkeypatch.setattr(service, "markets_behind", whole)
+    assert (await page(client))["edition"]["number"] == 1
+
+
+# ── Only the first guess on a market counts ─────────────────────────────────
+
+
+def one_right_in_five_then_the_misses_again(world) -> None:
+    """Five markets, one called right. Then the four misses again, all right: their
+    numbers had been shown by then. Counting those too makes 5 of 9, or 56%."""
+    world.facts = {n: facts("area:awards", entities=[7]) for n in range(20, 34)}
+    world.names = {7: "Velta Cloud"}
+    world.game("player", cards=1, first=20)
+    world.game("player", kind="showdown", cards=4, first=21, guess=30)
+    world.game("player", kind="showdown", cards=4, first=21)
+
+
+def boasts(got: dict) -> list[str]:
+    """Everything on the page that says this person is good at guessing something."""
+    said = json.dumps(got)
+    return [w for w in ("56%", "beating a coin flip", "You're good", "You're best") if w in said]
+
+
+async def every_guess(world) -> list[dict]:
+    return await service.load_answers(Session(world), IDS["player"])
+
+
+async def test_a_second_try_at_a_missed_market_never_counts(client, world, monkeypatch):
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(90001, 90002)))
+    one_right_in_five_then_the_misses_again(world)
+    counted_twice = radar.topic_accuracy(await every_guess(world))["overall"]
+    assert (counted_twice["picks"], counted_twice["percent"]) == (9, 56)
+    got = await page(client)
+    overall = got["edition"]["accuracy"]["overall"]
+    assert (overall["picks"], overall["percent"]) == (5, 20)
+    assert sum(row["picks"] for row in got["edition"]["bias"]) == 5
+    assert boasts(got) == [] and len(got["wheelhouse"]) == 2
+    # The model is shown the same numbers.
+    assert '"percent": 20' in str(world.asked) and "56" not in str(world.asked)
+
+
+async def test_a_good_guess_on_a_new_market_does_count(client, world, monkeypatch):
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(90001, 90002)))
+    one_right_in_five_then_the_misses_again(world)
+    world.game("player", kind="showdown", cards=4, first=30)
+    got = await page(client)
+    overall = got["edition"]["accuracy"]["overall"]
+    assert (overall["picks"], overall["percent"]) == (9, 56)
+    assert "beating a coin flip" in " ".join(card["why"] for card in got["wheelhouse"])
+
+
+async def saved_with_retries_counted(world, client) -> dict:
+    """An edition as the version before this one saved it, second tries and all."""
+    world.pairs("player", 6)  # Sports and world cards, half of them called fun
+    await page(client)
+    old = as_saved_before(world)
+    old["summary"] |= radar.guess_numbers(await every_guess(world))
+    earlier = copy.deepcopy(old["summary"])
+    for row in (*earlier["accuracy"]["topics"], *earlier["taste"]["topics"]):
+        row["percent"] = 10
+    old["summary"]["delta"] = radar.edition_delta(earlier, old["summary"])
+    assert {move["kind"] for move in old["summary"]["delta"]} == {"accuracy", "taste"}
+    old["scout"] |= {"text": "You got to 56%.", "source": "model"}
+    return old
+
+
+async def test_an_old_edition_that_counted_retries_is_put_right(client, world, monkeypatch):
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(90001, 90002)))
+    monkeypatch.setenv(service.SCOUT_MODEL_ENV, "false")
+    one_right_in_five_then_the_misses_again(world)
+    old = await saved_with_retries_counted(world, client)
+    first = (await read(client)).json()
+    assert first["edition"]["accuracy"]["overall"]["percent"] == 56 and first["refresh"] is True
+    # Before it is put right, no market is offered for a skill it may not show.
+    assert [c for c in first["wheelhouse"] if "coin flip" in c["why"]] == []
+    assert len(first["wheelhouse"]) == 2
+    got = await page(client)
+    overall = got["edition"]["accuracy"]["overall"]
+    assert (got["edition"]["number"], overall["picks"], overall["percent"]) == (1, 5, 20)
+    assert boasts(got) == [] and got["refresh"] is False
+    # What was said about those guesses goes. The pairs were counted right all along.
+    saved = world.edition("player")
+    assert saved["scout"]["source"] == service.PLAIN and "56" not in saved["scout"]["text"]
+    assert {move["kind"] for move in saved["summary"]["delta"]} == {"taste"}
+    assert saved["summary"]["taste"] == old["summary"]["taste"]
+
+
+async def test_no_model_is_asked_about_numbers_that_count_retries(client, world, monkeypatch):
+    async def broken(*_a, **_k):
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setenv(service.SCOUT_MODEL_ENV, "false")
+    one_right_in_five_then_the_misses_again(world)
+    old = await saved_with_retries_counted(world, client)
+    old["scout"]["source"] = service.PLAIN
+    monkeypatch.setenv(service.SCOUT_MODEL_ENV, "true")
+    whole = service.markets_behind
+    monkeypatch.setattr(service, "markets_behind", broken)
+    got = await page(client)
+    assert got["edition"]["number"] == 1 and got["refresh"] is True and world.asked == []
+    monkeypatch.setattr(service, "markets_behind", whole)
+    await page(client)
+    assert len(world.asked) == 1 and '"percent": 20' in str(world.asked)
+
+
+async def test_an_edition_that_counted_right_only_gains_its_niches_later(client, world, monkeypatch):
+    async def broken(*_a, **_k):
+        raise RuntimeError("statement timeout")
+
+    world.game("player", kind="rodeo", cards=6, first=60, guess=30)
+    await page(client)
+    whole = niche_facts.load_facts
+    monkeypatch.setattr(niche_facts, "load_facts", broken)
+    one_right_in_five_then_the_misses_again(world)
+    world.game("player", kind="showdown", cards=6, first=40)
+    second = (await page(client))["edition"]
+    kept = copy.deepcopy(world.edition("player"))
+    assert second["number"] == 2 and kept["scout"]["source"] == "model"
+    assert [move["kind"] for move in kept["summary"]["delta"]] == ["accuracy"]
+    # Second tries are among its rows, but they never were in its numbers.
+    monkeypatch.setattr(niche_facts, "load_facts", whole)
+    await page(client)
+    now = world.edition("player")
+    assert "strong" in now["specific"] and "strong" not in kept["specific"]
+    assert (now["summary"], now["scout"]) == (kept["summary"], kept["scout"])
+
+
+async def test_a_change_in_how_guesses_are_counted_is_not_told_as_a_move(client, world, monkeypatch):
+    monkeypatch.setenv(service.SCOUT_MODEL_ENV, "false")
+    one_right_in_five_then_the_misses_again(world)
+    await saved_with_retries_counted(world, client)
+    world.game("player", kind="showdown", cards=12, first=40, guess=30)
+    second = (await page(client))["edition"]
+    assert second["number"] == 2 and {move["kind"] for move in second["delta"]} == {"taste"}
+    assert "right on" not in second["delta_line"]
+    world.game("player", kind="showdown", cards=20, first=60)
+    third = (await page(client))["edition"]
+    assert third["number"] == 3 and third["delta_line"].startswith("Since Edition 2, you went from 6% to")
 
 
 def long_ago(world, days: int = 400) -> None:
@@ -1248,6 +1407,68 @@ async def test_a_card_waiting_to_be_guessed_is_not_given_away(client, world, mon
     monkeypatch.setattr(rounds, "load_state", broken)
     got = await read(client)
     assert got.status_code == 200 and got.json()["wheelhouse"] == []
+
+
+def dealt_in_the_arena(world, who: str, pairs=(), offered=()) -> None:
+    """What the Arena keeps for one account: its newest pairs, and every card dealt."""
+    profile = arena._default_profile()
+    profile["served_duels"] = {
+        f"duel-{a}-{b}": {
+            "duel_id": f"duel-{a}-{b}",
+            "card_a": {"id": a, "title": "A made-up title"},
+            "card_b": {"id": b, "title": "Another made-up title"},
+            "is_practice": True,
+            "requested_free_play": True,
+        }
+        for a, b in pairs
+    }
+    profile["offered_card_ids"] = list(offered)
+    world.documents[arena.profile_identity(IDS[who])] = SimpleNamespace(
+        payload=profile, generation=1
+    )
+
+
+@pytest.mark.parametrize(
+    "dealt",
+    [{"pairs": [(90001, 90002)]}, {"offered": [90001, 90002]}],
+    ids=["one of the newest pairs", "a pair left open for long"],
+)
+async def test_an_open_practice_pair_is_not_given_away(client, world, monkeypatch, dealt):
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(90001, 90002, 90003)))
+    world.game("player")
+    world.game("other")
+    dealt_in_the_arena(world, "player", **dealt)
+    # Nothing was ever dealt to them in a friends round.
+    assert rounds.identity(IDS["player"]) not in world.documents
+    for got in (await page(client), (await read(client)).json()):
+        assert [c["market_id"] for c in got["wheelhouse"]] == [90003]
+    # Once judged it was played, which keeps it out for good.
+    world.pairs("player", 1, a=90001, b=90002)
+    assert [c["market_id"] for c in (await page(client))["wheelhouse"]] == [90003]
+    # Somebody else's pair is theirs alone.
+    assert len((await page(client, "other"))["wheelhouse"]) == 3
+
+
+async def test_no_market_is_offered_when_the_arena_cannot_be_read(client, world, monkeypatch):
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(90001, 90002, 90003)))
+    world.game("player")
+    assert len((await page(client))["wheelhouse"]) == 3
+
+    async def unreadable(*_a, **_k):
+        return EnvelopeRead(UNAVAILABLE, "durable", error="connection reset")
+
+    monkeypatch.setattr(arena, "read_snapshot", unreadable)
+    got = await read(client)
+    assert got.status_code == 200 and got.json()["wheelhouse"] == []
+    assert got.json()["edition"]["number"] == 1
+
+
+async def test_a_staged_practice_card_hides_no_market(client, world, monkeypatch):
+    """Staged and stand-in cards have made-up numbers, which are nobody's market."""
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(90001)))
+    world.game("player")
+    dealt_in_the_arena(world, "player", pairs=[(800_000_001, "draft-1")], offered=[800_000_001])
+    assert [c["market_id"] for c in (await page(client))["wheelhouse"]] == [90001]
 
 
 async def test_niches_worked_out_late_do_not_land_on_another_edition(client, world, monkeypatch):

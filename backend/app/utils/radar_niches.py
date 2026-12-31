@@ -403,6 +403,25 @@ def _percent(part: int, whole: int) -> int:
     return radar.whole_percent(part, whole)
 
 
+def first_tries(
+    answers: Sequence[Mapping[str, Any]], behind: Sequence[Sequence[int]]
+) -> list[tuple[Mapping[str, Any], Sequence[int]]]:
+    """The first guess on each market, with the markets it was about, oldest first.
+
+    After a guess its number is shown, so a second one on the same market says nothing
+    about the person. Everything an edition claims about guessing is counted from
+    these. ``answers`` are newest first and ``behind`` holds the markets each was about.
+    """
+    firsts: list[tuple[Mapping[str, Any], Sequence[int]]] = []
+    met: set[Any] = set()
+    for answer, markets in zip(reversed(answers), reversed(behind), strict=True):
+        subject = tuple(markets) or (_card_itself(answer),)
+        if met.isdisjoint(subject):
+            firsts.append((answer, markets))
+        met.update(subject)
+    return firsts
+
+
 def build_specific(
     answers: Sequence[Mapping[str, Any]],
     behind: Sequence[Sequence[int]],
@@ -434,16 +453,8 @@ def build_specific(
 
     right: dict[str, dict[int, bool]] = {}
     known: dict[int, set[int]] = {}
-    firsts: list[Mapping[str, Any]] = []
-    met: set[Any] = set()
-    for answer, markets in zip(reversed(answers), reversed(behind), strict=True):
-        # A second time its number had been shown.
-        subject = tuple(markets) or (_card_itself(answer),)
-        new = met.isdisjoint(subject)
-        met.update(subject)
-        if not new:
-            continue
-        firsts.append(answer)
+    firsts = first_tries(answers, behind)
+    for answer, markets in firsts:
         # A card about several markets is about no single niche.
         if len(markets) != 1:
             continue
@@ -514,7 +525,7 @@ def build_specific(
         "known": [
             {"id": i, "name": called[i], "of": len(markets)} for i, markets in most
         ],
-        "bands": _bands(firsts),
+        "bands": _bands([answer for answer, _markets in firsts]),
     }
 
 

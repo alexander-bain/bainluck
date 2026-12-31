@@ -253,6 +253,29 @@ def test_a_market_guessed_again_and_again_is_one_guess():
     assert got["strong"] == [] and got["weak"] == [{"key": AWARDS, "right": 0, "of": 5}]
 
 
+def test_the_first_guess_on_each_market_is_the_one_kept():
+    """Newest first in, oldest first out, whichever card or game named the market."""
+    rows = [
+        ({**right(), "card_id": "srv-9"}, (1,)),  # market 1 again, on another card
+        ({**right(), "card_id": "made-up-c"}, ()),  # that card again, market unknown
+        ({**right(), "card_id": "made-up-e"}, (4,)),  # 4 was shown on the card below
+        ({**right(), "card_id": "made-up-d"}, (3, 4)),  # 3 was met, so it is no first
+        ({**right(), "card_id": "made-up-f"}, (5,)),
+        ({**wrong(), "card_id": "made-up-c"}, ()),
+        ({**wrong(), "card_id": "made-up-b"}, (2, 3)),
+        ({**wrong(), "card_id": "made-up-a"}, (1,)),
+    ]
+    kept = niches.first_tries([a for a, _m in rows], [m for _a, m in rows])
+    assert [(a["card_id"], m) for a, m in kept] == [
+        ("made-up-a", (1,)),
+        ("made-up-b", (2, 3)),
+        ("made-up-c", ()),
+        ("made-up-f", (5,)),
+    ]
+    assert radar.topic_accuracy([a for a, _m in kept])["overall"]["percent"] == 25
+    assert niches.first_tries([], []) == []
+
+
 def test_a_market_first_met_on_a_card_without_a_score_does_not_count_later():
     """Its number was shown then, so the later guess is no guess."""
     unscored = {**right(), "card_kind": "count", "abs_error": None}
