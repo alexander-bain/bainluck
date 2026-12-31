@@ -466,7 +466,30 @@ SWAPPED = ["percent_on_wrong_outcome:33", "percent_on_wrong_outcome:41"]
         ("Marlow Owls rose to 33% after beating Tessaly Herons.", ["percent_on_wrong_outcome:33"]),
         ("Marlow Owls slipped to 33% behind Tessaly Herons", ["percent_on_wrong_outcome:33"]),
         ("Marlow Owls rose to 33% for the first time since Tessaly Herons led", ["percent_on_wrong_outcome:33"]),
-        ("Marlow Owls rose to 33% for Tessaly Herons", ["percent_on_wrong_outcome:33"]),
+        ("Marlow Owls rose to 33% for Tessaly Herons", ["percent_not_attributable:33"]),
+        ("Marlow Owls rose to 41% for Tessaly Herons", ["percent_not_attributable:41"]),
+        # the name is in another clause: the explicit "for B" decides
+        ("After Marlow Owls lost, it's 33% for Tessaly Herons.", []),
+        ("After Marlow Owls lost, it's 41% for Tessaly Herons.", ["percent_on_wrong_outcome:41"]),
+        ("Marlow Owls lead the field, with 33% for Tessaly Herons", []),
+        ("Marlow Owls lead the field, with 41% for Tessaly Herons", ["percent_on_wrong_outcome:41"]),
+        ("After Marlow Owls lost, the favorite sits at 41%", ["percent_not_attributable:41"]),
+        ("Marlow Owls' rivals rose to 41%", ["percent_not_attributable:41"]),
+        ("Marlow Owls, who lead the series, sit at 41%", ["percent_not_attributable:41"]),
+        ("Marlow Owls, Tessaly Herons and Quill Otters sit at 41%, 33% and 26%",
+         ["percent_not_attributable:26", "percent_not_attributable:33", "percent_not_attributable:41"]),
+        # a joining word between two outcomes leaves the number with neither
+        ("Marlow Owls and Tessaly Herons at 33%", ["percent_not_attributable:33"]),
+        ("Marlow Owls vs Tessaly Herons at 33%", ["percent_not_attributable:33"]),
+        ("Marlow Owls over Tessaly Herons at 33%", ["percent_not_attributable:33"]),
+        ("With Marlow Owls fading, Tessaly Herons climbed to 33%", []),
+        ("Tessaly Herons spent the whole of one long bruising week climbing to 33%", ["percent_not_attributable:33"]),
+        ("Tessaly Herons spent a bruising week climbing to 33%", []),
+        # other ways to write a percent
+        ("Tessaly Herons sit at 41 pct", ["percent_on_wrong_outcome:41"]),
+        ("Tessaly Herons sit at 41 per-cent", ["percent_on_wrong_outcome:41"]),
+        ("Tessaly Herons sit at 41\uff05", ["percent_on_wrong_outcome:41"]),
+        ("Tessaly Herons sit at 33 pct", []),
         # nobody, or two outcomes, to give the percent to: a reader could not tell either
         ("Marlow Owls lead Tessaly Herons at 41%", ["percent_not_attributable:41"]),
         ("They now sit at 41%.", ["percent_not_attributable:41"]),
@@ -494,6 +517,61 @@ def test_a_percent_goes_to_the_outcome_the_sentence_puts_it_on(subject, other):
     right = f"{name} rose to {int(own)}% after beating {rival}."
     assert bench.reader_text_faults([wrong], handed=HANDED) == [f"percent_on_wrong_outcome:{int(theirs)}"]
     assert bench.reader_text_faults([right], handed=HANDED) == []
+
+
+@pytest.mark.parametrize("subject, other", [(a, b) for a in HANDED for b in HANDED if a != b])
+@pytest.mark.parametrize("frame", ["After {a} lost, it's {x}% for {b}.", "{a} lead the field, with {x}% for {b}"])
+def test_a_percent_handed_to_the_second_outcome_is_checked_against_the_second(subject, other, frame):
+    """The Checker's second case, all six ordered pairs and both wordings: "X% for B" is B's number."""
+    (first, firsts), (second, seconds) = subject, other
+    wrong = frame.format(a=first, b=second, x=int(firsts))
+    right = frame.format(a=first, b=second, x=int(seconds))
+    assert bench.reader_text_faults([wrong], handed=HANDED) == [f"percent_on_wrong_outcome:{int(firsts)}"]
+    assert bench.reader_text_faults([right], handed=HANDED) == []
+
+
+#: Wordings and the outcome each one puts the number on ("a" the first named, "b" the
+#: second), or None where nobody could say. A wording may be refused outright; what it
+#: may never do is let a number through on an outcome it is not.
+WORDINGS = [
+    ("{a} rose to {x}% after beating {b}.", "a"),
+    ("{a} at {x}% lead {b}", "a"),
+    ("{a} slipped to {x}% behind {b}", "a"),
+    ("{a} fell to {x}% as {b} climbed", "a"),
+    ("{x}% for {a} after {b} lost", "a"),
+    ("{x}% back {a}, ahead of {b}", "a"),
+    ("{b} trail {a}, who hold {x}%", "a"),
+    ("{a} lead {b} at {x}%", "a"),
+    ("{a} over {b} at {x}%", "a"),
+    ("{a} beat {b} to reach {x}%", "a"),
+    ("{a} now trail {b} by a wide margin at {x}%", "a"),
+    ("After {a} lost, it's {x}% for {b}.", "b"),
+    ("{a} lead the field, with {x}% for {b}", "b"),
+    ("It's {x}% for {b}, not {a}.", "b"),
+    ("With {a} fading, {b} climbed to {x}%", "b"),
+    ("{a} fell as {b} climbed to {x}%", "b"),
+    ("Behind {a}, {b} sit at {x}%", "b"),
+    ("{a}' rivals {b} rose to {x}%", "b"),
+    ("{a} vs {b} at {x}%", None),
+    ("{a} and {b} at {x}%", None),
+    ("{a} or {b}: one of them is at {x}%", None),
+]
+
+
+def test_no_wording_lets_a_number_through_on_an_outcome_it_is_not():
+    accepted_true = 0
+    for wording, owner in WORDINGS:
+        for (a, a_pct), (b, b_pct) in [(x, y) for x in HANDED for y in HANDED if x != y]:
+            for _, shown in HANDED:
+                line = wording.format(a=a, b=b, x=int(shown))
+                faults = bench.reader_text_faults([line], handed=HANDED)
+                true_value = {"a": a_pct, "b": b_pct, None: None}[owner]
+                if shown != true_value:
+                    assert faults, f"a wrong or unattributable number got through: {line!r}"
+                elif not faults:
+                    accepted_true += 1
+    # The rule is strict, not empty: most true lines in a tight frame still pass.
+    assert accepted_true >= 6 * 10
 
 
 def test_on_a_yes_no_board_the_percent_is_the_markets_own():
@@ -530,8 +608,10 @@ def field_input(market_id: int = 7101) -> dict:
          "Marlow Owls rose to 41% after beating Tessaly Herons.", ["percent_on_wrong_outcome:33"]),
         ("Marlow Owls lead Tessaly Herons at 41%.",
          "Marlow Owls rose to 41% after beating Tessaly Herons.", ["percent_not_attributable:41"]),
+        ("After Marlow Owls lost, it's 41% for Tessaly Herons.",
+         "After Marlow Owls lost, it's 33% for Tessaly Herons.", ["percent_on_wrong_outcome:41"]),
     ],
-    ids=["swapped", "swapped, other order", "one wrong figure", "ambiguous"],
+    ids=["swapped", "swapped, other order", "one wrong figure", "ambiguous", "handed to the second outcome"],
 )
 def test_a_wrong_or_ambiguous_line_never_reaches_the_judge_or_the_blind_batch(budget, second_line, correct, faults):
     """Through the real two-line writer checks: only the correct line is scored or paired."""

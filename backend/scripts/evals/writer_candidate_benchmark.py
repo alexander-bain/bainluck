@@ -700,7 +700,9 @@ BETTING_WORD_RE = re.compile(
 PRICE_FORMAT_RE = re.compile(r"(?<![\w.,])[+\u2212-]\d{3,4}(?![\w%]|[.,]\d)")
 #: A market is a market. "question" is kept for a sentence that asks one.
 MARKET_CALLED_A_QUESTION_RE = re.compile(r"\b(?:questions?|quer(?:y|ies)|quiz(?:zes)?)\b", re.IGNORECASE)
-_PERCENT_RE = re.compile(r"(?<![\w.])(\d{1,3}(?:\.\d+)?)\s?(?:%|percent\b|per cent\b)", re.IGNORECASE)
+_PERCENT_RE = re.compile(
+    r"(?<![\w.])(\d{1,3}(?:\.\d+)?)\s?(?:[%\uFF05\u066A]|percent\b|per[ -]cent\b|pct\b)", re.IGNORECASE
+)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+")
 
 
@@ -709,26 +711,45 @@ def percents_in(text: str) -> set[float]:
 
 
 #: Words that hand a percent to the outcome named right after it: "41% for A".
-_PERCENT_THEN_NAME_RE = re.compile(r"\s*(?:for|to|on|of|behind|back|backs|backing)\s+(?:the\s+)?", re.IGNORECASE)
+_PERCENT_THEN_NAME_RE = re.compile(r"\s*(?:for|back|backs|backing)\s+(?:the\s+)?", re.IGNORECASE)
+#: What ends a clause between a name and its percent: "After A lost, it's 41%" does not put 41% on A.
+_CLAUSE_BREAK_RE = re.compile(
+    r"[,;:()\u2014\u2013]|\s-\s|^\s*['\u2019]"
+    r"|\b(?:while|after|before|as|and|but|with|when|since|until|because|though|although|that|which|who|whose|"
+    r"than|over|against|versus|vs|or|if|once|despite)\b",
+    re.IGNORECASE,
+)
+#: What separates two outcomes named one after the other. A joining word does not:
+#: in "A and B at 41%" or "A over B at 41%" nobody can say whose the number is.
+_STRONG_BREAK_RE = re.compile(r"[,;:()\u2014\u2013]|\s-\s")
+_MAX_WORDS_NAME_TO_PERCENT = 6
+
+
+def _same_clause(gap: str) -> bool:
+    return not _CLAUSE_BREAK_RE.search(gap) and len(gap.split()) <= _MAX_WORDS_NAME_TO_PERCENT
 
 
 def _attribution_faults(sentence: str, by_name: Mapping[str, float]) -> list[str]:
     """Outcome percents in one sentence that are not plainly their own outcome's.
 
-    The sentence is read as a row of outcome names and outcome percents in the order
-    they appear, and each percent has exactly one owner:
+    A percent is an outcome's only in one of two tight frames:
 
-    - the one outcome named between the previous percent (or the start) and it
-      ("A rose to 41%", "A at 41% lead B"), or, only when none is named there,
-    - the outcome named right after it behind a linking word ("41% for A").
+    - **name, then percent, in one clause**: "A rose to 41%", "A at 41% lead B". The
+      name and the percent are a few words apart with no comma, dash, possessive or
+      joining word between them. "After A lost, it's 41%" is not this frame.
+    - **percent, a linking word, then name**: "41% for A", "41% back A".
 
-    A name before the percent always wins: "A rose to 33% after beating B" and "A
-    slipped to 33% behind B" both put the number on A, however near B stands, and a
-    percent that is another outcome's is ``percent_on_wrong_outcome``. A percent with no
-    owner, or with two outcomes to choose from ("A lead B at 41%", "They sit at 41%"),
-    is ``percent_not_attributable``: a reader could not tell whose it is either. The
-    rule is strict on purpose. The writer is told not to restate a card's percents at
-    all, so a line that does must leave no doubt.
+    One frame, one outcome: that outcome owns the percent, and a percent that is
+    another outcome's is ``percent_on_wrong_outcome``. So "A rose to 33% after beating
+    B" puts the number on A, and "After A lost, it's 41% for B" puts it on B. No frame,
+    a second outcome named just before the first with only words between them ("A lead
+    B at 41%", "A and B at 41%"), or two frames naming different outcomes ("A rose to
+    41% for B") is ``percent_not_attributable``: a reader could not tell whose number
+    it is either.
+
+    This is strict on purpose and still not a reading of English: it cannot tell "A
+    rivals rose to 41%" from "A rose to 41%". The writer is told not to restate a
+    card's percents at all, so a line that does must fit a frame exactly.
     """
     tokens: list[tuple[int, int, str, float, str]] = []  # start, end, kind, percent, text
     for name in sorted(by_name, key=len, reverse=True):
@@ -738,38 +759,35 @@ def _attribution_faults(sentence: str, by_name: Mapping[str, float]) -> list[str
     outcome_values = set(by_name.values())
     for match in _PERCENT_RE.finditer(sentence):
         value = float(match.group(1))
-        # A percent that is no outcome's is not checked here, but it still ends the
-        # run of names before it: the name it follows has been spoken for.
         kind = "percent" if value in outcome_values else "other percent"
         tokens.append((match.start(), match.end(), kind, value, match.group(1)))
     tokens.sort()
 
     faults: list[str] = []
-    since_last_percent: list[float] = []  # the outcomes named since the previous percent
-    taken: set[int] = set()  # names already given to the percent before them
-    for i, (_, end, kind, value, text) in enumerate(tokens):
-        if kind == "name":
-            if i not in taken:
-                since_last_percent.append(value)
+    for i, (start, end, kind, value, text) in enumerate(tokens):
+        if kind != "percent":
             continue
-        if kind == "other percent":
-            since_last_percent = []
-            continue
-        following = tokens[i + 1] if i + 1 < len(tokens) else None
-        owners = since_last_percent
-        if (
-            not owners
-            and following is not None
-            and following[2] == "name"
-            and _PERCENT_THEN_NAME_RE.fullmatch(sentence[end : following[0]])
-        ):
-            owners = [following[3]]
-            taken.add(i + 1)
+        # Frame one: the outcomes named in the same clause just before the percent.
+        before: list[float] = []
+        reach, j = start, i - 1
+        if j >= 0 and tokens[j][2] == "name" and _same_clause(sentence[tokens[j][1] : reach]):
+            before.append(tokens[j][3])
+            reach, j = tokens[j][0], j - 1
+            # Any outcome named just before that one, with only words between them, is a
+            # second candidate for the same percent.
+            while j >= 0 and tokens[j][2] == "name" and not _STRONG_BREAK_RE.search(sentence[tokens[j][1] : reach]):
+                before.append(tokens[j][3])
+                reach, j = tokens[j][0], j - 1
+        # Frame two: the outcome named right after it behind a linking word.
+        after: list[float] = []
+        if i + 1 < len(tokens) and tokens[i + 1][2] == "name":
+            if _PERCENT_THEN_NAME_RE.fullmatch(sentence[end : tokens[i + 1][0]]):
+                after.append(tokens[i + 1][3])
+        owners = before + after
         if len(owners) != 1:
             faults.append(f"percent_not_attributable:{text}")
         elif owners[0] != value:
             faults.append(f"percent_on_wrong_outcome:{text}")
-        since_last_percent = []
     return faults
 
 
