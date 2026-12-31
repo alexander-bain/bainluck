@@ -264,24 +264,31 @@ struct DailyGameView12619: View {
                 if let pack = vm.pack, let card = vm.currentCard {
                     dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 14 : 10) {
-                            if vm.currentIndex == 0 { firstReturnReceipt }
+                            if vm.currentIndex == 0 && !vm.isOnStandaloneFriendCard15273 { firstReturnReceipt }
                             headerSection(pack: pack)
-                            cardProgressMarksRow(pack: pack, currentPlayed: false)
-                            if let scoreboard = vm.inPlayScoreboard {
-                                inPlayScoreboardSection(
-                                    pack: pack,
-                                    scoreboard: scoreboard,
-                                    pureLuckPose: currentInPlayPureLuckPose(pack: pack)
-                                )
+                            if vm.isOnLaterStandaloneFriendCard15273 {
+                                Text("Card from a friend")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DS.blueReadable)
+                                    .accessibilityIdentifier("dailyGame12619.friendCardHeader")
+                            } else {
+                                cardProgressMarksRow(pack: pack, currentPlayed: false)
+                                if let scoreboard = vm.inPlayScoreboard {
+                                    inPlayScoreboardSection(
+                                        pack: pack,
+                                        scoreboard: scoreboard,
+                                        pureLuckPose: currentInPlayPureLuckPose(pack: pack)
+                                    )
+                                }
                             }
-                            if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) {
+                            if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) && !vm.isOnStandaloneFriendCard15273 {
                                 card1IntroBanner(
                                     betCheckChoice: vm.betCheckBannerChoice,
                                     yesPercent: vm.edition?.betCheckYesPct
                                 )
                             }
                             cardPlaySection(card: card, pack: pack)
-                            if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) {
+                            if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) && !vm.isOnStandaloneFriendCard15273 {
                                 prePlayPublicBoardSheetButton
                             }
                         }
@@ -293,13 +300,20 @@ struct DailyGameView12619: View {
                     dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: 14) {
                             headerSection(pack: pack)
-                            cardProgressMarksRow(pack: pack, currentPlayed: true)
-                            if let scoreboard = vm.inPlayScoreboard {
-                                inPlayScoreboardSection(
-                                    pack: pack,
-                                    scoreboard: scoreboard,
-                                    pureLuckPose: currentInPlayPureLuckPose(pack: pack)
-                                )
+                            if vm.isOnLaterStandaloneFriendCard15273 {
+                                Text("Card from a friend")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DS.blueReadable)
+                                    .accessibilityIdentifier("dailyGame12619.friendCardHeader")
+                            } else {
+                                cardProgressMarksRow(pack: pack, currentPlayed: true)
+                                if let scoreboard = vm.inPlayScoreboard {
+                                    inPlayScoreboardSection(
+                                        pack: pack,
+                                        scoreboard: scoreboard,
+                                        pureLuckPose: currentInPlayPureLuckPose(pack: pack)
+                                    )
+                                }
                             }
                             cardRevealSection(card: card, pack: pack, reveal: reveal)
                         }
@@ -403,6 +417,8 @@ struct DailyGameView12619: View {
                 latestRouteGroupCode548 = incoming
                 groupStore.saveKeptGroupCode(incoming)
                 keptGroupCodeState = incoming
+            } else {
+                vm.routeToFriendCardIfEligible15273(friendCardLink15273)
             }
         }
         .onDisappear {
@@ -466,6 +482,11 @@ struct DailyGameView12619: View {
         .onChange(of: vm.currentIndex) { _, _ in
             displayedFriendCardLink15273 = nil
         }
+        .onChange(of: friendCardLink15273) { _, newLink in
+            if !DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) {
+                vm.routeToFriendCardIfEligible15273(newLink)
+            }
+        }
         .onChange(of: vm.phase) { oldPhase, newPhase in
             switch newPhase {
             case .loading, .stepComplete:
@@ -488,8 +509,13 @@ struct DailyGameView12619: View {
                         accountSyncController.saveFinishedDaily(payload: payload, isSignedIn: true, userId: uid)
                     }
                 }
-            case .failed, .betCheckGate, .playingCard:
+            case .failed:
                 displayedFriendCardLink15273 = nil
+            case .betCheckGate, .playingCard:
+                displayedFriendCardLink15273 = nil
+                if !DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) {
+                    vm.routeToFriendCardIfEligible15273(friendCardLink15273)
+                }
             case .revealedCard:
                 break
             }
@@ -1395,6 +1421,7 @@ struct DailyGameView12619: View {
         let isStepEnd = (reveal.cardIndex + 1) % vm.perStepCount == 0
         let currentStepName = pack.steps.indices.contains(vm.currentStepIndex) ? pack.steps[vm.currentStepIndex].name : ""
         let buttonTitle: String = {
+            if vm.isOnLaterStandaloneFriendCard15273 { return "Play today's Daily" }
             if isLastCard { return DailyGameCopy12619.seeFinalRecapButton(isTodaysDaily: vm.isShowingTodaysDaily) }
             if isStepEnd { return DailyGameCopy12619.seeStepSummaryButton(stepName: currentStepName) }
             return DailyGameCopy12619.nextCardButton

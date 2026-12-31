@@ -86,6 +86,8 @@ final class DailyGameViewModel12619: ObservableObject {
     @Published private(set) var postResultAsk: DailyGamePostResultAsk12619 = .challenge
     @Published private(set) var isPracticeReplay: Bool = false
     @Published private(set) var playedPackVersion: String? = nil
+    @Published private(set) var activeFriendCardTargetIndex15273: Int? = nil
+    private var handledFriendCardLinks15273: Set<DailyFriendCardLink15273> = []
 
     private(set) var restoredAccountGame: DailyGameAccountRead15290.Game?
     @Published private(set) var restoredAccountDaysPlayed: Int?
@@ -678,6 +680,7 @@ final class DailyGameViewModel12619: ObservableObject {
         phase = .loading
         isPracticeReplay = false
         restoredAccountGame = nil
+        activeFriendCardTargetIndex15273 = nil
         do {
             let loaded = try await loader()
             guard loadID == request else { return }
@@ -761,6 +764,7 @@ final class DailyGameViewModel12619: ObservableObject {
         let dayPT = pack.id
         stopClock()
         playedPackVersion = saved.packVersion
+        activeFriendCardTargetIndex15273 = nil
         answers = saved.answers
         cardElapsedSeconds = 0
         let count = max(1, pack.steps.count)
@@ -832,6 +836,8 @@ final class DailyGameViewModel12619: ObservableObject {
         hasSentChallengeToday = overrideHasSentChallengeToday ?? tracker.hasSentChallengeInvite(for: loaded.day ?? loaded.pack.id)
         postResultAsk = overridePostResultAsk
         isPracticeReplay = overrideIsPracticeReplay
+        activeFriendCardTargetIndex15273 = nil
+        handledFriendCardLinks15273 = []
         let seededElapsed = overrideElapsed
             ?? overrideSeconds.map { max(0, DailyGameScoring12619.cardTimeLimitSeconds - $0) }
             ?? 0
@@ -872,11 +878,77 @@ final class DailyGameViewModel12619: ObservableObject {
         cardElapsedSeconds += seconds
     }
 
+    var isOnStandaloneFriendCard15273: Bool {
+        guard let target = activeFriendCardTargetIndex15273 else { return false }
+        return currentIndex == target
+    }
+
+    var isOnLaterStandaloneFriendCard15273: Bool {
+        guard let target = activeFriendCardTargetIndex15273, target > 0 else { return false }
+        return currentIndex == target
+    }
+
+    /// Ruling 914: route a fresh recipient opening a valid single-card friend link straight to
+    /// that target card without the intro banner or betting prompt, while preserving ordinary links
+    /// and any saved or in-progress play.
+    @discardableResult
+    func routeToFriendCardIfEligible15273(_ link: DailyFriendCardLink15273?) -> Bool {
+        guard activeFriendCardTargetIndex15273 == nil,
+              let link,
+              !handledFriendCardLinks15273.contains(link),
+              let pack,
+              answers.isEmpty,
+              !isPracticeReplay,
+              restoredAccountGame == nil,
+              link.day == (edition?.day ?? pack.id),
+              pack.cards.indices.contains(link.cardIndex) else {
+            return false
+        }
+        switch phase {
+        case .betCheckGate:
+            break
+        case .playingCard where currentIndex == 0:
+            break
+        default:
+            return false
+        }
+        let targetCard = pack.cards[link.cardIndex]
+        guard DailyGameCallHighlights.isSingleCardShareSupported(card: targetCard, cardIndex: link.cardIndex),
+              DailyGameScoring12619.isValidGuess(targetCard, guess: link.ask) else {
+            return false
+        }
+        handledFriendCardLinks15273.insert(link)
+        activeFriendCardTargetIndex15273 = link.cardIndex
+        betCheckChoice = nil
+        betCheckBannerChoice = nil
+        currentIndex = link.cardIndex
+        prepareCurrentCard()
+        return true
+    }
+
     func advanceAfterReveal() {
         guard case .revealedCard = phase, let pack else { return }
         betCheckChoice = nil
         betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
         let justFinishedIndex = currentIndex
+        if let target = activeFriendCardTargetIndex15273 {
+            activeFriendCardTargetIndex15273 = nil
+            if target > 0 {
+                currentIndex = 0
+                answers = []
+                timedOutIndices = []
+                stepTimes = Array(repeating: 0, count: max(1, pack.steps.count))
+                cardElapsedSeconds = 0
+                cardTailTenths = 0
+                stepRemainderTenths = 0
+                if !betCheckCompletedOnDevice {
+                    phase = .betCheckGate
+                } else {
+                    prepareCurrentCard()
+                }
+                return
+            }
+        }
         let isLastCardOverall = justFinishedIndex + 1 >= pack.cards.count
         if isLastCardOverall {
             backTomorrowChoice = nil
@@ -1051,6 +1123,7 @@ final class DailyGameViewModel12619: ObservableObject {
         guard let pack else { return }
         stopClock()
         isPracticeReplay = true
+        activeFriendCardTargetIndex15273 = nil
         isPlayedToday = restoredAccountGame != nil || tracker.isPlayedToday(dayPT: pack.id)
         betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
         betCheckChoice = nil
@@ -1079,6 +1152,32 @@ final class DailyGameViewModel12619: ObservableObject {
         pack: DailyGamePack12619
     ) {
         stopClock()
+        if let target = activeFriendCardTargetIndex15273, target > 0, currentIndex == target {
+            // Standalone friend question (cards 2...15): do not pad `answers` with leading nils,
+            // do not mark the 5-card Easy milestone played, and do not persist a skipped in-progress run.
+            if !isPracticeReplay && tracker.loadLocalCompletion(for: pack.id) == nil {
+                funnel.recordFirstCardAnswered()
+            }
+            let pts = DailyGameScoring12619.pointsFor(card, guess: guess)
+            let coinPick: Int? = {
+                guard DailyGameScoring12619.isTap(card),
+                      let coinTaps = pack.coinTaps,
+                      coinTaps.indices.contains(currentIndex) else {
+                    return nil
+                }
+                return coinTaps[currentIndex]
+            }()
+            phase = .revealedCard(
+                CardReveal(
+                    cardIndex: currentIndex,
+                    guess: guess,
+                    points: pts,
+                    timedOut: timedOut,
+                    coinTapIndex: coinPick
+                )
+            )
+            return
+        }
         if currentIndex == 0 {
             betCheckBannerChoice = nil
         }
