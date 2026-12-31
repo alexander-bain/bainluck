@@ -25,7 +25,14 @@ import {
 } from "@/lib/guess/storage";
 import type { GamePack, PackCard, VersusCard } from "@/lib/guess/types";
 import { isPaidAdLink } from "@/lib/guess/adLink";
-import { adOpenerAnswer, adOpenerFrom, askedOpenerFrom, fetchAdOpener, keepAdOpenerAnswered } from "@/lib/guess/adOpener";
+import {
+  adOpenerAnswer,
+  adOpenerFrom,
+  askedOpenerFrom,
+  fetchAdOpener,
+  isCardOneToo,
+  keepAdOpenerAnswered,
+} from "@/lib/guess/adOpener";
 import { hasTwoAnswers } from "@/lib/guess/engine";
 import { loadFriendAnswers } from "@/lib/guess/friendAnswers";
 import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "@/lib/guess/oneQuestion";
@@ -198,8 +205,11 @@ export default function GuessPage({
           search: earlierPick === null && openerAnswer === null ? window.location.search : alreadyAnsweredSearch(window.location.search),
         });
       }
-      const openerCard = (newAdGame || (askedOpener && isToday)) && openerRequest ? await openerRequest : null;
+      const openerRead = (newAdGame || (askedOpener && isToday)) && openerRequest ? await openerRequest : null;
       if (activeRequest.current !== request) return;
+      // Some days the ad's question is card 1 itself. That visitor starts on card 1, and isn't asked twice.
+      const openerCard =
+        newAdGame && openerRead && isCardOneToo(openerRead, resp.pack.cards[0]) ? null : openerRead;
       if (validGroup) {
         savePendingGroup(resp.pack.id, validGroup);
       }
