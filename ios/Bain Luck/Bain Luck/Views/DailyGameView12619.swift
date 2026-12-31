@@ -38,6 +38,11 @@ struct DailyGameView12619: View {
     private let initialMorningReminderEnabled: Bool?
     private let friendCardLink15273: DailyFriendCardLink15273?
     private let onConsumeFriendCardLink15273: ((DailyFriendCardLink15273) -> Void)?
+    private let rivalsService15273: DailyGameRivalsServiceProtocol15273
+    private let crowdSender15273: DailyGameCrowdSender15273
+    private let preloadedCrowd15273: Bool
+    private let preloadedBots15273: Bool
+    private let preloadedLivePulse15273: Bool
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.followManager295A) private var followManager
@@ -81,6 +86,10 @@ struct DailyGameView12619: View {
     @State private var comeBackAskDismissed15642: Bool
     @State private var comeBackAskAcceptedInSession15642 = false
     @State private var selectedMarketId15642: Int?
+    @State private var selectedEventId15273: Int?
+    @State private var crowd15273: DailyGameCrowd15273?
+    @State private var bots15273: [DailyGameBotGame15273]
+    @State private var livePulse15273: DailyGameLivePulseResponse15273?
     @State private var isLoadingStatsSlot15642 = false
     @State private var sendNameAsked15642: Bool
     @State private var sendNameAskOrigin15642: SendNameAskOrigin15642?
@@ -174,7 +183,12 @@ struct DailyGameView12619: View {
         initialYourCardsExpanded15642: Bool = false,
         initialComeBackReminderDismissed15642: Bool? = nil,
         friendCardLink15273: DailyFriendCardLink15273? = nil,
-        onConsumeFriendCardLink15273: ((DailyFriendCardLink15273) -> Void)? = nil
+        onConsumeFriendCardLink15273: ((DailyFriendCardLink15273) -> Void)? = nil,
+        rivalsService15273: DailyGameRivalsServiceProtocol15273 = APIClient.shared,
+        crowdSender15273: DailyGameCrowdSender15273? = nil,
+        initialCrowd15273: DailyGameCrowd15273? = nil,
+        initialBots15273: [DailyGameBotGame15273]? = nil,
+        initialLivePulse15273: DailyGameLivePulseResponse15273? = nil
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -207,6 +221,14 @@ struct DailyGameView12619: View {
         self.initialMorningReminderEnabled = initialMorningReminderEnabled
         self.friendCardLink15273 = friendCardLink15273
         self.onConsumeFriendCardLink15273 = onConsumeFriendCardLink15273
+        self.rivalsService15273 = rivalsService15273
+        self.crowdSender15273 = crowdSender15273 ?? DailyGameCrowdSender15273()
+        self.preloadedCrowd15273 = initialCrowd15273 != nil
+        self.preloadedBots15273 = initialBots15273 != nil
+        self.preloadedLivePulse15273 = initialLivePulse15273 != nil
+        self._crowd15273 = State(initialValue: initialCrowd15273)
+        self._bots15273 = State(initialValue: initialBots15273 ?? [])
+        self._livePulse15273 = State(initialValue: initialLivePulse15273)
         self._notificationsAuthorizedState = State(initialValue: initialNotificationsAuthorized ?? false)
         self._morningReminderEnabledState = State(initialValue: initialMorningReminderEnabled ?? morningReminder.isEnabled)
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
@@ -395,6 +417,9 @@ struct DailyGameView12619: View {
         }
         .navigationDestination(item: $selectedMarketId15642) { marketId in
             FuturesDetailView(marketId: marketId)
+        }
+        .navigationDestination(item: $selectedEventId15273) { eventId in
+            EventDetailView(eventId: eventId)
         }
         .onAppear {
             gameOnScreen = true
@@ -1896,6 +1921,38 @@ struct DailyGameView12619: View {
                 .accessibilityIdentifier("dailyGame12619.stepComplete.cardByCard")
             }
 
+            if stepIndex == 1,
+               completedCards == DailyGameCrowd15273.cardCount,
+               let rightFirstTen = DailyGameCrowd15273.rightOfFirstTen(pack: pack, answers: vm.answers) {
+                Group {
+                    if let crowd = crowd15273 {
+                        DailyGameCrowdCard15273(
+                            right: rightFirstTen,
+                            totalCards: pack.cards.count,
+                            crowd: crowd,
+                            bots: bots15273
+                        )
+                    }
+                }
+                .task(id: "\(pack.id)|crowd15273|\(rightFirstTen)") {
+                    if !vm.isPracticeReplay {
+                        await crowdSender15273.sendIfNeeded(
+                            day: pack.id,
+                            right: rightFirstTen,
+                            service: rivalsService15273
+                        )
+                    }
+                    if !preloadedCrowd15273 {
+                        let loadedCrowd = await rivalsService15273.fetchCrowd(day: pack.id)
+                        if !Task.isCancelled { crowd15273 = loadedCrowd }
+                    }
+                    if !preloadedBots15273 && bots15273.isEmpty {
+                        let loadedBots = await rivalsService15273.fetchBots(pack: pack)
+                        if !Task.isCancelled { bots15273 = loadedBots }
+                    }
+                }
+            }
+
             DailyGameResultGraphsViewCall213(
                 pack: pack,
                 playerAnswers: vm.answers,
@@ -2440,11 +2497,45 @@ struct DailyGameView12619: View {
                 winnerCrownOfferCard640A
             }
 
+            if !bots15273.isEmpty {
+                DailyGameBotsCard15273(
+                    pack: pack,
+                    mine: vm.totalPoints,
+                    bots: bots15273
+                )
+            }
+
             // 4. Your 15 cards (`#15642` Slice 2: 3 visible + Show all 15 + thumbs + market tap-through).
             yourCardsSection15642(pack: pack)
 
             // 4b. You, over time (`#15642` Slice 5: fixed-height slot when signed in; signed-out ask below Your 15 cards).
             statsSlotSlot15642(pack: pack)
+
+            // 4c. Watch your live calls tomorrow (Beat 4 live-pulse, #15273).
+            if let pulse = livePulse15273, !pulse.displayItems.isEmpty {
+                DailyGameLiveCallsPulseCard15273(pulse: pulse) { destination in
+                    switch destination {
+                    case .market(let marketId):
+                        selectedMarketId15642 = marketId
+                    case .event(let eventId):
+                        selectedEventId15273 = eventId
+                    }
+                }
+            }
+
+            Color.clear
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+                .task(id: "\(pack.id)|rivalsAndPulse15273") {
+                    if !preloadedBots15273 {
+                        let loadedBots = await rivalsService15273.fetchBots(pack: pack)
+                        if !Task.isCancelled { bots15273 = loadedBots }
+                    }
+                    if !preloadedLivePulse15273 {
+                        let loadedPulse = await rivalsService15273.fetchLivePulse(dayPt: pack.id)
+                        if !Task.isCancelled { livePulse15273 = loadedPulse }
+                    }
+                }
 
             // 5. Come-back reminder ask (`#15642` Slice 3), middle asks, More to play, What Bain Luck is.
             if shouldShowComeBackReminderAsk15642 {
