@@ -225,12 +225,20 @@ describe("#15273: tapping a side of an ad answers card 1", () => {
     expect(find("card")?.textContent).toContain(pack.cards[1].prompt);
     await tap("tap-0");
     expect(steps().slice(1)).toEqual(["landing:two_sides_in_ad", "card_2:two_sides_in_ad"]);
+
+    // There is room again. The game's next save is one that every tab reads, and so is the row.
+    jest.mocked(Storage.prototype.setItem).mockRestore();
+    await tap("next-button");
+    window.sessionStorage.clear();
+    await open(`/guess?${AD}&${BEARS}`);
+    expect(find("card")?.textContent).toContain(pack.cards[2].prompt);
+    expect(steps().slice(3)).toEqual(["landing:two_sides_in_ad"]);
   });
 
   it("says what is next beside the pick on a short phone, where the page's own line is off the screen", async () => {
     await open(`/guess?${AD}&${MARS}`);
     const short = "[@media(max-width:767px)_and_(max-height:700px)]";
-    expect(find("picked-in-ad-next")?.textContent?.trim()).toBe(`${pack.perRound - 1} more quick guesses, then your score.`);
+    expect(find("picked-in-ad-next")?.textContent?.trim()).toBe(`${pack.perRound - 1} more guesses, then your score.`);
     expect(find("picked-in-ad-next")?.className).toBe(`hidden ${short}:inline`);
     // The question and its explanation go under the button there, once.
     expect(find("prompt")?.parentElement?.parentElement?.className).toBe(`${short}:hidden`);
@@ -293,7 +301,7 @@ describe("#15273: tapping a side of an ad that asks its own question", () => {
     expect(find("ad-opener")).toBeNull();
     expect(find("ad-opener-answered")?.textContent).toContain("In the ad you picked “Tesla delivers a Roadster”.");
     expect(find("ad-opener-verdict")?.textContent).toContain("Good guess!");
-    expect(find("picked-in-ad-next")?.textContent).toContain(`${pack.perRound} quick guesses, then your score.`);
+    expect(find("picked-in-ad-next")?.textContent).toContain(`${pack.perRound} guesses, then your score.`);
     expect(find("ad-opener-warm-up")?.className).toContain(":hidden");
     expect(find("ad-visitor-identity")?.textContent).toContain(`${pack.perRound} quick guesses, then your score`);
     expect(steps()).toEqual(["landing:two_sides_in_ad"]);

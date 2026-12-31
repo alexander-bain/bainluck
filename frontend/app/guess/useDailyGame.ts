@@ -12,7 +12,7 @@ import { dailyFunnelStepCounted, recordDailyFunnelStep } from "@/lib/guess/daily
 import { isMetaAdVisit } from "@/lib/metaAdVisit";
 import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
 import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
-import { forgetAdPick } from "@/lib/guess/adPick";
+import { forgetAdPick, keepAdPickWithGame } from "@/lib/guess/adPick";
 import { loadBots, type BotGame } from "@/lib/guess/bots";
 import { addToCrowd, loadCrowd, rightOfFirstTen, type Crowd } from "@/lib/guess/crowd";
 import {
@@ -1690,6 +1690,7 @@ export function useDailyGame({
           ...game,
         }),
       );
+      if (pickedInAd) keepAdPickWithGame();
     } else {
       setBrowserSaved(false);
     }

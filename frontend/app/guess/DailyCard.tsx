@@ -490,7 +490,7 @@ export function dailyCard(daily: Daily) {
             {adAnswered && selfGuess !== null && (
               <PickedInAd
                 side={guessLabel(card, selfGuess)}
-                next={adScoreAfterFive ? `${pack.perRound - 1} more quick guesses, then your score.` : null}
+                next={adScoreAfterFive ? `${pack.perRound - 1} more guesses, then your score.` : null}
               />
             )}
             {askedPick !== null && selfGuess !== null && (
@@ -503,7 +503,7 @@ export function dailyCard(daily: Daily) {
               </div>
             )}
             {adAnswered ? <div className="[@media(max-width:767px)_and_(max-height:700px)]:hidden">{cardHead(true)}</div> : cardHead(true)}
-            <CardReveal card={card} slots={slots} />
+            <CardReveal card={card} slots={slots} tight={adAnswered} />
             {note && askedPick === null && !adAnswered && (
               <p className="text-center text-base font-black text-text-primary" data-testid="tap-note">
                 {sendSurprise ? `${note} Would a friend get it?` : note}

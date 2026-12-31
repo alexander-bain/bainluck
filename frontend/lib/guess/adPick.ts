@@ -101,6 +101,18 @@ export function markAdPick(round: string, search: string): void {
   }
 }
 
+/** The browser may have room again. The saved game moves back to where every tab reads it, and so does this. */
+export function keepAdPickWithGame(): void {
+  const mine = readMark(() => window.sessionStorage);
+  if (mine === null) return;
+  try {
+    window.localStorage.setItem(STORE, JSON.stringify(mine));
+    clearTabCopy();
+  } catch {
+    // Still full. The tab's copy stays.
+  }
+}
+
 /** Whether the ad behind this link took an answer on that day. Another ad's visit is that ad's own. */
 export function adPickMarked(round: string, search: string): boolean {
   if (marked === null) {

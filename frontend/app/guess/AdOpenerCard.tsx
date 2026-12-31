@@ -123,7 +123,7 @@ export function AdOpenerCard({
             side={card.options[picked].short}
             next={
               pack.cards.length > pack.perRound
-                ? `That was a warm-up: ${pack.perRound} quick guesses, then your score.`
+                ? `That was a warm-up: ${pack.perRound} guesses, then your score.`
                 : "That was a warm-up. Your score starts on the next card."
             }
           />
@@ -133,7 +133,7 @@ export function AdOpenerCard({
             {comparePicks(mine, theirs, fullGuess(card))}
           </p>
         )}
-        <CardReveal card={card} slots={slots} />
+        <CardReveal card={card} slots={slots} tight={picked !== null} />
         {card.context && (
           <p className={`text-sm leading-snug text-text-secondary${underTheAnswers}`} data-testid="context">
             {card.context}
