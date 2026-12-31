@@ -2449,8 +2449,13 @@ def _fill_short_slots_from_bank(
     extra_recent_fps: Optional[set[str]] = None,
     per_step_cap: int = 15,
     only_topics: set[str] | None = None,
+    only_steps: Collection[str] = (),
 ) -> tuple[dict[str, Any], int]:
-    """Append deduplicated Call 116 bank spares so short steps fill only empty slots (#15843)."""
+    """Append deduplicated Call 116 bank spares so short steps fill only empty slots (#15843).
+
+    With `only_topics`, a card is borrowed when its topic is named there, or when its step is in
+    `only_steps` and its topic is one of the day's three.
+    """
     bank, _ref_meta = _extract_schedule_bank(sched, before_day=day_pt)
     augmented = copy.deepcopy(dict(day_entry))
     augmented["_check_spares"] = True
@@ -2480,7 +2485,11 @@ def _fill_short_slots_from_bank(
             (fp, tmpl)
             for fp, tmpl in bank.get(step_key) or ()
             if fp not in existing_fps
-            and (only_topics is None or tmpl.get("topic") in only_topics)
+            and (
+                only_topics is None
+                or tmpl.get("topic") in only_topics
+                or (step_key in only_steps and tmpl.get("topic") in day_topics)
+            )
         ]
         pool.sort(
             key=lambda item: (
@@ -3130,7 +3139,11 @@ async def _repair_written_pack(
     load_missing: bool,
     selected_out: dict[str, list[Mapping[str, Any]]] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
-    """Try the draft's own repairs first. Only a threatened floor opens the prior bank."""
+    """Try the draft's own repairs first, then borrow from prior days only what is missing.
+
+    That is a card of a topic that fell below three, or a card for a step with fewer than five
+    left that can be played (#15273).
+    """
     if len(entry.get("topics") or ()) != 3 or len(entry.get("steps") or ()) != 3:
         return None
     repaired = _repair_auto_bank_entry(day, entry, details, now)
@@ -3153,7 +3166,25 @@ async def _repair_written_pack(
     }
     if isinstance(failure, _TopicFloorError):
         threatened.add(failure.topic)
-    if not threatened:
+    short_steps = {
+        step
+        for step, cards in entry["step_cards"].items()
+        if sum(
+            _resolve_with_step_fit(
+                card,
+                details,
+                now,
+                day_seed=day.isoformat(),
+                step_key=step,
+                kept_in_step=(),
+                prev_global_card=None,
+            )
+            is not None
+            for card in chain(cards, (entry.get("spares") or {}).get(step) or ())
+        )
+        < 5
+    }
+    if not threatened and not short_steps:
         return None
 
     topped, added = _fill_short_slots_from_bank(
@@ -3164,6 +3195,7 @@ async def _repair_written_pack(
             db, day, schedule=schedule, market_details=None if load_missing else details
         ),
         only_topics=threatened,
+        only_steps=short_steps,
     )
     if not added:
         return None
