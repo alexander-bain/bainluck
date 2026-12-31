@@ -40,7 +40,7 @@ A served percentage says nothing about how good its price is. Outside `--synthet
 |---|---|---|
 | `raw_mass` | market | Sum of the prices before scaling to 100. Missing share is charged to a fact group's 1-point budget. |
 | `unpriced_options` | market | Listed options with no price. Any of these refuses the market. Count an option the export dropped. |
-| `unpriced_catchall` | market, optional | The venue keeps an unpriced "Other" slot. It is counted, not refused. |
+| `unpriced_catchall` | market, optional | `true` when the site's own field lists an option with no price that this snapshot leaves out, such as the venue's "Other" slot. It is counted, not refused. The site rounds such a field by its own rules, and the script follows them, so leave this out when the site does not list the slot. |
 | `bid`, `ask` | option | The book, before scaling. `null` means nobody is bidding. |
 | `kalshi_no_bid` | option, where the source records it | Keep the key, even when it is `false`. It is how the site tells a one-cent price from the one-cent floor. |
 | `quote_age_hours` | option | Hours since the price moved or was confirmed. Refused above 24. |

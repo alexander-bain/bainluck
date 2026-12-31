@@ -12,8 +12,9 @@ A real snapshot has to say how good its prices are, or the market is refused
   many options the venue lists with no usable price, whether or not they are listed here)
 - every outcome: bid and ask (null for an empty side)
 Also give, when known: rendered_percent as served, for the whole field; quote_age_hours on
-an outcome; unpriced_catchall on a market, true when the venue holds an unpriced row for
-"somebody else". What a snapshot could not say is counted on stderr.
+an outcome; unpriced_catchall on a market, true when the site's own field lists an option
+with no price ("somebody else") that is left out here. What a snapshot could not say is
+counted on stderr.
 
 The original offline export contains answers and evidence. For an answer-free
 /grade/label batch, add --review-batch --max-derived-per-run 30. Use --synthetic
@@ -509,8 +510,8 @@ def _field(market, catalog, *, practice=False):
     percents = served_percents(
         rows,
         raw_mass=market["raw_mass"] if contest else None,
-        # The export leaves the venue's unpriced catch-all out. The display saw it.
-        no_bid_beside=bool(contest) and market.get("unpriced_catchall") is True,
+        # The export leaves the unpriced option out. The display's own field has it.
+        unpriced_beside=bool(contest) and market.get("unpriced_catchall") is True,
     )
     for row, percent in zip(rows, percents, strict=True):
         if type(row.setdefault("rendered_percent", percent)) is not int or (

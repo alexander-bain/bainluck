@@ -51,11 +51,30 @@ def _allocate(rows: Sequence[dict[str, Any]], floors: Collection[int]) -> list[i
     return _allocate_whole_percents(list(rows), exact, at_floor, 100)
 
 
+def _incomplete_scale(rows: Sequence[dict[str, Any]], raw_mass: float | None) -> float:
+    """What the display divided an incomplete field with no books by: its whole mass, or one.
+
+    This is ``display_probability_divisor`` for a field with an unpriced row and no book
+    evidence. Only a field over a hundred is scaled, and a scaled field comes to one.
+    """
+    mass = math.fsum(float(row["probability"]) for row in rows)
+    if (
+        raw_mass is None
+        or len(rows) < 2
+        or raw_mass <= 1.0
+        or abs(mass - 1) > served_mass_tolerance(len(rows))
+    ):
+        return 1.0
+    return raw_mass
+
+
 def price_scale(rows: Sequence[dict[str, Any]], raw_mass: float) -> float:
     """What a served probability is multiplied by to get the venue's own price back.
 
     The display divides a field by its mass without the floor legs, or leaves it alone.
     Multiplying a field it left alone by the mass moves every price off its own book.
+    Beside an unpriced option it divides by the whole mass or by nothing, and the same
+    arithmetic gives that back: no leg there is served as a floor leg of this kind.
     """
     floors, _ = _floor_legs(rows, raw_mass)
     rest = math.fsum(float(row["probability"]) for i, row in enumerate(rows) if i not in floors)
@@ -95,7 +114,7 @@ def _floor_legs(rows: Sequence[dict[str, Any]], raw_mass: float) -> tuple[frozen
 
 
 def served_percents(
-    rows: Sequence[dict[str, Any]], *, raw_mass: float | None = None, no_bid_beside: bool = False
+    rows: Sequence[dict[str, Any]], *, raw_mass: float | None = None, unpriced_beside: bool = False
 ) -> list[int]:
     """The whole percentages the API prints for these served probabilities.
 
@@ -111,21 +130,34 @@ def served_percents(
     field has one answer: whether a leg is at the floor is worked out from ``raw_mass``
     and the recorded books, never from the percentages somebody supplied.
 
-    A field that does not come to one was served unscaled, one row at a time. The one
-    exception is the display's own: a field with recorded books and a row nobody bids on
-    (``no_bid_beside``, the venue's unpriced catch-all, which the export leaves out). The
-    display gives its priced rows ``floor(mass * 100)`` points by largest remainder, the
-    larger price first on a tie, so 0.344/0.333/0.313 prints 35/33/31.
+    A field that does not come to one was served unscaled, one row at a time.
+
+    ``unpriced_beside`` says the display's own field also lists an option with no price,
+    which the export leaves out. The display then has two rules of its own. With recorded
+    books that row is one nobody bids on: the priced rows get ``floor(mass * 100)`` points
+    by largest remainder, the larger price first on a tie, so 0.344/0.333/0.313 prints
+    35/33/31. With no books the field is incomplete: one that comes to more than a hundred
+    is divided by its whole mass, one-cent legs included, and any other is left as it is.
     """
     probs = [float(row["probability"]) for row in rows]
     mass = math.fsum(probs)
+    booked = any("kalshi_no_bid" in row for row in rows)
+    if unpriced_beside and not booked:
+        scale = _incomplete_scale(rows, raw_mass)
+        if scale == 1.0:
+            return [rendered_percent(p) for p in probs]
+        floor = min(round(_VENUE_FLOOR_PRICE / scale, 8), _SERVED_FLOOR)
+        at_floor = [abs(p - floor) <= _FLOOR_MATCH for p in probs]
+        exact = [0.0 if at else p * 100 for p, at in zip(probs, at_floor)]
+        return _allocate_whole_percents(list(rows), exact, at_floor, 100)
     if (
-        no_bid_beside
+        unpriced_beside
         and len(rows) >= 2
-        and any("kalshi_no_bid" in row for row in rows)
         and not any("kalshi_no_bid" not in row and is_venue_floor_price(p) for row, p in zip(rows, probs))
-        # A field the display scaled comes to one, give or take its rounding. It is not this.
-        and 0 < mass < 1 - served_mass_tolerance(len(rows))
+        # Unscaled prices are served as they are, so this is the display's own sum. A field
+        # it scaled down from over a hundred can fall a hair under one. It is not this.
+        and 0 < mass < 1
+        and not (raw_mass is not None and raw_mass > 1 + 5e-7)
     ):
         return _allocate_whole_percents(
             list(rows),
@@ -153,29 +185,32 @@ def plain_name(name: str) -> str:
 
 
 _SAME_LETTER = str.maketrans({"\u00f8": "o", "\u0142": "l", "\u0111": "d", "\u00f0": "d", "\u00e6": "ae", "\u0153": "oe", "\u0131": "i"})
-_NAME_AFFIX = frozenset({"jr", "junior", "sr", "senior", "fc", "cf", "sc", "afc"})
+_NAME_SUFFIX = frozenset({"jr", "junior", "sr", "senior"})
+_CLUB_AFFIX = frozenset({"fc", "cf", "sc", "afc"})
 
 
 def listing_key(name: str) -> tuple[str, ...]:
     """What two rows for one contender share, however each is spelled. It refuses, never joins.
 
     "J.J. Vale" and "JJ Vale", "Ari Vale" and "Ari Vale Jr.", "S\u00f8ren" and "Soren", or
-    "Lake Comets" and "Lake Comets FC" may be one contender listed twice, or two. No card
+    "Lake Comets" and "Lake Comets F.C." may be one contender listed twice, or two. No card
     can tell which, so a field with both is refused. No fact is looked up by this key.
     """
     letters = bare_letters(plain_name(name)).lower().translate(_SAME_LETTER)
     words = [w for w in re.findall(r"[^\W_]+", letters) if w != "the"]
-    key: list[str] = []
+    joined: list[str] = []
     initials = False
-    for i, word in enumerate(words):
-        if i and word in _NAME_AFFIX:
-            continue
+    for word in words:
         if len(word) == 1 and initials:
-            key[-1] += word  # "J. J." is "JJ"
+            joined[-1] += word  # "J. J." is "JJ", and "F.C." is "FC"
         else:
-            key.append(word)
+            joined.append(word)
         initials = len(word) == 1
-    return tuple(key)
+    # "Lakeside FC", "Lakeside F.C." and "FC Lakeside" are one club's name. "Junior" can be
+    # a first name, so it is dropped only after one.
+    return tuple(
+        w for i, w in enumerate(joined) if w not in _CLUB_AFFIX and not (i and w in _NAME_SUFFIX)
+    )
 
 
 def bare_letters(text: str) -> str:
@@ -704,6 +739,9 @@ _STATUS_NOTE = re.compile(
     r"|(?i:\s(?:has won|have won|by k\.?o\.?|by decision|long ?shot|fav\w*|\d+(?:st|nd|rd|th)|doubtful|"
     r"disqualified|questionable|probable|clinch(?:es|ed)|repeats|seeded|unseeded|retiring|withdrew|"
     r"withdrawn|withdraws|retired|retires|eliminated|injured|suspended|scratched|dropped out|pulled out)$)"
+    # the same said at more length: "eliminated from contention", "ruled out", "out of the race"
+    r"|(?i:\s(?:withdr[ae]w\w*|eliminat\w+|disqualif\w+|ruled out|knocked out|dropped out|pulled out|"
+    r"out of (?:the )?\w+|no longer \w+)\b)"
     r"|(?i:\s(?:beats|defeats|def\.?|x)\s)"
     r"|\([^)]*\)\s*$|[*\u2020\u2021]"
 )
@@ -714,7 +752,7 @@ _STATUS_LEAD = re.compile(r"(?:champions?|defending|reigning)\s", re.IGNORECASE)
 
 def has_status_note(name: str) -> bool:
     """Whether a name carries a note on its standing: "(WD)", "ML", "2nd", "has won", "*"."""
-    text = plain_name(name)
+    text = plain_name(name).rstrip(" .!,;:")  # "withdrawn." is "withdrawn"
     return bool(_STATUS_NOTE.search(text) or _STATUS_LEAD.match(text))
 
 

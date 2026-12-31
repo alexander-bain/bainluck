@@ -290,7 +290,7 @@ def test_a_field_beside_an_unpriced_catchall_gets_the_points_the_site_gives_it(c
     for order in itertools.permutations(listed):
         site = beside_a_catchall([p for _, p in order])
         assert sorted(printed(site), reverse=True) == [35, 33, 31]
-        assert served_percents(site, raw_mass=0.99, no_bid_beside=True) == printed(site)
+        assert served_percents(site, raw_mass=0.99, unpriced_beside=True) == printed(site)
         assert served_percents(site, raw_mass=0.99) == [rendered_percent(p) for _, p in order]
 
         def field(points=None, **extra):
@@ -318,20 +318,78 @@ def test_random_booked_fields_beside_a_catchall_match_the_site():
         probs = [(b - a) / 1000 for a, b in zip([0, *cuts], [*cuts, rng.randint(max(cuts) + 1, 1080)])]
         rng.shuffle(probs)
         site = beside_a_catchall(probs)
-        assert served_percents(site, raw_mass=round(sum(probs), 6), no_bid_beside=True) == printed(site), probs
+        assert served_percents(site, raw_mass=round(sum(probs), 6), unpriced_beside=True) == printed(site), probs
 
 
-def test_a_catchall_changes_nothing_where_no_book_is_recorded():
-    """The site allots this way only for a field with recorded books."""
+def beside_an_unpriced_option(probs, names):
+    """What the site prints for a field with no recorded books whose "Other" has no price."""
+    rows = [{"id": i + 1, "name": n, "probability": p} for i, (n, p) in enumerate(zip(names, probs))]
+    rows.append({"id": 99, "name": "Other", "probability": None})
+    normalize_display_probs(rows, question="Cup")
+    return json.loads(json.dumps(rows[:-1]))
+
+
+def test_a_one_cent_option_beside_an_unpriced_other_prints_what_the_site_prints(catalog):
+    """The Checker's case: the site divides by 1.01 and prints 40/26/34/0, so Utah's two teams are 66."""
+    books = {"Tarn Foxes": (0.40, 0.41), "Marlow Owls": (0.25, 0.26), "Pell Badgers": (0.33, 0.35), "Ash Crows": (0.009, 0.011)}
+    for order in itertools.permutations(books):
+        mids = [round(sum(books[name]) / 2, 6) for name in order]
+        site = beside_an_unpriced_option(mids, order)
+        assert dict(zip(order, printed(site))) == {"Tarn Foxes": 40, "Marlow Owls": 26, "Pell Badgers": 34, "Ash Crows": 0}
+
+        def field(points=None, served=site, **extra):
+            one = market(rows=[(r["name"], r["probability"]) for r in served], raw_mass=1.01, **extra)
+            for row, shown in zip(one["outcomes"], points or [None] * 4):
+                row["bid"], row["ask"] = books[row["name"]]
+                if shown is not None:
+                    row["rendered_percent"] = shown
+            return one
+
+        bare = run(catalog, field(unpriced_catchall=True))["cards"]
+        assert [c["answer_rp"] for c in bare if c["card_kind"] == "group_by_fact"] == [66]
+        assert run(catalog, field(printed(site), unpriced_catchall=True))["cards"] == bare
+        alone = [rendered_percent(r["probability"]) for r in site]
+        assert alone != printed(site) and refusal(catalog, field(alone, unpriced_catchall=True)) == "stale_quote"
+        # Without the Other row the site has a complete field, and its own numbers pass there too.
+        whole = served(mids, order)
+        assert run(catalog, field(printed(whole), served=whole))["cards"]
+
+
+@pytest.mark.parametrize("booked", [False, True])
+def test_random_fields_beside_an_unpriced_option_match_the_site(booked):
+    """Under, at and over a hundred, with and without one-cent options, and the price comes back."""
+    rng = random.Random(16813)
+    for _ in range(4000):
+        size = rng.randint(2, 7)
+        cuts = sorted(rng.sample(range(1, 990), size - 1))
+        top = rng.choice([1000, rng.randint(max(cuts) + 1, 1090), rng.randint(max(cuts) + 1, 1090), 1700])
+        probs = [(b - a) / 1000 for a, b in zip([0, *cuts], [*cuts, top])]
+        if rng.random() < 0.5:
+            probs[rng.randrange(size)] = 0.01
+        probs = [p for p in probs if 0 < p <= 1]
+        if len(probs) < 2:
+            continue
+        rng.shuffle(probs)
+        raw = round(sum(probs), 6)
+        site = beside_a_catchall(probs) if booked else beside_an_unpriced_option(probs, "abcdefgh")
+        assert served_percents(site, raw_mass=raw, unpriced_beside=True) == printed(site), probs
+        scale = price_scale(site, raw)
+        for row, price in zip(site, probs):
+            assert row["probability"] * scale == pytest.approx(price, abs=2e-4 if price == 0.01 else 2e-6)
+
+
+def test_an_unpriced_option_with_no_books_leaves_a_field_under_a_hundred_as_it_is():
+    """The site calls that field incomplete. It scales nothing and rounds each row alone."""
     rows = [{"id": i + 1, "name": n, "probability": p} for i, (n, p) in enumerate(zip("abc", (0.344, 0.333, 0.313)))]
-    assert served_percents(rows, raw_mass=0.99, no_bid_beside=True) == served_percents(rows, raw_mass=0.99) == [34, 33, 31]
+    assert served_percents(rows, raw_mass=0.99, unpriced_beside=True) == served_percents(rows, raw_mass=0.99) == [34, 33, 31]
+    assert price_scale(rows, 0.99) == 1.0
     # One recorded book is enough for the site, unless a row without one sits at the floor.
     for floor_row in (False, True):
         half = [{"id": i + 1, "name": n, "probability": p, **({"kalshi_no_bid": False} if i else {})}
                 for i, (n, p) in enumerate(zip("abc", (0.01, 0.526, 0.456) if floor_row else (0.344, 0.333, 0.313)))]
         site = json.loads(json.dumps(half)) + [{"id": 99, "name": "zz", "probability": 0.01, "kalshi_no_bid": True}]
         normalize_display_probs(site, question="Cup")
-        assert served_percents(half, raw_mass=0.99, no_bid_beside=True) == printed(site[:-1])
+        assert served_percents(half, raw_mass=0.99, unpriced_beside=True) == printed(site[:-1])
         assert printed(site[:-1]) == ([1, 53, 46] if floor_row else [35, 33, 31])
 
 
@@ -565,6 +623,9 @@ def test_one_clear_range_among_names_refuses_the_field(catalog, row):
     "Ash Crows retiring", "Ash Crows x Elm Moths", "Ash Crows MC", "Ash Crows CUT", "Ash Crows T2", "Reigning Ash Crows",
     "Ash Crows withdrawn", "Ash Crows retired", "Ash Crows has withdrawn", "Ash Crows was eliminated", "Ash Crows eliminated",
     "Ash Crows - withdrawn", "Ash Crows injured", "Ash Crows dropped out",
+    "Ash Crows withdrawn.", "Ash Crows eliminated from contention", "Ash Crows ruled out", "Ash Crows withdrew from the race",
+    "Ash Crows out of the running", "Ash Crows knocked out in May", "Ash Crows, withdrawn!", "Ash Crows no longer running",
+    "Ash Crows DNF.", "Ash Crows has won!", "Ash Crows 2nd.",
 ])
 def test_a_note_on_how_a_contender_is_doing_refuses_the_field(catalog, name):
     rows = [("Tarn Foxes", 0.40), ("Marlow Owls", 0.30), (name, 0.30)]
@@ -574,6 +635,7 @@ def test_a_note_on_how_a_contender_is_doing_refuses_the_field(catalog, name):
 @pytest.mark.parametrize("name", [
     "Knives Out", "No Way Out", "Sam Tie", "Drew Drawbridge", "Over the Hill Gang", "Before Midnight", "Seven", "April",
     "Lake City", "Hana Song", "Malcolm X", "Tarn Foxes FC", "After Hours", "Strike Force", "The Longest Tie Break",
+    "Out of Africa", "No Longer Human", "FC Pell", "Withdrawn Hearts",
 ])
 def test_a_name_that_only_looks_like_a_note_or_a_range_is_still_a_name(catalog, name):
     rows = [(name, 0.40), ("Marlow Owls", 0.30), ("Pell Badgers", 0.20), ("Ash Crows", 0.10)]
@@ -585,6 +647,8 @@ def test_a_name_that_only_looks_like_a_note_or_a_range_is_still_a_name(catalog, 
     ("J.J. Quill", "JJ Quill"), ("A. J. Quill", "A.J. Quill"), ("Ada Quill", "Ada Quill Jr."), ("Ada Quill Junior", "Ada Quill Jr"),
     ("Ada Quill-Stone", "Ada Quill Stone"), ("S\u00f8ren Quill", "Soren Quill"), ("Pawe\u0142 Quill", "Pawel Quill"),
     ("Lake Comets", "Lake Comets FC"), ("Zoe Quill", "Zo\u00eb Quill"), ("The Lake Comets", "Lake Comets"),
+    ("Lakeside FC", "Lakeside F.C."), ("Lakeside FC", "FC Lakeside"), ("Lakeside F.C.", "FC Lakeside"), ("Lakeside", "F.C. Lakeside"),
+    ("Ada Quill Sr.", "Ada Quill"),
 ])
 @pytest.mark.parametrize("swap", [False, True])
 def test_one_contender_who_may_be_listed_twice_refuses_the_field(catalog, one, two, swap):
@@ -595,7 +659,8 @@ def test_one_contender_who_may_be_listed_twice_refuses_the_field(catalog, one, t
 
 
 @pytest.mark.parametrize("one, two", [("Ada Quill", "Ava Quill"), ("J. Quill", "K. Quill"), ("Ada Quill", "Ada Stone"),
-                                      ("Lake Comets", "Lake Comets United")])
+                                      ("Lake Comets", "Lake Comets United"), ("Junior Quill", "Quill"),
+                                      ("Senior Stone", "Stone")])
 def test_two_contenders_with_near_names_are_both_kept(catalog, one, two):
     rows = [(one, 0.42), (two, 0.32), ("Cedar Wrens", 0.26)]
     assert f"{one} will not win the 2031 Pro Football title" in [c["prompt"] for c in run(catalog, market(rows=rows))["cards"]]
