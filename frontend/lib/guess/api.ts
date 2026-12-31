@@ -730,6 +730,12 @@ export interface GuessFriendRecord {
   games: number;
 }
 
+/** Days this player scored higher than every AI bot that played, of the days any did (#15273). */
+export interface GuessBotsRecord {
+  beat_days: number;
+  total_days: number;
+}
+
 export interface GuessUserStatsResponse {
   available: boolean;
   error: string | null;
@@ -747,6 +753,7 @@ export interface GuessUserStatsResponse {
   pure_luck_lead?: GuessPureLuckLead | null;
   slider_bias?: GuessSliderBiasSummary | null;
   friend_record?: GuessFriendRecord | null;
+  bots_record?: GuessBotsRecord | null;
 }
 
 export async function fetchMyGuessStats(token: string): Promise<GuessUserStatsResponse> {

@@ -37,7 +37,14 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 
 from app.services.llm_models import resolve_model
-from app.services.llm_request import JobBudget, LLMCallRefused, complete_chat, complete_chat_detailed
+from app.services.llm_request import (
+    JobBudget,
+    LLMCallRefused,
+    complete_chat,
+    complete_chat_detailed,
+    finished_text,
+    stop_reason,
+)
 from app.tasks.base import get_task_session
 from app.utils.discover_image_policy import (
     BLOCKED_PEXELS_PHOTO_IDS,
@@ -130,6 +137,50 @@ def _json_from_llm_response(text: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("LLM response must be a JSON object")
     return data
+
+
+#: Profile fields stored as the model wrote them: the two every reader walks, and the
+#: text ones. The rest pass through a cleaner of their own before they are stored
+#: (frame, junk flags, series key, event date), or are coerced where they are read
+#: (the three ratings).
+_CU_V2_LIST_FIELDS = ("entities", "hook_facts")
+_CU_V2_TEXT_FIELDS = ("subtopic", "geography", "story_key", "temporal", "recurrence", "arc")
+
+
+def _cu_v2_answer(response: Any) -> dict[str, Any]:
+    """The model's profile for one market, or a raise when it gave none (#11042).
+
+    A reply with no content (the model refused, or sent nothing) used to be read as
+    ``{}`` and written as a profile: every field blank, over whatever profile the
+    market had, and fresh for a day. A blank profile is not "this market is about
+    nothing"; it is a call that failed. So is a reply the model did not finish (the
+    token limit, a content filter), a JSON object with no topic, the one field
+    every profile has, and one whose ``entities`` or ``hook_facts`` is not a list:
+    those two are stored as the model wrote them and every reader walks them, so
+    ``"entities": true`` broke the read of the markets beside it. A text field that
+    is not text is refused for the same reason. Each raises, the
+    caller counts an error, nothing is written and the market is tried again on the
+    next run. How often a model answers this way is not something the writer may
+    assume: it differs by model.
+    """
+    stopped = stop_reason(response)
+    if stopped is not None:
+        raise ValueError(f"the model did not finish its profile (stopped: {stopped})")
+    content = (finished_text(response) or "").strip()
+    if not content:
+        refused = " (it refused)" if getattr(response.choices[0].message, "refusal", None) else ""
+        raise ValueError(f"the model returned no profile{refused}")
+    raw = _json_from_llm_response(content)
+    topic = raw.get("topic")
+    if not isinstance(topic, str) or not topic.strip():
+        raise ValueError("the model's answer has no topic, so it is not a profile")
+    for field in _CU_V2_LIST_FIELDS:
+        if raw.get(field) is not None and not isinstance(raw[field], list):
+            raise ValueError(f"the model's {field} is not a list, so it is not a profile")
+    for field in _CU_V2_TEXT_FIELDS:
+        if raw.get(field) is not None and not isinstance(raw[field], str):
+            raise ValueError(f"the model's {field} is not text, so it is not a profile")
+    return raw
 
 
 def _sanitize_discover_llm_metadata(
@@ -2012,8 +2063,9 @@ async def enrich_cu_v2_profiles(limit: int = 125):
                     stats["output_tokens"] += usage.completion_tokens
                     stats["estimated_cost_usd"] += cost
 
-                content = response.choices[0].message.content or "{}"
-                raw = _json_from_llm_response(content)
+                # A non-answer raises here and is counted as an error below:
+                # nothing is written over the market's existing profile.
+                raw = _cu_v2_answer(response)
 
                 liveness = _compute_liveness(item["outcome_probs"], item["status"])
 

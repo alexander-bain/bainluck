@@ -2449,8 +2449,14 @@ def _fill_short_slots_from_bank(
     extra_recent_fps: Optional[set[str]] = None,
     per_step_cap: int = 15,
     only_topics: set[str] | None = None,
+    only_steps: Collection[str] = (),
 ) -> tuple[dict[str, Any], int]:
-    """Append deduplicated Call 116 bank spares so short steps fill only empty slots (#15843)."""
+    """Append deduplicated Call 116 bank spares so short steps fill only empty slots (#15843).
+
+    With `only_topics`, a card is borrowed when its topic is named there, or when its step is in
+    `only_steps` and its topic is one of the day's three. Each reason has its own
+    `per_step_cap`, so that neither can crowd out the other's only card.
+    """
     bank, _ref_meta = _extract_schedule_bank(sched, before_day=day_pt)
     augmented = copy.deepcopy(dict(day_entry))
     augmented["_check_spares"] = True
@@ -2480,7 +2486,11 @@ def _fill_short_slots_from_bank(
             (fp, tmpl)
             for fp, tmpl in bank.get(step_key) or ()
             if fp not in existing_fps
-            and (only_topics is None or tmpl.get("topic") in only_topics)
+            and (
+                only_topics is None
+                or tmpl.get("topic") in only_topics
+                or (step_key in only_steps and tmpl.get("topic") in day_topics)
+            )
         ]
         pool.sort(
             key=lambda item: (
@@ -2491,7 +2501,14 @@ def _fill_short_slots_from_bank(
                 _deterministic_rank(day_str, item[0]),
             )
         )
-        extras = [copy.deepcopy(tmpl) for _, tmpl in pool[:per_step_cap]]
+        templates = [tmpl for _, tmpl in pool]
+        if only_topics is None:
+            picked = templates[:per_step_cap]
+        else:
+            for_topic = [t for t in templates if t.get("topic") in only_topics]
+            for_step = [t for t in templates if t.get("topic") not in only_topics]
+            picked = for_topic[:per_step_cap] + for_step[:per_step_cap]
+        extras = [copy.deepcopy(tmpl) for tmpl in picked]
         if extras:
             step_spares = list(spares.get(step_key) or ())
             step_spares.extend(extras)
@@ -3130,7 +3147,11 @@ async def _repair_written_pack(
     load_missing: bool,
     selected_out: dict[str, list[Mapping[str, Any]]] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
-    """Try the draft's own repairs first. Only a threatened floor opens the prior bank."""
+    """Try the draft's own repairs first, then borrow from prior days only what is missing.
+
+    That is a card of a topic that fell below three, or a card for a step with fewer than five
+    left that can be played (#15273).
+    """
     if len(entry.get("topics") or ()) != 3 or len(entry.get("steps") or ()) != 3:
         return None
     repaired = _repair_auto_bank_entry(day, entry, details, now)
@@ -3153,30 +3174,57 @@ async def _repair_written_pack(
     }
     if isinstance(failure, _TopicFloorError):
         threatened.add(failure.topic)
-    if not threatened:
+    short_steps = {
+        step
+        for step, cards in entry["step_cards"].items()
+        if sum(
+            _resolve_with_step_fit(
+                card,
+                details,
+                now,
+                day_seed=day.isoformat(),
+                step_key=step,
+                kept_in_step=(),
+                prev_global_card=None,
+            )
+            is not None
+            for card in chain(cards, (entry.get("spares") or {}).get(step) or ())
+        )
+        < 5
+    }
+    if not threatened and not short_steps:
         return None
 
-    topped, added = _fill_short_slots_from_bank(
-        day,
-        entry,
-        schedule,
-        extra_recent_fps=await _recent_frozen_bank_fps(
-            db, day, schedule=schedule, market_details=None if load_missing else details
-        ),
-        only_topics=threatened,
+    recent = await _recent_frozen_bank_fps(
+        db, day, schedule=schedule, market_details=None if load_missing else details
     )
-    if not added:
-        return None
-    if load_missing:
-        unread = sorted(
-            set(_schedule_market_ids(topped)) - set(_schedule_market_ids(entry))
+    # A missing topic first, by itself. The search tries a limited number of sets, so cards for
+    # a short step come in only when that one finds none.
+    rounds: list[Collection[str]] = [()] if threatened else []
+    if short_steps:
+        rounds.append(short_steps)
+    for steps in rounds:
+        topped, added = _fill_short_slots_from_bank(
+            day,
+            entry,
+            schedule,
+            extra_recent_fps=recent,
+            only_topics=threatened,
+            only_steps=steps,
         )
-        if unread:
-            details.update(await load_site_market_details(db, unread))
-    try:
-        return build_daily_pack(day, topped, details, now, selected_out)
-    except GuessEditionUnavailableError:
-        return None
+        if not added:
+            continue
+        if load_missing:
+            unread = sorted(
+                set(_schedule_market_ids(topped)) - set(_schedule_market_ids(entry)) - details.keys()
+            )
+            if unread:
+                details.update(await load_site_market_details(db, unread))
+        try:
+            return build_daily_pack(day, topped, details, now, selected_out)
+        except GuessEditionUnavailableError:
+            continue
+    return None
 
 
 async def _try_freeze_written_draft(

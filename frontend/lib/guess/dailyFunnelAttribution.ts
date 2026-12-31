@@ -184,6 +184,12 @@ export function recordSurpriseForVersions(roundKey: string): void {
   countVersionStep("surprise", roundKey, utm);
 }
 
+/** An ad visitor's first card has been up for the nudge's wait with no tap, in both versions. Not in the Daily funnel. */
+export function recordNudgeDueForVersions(roundKey: string): void {
+  const utm = inMemoryUtm ?? captureDailyFunnelAttribution();
+  countVersionStep("nudge_due", roundKey, utm);
+}
+
 /**
  * Whether this page load counted `step` for that day's cards under the current
  * attribution. A reload starts over, and switching to a different ad link in the

@@ -32,6 +32,7 @@ import { FriendAsk, SendRow } from "./OneQuestion";
 import { PickedInAd, QuestionAfterResult } from "./PickedInAd";
 import { PinnedNext } from "./PinnedNext";
 import { PANEL, PRIMARY } from "./playStyles";
+import { useNudge } from "./useCardOneNudge";
 
 export function AdOpenerCard({
   name,
@@ -58,6 +59,7 @@ export function AdOpenerCard({
   onPlay: () => void;
 }) {
   const [mine, setMine] = useState<number | null>(picked ?? answered);
+  const nudged = useNudge(pack.id, mine === null && theirs === null);
 
   const answer = (place: number) => {
     // The first card this visitor answers, though it is none of the day's fifteen.
@@ -82,7 +84,7 @@ export function AdOpenerCard({
           <h2 className="text-xl font-black leading-tight text-text-primary" data-testid="prompt">
             {theirs === null ? `${card.prompt} Tap one.` : card.prompt}
           </h2>
-          <CardOneSplit card={card} onAnswer={answer} />
+          <CardOneSplit card={card} onAnswer={answer} nudged={nudged} />
         </section>
       </div>
     );
