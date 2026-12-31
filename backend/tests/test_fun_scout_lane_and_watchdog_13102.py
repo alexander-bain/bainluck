@@ -87,14 +87,14 @@ def test_scout_nightly_priority_lane_and_heavy_watchdog_wiring():
     for other_proc in ("worker-realtime", "worker-heavy"):
         assert SCOUT_NIGHTLY_QUEUE not in _proc_queues(other_proc), other_proc
 
-    # Only discover_fun_scout rides scout_nightly.
+    # Only discover_fun_scout and the Daily's AI bots (#15273) ride scout_nightly.
     assert conf.task_routes["app.tasks.discover_fun_scout"] == {
         "queue": SCOUT_NIGHTLY_QUEUE
     }
     routed_scout = sorted(
         t for t, r in conf.task_routes.items() if r.get("queue") == SCOUT_NIGHTLY_QUEUE
     )
-    assert routed_scout == ["app.tasks.discover_fun_scout"]
+    assert routed_scout == ["app.tasks.discover_fun_scout", "app.tasks.play_guess_bots"]
 
     nightly = conf.beat_schedule["discover-fun-scout-nightly"]
     assert nightly["task"] == "app.tasks.discover_fun_scout"
