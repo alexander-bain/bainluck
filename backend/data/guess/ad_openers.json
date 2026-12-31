@@ -110,6 +110,62 @@
       "event_dates": {
         "109435": "2029-01-20"
       }
+    },
+    "toystorycanada": {
+      "kind": "versus",
+      "topic": "Stars",
+      "emoji": "🎵",
+      "prompt": "Which is more likely?",
+      "short": "Toy Story 5’s song wins an Oscar, or a Canadian team wins the Stanley Cup",
+      "context": "The Oscars are in March 2027. Any Canadian team counts, in any season up to June 2030.",
+      "options": [
+        {
+          "market_id": 65957929,
+          "outcome_name": "I Knew It, I Knew You - Toy Story 5",
+          "label": "Toy Story 5’s song wins an Oscar in March 2027",
+          "short": "Toy Story 5 song wins",
+          "emoji": "🎵"
+        },
+        {
+          "market_id": 171,
+          "outcome_name": "Yes",
+          "label": "A Canadian team wins the Stanley Cup by June 2030",
+          "short": "Canada wins the Cup",
+          "emoji": "🏒"
+        }
+      ],
+      "event_dates": {
+        "65957929": "2027-03-14",
+        "171": "2030-06-30"
+      }
+    },
+    "seattlespacex": {
+      "kind": "versus",
+      "topic": "Sports",
+      "emoji": "🏀",
+      "prompt": "Which is more likely?",
+      "short": "The NBA is back in Seattle, or SpaceX lands on Mars",
+      "context": "Both have until the end of 2029. Seattle needs a regular-season home game. For SpaceX, any safe landing counts, with or without people.",
+      "options": [
+        {
+          "market_id": 175,
+          "outcome_name": "Yes",
+          "label": "An NBA team plays a home game in Seattle before 2030",
+          "short": "NBA back in Seattle",
+          "emoji": "🏀"
+        },
+        {
+          "market_id": 108273,
+          "outcome_name": "Yes",
+          "label": "SpaceX lands something safely on Mars before 2030",
+          "short": "SpaceX lands on Mars",
+          "emoji": "🚀"
+        }
+      ],
+      "event_dates": {
+        "175": "2029-12-31",
+        "108273": "2029-12-31"
+      }
     }
   }
 }
