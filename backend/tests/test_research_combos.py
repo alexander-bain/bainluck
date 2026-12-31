@@ -843,7 +843,21 @@ def test_one_club_spelled_two_ways_is_not_two_contenders(db, league, reverse, pr
         ("WAS", "WSH", ("team", "team"), False),
         ("AI", "Ada Ito", (None, None), True),
         ("New Pell", "Foxes", (None, "team"), True),
-        ("NPX", "Napa Owls", ("team", "team"), False),
+        ("NPO", "Napa Owls", ("team", "team"), False),
+        ("PHX", "Philadelphia 76ers", ("team", "team"), True),  # listed, so its letters are not tried
+        ("PHX", "Phoenix", ("team", "team"), False),
+        ("PHX", "Suns", ("team", "team"), False),
+        ("PHX", "the Lakers", ("team", "team"), True),
+        ("G.S.W.", "Golden State Warriors", ("team", "team"), False),
+        ("PHI", "Philadelphia Eagles", ("team", "team"), False),  # no league named: any of its clubs
+        ("PHI", "Philadelphia Flyers", ("team", "team"), False),
+        ("PHI", "Pittsburgh Steelers", ("team", "team"), True),
+        ("WAS", "Boston Celtics", ("team", "team"), True),
+        ("PHI", "the Flyers", ("team", "team"), False),
+        ("CHI", "Hawks", ("team", "team"), False),  # the hockey club, not only the first with that code
+        ("NPF", "NPX", ("team", "team"), False),  # on no list, so either may be the other's club
+        ("POW", "Napa Owls", ("team", "team"), True),  # its letters are there, but not from the first
+        ("OAK", "Sacramento Athletics", ("team", "team"), False),  # the club moved and kept its name
         ("TWS", "Tarn White Sox", ("team", "team"), False),
         ("NPF", "New Pell Foxes", ("sports_team", "basketball team"), False),
         ("New Pell Foxes", "NP Foxes", ("franchise", "city"), False),
@@ -907,6 +921,70 @@ def test_a_club_and_its_code_are_one_club(db, reverse, prices):
             assert "nba" in _club_atoms(path, rows, reverse=reverse, prices=prices)
             assert bool(_pairs(path, "G1_parallel_family")) is (other != full), (code, other)
             assert bool(semantic_shortlist(path)) is (other != full), (code, other)
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("league,code,own,other", [
+    ("NBA", "PHX", "Phoenix Suns", "Philadelphia 76ers"),
+    ("NBA", "LAL", "Los Angeles Lakers", "Los Angeles Clippers"),
+    ("NFL", "BAL", "Baltimore Ravens", "Buffalo Bills"),
+    ("NFL", "NO", "New Orleans Saints", "New England Patriots"),
+    ("NFL", "LAR", "Los Angeles Rams", "Los Angeles Chargers"),
+])
+def test_a_code_whose_letters_fit_another_club_still_faces_it(db, league, code, own, other, prices, reverse):
+    """Both ways round: out beside its own club, in beside the club its letters also run through."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    for club in (own, other):
+        path = db.with_name(f"{club}.sqlite")
+        with closing(init_warehouse(path)) as conn, conn:
+            conn.execute("INSERT INTO catalog_snapshots VALUES ('s','t','x',0,0,NULL)")
+        rows = [(f"Will the {club} reach the {league} playoffs?", club, _PLAYOFFS),
+                (f"Can {code} qualify for the {league} postseason?", code, _PLAYOFFS)]
+        assert league.lower() in _club_atoms(path, rows, reverse=reverse, prices=prices)
+        assert bool(_pairs(path, "G1_parallel_family")) is (club == other)
+        assert bool(semantic_shortlist(path)) is (club == other)
+
+
+@pytest.mark.parametrize("both_name_it", [True, False])
+@pytest.mark.parametrize("league", ["nba", "nfl", "mlb", "nhl"])
+def test_every_club_faces_every_other_and_never_its_own_code(league, both_name_it):
+    """The whole of each league, both ways round: names against names and names against codes."""
+    from tools.research_loop.club_codes import CLUB_CODES
+    from tools.research_loop.combo_engine import _distinct_subjects, forbidden_pair
+
+    def row(name, n, alias):
+        return {"atom_id": n, "primary_entity": name, "primary_entity_type": "team", "alias_subject_id": alias,
+                "story_cluster_id": "league" if alias else f"own {n}"}
+
+    def allowed(one, two):
+        a, b = row(one, 1, league), row(two, 2, league if both_name_it else None)
+        found = {_distinct_subjects(p) and not forbidden_pair(*p)[0] for p in ([a, b], [b, a])}
+        assert len(found) == 1
+        return found.pop()
+
+    codes = CLUB_CODES[league]
+    clubs = sorted(set(codes.values()))
+    assert len(clubs) == {"nba": 30, "nfl": 32, "mlb": 30, "nhl": 32}[league]
+    for one in clubs:
+        for two in clubs:
+            assert allowed(one, two) is (one != two), (one, two)
+        for code, club in codes.items():
+            if both_name_it:
+                assert allowed(one, code) is (one != club), (one, code)
+            elif one == club:
+                assert not allowed(one, code), (one, code)
+
+
+def test_the_code_list_agrees_with_the_shirts():
+    from app.utils.kit_v1_set_builder import _SHORT_CODES
+    from tools.research_loop.club_codes import CLUB_CODES, clubs_for
+
+    listed = {(name, code) for table in CLUB_CODES.values() for code, name in table.items()}
+    assert {(n, c) for n, c in _SHORT_CODES.items()} <= listed
+    assert clubs_for("PHX", "nba") == ["Phoenix Suns"] and clubs_for("phx") == [] and clubs_for("NPF") == []
+    assert len(clubs_for("PHI")) == 4
 
 
 @pytest.mark.parametrize("prices", [(0.32, 0.34), (0.34, 0.32), (0.62, 0.64), (0.64, 0.62)])

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from .atomize import _ALIAS_PATTERNS
+from .club_codes import clubs_for
 from .gemini_adapter import has_number_literal
 from .schema import ComboCandidate, sha256_text
 from .split_guard import excluded_stories, subject_key, subject_keys
@@ -438,18 +439,23 @@ def _one_nickname(a, b):
     )
 
 
-def _code_for(code, name):
-    """Whether a code can stand for a name: its letters in order, from the same first one.
+def _readings(member):
+    """The names a member may go by: a listed code spelled out, or the name as it stands."""
+    name = _without_article(str(member.get("primary_entity") or ""))
+    return clubs_for(name, _subject_name(member.get("alias_subject_id"))) or [name]
 
-    GSW is Golden State Warriors and MTL is Montreal. Two codes are compared by the first
-    letter alone, since one club has several.
+
+def _code_for(code, name):
+    """Whether a code on no list can stand for a name.
+
+    Its letters have to run through the name in order, from the same first one. Two codes
+    are compared by the first letter alone, since one club has several.
     """
     if len(name) == 1 and _cut(name[0]):
         return code[0].casefold() == name[0][0].casefold()
     letters = iter("".join(name).casefold())
     initials = "".join(w if _cut(w) else w[0] for w in name).casefold()
     code = code.casefold()
-    code = code.removesuffix("x") or code  # JAX and PHX close on a letter for show
     return code.startswith(initials) or (
         code[0] == name[0][0].casefold() and all(ch in letters for ch in code)
     )
@@ -463,22 +469,25 @@ def _one_club(a, b):
     """
     if any(_NOT_A_CLUB.search(_norm_entity(m.get("primary_entity_type"))) for m in (a, b)):
         return False
-    names = [_club_words(str(m.get("primary_entity") or "")) for m in (a, b)]
-    (place_a, nick_a), (place_b, nick_b) = names
+    clubs = [_may_be_a_club(m, _subject_name(m.get("alias_subject_id"))) for m in (a, b)]
+    return any(_one_club_name(x, y, clubs) for x in _readings(a) for y in _readings(b))
+
+
+def _one_club_name(a, b, clubs):
+    (place_a, nick_a), (place_b, nick_b) = _club_words(a), _club_words(b)
+    one, two = (Counter(w.casefold() for w in place) for place in (place_a, place_b))
     if nick_a and nick_b:
         if not _one_nickname(nick_a, nick_b):
             return False
         # A missing place or a code ("NP", "CLE") cannot tell related nicknames apart.
-        one, two = ({w.casefold() for w in place} for place in (place_a, place_b))
         coded = any(map(_cut, (*place_a, *place_b)))
-        return coded or one.issubset(two) or one.issuperset(two)
-    clubs = [_may_be_a_club(m, _subject_name(m.get("alias_subject_id"))) for m in (a, b)]
+        return coded or not one - two or not two - one
     if all(clubs) and bool(nick_a) != bool(nick_b) and not (place_a and place_b):
         return True  # "New Pell" and "the Foxes" share nothing to tell them apart by
     if not any(clubs):
         return False
     # One of them may be a code and nothing else, for the place or for the whole name.
-    whole = [re.findall(r"[^\W_]+", _without_article(str(m.get("primary_entity") or ""))) for m in (a, b)]
+    whole = [re.findall(r"[^\W_]+", name) for name in (a, b)]
     return any(
         len(whole[i]) == 1 and _cut(whole[i][0]) and whole[1 - i] and _code_for(whole[i][0], whole[1 - i])
         for i in (0, 1)
@@ -499,7 +508,7 @@ def _story(member):
     cluster = member.get("story_cluster_id")
     if not cluster or _subject_name(member.get("alias_subject_id")) not in _LEAGUE_ALIASES:
         return cluster
-    name = str(member.get("primary_entity") or "")
+    name = _readings(member)[0]
     nickname = _club_nickname(name)
     if _club_words(name) == ([], "athletics"):
         nickname = "athletics"  # the one club of these leagues that goes by one word
@@ -527,9 +536,9 @@ def _subject(member):
     return _subject_name(member.get("alias_subject_id" if _alias_role(member) else "primary_entity"))
 
 
-def _bare_words(member):
-    name = unicodedata.normalize("NFKD", str(member.get("primary_entity") or ""))
-    if _subject_name(member.get("primary_entity")) in _NO_SUBJECT:
+def _bare_words(name):
+    name = unicodedata.normalize("NFKD", name)
+    if _subject_name(name) in _NO_SUBJECT:
         return Counter()
     bare = "".join(ch for ch in name if not unicodedata.combining(ch))
     return Counter(_OTHER_FORMS.get(w, w) for w in re.findall(r"[^\W_]+", bare.casefold()))
@@ -558,14 +567,15 @@ def _distinct_subjects(members):
         return False
     seen, names = set(), []
     for m in members:
-        tokens, words = subject_tokens(m), _bare_words(m)
+        tokens = subject_tokens(m)
+        # A listed code is compared as the club it is: ORL does not begin New Orleans.
+        spelled = [words for words in map(_bare_words, _readings(m)) if words]
         if seen & tokens or any(
-            _may_shorten(words, other) or _may_shorten(other, words) for other in names if words
+            _may_shorten(words, other) or _may_shorten(other, words) for other in names for words in spelled
         ):
             return False
         seen.update(tokens)
-        if words:
-            names.append(words)
+        names.extend(spelled)
     return True
 
 
