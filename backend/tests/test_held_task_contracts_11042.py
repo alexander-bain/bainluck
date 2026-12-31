@@ -772,6 +772,97 @@ def test_an_item_past_the_limit_was_not_looked_at(monkeypatch, tmp_path, capsys)
     assert "NEW findings" not in said and "Not comparable: 1" in said
 
 
+@pytest.mark.parametrize("ids", [True, False])
+@pytest.mark.parametrize("first, second", [("s1", "s2"), ("s2", "s1"), ("s1", "s1")])
+def test_a_skipped_twin_does_not_hold_back_a_decision(monkeypatch, tmp_path, capsys, first, second, ids):
+    """The Checker's case: one outcome from two sources, one inside the limit and one past it."""
+    script = _audit_script()
+    monkeypatch.setattr(script, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(script.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(script, "check_missing_team_data", lambda *_a: None)
+    monkeypatch.setattr(script, "check_label_clarity_llm", lambda *_a: None)
+    monkeypatch.setattr(script, "check_cross_source_display_dupes", lambda *_a: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    monkeypatch.setattr(sys, "argv", ["audit", "--event-id", "321", "--skip-grid", "--compare", "--save"])
+    rows = [{"market_name": f"Cup {n}", "outcome_name": f"Ash {n}", "source": "s1", "outcome_id": n} for n in range(49)]
+    rows += [{"market_name": "Spring Cup Winner", "outcome_name": "Cedar", "source": s, "outcome_id": n}
+             for n, s in ((101, first), (102, second))]
+    if not ids:
+        for row in rows:
+            del row["outcome_id"]
+    event = {"id": 321, "home_team": "Marlow Owls", "away_team": "Tarn Foxes", "sport": "pell", "status": "scheduled",
+             "current_odds": {"home_probability": 0.50, "away_probability": 0.50}}
+
+    def judge(prompt):
+        asked = [line.split("Outcome: ")[1] for line in prompt.splitlines() if "Outcome: " in line]
+        return {"judgments": [{"item_number": n, "verdict": "incorrect" if name == "Cedar" else "correct", "issue": None, "reason": "r"}
+                              for n, name in enumerate(asked, 1)]}
+
+    def run(feed):
+        monkeypatch.setattr(script, "ask_llm_judge", judge)
+        monkeypatch.setattr(script, "api_get", lambda path, params=None: (
+            {"home_team_futures": [dict(r) for r in rows], "away_team_futures": []} if path.endswith("/related-futures")
+            else {"items": [_in_feed(321, feed)]} if path == "/api/feed" else event))
+        script.main()
+        return capsys.readouterr().out, json.loads((tmp_path / "latest.json").read_text())["health_score"]
+
+    _, clean = run(0.50)
+    said, worse = run(0.72)
+    assert worse == clean - 10 and "NEW findings: 1" in said and "Baseline saved" in said
+    said, same = run(0.72)
+    assert same == worse and "NEW findings" not in said and "Persistent: 2" in said
+    said, healed = run(0.50)
+    assert healed == clean and "FIXED since last run: 1" in said
+
+
+def test_two_sources_of_one_outcome_are_counted_as_the_score_counts_them():
+    script = _audit_script()
+    report = script.AuditReport(event_id=321)
+    for source in ("s1", "s2"):
+        report.add(script.AuditFinding("team_matching", "critical", "related_futures", "x",
+                                       {"team": "Marlow Owls", "market": "River Cup", "outcome": "Cedar", "source": source}))
+    assert report.health_score == 80 and len(report.finding_fingerprints) == 2
+    ids = script.AuditReport(event_id=321)
+    for outcome_id in (5, 6):  # two markets of one source under the same words
+        ids.add(script.AuditFinding("team_matching", "critical", "related_futures", "x",
+                                    {"team": "Marlow Owls", "market": "River Cup", "source": "s1", "outcome_id": outcome_id}))
+    assert len(ids.finding_fingerprints) == 2
+
+
+def test_two_faults_of_one_check_are_two_findings():
+    """The score charges each, so the comparison has to tell them apart too."""
+    script = _audit_script()
+    matchups = script.AuditReport()
+    script.check_matchup_probability_sums(
+        [{"merge_group": "matchup", "source": "s", "market_id": m, "probability": 0.9} for m in (1, 1, 2, 2)], matchups)
+    teams = script.AuditReport()
+    script.check_grid_team_identity(
+        {"teams": [{"name": f"Owls {i}", "team_id": i, "logo_url": "x", "record": "1-0"} for i in (1, 1, 2, 2)]}, "nba", teams)
+    rounds = script.AuditReport()
+    cells = {k: {"merged_probability": p} for k, p in (("a", 0.2), ("b", 0.4), ("c", 0.6))}
+    script.check_grid_monotonicity(
+        {"teams": [{"name": "Owls", "cells": cells}], "columns": [{"key": k, "label": k} for k in "abc"]}, rounds)
+    for report in (matchups, teams, rounds):
+        assert len(report.findings) == 2 == len(report.finding_fingerprints), report.findings
+
+
+def test_a_baseline_from_before_the_finer_identity_is_not_compared_on_it():
+    script = _audit_script()
+
+    def report(details):
+        made = script.AuditReport(event_id=321)
+        made.add(script.AuditFinding("team_matching", "critical", "related_futures", "x", details))
+        made.add(script.AuditFinding("hero_probability_sum", "critical", "event_detail", "y"))
+        return made
+
+    words = {"team": "Marlow Owls", "market": "River Cup", "outcome": "Cedar"}
+    old = report(words).to_json()
+    del old["identity_version"]
+    said = report({**words, "source": "s1", "outcome_id": 5}).summary(baseline=old)
+    assert "FIXED" not in said and "NEW findings" not in said
+    assert "NOT RECHECKED: 1" in said and "Not comparable: 1" in said and "Persistent: 1" in said
+
+
 def test_two_outcomes_of_one_market_are_two_items(monkeypatch, tmp_path, capsys):
     run = _team_run(monkeypatch, tmp_path, capsys)
     run(["Ada", "Bo"], lambda name: "incorrect" if name == "Ada" else "correct")

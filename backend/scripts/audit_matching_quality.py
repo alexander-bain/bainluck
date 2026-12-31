@@ -98,8 +98,11 @@ class AuditReport:
 
     @property
     def without_decision(self) -> set[str]:
-        """Items this run holds no decision on, by the fingerprint a finding would have."""
-        return {_fingerprint(f) for f in (*self.undecided, *self.unasked)}
+        """Items this run holds no decision on, by the fingerprint a finding would have.
+
+        An item flagged in this run was decided, whatever was left open beside it.
+        """
+        return {_fingerprint(f) for f in (*self.undecided, *self.unasked)} - self.finding_fingerprints
 
     def unverified(self, baseline: dict) -> tuple[set[str], set[str]]:
         """Fingerprints this run and the last cannot settle between them: ``(gone, first)``.
@@ -116,6 +119,8 @@ class AuditReport:
             elsewhere |= {"event_detail", "related_futures"}
         if baseline.get("grid_league") != self.grid_league:
             elsewhere.add("grid")
+        if baseline.get("identity_version") != _IDENTITY_VERSION:
+            elsewhere |= _REIDENTIFIED
         prev = {
             _fingerprint_from_dict(f): {f.get("check"), f.get("category")}
             for f in baseline.get("findings", [])
@@ -259,6 +264,7 @@ class AuditReport:
             "event_id": self.event_id,
             "event_name": self.event_name,
             "grid_league": self.grid_league,
+            "identity_version": _IDENTITY_VERSION,
             "health_score": self.health_score,
             "unchecked": dict(sorted(self.unchecked.items())),
             "undecided": sorted({_fingerprint(f) for f in self.undecided}),
@@ -283,13 +289,25 @@ class AuditReport:
         }
 
 
+#: What tells two findings of one check apart. A row's own outcome id settles it where
+#: there is one: two sources can list the same outcome under the same words.
+_IDENTITY = (
+    "team", "column", "label", "merge_group", "source", "market", "outcome", "outcome_id", "side",
+    "market_id", "duplicated_id", "later_round", "earlier_round",
+)
+#: Raised when a check starts to tell its findings apart another way. A baseline from
+#: before cannot be compared on the checks named here.
+_IDENTITY_VERSION = 2
+_REIDENTIFIED = {"team_matching", "matchup_prob_sum", "grid_duplicate_team", "grid_monotonicity"}
+
+
 def _fingerprint(finding: AuditFinding) -> str:
     """Stable fingerprint for a finding — same issue produces same hash across runs."""
     # Use check + category + key details (not description, which may vary with LLM)
     key_parts = [finding.check, finding.category]
     # Add stable identifying details
     d = finding.details
-    for k in ("team", "column", "label", "merge_group", "source", "market", "outcome", "side"):
+    for k in _IDENTITY:
         if k in d:
             key_parts.append(f"{k}={d[k]}")
     raw = "|".join(str(p) for p in key_parts)
@@ -300,7 +318,7 @@ def _fingerprint_from_dict(finding_dict: dict) -> str:
     """Fingerprint from a serialized finding dict (for baseline comparison)."""
     key_parts = [finding_dict.get("check", ""), finding_dict.get("category", "")]
     d = finding_dict.get("details", {})
-    for k in ("team", "column", "label", "merge_group", "source", "market", "outcome", "side"):
+    for k in _IDENTITY:
         if k in d:
             key_parts.append(f"{k}={d[k]}")
     raw = "|".join(str(p) for p in key_parts)
@@ -790,7 +808,10 @@ def check_team_matching_llm(futures: list, home_team: str, away_team: str,
             severity=SEVERITY_CRITICAL,
             category="related_futures",
             description=f"{desc} — {reason}",
-            details={"issue": issue, "team": f.get("_team"), "market": f.get("market_name"), "outcome": f.get("outcome_name")},
+            details={
+                "issue": issue, "team": f.get("_team"), "market": f.get("market_name"),
+                "outcome": f.get("outcome_name"), "source": f.get("source"), "outcome_id": f.get("outcome_id"),
+            },
         )
 
     # The items past the limit are not fine. They are not looked at (#11042).
@@ -1017,7 +1038,7 @@ def check_grid_team_identity(grid_data: dict, league: str, report: AuditReport):
                 severity=SEVERITY_CRITICAL,
                 category="grid",
                 description=f"Team ID {tid} appears multiple times in grid",
-                details={"team_id": tid, "name": t.get("name")},
+                details={"team_id": tid, "duplicated_id": tid, "name": t.get("name")},
             ))
         if tid:
             seen_ids.add(tid)
