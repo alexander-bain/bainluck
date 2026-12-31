@@ -1046,10 +1046,11 @@ async def _load_bots_record(
     editions_by_day: dict[date, dict],
 ) -> Optional[dict[str, int]]:
     """The player's days against the AI bots (#15273), or None when there are none or they can't be read."""
+    # A "daily" row can hold only the first five cards. It counts once all fifteen are played, as the bots' do.
     by_identity = {
         guess_bots.snapshot_identity(row.day_pt.isoformat()): row
         for row in games
-        if row.day_pt in editions_by_day
+        if row.day_pt in editions_by_day and int(row.cards_count or 0) == guess_bots.CARDS
     }
     reads = await read_snapshots(
         db, by_identity, expected_version=guess_bots.SCHEMA_VERSION, max_age_s=float("inf")

@@ -1098,6 +1098,25 @@ async def test_me_stats_returns_slice5_comparisons_pure_luck_bias_and_friend_rec
             resp = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-maya-s5"})
             assert resp.json()["bots_record"] == {"beat_days": 1, "total_days": 2}
 
+            # Five answers saved for a day are no finished game, whatever they scored.
+            def _save_first_day(cards_count):
+                with session_factory() as session:
+                    row = session.scalar(
+                        select(GuessUserGame).where(
+                            GuessUserGame.user_id == uid_maya, GuessUserGame.day_pt == days[0]
+                        )
+                    )
+                    row.cards_count = cards_count
+                    session.commit()
+
+            for cards_count, record in (
+                (5, {"beat_days": 0, "total_days": 1}),
+                (15, {"beat_days": 1, "total_days": 2}),
+            ):
+                _save_first_day(cards_count)
+                resp = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-maya-s5"})
+                assert resp.json()["bots_record"] == record
+
             # A day that can't be read would make the record a wrong one.
             second_day = "unavailable"
             resp = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-maya-s5"})
