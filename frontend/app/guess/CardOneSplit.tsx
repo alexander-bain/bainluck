@@ -118,7 +118,7 @@ export default function CardOneSplit({
         data-testid="between-halves"
       >
         {clover ? <PureLuckFace pose="picking" size={42} className="clover-picks" /> : nudged ? null : "OR"}
-        {nudged && <span className="text-base">Tap your guess</span>}
+        {nudged && <span className="text-base" data-testid="tap-your-guess">Tap your guess</span>}
       </span>
     </div>
   );

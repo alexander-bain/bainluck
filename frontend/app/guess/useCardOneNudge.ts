@@ -3,7 +3,8 @@
 // A nudge for an ad visitor who is still looking at their first card (#15273, ruling 915). Half of
 // them get it: after a wait with no tap, the two answers swell a little in turn and "Tap your guess"
 // shows. The other half keep the card as it is. Both are counted when the wait is over, so the two
-// can also be compared among the people who were still there (`nudge_due` in `lib/guess/versions.ts`).
+// can also be compared among the people who were still there: how many `nudge_due` then answered
+// (`card_1_waited`, in `lib/guess/versions.ts`).
 //
 // Easy to undo: take the `drawVersion` call out of `GuessPageClient.tsx`.
 

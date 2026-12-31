@@ -62,7 +62,7 @@ const steps = () =>
 /** 0 draws the card as it is, 0.9 draws the nudge. */
 const draw = (roll: number) => jest.spyOn(Math, "random").mockReturnValue(roll);
 const moving = () => host.querySelectorAll(".answer-nudge").length;
-const saysTapYourGuess = () => host.textContent?.includes("Tap your guess");
+const saysTapYourGuess = () => find("tap-your-guess") !== null;
 
 async function open(address: string): Promise<void> {
   window.history.replaceState(null, "", address);
@@ -130,7 +130,7 @@ describe("#15273: a nudge on an ad visitor's first card", () => {
     await tap("tap-0");
     expect(find("reveal")).not.toBeNull();
     expect(saysTapYourGuess()).toBe(false);
-    expect(steps()).toEqual(["b:landing", "b:nudge_due", "b:card_1"]);
+    expect(steps()).toEqual(["b:landing", "b:nudge_due", "b:card_1", "b:card_1_waited"]);
   });
 
   it("leaves the card alone for the other half, and counts the same wait", async () => {
@@ -167,6 +167,9 @@ describe("#15273: a nudge on an ad visitor's first card", () => {
       expect(first.className).not.toContain("answer-nudge-second");
       expect(second.className).toContain("answer-nudge-second");
       expect(saysTapYourGuess()).toBe(true);
+      // Beside the answers on every look, and not in the line under them, which a short phone's notice covers.
+      const cue = find("tap-your-guess") as Node;
+      expect(cue.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING || find("between-halves")?.contains(cue)).toBeTruthy();
       expect(find("between-halves")?.textContent).toBe(look === "c" || look === "d" ? "Tap your guess" : undefined);
       await act(async () => root?.unmount());
       root = null;
@@ -186,7 +189,19 @@ describe("#15273: a nudge on an ad visitor's first card", () => {
     expect(find("card")).not.toBeNull();
     await pass(NUDGE_AFTER_MS + 100);
     expect(moving()).toBe(0);
-    expect(steps()).toEqual(["b:landing", "b:nudge_due", "b:card_1"]);
+    expect(steps()).toEqual(["b:landing", "b:nudge_due", "b:card_1", "b:card_1_waited"]);
+  });
+
+  it("doesn't come back on the day's card 1 in a preview either", async () => {
+    await open(`${AD}&opener=boston&nudge=b`);
+    await pass(NUDGE_AFTER_MS + 100);
+    expect(moving()).toBe(2);
+    await tap("tap-0");
+    await tap("ad-opener-play");
+    await pass(NUDGE_AFTER_MS + 100);
+    expect(find("card")).not.toBeNull();
+    expect(moving()).toBe(0);
+    expect(steps()).toEqual([]);
   });
 
   it("waits for someone who has left for another app", async () => {

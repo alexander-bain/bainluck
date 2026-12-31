@@ -94,6 +94,15 @@ function Tap({
   );
 }
 
+/** Beside the answers, not under them, where a short phone's privacy notice would cover it. */
+function TapYourGuess() {
+  return (
+    <span className="relative z-10 rounded-full bg-text-primary px-4 py-1 text-sm font-black normal-case leading-5 tracking-normal text-white" data-testid="tap-your-guess">
+      Tap your guess
+    </span>
+  );
+}
+
 /** The subject, drawn large, as on a plain slider card. */
 function SubjectPicture({ topic, emoji, extras }: { topic: string; emoji: string; extras: string[] }) {
   const tint = tintFor(topic);
@@ -122,7 +131,13 @@ function SideFace({
   return (
     <div className="space-y-2">
       <SubjectPicture topic={card.topic} emoji={card.emoji} extras={card.extras} />
-      <div className="grid grid-cols-2 gap-2">
+      <div className="relative grid grid-cols-2 gap-2">
+        {/* In the gap over the two answers: 28px, of which 14 on the picture's edge and 6 on theirs. */}
+        {nudged && (
+          <div className="absolute -top-[22px] left-1/2 z-10 flex -translate-x-1/2 whitespace-nowrap" aria-hidden="true">
+            <TapYourGuess />
+          </div>
+        )}
         <Tap place={0} value={value} onChange={onChange} label="Below 50 percent" center tall={big} move={nudgeClass(nudged, false)}>
           <span className="block text-2xl" aria-hidden="true">
             ⬇️
@@ -163,7 +178,8 @@ function VersusFace({
         <div key={option.label}>
           {i === 1 && (
             <div className="py-0.5 text-center text-sm font-black uppercase tracking-wide text-text-secondary" aria-hidden="true">
-              or
+              {/* As tall as "or", so neither answer moves for it. */}
+              {nudged ? <span className="-my-1 inline-block"><TapYourGuess /></span> : "or"}
             </div>
           )}
           <Tap place={i} value={value} onChange={onChange} label={short ? `${option.short}. ${option.label}` : option.label} tall={big} move={nudgeClass(nudged, i === 1)}>

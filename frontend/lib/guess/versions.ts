@@ -89,6 +89,7 @@ const COUNTED = new Set([
   "question_share",
   "rival_share",
   "nudge_due",
+  "card_1_waited",
 ]);
 
 /** Steps that only one test counts, so another test's messages never carry them. */
@@ -97,6 +98,7 @@ const COUNTED_BY: Record<string, string> = {
   question_share: SURPRISE_SEND_TEST,
   rival_share: OPENER_SEND_TEST,
   nudge_due: CARD_ONE_NUDGE_TEST,
+  card_1_waited: CARD_ONE_NUDGE_TEST,
 };
 
 interface AdTags {
@@ -121,11 +123,14 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 let drawn: Record<string, Drawn> | null = null;
 const busy = new Set<string>();
+/** The round whose first card was answered since the page loaded. A preview counts nothing, so it can't tell from its counts. */
+let answered: string | null = null;
 
 /** Forget everything, as a new tab does. */
 export function resetVersionsForTests(): void {
   drawn = null;
   busy.clear();
+  answered = null;
 }
 
 function all(): Record<string, Drawn> {
@@ -213,11 +218,13 @@ export function countedVersion(test: string, round: string): string | null {
 export const cardOneVersion = (round: string): CardOneVersion => versionOf(CARD_ONE_TEST, CARD_ONE_VERSIONS, round);
 export const cardOneWords = (round: string): CardOneWordsVersion =>
   versionOf(CARD_ONE_WORDS_TEST, CARD_ONE_WORDS_VERSIONS, round);
+const counted = (one: Drawn, step: string): boolean => one.told.includes(step) || one.owed.includes(step);
+
 /** Null for anyone who isn't in the test, and once this visit has answered its first card. */
 export function cardOneNudge(round: string): CardOneNudgeVersion | null {
   if (typeof window === "undefined") return null;
   const mine = all()[CARD_ONE_NUDGE_TEST];
-  if (mine?.round !== round || [...mine.told, ...mine.owed].includes("card_1")) return null;
+  if (mine?.round !== round || answered === round || counted(mine, "card_1")) return null;
   return versionOf(CARD_ONE_NUDGE_TEST, CARD_ONE_NUDGE_VERSIONS, round);
 }
 export const surpriseSendVersion = (round: string): SurpriseSendVersion =>
@@ -232,6 +239,7 @@ export const afterFiveVersion = (round: string): AfterFiveVersion => versionOf(A
  * own landing in the same row.
  */
 export function countVersionStep(step: string, round: string, tags: AdTags): void {
+  if (step === "card_1") answered = round;
   // Nothing drawn or picked up: not an ad visitor's game, so the tab's storage isn't touched.
   if (drawn === null || !COUNTED.has(step) || isLooking()) return;
   const only = COUNTED_BY[step];
@@ -241,12 +249,16 @@ export function countVersionStep(step: string, round: string, tags: AdTags): voi
     utm_content: tags.utm_content,
   };
   for (const [test, one] of rows) {
-    if (one.owed.includes(step) || one.told.includes(step)) continue;
+    if (counted(one, step)) continue;
     one.tags ??= first;
     one.owed.push(step);
     keep();
     tell(test, one);
   }
+  // Answered after the nudge's wait, in either version. Set against `nudge_due`, it is the share of the
+  // people who were still there that answered; `card_1` also holds those who answered in time.
+  const nudge = all()[CARD_ONE_NUDGE_TEST];
+  if (step === "card_1" && nudge?.round === round && counted(nudge, "nudge_due")) countVersionStep("card_1_waited", round, tags);
 }
 
 function tell(test: string, one: Drawn): void {

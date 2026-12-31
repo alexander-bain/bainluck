@@ -309,8 +309,7 @@ export function dailyCard(daily: Daily, nudged = false) {
           </section>
           {splitScreen ? null : answersInOneTap ? (
             <p className="mt-3 text-center text-base font-bold text-text-primary" data-testid="one-tap-hint">
-              {/* As tall as the plain line, so nothing under it moves. */}
-              {nudged ? <span className="-my-1 inline-block rounded-full bg-text-primary px-4 py-1 text-white">Tap your guess</span> : "Tap your answer"}
+              Tap your answer
             </p>
           ) : (
             <div className={(answersFirst || tellNoBetting) && !ready ? "mt-3" : GAME_STICKY_CTA_CLASS} data-testid="lock-button-sticky">
