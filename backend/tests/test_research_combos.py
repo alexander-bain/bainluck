@@ -788,7 +788,8 @@ def test_one_club_in_a_league_story_is_still_one_story(db):
 
 @pytest.mark.parametrize("prices", _PRICES)
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("nickname", ["Comets", "Lanterns", "Otters", "the Comets", "The Lanterns", "the Otters"])
+@pytest.mark.parametrize("nickname", ["Comets", "Lanterns", "Otters", "the Comets", "The Lanterns", "the Otters",
+                                      "New Pell", "Maple Harbor", "West Valley", "Cedar Falls"])
 def test_one_nickname_in_two_leagues_is_two_clubs(db, nickname, reverse, prices):
     rows = [
         (f"Will {'' if ' ' in nickname else 'the '}{nickname} reach the NBA playoffs?", nickname, _PLAYOFFS),
@@ -796,13 +797,17 @@ def test_one_nickname_in_two_leagues_is_two_clubs(db, nickname, reverse, prices)
     ]
     assert _club_atoms(db, rows, reverse=reverse, prices=prices) == {"nba", "nhl"}
     assert not _pairs(db, "G2_persona_crossroads")
+    _assign_real_stories(db)
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    assert not _pairs(db, "G2_persona_crossroads") and not semantic_shortlist(db)
 
 
 @pytest.mark.parametrize("prices", _PRICES)
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL"])
 @pytest.mark.parametrize("pair", [("St. Mary Foxes", "Saint Mary Foxes"), ("Mt Pell Owls", "Mount Pell Owls"),
-                                  ("Pell City Foxes", "Pell Foxes")])
+                                  ("Pell City Foxes", "Pell Foxes"), ("New Pell", "N.P. Foxes"), ("New Pell", "Pell Foxes")])
 def test_one_club_spelled_two_ways_is_not_two_contenders(db, league, reverse, prices, pair):
     """The Checker's case: the league's story split on the spelling of the place."""
     from tools.research_loop.combo_engine import semantic_shortlist
@@ -834,6 +839,10 @@ def test_two_clubs_reach_the_shortlist_from_the_real_story(db, league):
         ("Pell", "Tarn Foxes", True),  # only a place
         ("New Pell", "Foxes", True),  # a place and a nickname may be one club
         ("NP Foxes", "New Pell", True),
+        ("N.P. Foxes", "New Pell", True),
+        ("New Pell", "Pell Foxes", True),
+        ("Cedar Falls", "Tarn Foxes", True),  # a place that ends like a nickname
+        ("Pell Heat", "Tarn Magic", False),
         ("New Pell", "New Pell Foxes", True),
         ("Tarn Foxes", "foxes", True),
         ("Pell Foxes", "Tarn Fox", True),
@@ -857,6 +866,17 @@ def test_a_nickname_links_inside_one_league_and_never_without_one(db):
     assert keys("nba") & keys("nba")
     assert not _link_keys({"primary_entity": "the Giants", "alias_subject_id": None})
     assert not keys("nba") & keys("nhl") and not keys("nba") & keys(None) and not keys(None)
+    def place(alias, kind="team"):
+        return _link_keys({"primary_entity": "New Pell", "alias_subject_id": alias, "primary_entity_type": kind})
+
+    assert place("nba") & place("nba") and not place("nba") & place("nhl") and not place(None)
+    assert not place("ent_new_pell") and place("ent_new_pell", "city")
+    listed = {"primary_entity": "Real Madrid", "alias_subject_id": "real_madrid", "primary_entity_type": "team"}
+    assert _link_keys(listed)
+    # A person in a league's title is that person anywhere. So is a club by its full name.
+    assert place("nba", "person") & place(None, "person")
+    full = [{"primary_entity": "New Pell Foxes", "alias_subject_id": x, "primary_entity_type": "team"} for x in ("nba", None)]
+    assert _link_keys(full[0]) & _link_keys(full[1])
     assert not keys("ent_river_cup") & keys("ent_cedar_cup")
     # A company's alias is often its topic. One word is its whole name.
     assert keys(None, "company") & keys("artificial_intelligence", "company")

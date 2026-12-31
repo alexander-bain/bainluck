@@ -418,8 +418,8 @@ _SERIES_FAMILIES = (
     ("laliga", r"laliga|la liga"),
     ("song contest", "|".join(re.escape(n.casefold()) for n in _NAMED_CONTESTS)),
     ("us open", r"u\.?s\.? open"),
-    ("the open", r"^(?:20\d\d )?(?:the |british )*open\b"),
-    ("the masters", r"augusta|masters tournament|^(?:20\d\d )?(?:the )?masters\b"),
+    ("the open", r"^(?:british )?open\b"),
+    ("the masters", r"augusta|masters tournament|^masters\b"),
     ("wimbledon", r"wimbledon"),
     ("college basketball", r"ncaa (?:\S+ )?basketball|college basketball|march madness"),
     ("world cup", r"world cup"),
@@ -432,14 +432,17 @@ def series_key(title: str) -> str:
     Side contests share their event's budget: a conference title, a player award and the
     championship are one series. Two years of one contest are one series as well.
     """
-    text = plain_name(title).casefold()
+    # "Who will win the 2031 Men's Pell Open?" and "2032 Pell Open Winner" are one event.
+    text = re.sub(r"^who will win ", "", plain_name(title).casefold()).rstrip("? ")
+    text = re.sub(r"\b20\d\d(?:[-\u2013/]\d\d)?\b|\b(?:wo)?men'?s?\b|\bwinners?\b", " ", text)
+    text = re.sub(r"^(?:the )+", "", " ".join(text.split()))
     for name, pattern in _SERIES_FAMILIES:
         if re.search(rf"(?<!\w)(?:{pattern})(?!\w)", text):
             return name
     # A ceremony or league before the colon is the event, the rest is a category of it.
     head = text.split(":")[0]
-    words = re.findall(r"[^\W_]+", re.sub(r"\b20\d\d(?:[-\u2013/]\d\d)?\b", " ", head))
-    drop = {"the", "winner", "winners", "champion", "champions", "who", "will", "win", "men", "women", "s"}
+    words = re.findall(r"[^\W_]+", head)
+    drop = {"the", "champion", "champions"}
     return " ".join(w for w in words if w not in drop) or text
 
 

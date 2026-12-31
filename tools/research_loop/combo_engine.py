@@ -270,6 +270,17 @@ _SHARED_NICKNAMES = frozenset({
 })
 
 
+_SINGULAR_NICKNAMES = frozenset({
+    "heat", "magic", "jazz", "thunder", "wild", "avalanche", "lightning", "kraken", "mammoth",
+})
+# Places that end as a plural nickname does.
+_PLACES_IN_S = frozenset({
+    "angeles", "orleans", "minneapolis", "indianapolis", "annapolis", "dallas", "vegas", "louis", "memphis",
+    "texas", "kansas", "arkansas", "illinois", "massachusetts", "paris", "athens", "columbus", "states", "cities",
+    "falls", "springs", "rapids", "heights", "hills", "plains", "lakes", "rivers", "islands", "pines", "oaks",
+    "shores", "woods", "fields", "gardens", "meadows", "sands", "keys", "waters", "bluffs", "corners", "mills",
+    "parks", "gates", "bridges", "wells", "cross", "moines", "cruces", "christi", "wales", "cyprus", "honduras",
+})
 # A title that names a league gets the league as its alias, whichever club it is about.
 _LEAGUE_ALIASES = frozenset({"nfl", "nba", "mlb", "nhl"})
 
@@ -331,17 +342,42 @@ def _link_keys(member):
     if len(primary) < 2:
         return set()
     alias = _subject_name(member.get("alias_subject_id"))
-    if _alias_role(member) == "same":
+    # A generated alias only repeats the words. A listed one says who they mean.
+    if _alias_role(member) == "same" and (
+        alias in _KNOWN_ALIASES or not _may_be_a_club(member, alias) or _club_nickname(name)
+    ):
         return {primary, alias}
-    if len(_name_words(name)) == 1 and _may_be_a_club(member, alias):
-        # "Comets" in a basketball title and in a hockey title are two clubs. A nickname
-        # links only beside the same alias, and with no alias at all not even then.
+    if alias == primary and _may_be_a_club(member, alias):
+        return set()
+    if _may_be_a_club(member, alias) and not _club_nickname(name):
+        # "Comets" or "New Pell" in a basketball title and in a hockey title are two
+        # clubs. Half a club's name links only beside the same alias, never without one.
         return set() if alias in ("", "unknown") else {f"{primary}@{alias}"}
     return {primary}
 
 
 def _may_be_a_club(member, alias):
-    return alias in _LEAGUE_ALIASES or _norm_entity(member.get("primary_entity_type")) == "team"
+    kind = _norm_entity(member.get("primary_entity_type"))
+    return kind == "team" or (alias in _LEAGUE_ALIASES and kind != "person")
+
+
+def _club_nickname(name):
+    """The nickname that ends a club's full name, or None when the name is not full.
+
+    Clubs are plural but for a few. A name that ends any other way is taken for the
+    place alone, which another club or another sport can share.
+    """
+    words = [w.casefold() for w in re.findall(r"[^\W_]+", _without_article(name))]
+    if len(words) < 2:
+        return None
+    last = words[-1]
+    if last == "sox":
+        return words[-2] + last
+    if last in _SINGULAR_NICKNAMES:
+        return last
+    if not last.endswith("s") or last in _PLACES_IN_S or len(last) < 4:
+        return None
+    return last
 
 
 def _story(member):
@@ -352,23 +388,14 @@ def _story(member):
     That keeps the split safe and is left alone. Inside such a cluster two clubs are
     two stories, told apart by the nickname that ends a full name: no two clubs of one
     of these leagues share it, however the place before it is spelled. A name that is
-    only a place, only a nickname or an abbreviation could be the other club, so it
-    stays in the league's story.
+    only a place or only a nickname could be the other club, so it stays in the
+    league's story.
     """
     cluster = member.get("story_cluster_id")
-    name = _without_article(str(member.get("primary_entity") or ""))
-    words = re.findall(r"[^\W_]+", name)
-    if (
-        not cluster
-        or _subject_name(member.get("alias_subject_id")) not in _LEAGUE_ALIASES
-        or len(words) < 2
-        or any(w.isupper() and 1 < len(w) < 4 for w in words)
-    ):
+    if not cluster or _subject_name(member.get("alias_subject_id")) not in _LEAGUE_ALIASES:
         return cluster
-    nickname = words[-1].casefold()
-    if nickname == "sox":
-        nickname = words[-2].casefold() + nickname
-    return f"{cluster}|{re.sub(r'e?s$', '', nickname)}"
+    nickname = _club_nickname(str(member.get("primary_entity") or ""))
+    return f"{cluster}|{nickname}" if nickname else cluster
 
 
 def subject_tokens(member: dict[str, Any]) -> frozenset[str]:
@@ -661,11 +688,9 @@ def forbidden_pair(
     sc_a, sc_b = _story(a), _story(b)
     if sc_a and sc_b and sc_a == sc_b:
         return True, "same_story_cluster"
-    # Inside one stored cluster both names have to be full, and neither the other's short form.
+    # Inside one stored cluster both names have to be full.
     cluster = a.get("story_cluster_id")
-    if cluster and cluster == b.get("story_cluster_id") and (
-        cluster in (sc_a, sc_b) or not _distinct_subjects([a, b])
-    ):
+    if cluster and cluster == b.get("story_cluster_id") and cluster in (sc_a, sc_b):
         return True, "same_story_cluster"
 
     pg_a = a.get("parent_group_id")

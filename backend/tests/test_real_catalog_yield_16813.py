@@ -297,6 +297,31 @@ def test_a_conference_belongs_to_its_own_league(catalog, league, side):
     assert read_contest(f"2031 {side} Conference Championship Winner") is None
 
 
+@pytest.mark.parametrize("wordings", [
+    ("Who will win the 2031 British Open?", "2032 British Open Winner"),
+    ("Who will win the 2031 Open Championship?", "2032 Men's Open Championship Winner"),
+    ("Who will win the 2031 Masters?", "2032 Masters Winner"),
+])
+def test_one_event_asked_two_ways_has_one_place(catalog, tmp_path, monkeypatch, capsys, wordings):
+    """The Checker's case: the budget's key kept the wording that the title reader had dropped."""
+    names = [*wordings, *(f"{w} Cup" for w in ("Ash", "Bay", "Cedar", "Dell", "Elm", "Fen", "Glen", "Hill"))]
+    markets = [market(mid=n, name=name, domain="golf") for n, name in enumerate(names, 1)]
+    for row in markets[1]["outcomes"]:
+        row["name"] = "New " + row["name"]
+    assert read_contest(wordings[0]).series == series_key(wordings[0]) == series_key(wordings[1])
+    monkeypatch.setattr(staging, "load_catalog", lambda: catalog)
+    source, target = tmp_path / "in.json", tmp_path / "out.json"
+    source.write_text(json.dumps({"markets": markets}))
+    staging.main([str(source), "--review-batch", "--max-derived-per-run", "30", "--output", str(target)])
+    assert json.loads(capsys.readouterr().out) == {"Rodeo": 9}
+
+
+def test_every_readable_title_has_the_series_its_contest_has():
+    for title in ("Who will win the 2031 Harbour Cup?", "2031 Women's US Open Winner", "NHL: 2031 Champion",
+                  "Oscars 2031: Best Actor Winner", "Latvia: Supernova 2031 Winner", "Cedar Cup"):
+        assert read_contest(title).series == series_key(title)
+
+
 def test_a_ten_cent_spread_is_wide_at_every_price(catalog):
     """The Checker's case: 0.35 - 0.25 is a hair under 0.10 as floats, so half of them passed."""
     for spread, wide in ((9, False), (10, True), (11, True)):
@@ -777,6 +802,13 @@ def test_one_person_under_two_worlds_is_refused_at_load(tmp_path):
         ("2031 Men's Harbour Open Winner", "2032 Women\u2019s Harbour Open Winner"),
         ("EPL: 2031 Champion", "English Premier League: 2031 Champion"),
         ("EPL: 2031 Champion", "Premier League Trophy"),
+        ("Who will win the 2031 British Open?", "2032 British Open Winner"),
+        ("Who will win the 2031 Open Championship?", "2032 British Open Winner"),
+        ("Who will win the 2031 Masters Tournament?", "The Masters 2032 Winner"),
+        ("2031 Men's British Open Winner", "2032 British Open Winner"),
+        ("2031 Men's Masters Winner", "2032 Masters Winner"),
+        ("Who will win the 2031 Women's Pell Open?", "2032 Pell Open Winner"),
+        ("Who will win Cedar Cup 2031?", "Cedar Cup"),
         ("MLS: 2031 Champion", "2031 MLS Cup Winner"),
         ("UEFA Europa League: 2031 Champion", "2031 Europa League Trophy Winner"),
         ("UEFA Conference League: 2031 Champion", "2031 Conference League Trophy Winner"),
