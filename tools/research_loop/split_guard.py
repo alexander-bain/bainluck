@@ -6,8 +6,10 @@ import json
 import re
 import sqlite3
 import unicodedata
+from collections.abc import Iterable
 
 from .contract_keys import contract_keys
+from .subject_aliases import PATTERN_BY_ALIAS
 
 QUESTION_START_RE = re.compile(
     r"^(?:will|does|do|is|can|has|are|would|have|could|should|might|may)\s+(?:the\s+)?", re.IGNORECASE
@@ -37,6 +39,105 @@ def subject_keys(value: str | None) -> set[str]:
         if tail != phrase and len(tail.split()) >= 2:
             keys.add(subject_key(tail))
     return keys - {""}
+
+
+def _identity_keys(
+    alias: str | None, primary: str | None, nicknames: dict[str, set[str]]
+) -> set[str]:
+    """Separate a generated title phrase from the named primary subject.
+
+    Both the canonical patterns and the ent_ fallback can find a league or
+    opponent first. A recognized alias must match the primary itself.
+    Record possible short forms separately until we know which primary
+    names actually occur. A place can come at either end of a club name.
+    Exposure checks still use every clue through subject_keys.
+    """
+    names = subject_keys(primary) - {"unknown"}
+    if not names:
+        return subject_keys(alias) - {"unknown"}
+    phrase = unicodedata.normalize("NFKC", alias or "").casefold().strip()
+    name = unicodedata.normalize("NFKC", primary or "").casefold().strip()
+    if not phrase.startswith("ent_"):
+        pattern = PATTERN_BY_ALIAS.get(phrase)
+        if pattern and not pattern.fullmatch(name.replace("_", " ")):
+            return names
+        return (names | subject_keys(alias)) - {"unknown"}
+
+    phrase = phrase[4:].replace("_", " ")
+    if subject_key(phrase) in names:
+        return names
+    phrase = QUESTION_START_RE.sub("", phrase, count=1)
+    name_words = re.findall(r"[^\W_]+", name.removeprefix("ent_"))
+    alias_words = re.findall(r"[^\W_]+", phrase)
+    short, long = sorted((name_words, alias_words), key=len)
+    width = len(short)
+    if 2 <= width < len(long) and short == long[-width:]:
+        nicknames.setdefault("".join(short), set()).add("".join(long))
+    return names
+
+
+def subject_components(
+    rows: Iterable[tuple[str, str | None, str | None, str | None]],
+) -> dict[str, str]:
+    """Close subject aliases over the whole pool before any rank or price cut.
+
+    A primary-name root can carry an alias bridge absent from this pool.
+    Never use a split root here: a shared opponent or event is exposure,
+    not evidence that the primary subjects are the same club.
+    """
+    parent: dict[str, str] = {}
+    named: dict[str, str] = {}
+    primaries: set[str] = set()
+    nicknames: dict[str, set[str]] = {}
+
+    def root(key: str) -> str:
+        parent.setdefault(key, key)
+        while key != parent[key]:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    for atom_id, alias, primary, component in rows:
+        if component:
+            # A smaller, priced slice cannot disambiguate an alias that was
+            # ambiguous in the full pool. Keep its original assignment.
+            keys = (subject_keys(primary) - {"unknown"}) | {component}
+        else:
+            primaries.update(subject_keys(primary) - {"unknown"})
+            keys = _identity_keys(alias, primary, nicknames)
+            if not keys:
+                continue
+        roots = {root(key) for key in keys}
+        representative = min(roots)
+        for key in roots:
+            parent[key] = representative
+        named[atom_id] = representative
+
+    # A capitalized modifier can look like part of a full name. Only
+    # candidates seen as primary names can make a nickname ambiguous.
+    for short, candidates in nicknames.items():
+        full_names = candidates & primaries
+        if short in primaries and len(full_names) == 1:
+            (full,) = full_names
+            a, b = root(short), root(full)
+            parent[max(a, b)] = min(a, b)
+    return {atom: root(key) for atom, key in named.items()}
+
+
+def primary_subjects(conn: sqlite3.Connection, blocked: frozenset[str]) -> dict[str, str]:
+    """Bind primary names before book filtering without admitting excluded stories.
+
+    A row without a price can join a nickname to its full name. It cannot
+    contribute a candidate, a grade, or a common opponent to this map.
+    """
+    rows = conn.execute(
+        """SELECT m.atom_id, m.alias_subject_id, s.primary_entity
+           FROM market_atoms m LEFT JOIN atom_semantics s USING (atom_id)
+           WHERE m.is_sealed_eval = 0
+             AND m.story_cluster_id NOT IN (SELECT value FROM json_each(?))""",
+        (json.dumps(sorted(blocked - {None})),),
+    )
+    return subject_components((aid, alias, primary, None) for aid, alias, primary in rows)
 
 
 def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str, str]]:

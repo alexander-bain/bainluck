@@ -35,7 +35,6 @@ from .single_engine import (
     load_training_dataset,
     select_diverse_topk,
 )
-from .split_guard import subject_keys
 
 # ---------------------------------------------------------------------------
 # Statistical primitives
@@ -668,23 +667,16 @@ def _compute_slice_metrics(
     gk_y = [p[0] for p in gk_pairs]
     gk_s = [p[1] for p in gk_pairs]
 
+    subject_by_atom = engine.ranking_subjects(items)
+
     def _grade_counts(
         slice_rows: Sequence[tuple[MarketItem, ScoreOutput]],
     ) -> dict[str, Any]:
         counts = Counter(it.canonical_grade for it, _ in slice_rows)
         # Missing aliases are unknown, not evidence of distinct subjects.
-        subjects: list[set[str]] = []
-        n_known = 0
-        for it, _ in slice_rows:
-            names = subject_keys(it.alias_subject_id) | subject_keys(it.primary_entity)
-            if not names:
-                continue
-            n_known += 1
-            matches = [group for group in subjects if not names.isdisjoint(group)]
-            for group in matches:
-                names.update(group)
-                subjects.remove(group)
-            subjects.append(names)
+        known = [subject_by_atom[it.atom_id] for it, _ in slice_rows if it.atom_id in subject_by_atom]
+        n_known = len(known)
+        subjects = set(known)
         return {
             **{grade: counts[grade] for grade in _ORDINAL},
             "great_or_keep": counts["great"] + counts["keep"],

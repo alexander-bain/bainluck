@@ -29,7 +29,14 @@ from typing import Any
 
 from .gemini_adapter import has_number_literal
 from .schema import ComboCandidate, sha256_text
-from .split_guard import excluded_stories, subject_key, subject_keys
+from .split_guard import (
+    excluded_stories,
+    primary_subjects,
+    story_components,
+    subject_components,
+    subject_key,
+    subject_keys,
+)
 
 # ---------------------------------------------------------------------------
 # Copy-ban & lexical constants
@@ -228,6 +235,8 @@ def subject_tokens(member: dict[str, Any]) -> frozenset[str]:
     """
     cluster = member.get("_screen_cluster")
     extra = frozenset({"entity_cluster:" + cluster}) if cluster else frozenset()
+    if component := _bound_subject(member):
+        extra = extra | {"component:" + component}
     return extra | frozenset(
         token
         for key in ("alias_subject_id", "primary_entity")
@@ -907,6 +916,8 @@ def _excluded_json(conn):
 def _load_valid_atoms(
     conn: sqlite3.Connection, *, require_semantics: bool = False
 ) -> list[dict[str, Any]]:
+    excluded = excluded_stories(conn)
+    components = primary_subjects(conn, excluded)
     rows = conn.execute(
         """
         SELECT
@@ -939,11 +950,11 @@ def _load_valid_atoms(
                           AND s.model_version NOT LIKE 'tier1:development-%'))
         ORDER BY m.atom_id
         """,
-        (require_semantics, _excluded_json(conn), require_semantics),
+        (require_semantics, json.dumps(sorted(excluded - {None})), require_semantics),
     )
     if require_semantics:
-        return _frame_pool(rows)
-    out = [dict(r) for r in rows]
+        return _frame_pool(rows, components)
+    out = _bind_subjects([dict(r) for r in rows], components)
     return [
         a for a in out
         if not (
@@ -1425,7 +1436,7 @@ def _dot(a, b):
     return sum(map(operator.mul, a, b))
 
 
-def _frame_pool(rows):
+def _frame_pool(rows, components=None):
     """Admit only released frames with finite, compatible dense vectors.
 
     Never fill a missing semantic slot from the old title classifier. Holdouts,
@@ -1481,7 +1492,30 @@ def _frame_pool(rows):
         atoms.append(a)
     if len(versions) > 1:
         raise ValueError("Cannot compare frames across snapshots, models or dimensions")
-    return atoms
+    return _bind_subjects(atoms, components)
+
+
+def _bound_subject(atom):
+    # A copied frame with another atom id cannot inherit its template's identity.
+    binding = atom.get("_subject_binding")
+    return binding[1] if binding and binding[0] == atom["atom_id"] else None
+
+
+def _bind_subjects(atoms, components=None):
+    """Retain bridges even after a frame loses its twin or price comparison."""
+    subjects = subject_components(
+        (
+            a["atom_id"],
+            a.get("alias_subject_id"),
+            a.get("primary_entity"),
+            components.get(a["atom_id"]) if components is not None else _bound_subject(a),
+        )
+        for a in atoms
+    )
+    return [
+        dict(a, _subject_binding=(a["atom_id"], subjects.get(a["atom_id"])))
+        for a in atoms
+    ]
 
 
 def _cosine(a, b):
@@ -2110,9 +2144,9 @@ def _semantic_atoms(conn, development_panel=0):
 
     rows = development_rows(conn, size=development_panel)
     excluded = excluded_stories(conn)
-    return _frame_pool(
-        row
-        for row in rows
+    components = primary_subjects(conn, excluded)
+    eligible = (
+        row for row in rows
         if row["model_version"].startswith("tier1:development-")
         and row["is_sealed_eval"] == 0
         and row["story_cluster_id"] not in excluded
@@ -2122,6 +2156,7 @@ def _semantic_atoms(conn, development_panel=0):
         and row["p_market"] is not None
         and 0.002 <= row["p_market"] <= 0.998
     )
+    return _frame_pool(eligible, components)
 
 
 def _available_slots(conn, snapshot, development_panel):
@@ -2272,8 +2307,6 @@ def semantic_shortlist(
         if not atoms:
             return []
         if not development_panel:
-            from .split_guard import story_components
-
             if evidence is None:
                 _, components = story_components(conn)
             else:
@@ -2507,6 +2540,8 @@ def _rank_atoms(
     if len(all_atoms) < 2:
         return []
 
+    if any(not _bound_subject(a) for a in all_atoms):
+        all_atoms = _bind_subjects(all_atoms)
     atom_map = {a["atom_id"]: a for a in all_atoms}
     rep_atoms = _pick_representative_per_twin(all_atoms)
 
