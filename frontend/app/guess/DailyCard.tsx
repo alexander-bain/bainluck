@@ -39,8 +39,9 @@ import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
 import { DOTS, GameBoardWithGraphs, HOUSE_DOT } from "./DailyBoard";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { AdVisitorIdentity } from "./FirstScreenHero";
-import { AskAFriend, CountSurprise, FriendAsk, questionShareUrl, SurpriseSendRow } from "./OneQuestion";
+import { AskAFriend, CountSurprise, FriendAsk, questionShareUrl, SendRow } from "./OneQuestion";
 import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
+import { PinnedNext } from "./PinnedNext";
 import PureLuckFace from "./PureLuckFace";
 import { ReturnForecastCard } from "./ReturnForecastCard";
 import { SendTodaysGame } from "./SharePanel";
@@ -284,7 +285,7 @@ export function dailyCard(daily: Daily) {
           {askedPick !== null ? (
             <FriendAsk card={card} pick={askedPick} />
           ) : answersFirst ? (
-            <AdVisitorIdentity scoreAfter={adScoreAfterFive ? pack.perRound : null} clover={cloverOnCard} />
+            <AdVisitorIdentity gameDay={adGame ? pack.id : null} scoreAfter={adScoreAfterFive ? pack.perRound : null} clover={cloverOnCard} />
           ) : (
             aroundCard
           )}
@@ -418,6 +419,9 @@ export function dailyCard(daily: Daily) {
         onSent={cardSent}
       />
     );
+    // Someone who opened on a card usually has the privacy notice up for the whole game. On a short
+    // phone their answer goes above the scores and marks, so its percentage and the button both fit.
+    const answerFirst = opensOnCard ? " [@media(max-width:767px)_and_(max-height:700px)]:order-first" : "";
     const nextButton = (
       <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => next(0)} data-testid="next-button">
         {nextWord}
@@ -425,7 +429,7 @@ export function dailyCard(daily: Daily) {
     );
     return (
       <div className="px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4">
-        <div className="mx-auto max-w-md space-y-2">
+        <div className={`mx-auto max-w-md ${answerFirst ? "flex flex-col gap-2" : "space-y-2"}`}>
           {boardError && (
             <BoardErrorBanner
               error={boardError}
@@ -459,7 +463,7 @@ export function dailyCard(daily: Daily) {
           {adFirstCard && coinOn && askedPick === null && (
             <div className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3">{pureLuckIntro}</div>
           )}
-          <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
+          <section className={`${PANEL} space-y-3${answerFirst}`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
             {keptHere && (
               <p className="text-sm font-semibold text-text-primary" data-testid="kept-answer-note">
                 You already answered this one, from your friend&apos;s link.
@@ -500,14 +504,14 @@ export function dailyCard(daily: Daily) {
             )}
             {surprised && adGame && <CountSurprise round={pack.id} />}
             {sendSurprise ? (
-              <SurpriseSendRow
+              <SendRow
                 next={nextButton}
                 text={questionShareText(card, selfGuess)}
                 url={questionShareUrl(pack, selfGuess, adGame ? CARD_SURPRISE_TAG : ONE_QUESTION_PASSED_ON_TAG, game.index)}
                 onSent={cardSent}
               />
             ) : (
-              <div className={GAME_STICKY_CTA_CLASS} data-testid="next-button-sticky">
+              <PinnedNext testId="next-button-sticky">
                 {onToToday ? (
                   <a className={`${PRIMARY} flex items-center justify-center shadow-lg`} href={todaysGameAfterQuestion()} data-testid="todays-game-link">
                     Play today&apos;s game
@@ -515,7 +519,7 @@ export function dailyCard(daily: Daily) {
                 ) : (
                   nextButton
                 )}
-              </div>
+              </PinnedNext>
             )}
             {askedPick === null && sendCardOne}
             <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />

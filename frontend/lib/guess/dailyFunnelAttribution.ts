@@ -23,11 +23,14 @@ export const DAILY_FUNNEL_STEPS = [
   "card_4",
   "card_5",
   "five_card_result",
+  "five_card_continue",
   "five_card_share",
+  "card_6",
   "card_10",
   "card_15_finish",
   "board_posted",
   "share",
+  "results_card_share",
   "question_share",
   "five_card_app_seen",
   "five_card_app_tap",
@@ -59,6 +62,12 @@ const UTM_SAFE_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 let inMemoryUtm: DailyFunnelUtmTags | null = null;
 let inMemoryDeviceClass: DailyFunnelDeviceClass | null = null;
 const firedSteps = new Set<string>();
+const firedStepUtm = new Map<string, string>();
+
+function utmAttributionKey(utm: DailyFunnelUtmTags | null): string {
+  if (!utm) return "";
+  return `${utm.utm_source}|${utm.utm_medium}|${utm.utm_campaign}|${utm.utm_content}`;
+}
 
 function resolveApiBase(): string {
   const envBase =
@@ -163,7 +172,7 @@ export function captureDailyFunnelAttribution(
   return inMemoryUtm;
 }
 
-/** Card 6 counts only for the versions of what comes before it. The Daily funnel has no such step. */
+/** Preserved helper; `useDailyGame` now calls `recordDailyFunnelStep("card_6", ...)` directly. */
 export function recordCardSixForVersions(roundKey: string): void {
   const utm = inMemoryUtm ?? captureDailyFunnelAttribution();
   countVersionStep("card_6", roundKey, utm);
@@ -175,9 +184,16 @@ export function recordSurpriseForVersions(roundKey: string): void {
   countVersionStep("surprise", roundKey, utm);
 }
 
-/** Whether this page load has counted `step` for that day's cards. A reload starts over. */
+/**
+ * Whether this page load counted `step` for that day's cards under the current
+ * attribution. A reload starts over, and switching to a different ad link in the
+ * same tab no longer matches the earlier ad's counted result.
+ */
 export function dailyFunnelStepCounted(step: DailyFunnelStep, roundKey: string): boolean {
-  return firedSteps.has(`${roundKey}:${step}`);
+  const key = `${roundKey}:${step}`;
+  if (!firedSteps.has(key)) return false;
+  if (inMemoryUtm === null) return false;
+  return firedStepUtm.get(key) === utmAttributionKey(inMemoryUtm);
 }
 
 /**
@@ -187,11 +203,16 @@ export function dailyFunnelStepCounted(step: DailyFunnelStep, roundKey: string):
  */
 export function recordDailyFunnelStep(
   step: DailyFunnelStep,
-  options: { roundKey?: string; search?: string | null; viewportWidth?: number } = {},
+  options: { roundKey?: string; search?: string | null; viewportWidth?: number; versionStep?: string } = {},
 ): boolean {
   const roundKey = (options.roundKey || "daily").trim() || "daily";
   const dedupKey = `${roundKey}:${step}`;
-  if (firedSteps.has(dedupKey)) return false;
+  if (firedSteps.has(dedupKey)) {
+    // One page can send an ad's question and then a card. The funnel counts that page once, and each
+    // of the two tests still counts its own first send.
+    if (step === "question_share" && inMemoryUtm) countVersionStep(options.versionStep ?? step, roundKey, inMemoryUtm);
+    return false;
+  }
 
   const utm =
     options.search !== undefined
@@ -203,8 +224,10 @@ export function recordDailyFunnelStep(
   }
 
   firedSteps.add(dedupKey);
+  firedStepUtm.set(dedupKey, utmAttributionKey(utm));
   // For a visit that drew a version of a screen. Everyone else has drawn none, so this does nothing.
-  countVersionStep(step, roundKey, utm);
+  // `versionStep` is the name a test counts this step by, where it isn't the funnel's own.
+  countVersionStep(options.versionStep ?? step, roundKey, utm);
 
   if (typeof fetch !== "function") return false;
 
@@ -246,4 +269,5 @@ export function resetDailyFunnelAttributionForTests(): void {
   inMemoryUtm = null;
   inMemoryDeviceClass = null;
   firedSteps.clear();
+  firedStepUtm.clear();
 }

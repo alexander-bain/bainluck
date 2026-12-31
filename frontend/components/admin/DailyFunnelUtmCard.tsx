@@ -12,11 +12,21 @@ export interface DailyFunnelStepCounts {
   /** Card 2 answer locked in. Older days/servers leave it out (treated as 0). */
   card_2?: number;
   card_5: number;
+  /** Five-card checkpoint result shown to paid-ad visitors. */
+  five_card_result?: number | null;
+  /** Card 6 locked in on a visit that reached the five-card checkpoint result. */
+  five_card_continue?: number | null;
+  /** Single-card share sent from the five-card checkpoint result. */
+  five_card_share?: number | null;
+  /** Card 6 answer locked in (first card of Round 2). */
+  card_6?: number | null;
   card_10: number;
   card_15_finish: number;
   board_posted: number;
   /** Completed share or link copy from Daily results, separate from board_posted. */
   share?: number;
+  /** Single highlight card shared from the 15-card results screen (null until wired). */
+  results_card_share?: number | null;
   /** Card 1 sent to a friend on its own. */
   question_share?: number;
   /** The "Get the app" line under the five-card score came on screen (Apple devices only). */
@@ -69,6 +79,23 @@ export interface DailyFunnelPerCardDropoff {
   untracked_days?: string[];
 }
 
+export interface DailyFunnelCheckpointBridge {
+  stage_1_five_card: {
+    five_card_completion_rate: number | null;
+    round_2_continuation_from_five_card_result: number | null;
+    round_2_continuation_from_card_5: number | null;
+    round_2_survival_rate: number | null;
+    five_card_share_rate: number | null;
+    measured_days: number;
+  };
+  stage_2_fifteen_card: {
+    full_finish_from_card_5: number | null;
+    full_finish_from_card_6: number | null;
+    results_total_share_rate: number | null;
+    measured_days: number;
+  };
+}
+
 export interface DailyFunnelCampaignRow {
   utm_source: string;
   utm_medium: string;
@@ -76,7 +103,9 @@ export interface DailyFunnelCampaignRow {
   utm_content: string;
   device_class: string;
   counts: DailyFunnelStepCounts;
+  tracked_steps?: Array<keyof DailyFunnelStepCounts>;
   rates: DailyFunnelConversionRates;
+  checkpoint_bridge?: DailyFunnelCheckpointBridge;
 }
 
 export interface DailyFunnelDayRow {
@@ -84,6 +113,7 @@ export interface DailyFunnelDayRow {
   counts: DailyFunnelStepCounts;
   capped: boolean;
   tracked_steps?: Array<keyof DailyFunnelStepCounts>;
+  checkpoint_bridge?: DailyFunnelCheckpointBridge;
 }
 
 export interface DailyFunnelUtmData {
@@ -91,7 +121,9 @@ export interface DailyFunnelUtmData {
   start_day: string;
   end_day: string;
   summary_totals: DailyFunnelStepCounts;
+  tracked_steps?: Array<keyof DailyFunnelStepCounts>;
   conversion_rates: DailyFunnelConversionRates;
+  checkpoint_bridge?: DailyFunnelCheckpointBridge;
   per_card_dropoff?: DailyFunnelPerCardDropoff;
   rows: DailyFunnelCampaignRow[];
   /** One row for each ad, all devices together (#15273). A server from before it leaves it out. */
@@ -195,6 +227,8 @@ const STEP_META: ReadonlyArray<{
   { key: "card_1", label: "Card 1", shortLabel: "C1", fromPrevKey: "landing_to_card_1" },
   { key: "card_2", label: "Card 2", shortLabel: "C2", fromPrevKey: "card_1_to_card_2" },
   { key: "card_5", label: "Card 5", shortLabel: "C5", fromPrevKey: "card_2_to_card_5" },
+  { key: "five_card_continue", label: "5-Card Continue", shortLabel: "5C cont." },
+  { key: "card_6", label: "Card 6", shortLabel: "C6" },
   { key: "card_10", label: "Card 10", shortLabel: "C10", fromPrevKey: "card_5_to_card_10" },
   {
     key: "card_15_finish",
@@ -214,6 +248,7 @@ const STEP_META: ReadonlyArray<{
     shortLabel: "Share",
     fromPrevKey: "finish_to_share",
   },
+  { key: "results_card_share", label: "Results Card Share", shortLabel: "Card sh." },
   { key: "question_share", label: "Question Sent", shortLabel: "Ask" },
   { key: "five_card_app_seen", label: "App Line Seen", shortLabel: "App seen" },
   { key: "five_card_app_tap", label: "App Line Tap", shortLabel: "App tap" },
@@ -476,6 +511,27 @@ function stepLabel(step: string): string {
 function formatPct(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "—";
   return `${value.toFixed(1)}%`;
+}
+
+/**
+ * Format a raw funnel count while distinguishing untracked/unwired cells ("n/a")
+ * from genuinely measured zeros ("0"). When an older server omits `tracked_steps`,
+ * fall back to displaying explicit numeric counts (with `null` still shown as "n/a").
+ */
+function formatRawStepCount(
+  counts: DailyFunnelStepCounts,
+  key: keyof DailyFunnelStepCounts,
+  trackedSteps?: ReadonlyArray<keyof DailyFunnelStepCounts>,
+): { text: string; tracked: boolean; numeric: number } {
+  const raw = counts[key];
+  if (raw === null) {
+    return { text: "n/a", tracked: false, numeric: 0 };
+  }
+  const numeric = typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
+  if (Array.isArray(trackedSteps) && !trackedSteps.includes(key) && numeric === 0) {
+    return { text: "n/a", tracked: false, numeric: 0 };
+  }
+  return { text: numeric.toLocaleString(), tracked: true, numeric };
 }
 
 export default function DailyFunnelUtmCard({
@@ -858,6 +914,108 @@ export default function DailyFunnelUtmCard({
             )}
           </div>
 
+          {data.checkpoint_bridge && (
+            <div
+              data-testid="daily-funnel-checkpoint-bridge"
+              className="rounded-xl border border-surface-border bg-surface-elevated p-3.5 sm:p-4 space-y-3"
+            >
+              <div>
+                <h4 className="text-sm font-bold text-text-primary">
+                  5-Card to 15-Card Checkpoint Scorecard
+                </h4>
+                <p className="text-[11px] text-text-secondary-strong">
+                  Matched tracked days only; untracked pre-upgrade steps show n/a instead of zero.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div className="rounded-lg border border-surface-border bg-surface-card p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-text-primary">Stage 1: 5-Card Landing</span>
+                    <span className="text-[10px] font-semibold tabular-nums text-text-secondary-strong">
+                      {data.checkpoint_bridge.stage_1_five_card.measured_days}d tracked
+                    </span>
+                  </div>
+                  <dl className="space-y-1 text-xs tabular-nums">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-text-secondary-strong">Card 5 / Landing</dt>
+                      <dd className="font-semibold text-text-primary">
+                        {data.checkpoint_bridge.stage_1_five_card.five_card_completion_rate == null
+                          ? "n/a"
+                          : formatPct(data.checkpoint_bridge.stage_1_five_card.five_card_completion_rate)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-text-secondary-strong">5-Card Continue / 5-Card Result</dt>
+                      <dd className="font-semibold text-text-primary">
+                        {data.checkpoint_bridge.stage_1_five_card.round_2_continuation_from_five_card_result == null
+                          ? "n/a"
+                          : formatPct(data.checkpoint_bridge.stage_1_five_card.round_2_continuation_from_five_card_result)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-text-secondary-strong">Card 6 / Card 5</dt>
+                      <dd className="font-semibold text-text-primary">
+                        {data.checkpoint_bridge.stage_1_five_card.round_2_continuation_from_card_5 == null
+                          ? "n/a"
+                          : formatPct(data.checkpoint_bridge.stage_1_five_card.round_2_continuation_from_card_5)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-text-secondary-strong">Card 10 / Card 6</dt>
+                      <dd className="font-semibold text-text-primary">
+                        {data.checkpoint_bridge.stage_1_five_card.round_2_survival_rate == null
+                          ? "n/a"
+                          : formatPct(data.checkpoint_bridge.stage_1_five_card.round_2_survival_rate)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-text-secondary-strong">5-Card Share / 5-Card Result</dt>
+                      <dd className="font-semibold text-text-primary">
+                        {data.checkpoint_bridge.stage_1_five_card.five_card_share_rate == null
+                          ? "n/a"
+                          : formatPct(data.checkpoint_bridge.stage_1_five_card.five_card_share_rate)}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-text-primary">Stage 2: 15-Card Landing</span>
+                    <span className="text-[10px] font-semibold tabular-nums text-text-secondary-strong">
+                      {data.checkpoint_bridge.stage_2_fifteen_card.measured_days}d tracked
+                    </span>
+                  </div>
+                  <dl className="space-y-1 text-xs tabular-nums">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-text-secondary-strong">Finish / Card 5</dt>
+                      <dd className="font-semibold text-text-primary">
+                        {data.checkpoint_bridge.stage_2_fifteen_card.full_finish_from_card_5 == null
+                          ? "n/a"
+                          : formatPct(data.checkpoint_bridge.stage_2_fifteen_card.full_finish_from_card_5)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-text-secondary-strong">Finish / Card 6</dt>
+                      <dd className="font-semibold text-text-primary">
+                        {data.checkpoint_bridge.stage_2_fifteen_card.full_finish_from_card_6 == null
+                          ? "n/a"
+                          : formatPct(data.checkpoint_bridge.stage_2_fifteen_card.full_finish_from_card_6)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-text-secondary-strong">(Share + Card Share) / Finish</dt>
+                      <dd className="font-semibold text-text-primary">
+                        {data.checkpoint_bridge.stage_2_fifteen_card.results_total_share_rate == null
+                          ? "n/a"
+                          : formatPct(data.checkpoint_bridge.stage_2_fifteen_card.results_total_share_rate)}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              </div>
+            </div>
+          )}
+
           <DailyFunnelCreativeTable
             creatives={data.creatives}
             paidFlowSince={paidFlowSince}
@@ -868,11 +1026,15 @@ export default function DailyFunnelUtmCard({
           {/* Summary step funnel strip */}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
             {STEP_META.map((step) => {
-              const count = totals[step.key] ?? 0;
+              const formatted = formatRawStepCount(totals, step.key, data.tracked_steps);
+              const count = formatted.numeric;
               const pct = step.fromPrevKey
                 ? data.conversion_rates[step.fromPrevKey]
                 : null;
-              const barWidth = totals.landing > 0 || count > 0 ? Math.max(4, Math.round((count / maxStep) * 100)) : 0;
+              const barWidth =
+                formatted.tracked && (totals.landing > 0 || count > 0)
+                  ? Math.max(4, Math.round((count / maxStep) * 100))
+                  : 0;
               return (
                 <div
                   key={step.key}
@@ -883,8 +1045,12 @@ export default function DailyFunnelUtmCard({
                     {step.label}
                   </div>
                   <div className="mt-1 flex items-baseline justify-between gap-1">
-                    <span className="text-lg font-bold tabular-nums text-text-primary">
-                      {count.toLocaleString()}
+                    <span
+                      className={`text-lg font-bold tabular-nums ${
+                        formatted.tracked ? "text-text-primary" : "text-text-secondary"
+                      }`}
+                    >
+                      {formatted.text}
                     </span>
                     {step.fromPrevKey && (
                       <span className="rounded-full bg-surface-card px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-kit-accent">
@@ -977,11 +1143,19 @@ export default function DailyFunnelUtmCard({
                         <td className="px-2 py-2 capitalize text-text-secondary-strong">
                           {row.device_class}
                         </td>
-                        {STEP_META.map((step) => (
-                          <td key={step.key} className="px-2 py-2 text-right tabular-nums text-text-primary">
-                            {(row.counts[step.key] ?? 0).toLocaleString()}
-                          </td>
-                        ))}
+                        {STEP_META.map((step) => {
+                          const cell = formatRawStepCount(row.counts, step.key, row.tracked_steps);
+                          return (
+                            <td
+                              key={step.key}
+                              className={`px-2 py-2 text-right tabular-nums ${
+                                cell.tracked ? "text-text-primary" : "text-text-secondary"
+                              }`}
+                            >
+                              {cell.text}
+                            </td>
+                          );
+                        })}
                         <td className="px-2 py-2 text-right font-semibold tabular-nums text-kit-accent">
                           {formatPct(row.rates.landing_to_finish)}
                         </td>
@@ -1025,11 +1199,19 @@ export default function DailyFunnelUtmCard({
                             </span>
                           )}
                         </td>
-                        {STEP_META.map((step) => (
-                          <td key={step.key} className="px-2 py-1.5 text-right tabular-nums text-text-secondary-strong">
-                            {(d.counts[step.key] ?? 0).toLocaleString()}
-                          </td>
-                        ))}
+                        {STEP_META.map((step) => {
+                          const cell = formatRawStepCount(d.counts, step.key, d.tracked_steps);
+                          return (
+                            <td
+                              key={step.key}
+                              className={`px-2 py-1.5 text-right tabular-nums ${
+                                cell.tracked ? "text-text-secondary-strong" : "text-text-secondary"
+                              }`}
+                            >
+                              {cell.text}
+                            </td>
+                          );
+                        })}
                       </tr>
                     ))}
                   </tbody>

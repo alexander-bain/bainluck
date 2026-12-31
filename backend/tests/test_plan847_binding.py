@@ -667,6 +667,11 @@ class TestEndToEnd:
         """No virtual time: the worker's own final receipt fsync hangs for real. The owner
         must kill and reap its worker group and return inside the real 15 s constant."""
         rig = Rig(tmp_path, monkeypatch, virtual=False)
+        # Keep TOTAL = 15 s, real monotonic time, and every assertion intact, but give
+        # _reclaim 400 ms instead of 50 ms inside the 15 s wall: on loaded 2-vCPU CI runners
+        # late in a shard, SIGKILL + COW teardown of the forked pytest worker + scheduling
+        # can exceed the 48 ms window and return worker_reaped=False at 15.00 s (#17019).
+        monkeypatch.setattr(supervisor, 'OWNER_MARGIN', 0.4)
         real_fsync = os.fsync
         calls = {'n': 0}
 

@@ -1,26 +1,31 @@
 "use client";
 
 import { stepIsTaps, stepMax, stepScore, stepScoreLabel, totalPoints } from "@/lib/guess/engine";
+import { fiveCardScore } from "@/lib/guess/scoreBack";
 import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
 
 import { BoardErrorBanner } from "./BoardErrors";
 import { CardProgressMarks } from "./CardProgressMarks";
 import { buildChartData, GameChartsPair } from "./DailyBoard";
+import { CrowdResult, crowdToShow } from "./CrowdResult";
 import { Header } from "./DailyHeader";
 import { fiveCardResult } from "./FiveCardResult";
 import { GAME_STICKY_CTA_CLASS, PRIMARY } from "./playStyles";
 import { ReturnForecastCard } from "./ReturnForecastCard";
+import { SendScoreBack } from "./ScoreBack";
 import type { Daily } from "./useDailyGame";
 
 /** After every five cards: how that step went, and what comes next. */
 export function dailyStepEnd(daily: Daily) {
   if (daily.adFiveCards) return fiveCardResult(daily);
+  const beside = crowdToShow(daily);
+  if (beside) return <CrowdResult daily={daily} {...beside} />;
 
   const {
     pack, isLegacyPack, game, groupCode, boardError, returnSelfForecast, total, coin,
     returnForecastSyncPending, liveReturnForecast, effectiveReturnStage, chooseReturnSelfForecast,
     retryReturnForecastSync, loadBoard, leaveFailedGroup, step, ownEntryIdSet, visiblePeople, board,
-    boardSkills, leaveRound,
+    boardSkills, leaveRound, friendGame, packChanged,
   } = daily;
 
   const last = game.index + 1 >= total;
@@ -97,6 +102,10 @@ export function dailyStepEnd(daily: Daily) {
           <p className="-mt-2 text-center text-sm text-text-secondary" data-testid="next-round-instruction">
             {formatNextRoundInstruction(pack.steps[step + 1])}
           </p>
+        )}
+        {/* A friend who came from one sent card. Whoever sent it sees the two scores together. */}
+        {friendGame && step === 0 && !last && !isLegacyPack && !groupCode && !packChanged && game.here.length === 1 && (
+          <SendScoreBack pack={pack} score={fiveCardScore(pack, game.here[0])} label="Send your score back" />
         )}
         {!last && (() => {
           const chartData = buildChartData(pack, visiblePeople, board, game.index + 1, ownEntryIdSet, boardSkills);
