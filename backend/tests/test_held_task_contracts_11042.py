@@ -615,6 +615,107 @@ def test_a_failed_read_clears_nothing(monkeypatch, tmp_path, capsys):
     assert "FIXED since last run: 1" in said
 
 
+def _feed_run(monkeypatch, tmp_path, capsys):
+    """Offline ``--compare --save`` runs over one invented event and the feed it may be in."""
+    script = _audit_script()
+    monkeypatch.setattr(script, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(script, "check_missing_team_data", lambda *_a: None)
+
+    def run(event_id, feed_items, *, home="Marlow Owls", detail=0.50):
+        event = {"id": event_id, "home_team": home, "away_team": "Tarn Foxes", "sport": "pell", "status": "scheduled",
+                 "current_odds": {"home_probability": detail, "away_probability": 0.50}}
+        rest = {"home_team_futures": [], "away_team_futures": []}
+        monkeypatch.setattr(script, "api_get", lambda path, params=None: (
+            rest if path.endswith("/related-futures") else {"items": feed_items} if path == "/api/feed" else event))
+        monkeypatch.setattr(sys, "argv", ["audit", "--event-id", str(event_id), "--skip-grid", "--skip-llm", "--compare", "--save"])
+        script.main()
+        return capsys.readouterr().out, json.loads((tmp_path / "latest.json").read_text())
+
+    return run
+
+
+def _in_feed(event_id, home):
+    return {"data": {"id": event_id, "current_odds": {"home_probability": home}}}
+
+
+@pytest.mark.parametrize("feed", [
+    [_in_feed(i, 0.72) for i in range(1000, 1100)],  # a full feed without the event
+    [],
+    [_in_feed(321, None)],
+    [{"data": {"id": 321}}],
+])
+def test_an_event_the_feed_does_not_show_clears_nothing(monkeypatch, tmp_path, capsys, feed):
+    """The Checker's case: the event left the feed, and its mismatch read as fixed at 100."""
+    run = _feed_run(monkeypatch, tmp_path, capsys)
+    _, first = run(321, [_in_feed(321, 0.72)])
+    assert [f["check"] for f in first["findings"]] == ["feed_detail_mismatch"]
+
+    said, kept = run(321, feed)
+    assert kept == first and "Baseline NOT saved" in said and "partial:" in said
+    assert "FIXED" not in said and "NOT RECHECKED: 1" in said and "from last run" not in said
+
+    said, _ = run(321, [_in_feed(321, 0.72)])
+    assert "NEW findings" not in said and "Persistent: 1" in said
+    said, saved = run(321, [_in_feed(321, 0.50)])
+    assert "FIXED since last run: 1" in said and saved["health_score"] == 100
+
+
+def test_an_event_outside_the_feed_can_still_start_a_baseline(monkeypatch, tmp_path, capsys):
+    run = _feed_run(monkeypatch, tmp_path, capsys)
+    _, saved = run(321, [])
+    assert saved["unchecked"]["feed_detail_mismatch"] == "unavailable"
+    said, _ = run(321, [_in_feed(321, 0.72)])
+    assert "NEW findings" not in said and "Not comparable: 1" in said
+
+
+def test_the_same_kind_of_finding_on_another_event_is_not_persistent(monkeypatch, tmp_path, capsys):
+    """The Checker's case: another event with the same kind of mismatch read as unchanged."""
+    run = _feed_run(monkeypatch, tmp_path, capsys)
+    run(321, [_in_feed(321, 0.72)])
+    said, saved = run(654, [_in_feed(654, 0.72)], home="Pell Badgers")
+    assert "Persistent" not in said and "FIXED" not in said and "NEW findings" not in said
+    assert "NOT RECHECKED: 1" in said and "Not comparable: 1" in said and "from last run" not in said
+    assert saved["event_id"] == 654
+    said, _ = run(654, [_in_feed(654, 0.72)], home="Pell Badgers")
+    assert "Persistent: 1" in said
+
+
+def test_another_events_run_becomes_the_baseline_though_the_feed_lacks_it(monkeypatch, tmp_path, capsys):
+    run = _feed_run(monkeypatch, tmp_path, capsys)
+    run(321, [_in_feed(321, 0.72)])
+    _, saved = run(654, [])
+    assert saved["event_id"] == 654
+
+
+def test_a_missing_side_does_not_repair_the_sum(monkeypatch, tmp_path, capsys):
+    run = _feed_run(monkeypatch, tmp_path, capsys)
+    _, first = run(321, [_in_feed(321, 0.90)], detail=0.90)
+    assert [f["check"] for f in first["findings"]] == ["hero_probability_sum"]
+    said, kept = run(321, [_in_feed(321, 0.90)], detail=None)
+    assert kept == first and "FIXED" not in said and "NOT RECHECKED: 1" in said
+
+
+@pytest.mark.parametrize("empty", [{}, {"teams": []}, {"teams": [{"name": "Marlow Owls"}], "columns": []}])
+def test_an_empty_grid_clears_nothing(monkeypatch, empty):
+    script = _audit_script()
+    old = script.AuditReport(grid_league="pell")
+    old.add(script.AuditFinding("grid_fill_rate", "critical", "grid", "y", {"column": "Cup"}))
+    monkeypatch.setattr(script, "api_get", lambda *_a: empty)
+    now = script.AuditReport(grid_league="pell")
+    script.audit_championship_grid("golf", now, False)
+    said = now.summary(baseline=old.to_json())
+    assert "FIXED" not in said and "NOT RECHECKED: 1" in said and "incomplete" in now.unchecked.values()
+
+
+def test_two_clean_events_have_no_score_change_between_them(monkeypatch, tmp_path, capsys):
+    run = _feed_run(monkeypatch, tmp_path, capsys)
+    run(321, [_in_feed(321, 0.50)])
+    said, _ = run(654, [_in_feed(654, 0.50)])
+    assert "from last run" not in said
+    said, _ = run(654, [_in_feed(654, 0.50)])
+    assert "from last run" in said
+
+
 def test_another_event_is_not_the_last_one_repaired():
     script = _audit_script()
     old = script.AuditReport(event_id=1, grid_league="pell")

@@ -85,8 +85,8 @@ class AuditReport:
     grid_league: str = ""
     findings: list = field(default_factory=list)
     #: Checks, or whole categories, with no verdict or not all of them: ``skipped`` was
-    #: asked for, ``incomplete`` was not. A finding of theirs that is absent is unknown,
-    #: not fixed.
+    #: asked for, ``incomplete`` was not, ``unavailable`` had nothing to compare. A
+    #: finding of theirs that is absent is unknown, not fixed.
     unchecked: dict = field(default_factory=dict)
     #: Findings the judge was asked about and would not decide.
     undecided: list = field(default_factory=list)
@@ -98,8 +98,9 @@ class AuditReport:
         """Fingerprints this run and the last cannot settle between them: ``(gone, first)``.
 
         ``gone`` was found last time and is absent now with nobody having cleared it.
-        ``first`` is found now where the last run did not look. Neither is a fix or a
-        new fault (#11042).
+        ``first`` is found now where the last run did not look. Neither is a fix, a new
+        fault or a persistent one. Two events with the same kind of finding share a
+        fingerprint and not a finding, so theirs are in both sets (#11042).
         """
         now, before = set(self.unchecked), set(baseline.get("unchecked", {}))
         # Another event or league is another subject, not the same one repaired.
@@ -116,10 +117,13 @@ class AuditReport:
         undecided = {_fingerprint(f) for f in self.undecided}
         gone = {
             fp for fp, names in prev.items()
-            if fp not in curr and (names & (now | elsewhere) or fp in undecided)
+            if names & elsewhere or (fp not in curr and (names & now or fp in undecided))
         }
-        first = {fp for fp, names in curr.items() if fp not in prev and names & (before | elsewhere)}
+        first = {fp for fp, names in curr.items() if names & elsewhere or (fp not in prev and names & before)}
         return gone, first
+
+    def same_subject(self, baseline: dict) -> bool:
+        return baseline.get("event_id") == self.event_id and baseline.get("grid_league") == self.grid_league
 
     @property
     def critical_count(self):
@@ -162,7 +166,7 @@ class AuditReport:
         if self.unchecked or self.undecided:
             gaps = sorted(self.unchecked) + [f"{len(self.undecided)} undecided"] * bool(self.undecided)
             score_line += f"  (partial: {', '.join(gaps)} not fully checked)"
-        if baseline and not any(self.unverified(baseline)):
+        if baseline and self.same_subject(baseline) and not any(self.unverified(baseline)):
             prev_score = baseline.get("health_score", 100)
             delta = score - prev_score
             arrow = "↑" if delta > 0 else "↓" if delta < 0 else "→"
@@ -189,6 +193,7 @@ class AuditReport:
             unknown, first = self.unverified(baseline)
             fixed -= unknown
             new -= first
+            persistent -= unknown | first
             if unknown:
                 lines.append(f"❔ NOT RECHECKED: {len(unknown)} (this run could not confirm them either way)")
                 lines.append("")
@@ -418,10 +423,13 @@ def check_hero_probability_sanity(event_data: dict, report: AuditReport):
                 category="event_detail",
                 description="No probabilities available for hero card (current_odds and opening_odds both null)",
             ))
+            report.unchecked["hero_probability_sum"] = "unavailable"
             return
         hp, ap = ohp, oap
 
-    if hp is not None and ap is not None:
+    if hp is None or ap is None:
+        report.unchecked["hero_probability_sum"] = "unavailable"
+    else:
         total = hp + ap
         if abs(total - 1.0) > 0.05:
             report.add(AuditFinding(
@@ -455,7 +463,9 @@ def check_feed_vs_detail_consistency(event_data: dict, report: AuditReport):
             break
 
     if not feed_event:
-        return  # Event not in current feed, can't compare
+        # Not in the feed now, so there is nothing to compare and nothing is cleared.
+        report.unchecked["feed_detail_mismatch"] = "unavailable"
+        return
 
     feed_odds = feed_event.get("current_odds") or {}
     detail_odds = event_data.get("current_odds") or {}
@@ -463,7 +473,9 @@ def check_feed_vs_detail_consistency(event_data: dict, report: AuditReport):
     feed_hp = feed_odds.get("home_probability")
     detail_hp = detail_odds.get("home_probability")
 
-    if feed_hp is not None and detail_hp is not None:
+    if feed_hp is None or detail_hp is None:
+        report.unchecked["feed_detail_mismatch"] = "unavailable"
+    else:
         diff = abs(feed_hp - detail_hp)
         if diff > 0.05:  # >5pp difference
             report.add(AuditFinding(
@@ -1427,6 +1439,10 @@ def audit_championship_grid(league: str, report: AuditReport, verbose: bool):
     columns = grid_data.get("columns", [])
     col_labels = [c.get("label", c.get("key")) for c in columns]
 
+    if not teams or not columns:
+        # An empty grid has nothing wrong in it and nothing right either.
+        report.unchecked["grid"] = "incomplete"
+
     print(f"   {len(teams)} teams × {len(columns)} columns ({', '.join(col_labels)})")
     print(f"   Sources available: {', '.join(grid_data.get('sources_available', []))}")
 
@@ -1529,6 +1545,11 @@ Examples:
     undecided = {_fingerprint(f) for f in report.undecided}
     if args.save and "incomplete" in report.unchecked.values():
         print("Baseline NOT saved: a check did not finish, so the last baseline is kept")
+    elif last and last.get("event_id") == report.event_id and any(
+        report.unchecked.get(f.get("check")) == "unavailable" for f in last.get("findings", [])
+    ):
+        # An event leaves the feed on an ordinary day. Only a finding that rested on it holds the baseline.
+        print("Baseline NOT saved: an earlier finding had nothing to compare, so the last baseline is kept")
     elif last and undecided & set(last.get("fingerprints", [])):
         print("Baseline NOT saved: an earlier finding was left undecided, so the last baseline is kept")
     elif args.save:
