@@ -782,6 +782,7 @@ def test_a_skipped_twin_does_not_hold_back_a_decision(monkeypatch, tmp_path, cap
     monkeypatch.setattr(script, "check_missing_team_data", lambda *_a: None)
     monkeypatch.setattr(script, "check_label_clarity_llm", lambda *_a: None)
     monkeypatch.setattr(script, "check_cross_source_display_dupes", lambda *_a: None)
+    monkeypatch.setattr(script, "check_duplicate_display_labels", lambda *_a: None)
     monkeypatch.setenv("OPENAI_API_KEY", "offline")
     monkeypatch.setattr(sys, "argv", ["audit", "--event-id", "321", "--skip-grid", "--compare", "--save"])
     rows = [{"market_name": f"Cup {n}", "outcome_name": f"Ash {n}", "source": "s1", "outcome_id": n} for n in range(49)]
