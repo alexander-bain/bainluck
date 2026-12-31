@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: after, sha: 6e26db2c981c8faecce5d5a44df28c8f62b3c187 }
+          - { name: after, sha: 70821f4956a59e52e1f1555e09829bb24a0d6d78 }
     steps:
       - uses: actions/checkout@v6
         with: { path: tools-src, persist-credentials: false }
@@ -28,7 +28,8 @@ jobs:
       - run: |
           (cd site/frontend && npx next start -p 3199 > /tmp/next.log 2>&1 &)
           for i in $(seq 40); do curl -sf -o /dev/null http://localhost:3199/privacy && break; sleep 1; done
-          cd tools-src/frontend/e2e && (node scripts/scratch-opener.js || true)
+          cd tools-src/frontend/e2e && (node scripts/scratch-opener.js || true) && node scripts/scratch-next-clearance.js "$GITHUB_WORKSPACE/out"
+          node -e 'const r=require(process.env.GITHUB_WORKSPACE+"/out/rows.json");for(const s of [...new Set(r.map(x=>x.size))])console.log("::notice title="+s+"::"+r.filter(x=>x.size===s).map(x=>[x.set+x.card,x.kind,"n"+x.notice,"arrive="+x.onArrival,"top="+x.atTop,"any="+x.anyScroll,x.pin,"seen="+x.seenAtTop,"reach="+x.reachable,"side="+x.sideways,x.dismissed].join(" ")).join(" ; "))'
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "phones-${{ matrix.name }}", path: out, retention-days: 3 }

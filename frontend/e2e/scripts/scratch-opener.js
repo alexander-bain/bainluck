@@ -19,7 +19,7 @@ const read = () => {
 (async () => {
   const browser = await chromium.launch(); const rows = [];
   const links = { paid1: "utm_source=meta&utm_medium=paid&utm_campaign=livecheck&utm_content=x&opener=boston", paid2: "utm_source=meta&utm_medium=paid&utm_campaign=livecheck&utm_content=x&opener=boston", paid3: "utm_source=meta&utm_medium=paid&utm_campaign=livecheck&utm_content=x&opener=boston", friend: "c=invite&opener=boston&ask=1&utm_source=share&utm_content=ask_rival" };
-  for (const [w, h] of [[360, 540], [375, 553], [375, 667], [390, 844]]) await Promise.all(Object.entries(links).flatMap(([who, q]) => [SHORT, LONG].map(async (ctxText) => {
+  for (const [w, h] of [[360, 540], [375, 553], [375, 667], [390, 844], [844, 390]]) await Promise.all(Object.entries(links).flatMap(([who, q]) => [SHORT, LONG].map(async (ctxText) => {
     const ctx = await browser.newContext({ viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
     const page = await ctx.newPage(); const row = { size: `${w}x${h}`, who, long: ctxText === LONG };
     try {
@@ -33,6 +33,7 @@ const read = () => {
       await page.locator('[data-testid="ad-opener"] section button').first().click({ timeout: 20000 });
       await page.locator('[data-testid="ad-opener-play"]').waitFor({ timeout: 6000 }).catch(async () => { row.stuckOn = await page.evaluate(() => document.querySelector("main")?.innerText.replace(/\s+/g, " ").slice(0, 200)); await page.locator('[data-testid="ad-opener"] section button').first().click({ timeout: 3000 }); await page.locator('[data-testid="ad-opener-play"]').waitFor({ timeout: 6000 }); });
       await page.locator('[data-testid="consent-banner"]').waitFor({ timeout: 2500 }).catch(() => {});
+      row.first = await page.evaluate(() => { const lid = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0; const floor = innerHeight; const hid = ["ad-opener-verdict", "friend-compare"].filter((id) => { const e = document.querySelector(`[data-testid="${id}"]`); if (!e) return false; const r = e.getBoundingClientRect(); return r.top < lid - 1 || r.bottom > floor; }); return (hid.join("+") || "clear") + "@" + Math.round(scrollY); });
       // The site holds its notice back on this screen, so stand one in at the size measured on card 1.
       row.standIn = await page.evaluate(() => {
         if (document.querySelector('[data-testid="consent-banner"]')) return false;
