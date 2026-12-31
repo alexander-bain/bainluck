@@ -44,6 +44,7 @@ if __name__ == "__main__":
 from app.utils.derived_cu_field import (
     bare_letters,
     has_status_note,
+    listing_key,
     is_plain_text,
     is_vote_label,
     option_field_fault,
@@ -505,7 +506,12 @@ def _field(market, catalog, *, practice=False):
         names.add(key)
         meta[row["id"]] = entity
         rows.append(dict(row))
-    percents = served_percents(rows, raw_mass=market["raw_mass"] if contest else None)
+    percents = served_percents(
+        rows,
+        raw_mass=market["raw_mass"] if contest else None,
+        # The export leaves the venue's unpriced catch-all out. The display saw it.
+        no_bid_beside=bool(contest) and market.get("unpriced_catchall") is True,
+    )
     for row, percent in zip(rows, percents, strict=True):
         if type(row.setdefault("rendered_percent", percent)) is not int or (
             row["rendered_percent"] != percent
@@ -533,8 +539,7 @@ def _look_up(catalog, label, contest, name):
             if entity and contest.looks_up(label, domain, entity["kind"]):
                 found = entity
     # "The Tarn-Foxes" and "Tarn Foxes" are one contender listed twice.
-    words = tuple(w for w in re.findall(r"[^\W_]+", bare_letters(spelled).lower()) if w != "the")
-    return words or _key(label, name), found
+    return listing_key(spelled) or _key(label, name), found
 
 
 def _place(value):

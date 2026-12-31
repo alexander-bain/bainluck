@@ -276,6 +276,65 @@ def test_a_field_served_as_the_venue_priced_it_is_left_at_that():
     assert price_scale(rows, 0.97) == 1.0
 
 
+def beside_a_catchall(probs, names="abcdefghij"):
+    """What the site prints for a booked field whose catch-all nobody bids on."""
+    rows = [{"id": i + 1, "name": names[i], "probability": p, "kalshi_no_bid": False} for i, p in enumerate(probs)]
+    rows.append({"id": 99, "name": "zz", "probability": 0.01, "kalshi_no_bid": True, "ask_ceiling": 0.01})
+    normalize_display_probs(rows, question="Cup")
+    return json.loads(json.dumps(rows[:-1]))
+
+
+def test_a_field_beside_an_unpriced_catchall_gets_the_points_the_site_gives_it(catalog):
+    """The Checker's case: 0.344/0.333/0.313 is 35/33/31 on the site, and a row at a time it is 34/33/31."""
+    listed = [("Tarn Foxes", 0.344), ("Marlow Owls", 0.333), ("Pell Badgers", 0.313)]
+    for order in itertools.permutations(listed):
+        site = beside_a_catchall([p for _, p in order])
+        assert sorted(printed(site), reverse=True) == [35, 33, 31]
+        assert served_percents(site, raw_mass=0.99, no_bid_beside=True) == printed(site)
+        assert served_percents(site, raw_mass=0.99) == [rendered_percent(p) for _, p in order]
+
+        def field(points=None, **extra):
+            one = market(rows=list(order), raw_mass=0.99, **extra)
+            for row, shown in zip(one["outcomes"], points or [None] * 3):
+                row["kalshi_no_bid"] = False
+                if shown is not None:
+                    row["rendered_percent"] = shown
+            return one
+
+        bare = run(catalog, field(unpriced_catchall=True))["cards"]
+        assert bare and run(catalog, field(printed(site), unpriced_catchall=True))["cards"] == bare
+        assert refusal(catalog, field([rendered_percent(p) for _, p in order], unpriced_catchall=True)) == "stale_quote"
+        # With no catch-all the site allots nothing, and each row is rounded alone.
+        assert refusal(catalog, field(printed(site))) == "stale_quote"
+        assert run(catalog, field([rendered_percent(p) for _, p in order]))["cards"]
+
+
+def test_random_booked_fields_beside_a_catchall_match_the_site():
+    rng = random.Random(16813)
+    for _ in range(3000):
+        size = rng.randint(2, 7)
+        cuts = sorted(rng.sample(range(1, 990), size - 1))
+        # Under a hundred the site allots what there is. Over it, it scales the field as ever.
+        probs = [(b - a) / 1000 for a, b in zip([0, *cuts], [*cuts, rng.randint(max(cuts) + 1, 1080)])]
+        rng.shuffle(probs)
+        site = beside_a_catchall(probs)
+        assert served_percents(site, raw_mass=round(sum(probs), 6), no_bid_beside=True) == printed(site), probs
+
+
+def test_a_catchall_changes_nothing_where_no_book_is_recorded():
+    """The site allots this way only for a field with recorded books."""
+    rows = [{"id": i + 1, "name": n, "probability": p} for i, (n, p) in enumerate(zip("abc", (0.344, 0.333, 0.313)))]
+    assert served_percents(rows, raw_mass=0.99, no_bid_beside=True) == served_percents(rows, raw_mass=0.99) == [34, 33, 31]
+    # One recorded book is enough for the site, unless a row without one sits at the floor.
+    for floor_row in (False, True):
+        half = [{"id": i + 1, "name": n, "probability": p, **({"kalshi_no_bid": False} if i else {})}
+                for i, (n, p) in enumerate(zip("abc", (0.01, 0.526, 0.456) if floor_row else (0.344, 0.333, 0.313)))]
+        site = json.loads(json.dumps(half)) + [{"id": 99, "name": "zz", "probability": 0.01, "kalshi_no_bid": True}]
+        normalize_display_probs(site, question="Cup")
+        assert served_percents(half, raw_mass=0.99, no_bid_beside=True) == printed(site[:-1])
+        assert printed(site[:-1]) == ([1, 53, 46] if floor_row else [35, 33, 31])
+
+
 @pytest.mark.parametrize("lost", ["bid", "ask"])
 def test_half_a_book_is_counted_as_no_book(lost):
     one = market()
@@ -504,6 +563,8 @@ def test_one_clear_range_among_names_refuses_the_field(catalog, row):
     "Ash Crows O.d.d.s", "Ash Crows DNF", "Ash Crows 2nd", "Ash Crows doubtful", "Ash Crows disqualified",
     "Ash Crows beats Elm Moths", "Ash Crows clinches", "Ash Crows questionable", "Ash Crows repeats", "Ash Crows seeded",
     "Ash Crows retiring", "Ash Crows x Elm Moths", "Ash Crows MC", "Ash Crows CUT", "Ash Crows T2", "Reigning Ash Crows",
+    "Ash Crows withdrawn", "Ash Crows retired", "Ash Crows has withdrawn", "Ash Crows was eliminated", "Ash Crows eliminated",
+    "Ash Crows - withdrawn", "Ash Crows injured", "Ash Crows dropped out",
 ])
 def test_a_note_on_how_a_contender_is_doing_refuses_the_field(catalog, name):
     rows = [("Tarn Foxes", 0.40), ("Marlow Owls", 0.30), (name, 0.30)]
@@ -518,6 +579,26 @@ def test_a_name_that_only_looks_like_a_note_or_a_range_is_still_a_name(catalog, 
     rows = [(name, 0.40), ("Marlow Owls", 0.30), ("Pell Badgers", 0.20), ("Ash Crows", 0.10)]
     prompts = [c["prompt"] for c in run(catalog, market(rows=rows))["cards"]]
     assert f"{name} will not win the 2031 Pro Football title" in prompts
+
+
+@pytest.mark.parametrize("one, two", [
+    ("J.J. Quill", "JJ Quill"), ("A. J. Quill", "A.J. Quill"), ("Ada Quill", "Ada Quill Jr."), ("Ada Quill Junior", "Ada Quill Jr"),
+    ("Ada Quill-Stone", "Ada Quill Stone"), ("S\u00f8ren Quill", "Soren Quill"), ("Pawe\u0142 Quill", "Pawel Quill"),
+    ("Lake Comets", "Lake Comets FC"), ("Zoe Quill", "Zo\u00eb Quill"), ("The Lake Comets", "Lake Comets"),
+])
+@pytest.mark.parametrize("swap", [False, True])
+def test_one_contender_who_may_be_listed_twice_refuses_the_field(catalog, one, two, swap):
+    """Nobody is assumed to be one person. A card cannot tell, so there is no card."""
+    pair = [two, one] if swap else [one, two]
+    rows = [(pair[0], 0.42), (pair[1], 0.32), ("Cedar Wrens", 0.26)]
+    assert refusal(catalog, market(rows=rows)) == "ambiguous_entity"
+
+
+@pytest.mark.parametrize("one, two", [("Ada Quill", "Ava Quill"), ("J. Quill", "K. Quill"), ("Ada Quill", "Ada Stone"),
+                                      ("Lake Comets", "Lake Comets United")])
+def test_two_contenders_with_near_names_are_both_kept(catalog, one, two):
+    rows = [(one, 0.42), (two, 0.32), ("Cedar Wrens", 0.26)]
+    assert f"{one} will not win the 2031 Pro Football title" in [c["prompt"] for c in run(catalog, market(rows=rows))["cards"]]
 
 
 # --- the sentences -----------------------------------------------------------------

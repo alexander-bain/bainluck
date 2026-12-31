@@ -21,6 +21,7 @@ from app.utils.graded_card import rendered_percent
 from app.utils.outcome_display import (
     _VENUE_FLOOR_PRICE,
     _allocate_whole_percents,
+    is_venue_floor_price,
 )
 
 #: The API serves probabilities rounded to eight places (``normalize_display_probs``).
@@ -94,7 +95,7 @@ def _floor_legs(rows: Sequence[dict[str, Any]], raw_mass: float) -> tuple[frozen
 
 
 def served_percents(
-    rows: Sequence[dict[str, Any]], *, raw_mass: float | None = None
+    rows: Sequence[dict[str, Any]], *, raw_mass: float | None = None, no_bid_beside: bool = False
 ) -> list[int]:
     """The whole percentages the API prints for these served probabilities.
 
@@ -110,8 +111,29 @@ def served_percents(
     field has one answer: whether a leg is at the floor is worked out from ``raw_mass``
     and the recorded books, never from the percentages somebody supplied.
 
-    A field that does not come to one was served unscaled, one row at a time.
+    A field that does not come to one was served unscaled, one row at a time. The one
+    exception is the display's own: a field with recorded books and a row nobody bids on
+    (``no_bid_beside``, the venue's unpriced catch-all, which the export leaves out). The
+    display gives its priced rows ``floor(mass * 100)`` points by largest remainder, the
+    larger price first on a tie, so 0.344/0.333/0.313 prints 35/33/31.
     """
+    probs = [float(row["probability"]) for row in rows]
+    mass = math.fsum(probs)
+    if (
+        no_bid_beside
+        and len(rows) >= 2
+        and any("kalshi_no_bid" in row for row in rows)
+        and not any("kalshi_no_bid" not in row and is_venue_floor_price(p) for row, p in zip(rows, probs))
+        # A field the display scaled comes to one, give or take its rounding. It is not this.
+        and 0 < mass < 1 - served_mass_tolerance(len(rows))
+    ):
+        return _allocate_whole_percents(
+            list(rows),
+            [p * 100 for p in probs],
+            [False] * len(rows),
+            math.floor(mass * 100 + 1e-10),
+            prefer_larger_on_tie=True,
+        )
     floors, scaled = _floor_legs(rows, raw_mass) if raw_mass else (frozenset(), True)
     whole = _allocate(rows, floors) if scaled else None
     return whole or [rendered_percent(row["probability"]) for row in rows]
@@ -128,6 +150,32 @@ def plain_name(name: str) -> str:
     """
     text = unicodedata.normalize("NFC", name)
     return " ".join(text.replace("\u2019", "'").replace("\u02bc", "'").split())
+
+
+_SAME_LETTER = str.maketrans({"\u00f8": "o", "\u0142": "l", "\u0111": "d", "\u00f0": "d", "\u00e6": "ae", "\u0153": "oe", "\u0131": "i"})
+_NAME_AFFIX = frozenset({"jr", "junior", "sr", "senior", "fc", "cf", "sc", "afc"})
+
+
+def listing_key(name: str) -> tuple[str, ...]:
+    """What two rows for one contender share, however each is spelled. It refuses, never joins.
+
+    "J.J. Vale" and "JJ Vale", "Ari Vale" and "Ari Vale Jr.", "S\u00f8ren" and "Soren", or
+    "Lake Comets" and "Lake Comets FC" may be one contender listed twice, or two. No card
+    can tell which, so a field with both is refused. No fact is looked up by this key.
+    """
+    letters = bare_letters(plain_name(name)).lower().translate(_SAME_LETTER)
+    words = [w for w in re.findall(r"[^\W_]+", letters) if w != "the"]
+    key: list[str] = []
+    initials = False
+    for i, word in enumerate(words):
+        if i and word in _NAME_AFFIX:
+            continue
+        if len(word) == 1 and initials:
+            key[-1] += word  # "J. J." is "JJ"
+        else:
+            key.append(word)
+        initials = len(word) == 1
+    return tuple(key)
 
 
 def bare_letters(text: str) -> str:
@@ -654,7 +702,8 @@ _CLEAR_RANGE_RE = re.compile(
 _STATUS_NOTE = re.compile(
     r"\s(?:ML|ATS|DNF|DNS|DQ|WD|MC|CUT|KO|TKO|T\d+)$"
     r"|(?i:\s(?:has won|have won|by k\.?o\.?|by decision|long ?shot|fav\w*|\d+(?:st|nd|rd|th)|doubtful|"
-    r"disqualified|questionable|probable|clinch(?:es|ed)|repeats|seeded|unseeded|retiring|withdrew)$)"
+    r"disqualified|questionable|probable|clinch(?:es|ed)|repeats|seeded|unseeded|retiring|withdrew|"
+    r"withdrawn|withdraws|retired|retires|eliminated|injured|suspended|scratched|dropped out|pulled out)$)"
     r"|(?i:\s(?:beats|defeats|def\.?|x)\s)"
     r"|\([^)]*\)\s*$|[*\u2020\u2021]"
 )
