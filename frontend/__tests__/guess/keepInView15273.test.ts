@@ -38,6 +38,23 @@ describe("#15273: how far the page moves so an ad visitor's answers can be tappe
     expect(scrollToShow([{ top: 410, bottom: 440 }], 300, CLEAR)).toBe(0);
   });
 
+  it("moves for a covered name, though enough of its button shows to tap", () => {
+    // Card 6 under the score bar at 360 by 540: 55 of the button's 80 pixels show, and its name is at the foot.
+    const clear = { top: 69, bottom: 400.5 };
+    const button = { top: 345.5, bottom: 425 };
+    const name = { top: 392, bottom: 409 };
+    expect(scrollToShow([button], 85, clear)).toBe(0);
+    const by = scrollToShow([button], 85, clear, [name]);
+    expect(name.bottom - by).toBeLessThanOrEqual(clear.bottom);
+    // The bar gives up the air above it and no more.
+    expect(85 - by).toBeGreaterThanOrEqual(clear.top);
+    // With room above, the whole button comes up, as for any other.
+    expect(scrollToShow([button], 200, clear, [name])).toBe(Math.round(425 + VIEW_MARGIN_PX - 400.5));
+    // A name that shows moves nothing, and what must stay is never pushed off for one.
+    expect(scrollToShow([button], 85, clear, [{ top: 383, bottom: 400 }])).toBe(0);
+    expect(scrollToShow([button], 69, clear, [name])).toBe(0);
+  });
+
   it("does nothing with nothing to show, or no clear area", () => {
     expect(scrollToShow([], 300, CLEAR)).toBe(0);
     expect(scrollToShow([{ top: 500, bottom: 500 }], 300, CLEAR)).toBe(0);
@@ -106,6 +123,21 @@ describe("#15273: what part of the screen is clear, measured on the page", () =>
     expect(clearArea(document, 553)).toEqual({ top: 57, bottom: 496 });
     nav.style.position = "static";
     expect(clearArea(document, 553)).toEqual({ top: 57, bottom: 553 });
+  });
+
+  it("reads an answer's lines from inside its button", () => {
+    phone();
+    const bar = put('<section data-testid="five-card-bar"></section>');
+    const answer = put('<button data-testid="tap-3"><span>🎬</span><span>Name</span></button>');
+    const [picture, name] = Array.from(answer.children);
+    at(bar, 200, 256);
+    at(answer, 390, 470);
+    at(picture, 400, 432);
+    at(name, 436, 456);
+    const move = () => scrollToShowOnPage(document, 553, '[data-testid^="tap-"]', '[data-testid="five-card-bar"]');
+    expect(move()).toBe(470 + VIEW_MARGIN_PX - 446);
+    at(name, 426, 446);
+    expect(move()).toBe(0);
   });
 
   it("says whether something shows clear of the bars now", () => {
