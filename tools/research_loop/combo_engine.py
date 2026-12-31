@@ -274,9 +274,16 @@ _SHARED_NICKNAMES = frozenset({
 _LEAGUE_ALIASES = frozenset({"nfl", "nba", "mlb", "nhl"})
 
 
+def _without_article(name):
+    """"the Comets" is the bare nickname, not a longer name."""
+    return re.sub(r"^\s*the\s+(?=\S)", "", name, flags=re.IGNORECASE)
+
+
 def _is_ambiguous(name, alias):
     primary = _subject_name(name)
-    return primary in _AMBIGUOUS_SPELLINGS or (primary != alias and len(_name_words(name)) < 2)
+    return primary in _AMBIGUOUS_SPELLINGS or (
+        primary != alias and len(_name_words(_without_article(name))) < 2
+    )
 
 
 def _alias_role(member):
@@ -312,7 +319,7 @@ def _alias_role(member):
 
 def _link_keys(member):
     """The only keys that may claim two members share a subject."""
-    name = str(member.get("primary_entity") or "")
+    name = _without_article(str(member.get("primary_entity") or ""))
     primary = _subject_name(name)
     # One letter names nothing by itself: C, C++ and C# are three languages.
     if not primary or primary in _NO_SUBJECT or primary in _SHARED_NICKNAMES:
@@ -343,18 +350,25 @@ def _story(member):
     The stored cluster is also the split between development and sealed rows, so it
     joins on any shared alias and every market that names one league is one cluster.
     That keeps the split safe and is left alone. Inside such a cluster two clubs are
-    two stories; one club, however its markets are worded, is still one.
+    two stories, told apart by the nickname that ends a full name: no two clubs of one
+    of these leagues share it, however the place before it is spelled. A name that is
+    only a place, only a nickname or an abbreviation could be the other club, so it
+    stays in the league's story.
     """
     cluster = member.get("story_cluster_id")
-    primary = _subject_name(member.get("primary_entity"))
+    name = _without_article(str(member.get("primary_entity") or ""))
+    words = re.findall(r"[^\W_]+", name)
     if (
-        cluster
-        and _subject_name(member.get("alias_subject_id")) in _LEAGUE_ALIASES
-        and primary not in _NO_SUBJECT
-        and primary not in _LEAGUE_ALIASES
+        not cluster
+        or _subject_name(member.get("alias_subject_id")) not in _LEAGUE_ALIASES
+        or len(words) < 2
+        or any(w.isupper() and 1 < len(w) < 4 for w in words)
     ):
-        return f"{cluster}|{primary}"
-    return cluster
+        return cluster
+    nickname = words[-1].casefold()
+    if nickname == "sox":
+        nickname = words[-2].casefold() + nickname
+    return f"{cluster}|{re.sub(r'e?s$', '', nickname)}"
 
 
 def subject_tokens(member: dict[str, Any]) -> frozenset[str]:
@@ -382,6 +396,8 @@ def _subject(member):
 _OTHER_FORMS = {
     "sixers": "76ers", "niners": "49ers", "wolves": "timberwolves", "canes": "hurricanes", "habs": "canadiens",
     "dubs": "warriors", "philly": "philadelphia", "barca": "barcelona",
+    # one place spelled two ways
+    "st": "saint", "ste": "sainte", "mt": "mount", "ft": "fort", "n": "north", "s": "south", "e": "east", "w": "west",
 }
 
 
@@ -644,6 +660,12 @@ def forbidden_pair(
 
     sc_a, sc_b = _story(a), _story(b)
     if sc_a and sc_b and sc_a == sc_b:
+        return True, "same_story_cluster"
+    # Inside one stored cluster both names have to be full, and neither the other's short form.
+    cluster = a.get("story_cluster_id")
+    if cluster and cluster == b.get("story_cluster_id") and (
+        cluster in (sc_a, sc_b) or not _distinct_subjects([a, b])
+    ):
         return True, "same_story_cluster"
 
     pg_a = a.get("parent_group_id")

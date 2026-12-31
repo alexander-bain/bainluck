@@ -9,7 +9,13 @@ import random
 import pytest
 
 from app.utils import derived_cu_review as review
-from app.utils.derived_cu_field import option_field_fault, read_contest, series_key, served_percents
+from app.utils.derived_cu_field import (
+    option_field_fault,
+    price_scale,
+    read_contest,
+    series_key,
+    served_percents,
+)
 from app.utils.graded_card import rendered_percent
 from app.utils.outcome_display import normalize_display_probs
 from scripts import stage_derived_cu_candidates as staging
@@ -239,6 +245,56 @@ def test_one_book_has_one_answer_in_every_order(catalog, probs, booked_answer, b
             by_id[one["outcomes"][i]["id"]]["rendered_percent"] += 1
             by_id[one["outcomes"][j]["id"]]["rendered_percent"] -= 1
             assert refusal(catalog, wrong) == "stale_quote"
+
+
+@pytest.mark.parametrize(
+    "probs, scale",
+    [
+        ((0.50, 0.28, 0.16, 0.01), 1.0),  # under one without the cent: left alone
+        ((0.50, 0.30, 0.24, 0.01), 1.04),  # scaled, with the cent outside the divisor
+        ((0.42, 0.30, 0.20, 0.12), 1.04),
+        ((0.40, 0.30, 0.18, 0.08), 0.96),
+    ],
+)
+def test_a_quote_is_compared_with_the_venues_own_price(catalog, probs, scale):
+    """The Checker's case: a field the site never scaled was multiplied by its mass, off its own book."""
+    one, _ = booked(probs, books=False)
+    assert price_scale(one["outcomes"], one["raw_mass"]) == pytest.approx(scale)
+    for i in range(3):
+        for order in itertools.permutations(range(4)):
+            near, off = (json.loads(json.dumps({**one, "outcomes": [one["outcomes"][k] for k in order]})) for _ in "ab")
+            assert "price_outside_quote" not in run(catalog, near)["rejected_markets"]
+            for row in off["outcomes"]:
+                if row["id"] == one["outcomes"][i]["id"]:
+                    row.update(bid=round(probs[i] - 0.03, 6), ask=round(probs[i] - 0.02, 6))
+            assert refusal(catalog, off) == "price_outside_quote"
+
+
+def test_a_field_served_as_the_venue_priced_it_is_left_at_that():
+    rows = [{"probability": p} for p in (0.50, 0.30, 0.17)]
+    assert price_scale(rows, 0.97) == 1.0
+
+
+@pytest.mark.parametrize("lost", ["bid", "ask"])
+def test_half_a_book_is_counted_as_no_book(lost):
+    one = market()
+    del one["outcomes"][2][lost]
+    assert staging.evidence_gaps([one])["no_book"] == 1 and staging.evidence_gaps([market()])["no_book"] == 0
+
+
+@pytest.mark.parametrize("league", ["NHL", "Pro Hockey", "MLS", "WNBA", "NBA", "Pro Basketball"])
+@pytest.mark.parametrize("side", ["Eastern", "Western"])
+def test_a_conference_belongs_to_its_own_league(catalog, league, side):
+    """The Checker's case: every conference counted as basketball, so one league took two places."""
+    names = [f"{league}: 2031 Champion", f"{league}: 2031 {side} Conference Champion"]
+    names += [f"{w} Cup" for w in ("Ash", "Bay", "Cedar", "Dell", "Elm", "Fen", "Glen", "Hill")]
+    markets = [market(mid=n, name=name, domain="sports") for n, name in enumerate(names, 1)]
+    series = {m["id"]: series_key(m["name"]) for m in markets}
+    assert series[1] == series[2] and len(set(series.values())) == 9
+    batch = review.review_batch(run(catalog, *markets)["cards"], max_derived_per_run=30, synthetic=False, series_by_market=series)
+    assert len(batch["drafts"]) == 9
+    # With no league named, nobody can say whose conference it is.
+    assert read_contest(f"2031 {side} Conference Championship Winner") is None
 
 
 def test_a_ten_cent_spread_is_wide_at_every_price(catalog):
@@ -721,7 +777,10 @@ def test_one_person_under_two_worlds_is_refused_at_load(tmp_path):
         ("2031 Men's Harbour Open Winner", "2032 Women\u2019s Harbour Open Winner"),
         ("EPL: 2031 Champion", "English Premier League: 2031 Champion"),
         ("EPL: 2031 Champion", "Premier League Trophy"),
-        ("NBA: 2031 Champion", "2031 Western Conference Championship Winner"),
+        ("MLS: 2031 Champion", "2031 MLS Cup Winner"),
+        ("UEFA Europa League: 2031 Champion", "2031 Europa League Trophy Winner"),
+        ("UEFA Conference League: 2031 Champion", "2031 Conference League Trophy Winner"),
+        ("World Juniors: 2031 Champion", "2031 World Junior Championship Winner"),
         ("NCAA Football: 2031 National Champion", "2031 Rose Bowl Winner"),
         ("SAG Awards 2031: Best Actor Winner", "Actor Awards 2031: Best Actress Winner"),
         ("Grammys 2031: Best New Artist Winner", "Grammy Awards 2031: Best Rap Song Winner"),

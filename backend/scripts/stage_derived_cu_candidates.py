@@ -47,6 +47,7 @@ from app.utils.derived_cu_field import (
     is_vote_label,
     option_field_fault,
     plain_name,
+    price_scale,
     read_contest,
     served_mass_tolerance,
     served_percents,
@@ -368,6 +369,7 @@ def _check_quotes(market, rows):
     if total > 1.02 or (abs(total - 1) > 0.02 and abs(total - raw) > 0.001):
         raise ValueError("invalid_evidence")
     no_bid = set()
+    scale = price_scale(rows, raw)
     for row in rows:
         age = row["quote_age_hours"]
         if not _number(age) or age < 0:
@@ -384,7 +386,7 @@ def _check_quotes(market, rows):
         if ask is None or ask <= bid or _gap(ask, bid) >= _MAX_SPREAD:
             raise ValueError("wide_quote")
         # The price must be one this book could have given.
-        price = row["probability"] * market["raw_mass"]
+        price = row["probability"] * scale
         if _gap(bid, price) > 0.01 or _gap(price, ask) > 0.01:
             raise ValueError("price_outside_quote")
     if _gap(math.fsum(r["probability"] for r in rows if r["id"] in no_bid), 0) > _MAX_NO_BID_MASS:
@@ -717,7 +719,7 @@ def evidence_gaps(markets):
         gaps["markets"] += 1
         gaps["no_raw_mass"] += "raw_mass" not in market
         gaps["no_unpriced_count"] += "unpriced_options" not in market
-        gaps["no_book"] += not rows or any("bid" not in r for r in rows)
+        gaps["no_book"] += not rows or any("bid" not in r or "ask" not in r for r in rows)
         gaps["no_quote_age"] += not rows or any("quote_age_hours" not in r for r in rows)
         gaps["unpriced_catchall"] += market.get("unpriced_catchall") is True
     return dict(gaps)

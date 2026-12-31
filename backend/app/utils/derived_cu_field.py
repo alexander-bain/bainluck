@@ -50,6 +50,19 @@ def _allocate(rows: Sequence[dict[str, Any]], floors: Collection[int]) -> list[i
     return _allocate_whole_percents(list(rows), exact, at_floor, 100)
 
 
+def price_scale(rows: Sequence[dict[str, Any]], raw_mass: float) -> float:
+    """What a served probability is multiplied by to get the venue's own price back.
+
+    The display divides a field by its mass without the floor legs, or leaves it alone.
+    Multiplying a field it left alone by the mass moves every price off its own book.
+    """
+    floors, _ = _floor_legs(rows, raw_mass)
+    rest = math.fsum(float(row["probability"]) for i, row in enumerate(rows) if i not in floors)
+    if abs(rest - 1) > served_mass_tolerance(len(rows)):
+        return 1.0
+    return raw_mass - len(floors) * _VENUE_FLOOR_PRICE
+
+
 def _floor_legs(rows: Sequence[dict[str, Any]], raw_mass: float) -> tuple[frozenset[int], bool]:
     """The rows priced at the one-cent floor before scaling, and whether the field was scaled.
 
@@ -296,7 +309,8 @@ _NOT_THE_TITLE = re.compile(
     r"congress|knesset|sejm|attorney|office|hosts?|losers?|sponsors?|winners?|"
     r"ministership|ministry|chancellor|reigning|defending|opening|closing|"
     r"attendance|host\w*|coach\w*|fired|before|after|during|sheriff|judge|dressed|speech\w*|"
-    r"missing|withdraw\w*|eliminat\w*)\b|[#&?!:/%$]",
+    r"missing|withdraw\w*|eliminat\w*|"
+    r"(?:eastern|western) conference)\b|[#&?!:/%$]",
     re.IGNORECASE,
 )
 _LEAGUE_TITLE = "Premier League"  # its own name holds a word refused above
@@ -383,7 +397,7 @@ def _names_a_contest(contest: str) -> bool:
 
 _SERIES_FAMILIES = (
     ("nfl", r"super bowl|nfl|pro football|afc|nfc|gridiron|lombardi"),
-    ("nba", r"nba|pro basketball|larry o'brien|(?:eastern|western) conference"),
+    ("nba", r"nba|pro basketball|larry o'brien"),
     ("mlb", r"mlb|pro baseball|world series|cy young"),
     ("nhl", r"nhl|pro hockey|stanley cup"),
     ("college football", r"ncaa football|college football|heisman|rose bowl|cfp"),
@@ -395,6 +409,11 @@ _SERIES_FAMILIES = (
     ("actor awards", r"sag awards?|actor awards?|screen actors guild(?: awards?)?"),
     ("critics choice", r"critics'? choice"),
     ("champions league", r"champions league"),
+    ("europa league", r"europa league"),
+    ("conference league", r"conference league"),
+    ("mls", r"mls|major league soccer"),
+    ("wnba", r"wnba"),
+    ("world juniors", r"world juniors?"),
     ("premier league", r"epl|premier league"),
     ("laliga", r"laliga|la liga"),
     ("song contest", "|".join(re.escape(n.casefold()) for n in _NAMED_CONTESTS)),

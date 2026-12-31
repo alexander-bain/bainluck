@@ -788,14 +788,64 @@ def test_one_club_in_a_league_story_is_still_one_story(db):
 
 @pytest.mark.parametrize("prices", _PRICES)
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("nickname", ["Comets", "Lanterns", "Otters"])
+@pytest.mark.parametrize("nickname", ["Comets", "Lanterns", "Otters", "the Comets", "The Lanterns", "the Otters"])
 def test_one_nickname_in_two_leagues_is_two_clubs(db, nickname, reverse, prices):
     rows = [
-        (f"Will the {nickname} reach the NBA playoffs?", nickname, _PLAYOFFS),
-        (f"Will the {nickname} change NHL coaches?", nickname, _COACH),
+        (f"Will {'' if ' ' in nickname else 'the '}{nickname} reach the NBA playoffs?", nickname, _PLAYOFFS),
+        (f"Will {'' if ' ' in nickname else 'the '}{nickname} change NHL coaches?", nickname, _COACH),
     ]
     assert _club_atoms(db, rows, reverse=reverse, prices=prices) == {"nba", "nhl"}
     assert not _pairs(db, "G2_persona_crossroads")
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL"])
+@pytest.mark.parametrize("pair", [("St. Mary Foxes", "Saint Mary Foxes"), ("Mt Pell Owls", "Mount Pell Owls"),
+                                  ("Pell City Foxes", "Pell Foxes")])
+def test_one_club_spelled_two_ways_is_not_two_contenders(db, league, reverse, prices, pair):
+    """The Checker's case: the league's story split on the spelling of the place."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    rows = [(f"Will the {pair[0]} reach the {league} playoffs?", pair[0], _PLAYOFFS),
+            (f"Can the {pair[1]} qualify for the {league} postseason?", pair[1], _PLAYOFFS)]
+    _club_atoms(db, rows, reverse=reverse, prices=prices)
+    first, second = _assign_real_stories(db)
+    assert first == second
+    assert not _pairs(db, "G1_parallel_family") and not semantic_shortlist(db)
+
+
+@pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL"])
+def test_two_clubs_reach_the_shortlist_from_the_real_story(db, league):
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    _club_atoms(db, [(f"Will the {c} win the {league} {s} division?", c, _WINS) for c, s in zip(_CLUBS, ("East", "West"))])
+    _assign_real_stories(db)
+    assert [set(c.atom_ids) for c in semantic_shortlist(db) if c.generator == "G1_parallel_family"] == [{"0", "1"}]
+
+
+@pytest.mark.parametrize(
+    ("one", "two", "same"),
+    [
+        ("Pell Owls", "Tarn Foxes", False),
+        ("Pell Red Sox", "Tarn White Sox", False),
+        ("Pell Red Sox", "Tarn Red Sox", True),
+        ("Pell Foxes", "The Pell Foxes", True),
+        ("Pell", "Tarn Foxes", True),  # only a place
+        ("New Pell", "Foxes", True),  # a place and a nickname may be one club
+        ("NP Foxes", "New Pell", True),
+        ("New Pell", "New Pell Foxes", True),
+        ("Tarn Foxes", "foxes", True),
+        ("Pell Foxes", "Tarn Fox", True),
+        ("Unknown", "Tarn Foxes", True),
+    ],
+)
+def test_only_two_full_names_split_a_leagues_story(one, two, same):
+    from tools.research_loop.combo_engine import forbidden_pair
+
+    a, b = ({"atom_id": n, "primary_entity": p, "alias_subject_id": "nba", "story_cluster_id": "c"}
+            for n, p in enumerate((one, two), 1))
+    assert forbidden_pair(a, b)[0] is same and forbidden_pair(b, a)[0] is same
 
 
 def test_a_nickname_links_inside_one_league_and_never_without_one(db):
@@ -805,6 +855,7 @@ def test_a_nickname_links_inside_one_league_and_never_without_one(db):
         return _link_keys({"primary_entity": "Comets", "alias_subject_id": alias, "primary_entity_type": kind})
 
     assert keys("nba") & keys("nba")
+    assert not _link_keys({"primary_entity": "the Giants", "alias_subject_id": None})
     assert not keys("nba") & keys("nhl") and not keys("nba") & keys(None) and not keys(None)
     assert not keys("ent_river_cup") & keys("ent_cedar_cup")
     # A company's alias is often its topic. One word is its whole name.
@@ -930,6 +981,8 @@ def test_a_name_two_subjects_carry_never_links_them(left, right):
         ("Mavs", "Dallas Mavericks", False),
         ("Sixers", "Philadelphia 76ers", False),
         ("Steph Tarn", "Stephen Tarn", False),
+        ("St. Mary Foxes", "Saint Mary Foxes", False),
+        ("Ft Pell Owls", "Fort Pell Owls", False),
         ("José Tarn", "Jose Tarn", False),
         ("Maple Harbor Falcons", "Valley Owls", True),
         ("Maple Harbor Falcons", "Maple Harbor Owls", True),
