@@ -4,7 +4,8 @@ Run from backend with python scripts/stage_derived_cu_candidates.py markets.json
 --output private.json. Supply {"markets": [...]} with positive integer id, name
 (event title), domain, status, mutually_exclusive and outcomes. Outcomes need
 id, name and probability (0..1). An optional catalog-local seed_id must agree
-with the exact name and domain. No aliases, source copy or inline facts.
+with the full name and domain. No inferred aliases, source copy or inline facts.
+To verify API rounding, supply rendered_percent on every outcome in the field.
 
 The original offline export contains answers and evidence. For an answer-free
 /grade/label batch, add --review-batch --max-derived-per-run 30. Use --synthetic
@@ -17,9 +18,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import re
 import sys
+import unicodedata
 from collections import Counter
 from datetime import date, datetime
 from decimal import Decimal
@@ -31,7 +34,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
     sys.path.insert(0, str(BACKEND))
 
-from app.utils.derived_cu_review import review_batch
+from app.utils import derived_cu_review as review
 from app.utils.entity_verified_facts import (
     CrossWorldCandidate,
     make_outcome_fact_resolver,
@@ -43,17 +46,17 @@ from app.utils.guess_rodeo_card_kinds import (
     CardEligibilityError,
     check_single_winner_market,
     compute_group_by_fact,
-    context_line_faults,
     propose_derived_market_rodeo_specs,
 )
 from app.utils.guess_rodeo_rules import (
-    has_context_lean_language,
     is_dealable,
-    is_disallowed_rodeo_subject,
     machine_sub_faults,
     statement_faults,
     statement_market_faults,
 )
+from app.utils.outcome_display import normalize_display_probs
+from scripts import january_cu_quality
+from scripts.january_cu_quality import _safe, _text
 
 SEED = BACKEND / "data/entities/verified_entity_facts_seed.json"
 GROUP_LABELS = {
@@ -86,13 +89,6 @@ PROPERTIES = {
     "alma_mater": {"COLLEGE", "college", "playerBio.education"},
     "handedness": {"PlayHand.Description", "Plays", "playing_hand"},
 }
-# These title leaks can occur even without a number or an explicit probability.
-_TITLE_LEAN = re.compile(
-    r"\b(?:favou?rites?|favoured|odds[\s‑-]on|shoo[\s-]?in|sure thing|safe bet|"
-    r"(?:almost|all but|virtually) certain|too close to call|(?:tipped|projected|poised) to win|"
-    r"(?:slim|outside|little|no) chance|underdogs?|guaranteed|certain to win)\b",
-    re.IGNORECASE,
-)
 
 
 def _unique_object(pairs):
@@ -110,11 +106,9 @@ def _id(value):
     return type(value) is int and value > 0
 
 
-def _text(value):
-    return isinstance(value, str) and bool(value.strip()) and value.isprintable()
-
-
 def _key(domain, name):
+    # Preserve accents, token boundaries and domain. Reject collisions at load and replay.
+    name = unicodedata.normalize("NFC", name).replace("’", "'")
     return domain, " ".join(name.casefold().split())
 
 
@@ -192,23 +186,6 @@ def load_catalog(path=SEED):
     return index
 
 
-def _safe(line, percents=(), *, allow_event_year=False):
-    # Apply the stricter ranking-leak guard to titles, names and composed copy alike.
-    return (
-        _text(line)
-        and not _TITLE_LEAN.search(line)
-        and not has_context_lean_language(line)
-        and not is_disallowed_rodeo_subject(line)
-        and not statement_faults(line)
-        and not context_line_faults(
-            line,
-            card_kind="one_of_two",
-            component_percents=percents,
-            allowed_numbers=re.findall(r"\b20\d{2}\b", line) if allow_event_year else (),
-        )
-    )
-
-
 def _copy_ok(prompt, sub, percents, market_name):
     return (
         _safe(prompt, percents, allow_event_year=True)
@@ -217,6 +194,35 @@ def _copy_ok(prompt, sub, percents, market_name):
         and not statement_market_faults(prompt, market_name=market_name)
         and not machine_sub_faults(sub)
     )
+
+
+def _event_title(name: str) -> str:
+    # Only unwrap the neutral winner question our templates can restate verbatim.
+    # Screen the entire source (minus punctuation) as well as the resulting title.
+    if _text(name) and (match := re.fullmatch(r"Who will win the ([^?]+)\?", name, re.IGNORECASE)):
+        if not _safe(name[:-1], allow_event_year=True):
+            raise ValueError("unsafe_title")
+        name = match[1].strip()
+    if not _safe(name, allow_event_year=True):
+        raise ValueError("unsafe_title")
+    return name
+
+
+def _check_display(rows: list[dict], title: str) -> None:
+    """Reproduce the API allocation without rescaling the evidence used by fact and gap checks."""
+    # Served probabilities are rounded to eight places. Never inflate a short
+    # snapshot to 100 or let the display helper overwrite the supplied quotes.
+    mass = math.fsum(row["probability"] for row in rows)
+    display = [{k: v for k, v in row.items() if k != "rendered_percent"} for row in rows]
+    declared = sum("rendered_percent" in row for row in rows)
+    # A partial declaration only supports the original per-row checks.
+    if declared in (0, len(rows)) and abs(mass - 1) <= len(rows) * 5e-9:
+        normalize_display_probs(display, question=title)
+    for row, shown in zip(rows, display, strict=True):
+        expected = shown.get("rendered_percent", rendered_percent(row["probability"]))
+        supplied = row.setdefault("rendered_percent", expected)
+        if type(supplied) is not int or supplied != expected:
+            raise ValueError("stale_quote")
 
 
 def _field(market, catalog):
@@ -232,13 +238,17 @@ def _field(market, catalog):
             "outcome_prices_are_independent",
             "outcomes",
         }
-        or market.get("status") not in ("open", "active")
-        or market.get("outcome_prices_are_independent", False) is not False
         or not _text(market.get("domain"))
-        or not _safe(market.get("name"), allow_event_year=True)
         or not isinstance(market.get("outcomes"), list)
     ):
         raise ValueError("unsafe_market")
+    if market.get("status") not in ("open", "active"):
+        raise ValueError("not_open")
+    if market.get("outcome_prices_are_independent", False) is not False:
+        raise ValueError("independent_prices")
+    if market.get("mutually_exclusive") is not True:
+        raise ValueError("not_mutually_exclusive")
+    title = _event_title(market.get("name"))
     meta = {}
     rows = []
     names = set()
@@ -269,12 +279,6 @@ def _field(market, catalog):
         p = row.get("probability")
         if type(p) not in (float, int) or not 0 <= p <= 1:
             raise ValueError("invalid_probability")
-        rp = rendered_percent(p)
-        if (
-            type(row.get("rendered_percent", rp)) is not int
-            or row.get("rendered_percent", rp) != rp
-        ):
-            raise ValueError("stale_quote")
         key = _key(market["domain"], row["name"])
         entity = catalog.get(key)
         if key in names or (
@@ -284,11 +288,13 @@ def _field(market, catalog):
             raise ValueError("ambiguous_entity")
         names.add(key)
         meta[row["id"]] = entity
-        rows.append({**row, "rendered_percent": rp})
+        rows.append(dict(row))
+    _check_display(rows, market["name"])
     field = {**market, "outcomes": sorted(rows, key=lambda r: r["id"])}
     faults = check_single_winner_market(field)
     if faults:
         raise ValueError(faults[0])
+    field["name"] = title
     return field, meta
 
 
@@ -392,7 +398,11 @@ def _duels(candidates, prices, titles):
 def _rodeo_specs(field):
     # Use the same deterministic arithmetic as the bank without ever syncing it.
     prices = [o["rendered_percent"] for o in field["outcomes"]]
+    raw = [o["probability"] for o in field["outcomes"]]
     for spec in propose_derived_market_rodeo_specs(field):
+        # Alphabetical allocation of the last point cannot break a real tie.
+        if spec.card_kind == "everyone_but_favorite" and raw.count(max(raw)) != 1:
+            continue
         if is_dealable(spec.answer_rp) and _copy_ok(
             spec.default_prompt, spec.default_sub, [spec.answer_rp, *prices], field["name"]
         ):
@@ -400,6 +410,7 @@ def _rodeo_specs(field):
                 "card_kind": spec.card_kind,
                 "market_id": field["id"],
                 "formula": dict(spec.formula),
+                "answer_rp": spec.answer_rp,
                 "prompt": spec.default_prompt,
                 "sub": spec.default_sub,
             }
@@ -446,6 +457,14 @@ def stage(markets, catalog, *, include_rodeo=False):
     return {"cards": cards, "rejected_markets": dict(rejected)}
 
 
+def copy_faults(
+    candidate: dict, *, synthetic: bool = False, titles: dict[int, str] | None = None
+) -> set[str]:
+    """Pair a raw candidate with its own preview before selection changes the order."""
+    card = review._draft(candidate, synthetic=synthetic)["card"]
+    return january_cu_quality.copy_faults(card, candidate, titles=titles)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -476,7 +495,15 @@ def main(argv=None):
             from scripts.local_review_inbox import validate_batch
 
             limit = args.max_derived_per_run if args.max_derived_per_run is not None else 30
-            result = review_batch(result["cards"], max_derived_per_run=limit, synthetic=args.synthetic)
+            titles = {market["id"]: market.get("name") for market in markets}
+            checked = [
+                candidate
+                for candidate in result["cards"]
+                if not copy_faults(candidate, synthetic=args.synthetic, titles=titles)
+            ]
+            result = review.review_batch(
+                checked, max_derived_per_run=limit, synthetic=args.synthetic
+            )
             counts = Counter(row["card"]["category"] for row in result["drafts"])
             asyncio.run(validate_batch(result))
         else:

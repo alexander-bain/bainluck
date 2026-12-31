@@ -15,9 +15,38 @@ from app.utils.guess_rodeo_rules import (
     machine_sub_faults,
     statement_faults,
 )
-from scripts.stage_derived_cu_candidates import _safe
 
 STAMP = "Practice · January 2027 · simulated"
+
+
+# These title leaks can occur even without a number or an explicit probability.
+_TITLE_LEAN = re.compile(
+    r"\b(?:favou?rites?|favoured|odds[\s‑-]on|shoo[\s-]?in|sure thing|safe bet|"
+    r"(?:almost|all but|virtually) certain|too close to call|(?:tipped|projected|poised) to win|"
+    r"(?:slim|outside|little|no) chance|underdogs?|guaranteed|certain to win)\b",
+    re.IGNORECASE,
+)
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip()) and value.isprintable()
+
+
+def _safe(line, percents=(), *, allow_event_year=False):
+    # Apply the stricter ranking-leak guard to titles, names and composed copy alike.
+    return (
+        _text(line)
+        and not _TITLE_LEAN.search(line)
+        and not has_context_lean_language(line)
+        and not is_disallowed_rodeo_subject(line)
+        and not statement_faults(line)
+        and not context_line_faults(
+            line,
+            card_kind="one_of_two",
+            component_percents=percents,
+            allowed_numbers=re.findall(r"\b20\d{2}\b", line) if allow_event_year else (),
+        )
+    )
 
 
 def _normalize(text: str) -> str:
@@ -41,7 +70,9 @@ def _members(candidate: dict) -> tuple[int, ...]:
     return ()
 
 
-def copy_faults(card: dict, candidate: dict) -> set[str]:
+def copy_faults(
+    card: dict, candidate: dict, *, titles: dict[int, str] | None = None
+) -> set[str]:
     """Recheck the exact visible text after composing milestones and fields."""
     faults = set()
     sub = card["sub_text"]
@@ -57,7 +88,7 @@ def copy_faults(card: dict, candidate: dict) -> set[str]:
     # The hint guard treats the neutral question's “more likely” as a lean.
     # Validate that fixed question exactly. Screen every variable line, even
     # when a side happens to contain the same words.
-    lines = [sub, *claims, card["category"], card["date_line"]]
+    lines = [sub, *claims, card["category"], card.get("date_line", "")]
     if duel and not fixed_question:
         lines.append(card["prompt_text"])
     for line in lines:
@@ -67,16 +98,22 @@ def copy_faults(card: dict, candidate: dict) -> set[str]:
             faults.add("off_brand")
         if has_context_lean_language(line):
             faults.add("spoiler")
-    for line in [sub, *claims]:
+    # Only claims can use a year, and only from their own source market.
+    sources = [candidate["side_a"], candidate["side_b"]] if duel else [candidate]
+    for index, line in enumerate([sub, *claims]):
+        allowed = ()
+        if titles and 0 < index <= len(sources):
+            source = titles[sources[index - 1]["market_id"]]
+            allowed = re.findall(r"\b20\d{2}\b", source)
         reasons = context_line_faults(
-            line, card_kind="one_of_two", component_percents=percents
+            line, card_kind="one_of_two", component_percents=percents, allowed_numbers=allowed
         )
         if any(
             reason.startswith("spoiler") or "ranking_leak" in reason
             for reason in reasons
         ):
             faults.add("spoiler")
-        if reasons or not _safe(line, percents):
+        if reasons or not _safe(line, percents, allow_event_year=bool(allowed)):
             faults.add("unsafe_copy")
     if machine_sub_faults(sub) or any(statement_faults(line, sub) for line in claims):
         faults.add("statement")
