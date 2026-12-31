@@ -57,7 +57,7 @@ def _group(
     slot: int, contest: Contest, quotes: tuple, entities: dict, catalog: dict
 ) -> dict:
     field = _market(9_270_000 + slot, contest, quotes, entities)
-    choices = staging.stage([field], catalog)["cards"]
+    choices = staging.stage([field], catalog, practice=True)["cards"]
     if not choices:
         raise ValueError("missing_group")
     # Preserve the proposer's fact order when several partitions qualify.
@@ -92,7 +92,7 @@ def _duel(
     # Both the underlying catalog domains and the event worlds must differ.
     # Never substitute a different entrant if the proposed bridge fails.
     featured = [race.entrants[0] for race in pair]
-    for card in staging.stage(markets, catalog)["cards"]:
+    for card in staging.stage(markets, catalog, practice=True)["cards"]:
         if card["card_kind"] != review.DUEL:
             continue
         sides = [card["side_a"], card["side_b"]]
@@ -124,9 +124,9 @@ def _january(catalog: dict) -> tuple[dict, list[dict]]:
 
 
 def _first_rehearsal(catalog: dict) -> tuple[dict, list[dict]]:
-    pool = staging.stage(synthetic_markets(catalog), catalog, include_rodeo=True)[
-        "cards"
-    ]
+    pool = staging.stage(
+        synthetic_markets(catalog), catalog, include_rodeo=True, practice=True
+    )["cards"]
     batch = review.review_batch(pool, max_derived_per_run=30, synthetic=True)
     # Pin #16858's exact ordered practice set. A changed catalog must not
     # silently replace the comparison group with different cards.

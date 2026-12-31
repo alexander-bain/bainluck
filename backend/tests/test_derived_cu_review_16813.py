@@ -30,8 +30,11 @@ def _batch(cards, limit=30):
 def cards():
     catalog = stage.load_catalog()
     markets = synthetic_markets(catalog)
-    result = stage.stage(markets, catalog, include_rodeo=True)
-    assert stage.stage(markets[::-1], catalog, include_rodeo=True) == result
+    # The same pinned rehearsal rules that --synthetic uses.
+    result = stage.stage(markets, catalog, include_rodeo=True, practice=True)
+    assert (
+        stage.stage(markets[::-1], catalog, include_rodeo=True, practice=True) == result
+    )
     return result["cards"]
 
 

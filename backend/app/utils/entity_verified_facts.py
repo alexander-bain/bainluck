@@ -18,6 +18,7 @@ sensitive personal attributes are rejected unconditionally.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from app.utils.guess_rodeo_card_kinds import (
@@ -25,6 +26,9 @@ from app.utils.guess_rodeo_card_kinds import (
     FORBIDDEN_PERSON_FACT_KEYS,
     _DISALLOWED_FACT_SOURCE_TYPES,
     context_line_faults,
+    fold_label,
+    may_be_same_name,
+    name_parts,
 )
 from app.utils.guess_rodeo_rules import is_dealable
 
@@ -113,6 +117,9 @@ def _extract_verified_fact_record(
     prop_id = str(raw.get("property_id") or "").strip()
     if prop_id:
         result["property_id"] = prop_id
+    place_id = str(raw.get("place_id") or "").strip()
+    if place_id:
+        result["place_id"] = place_id
     return result
 
 
@@ -215,17 +222,74 @@ class CrossWorldFactDuel:
     sources: dict[str, dict[str, str]]
 
 
+# "Eastern" in one league says nothing about "Eastern" in another.
+_LEAGUE_LOCAL_FACT_KEYS: frozenset[str] = frozenset({"conference", "division"})
+_NO_TITLES_VALUES: frozenset[str] = frozenset({"0", "zero", "none", "true", "yes"})
+_EMPTY_VALUES: frozenset[str] = frozenset(
+    {"", "-", "none", "null", "unknown", "n/a", "na", "tbd", "other"}
+)
+
+
+_ONE_WORLD: dict[str, str] = {
+    "american football": "football",
+    "ice hockey": "hockey",
+    "entertainment": "awards",
+}
+
+
+def _world(topic: str) -> str:
+    world = re.sub(r"[\s_-]+", " ", fold_label(topic)).strip()
+    return _ONE_WORLD.get(world, world)
+
+
+def _identity_ids(metadata: Mapping[str, Any]) -> set[str]:
+    """Wikidata item ids of the entity itself. Roster ids are only unique per roster."""
+    facts = metadata.get("verified_facts") if isinstance(metadata, Mapping) else None
+    if not isinstance(facts, Mapping):
+        return set()
+    return {
+        str(fact.get("source_id") or "").strip()
+        for fact in facts.values()
+        if isinstance(fact, Mapping)
+        and str(fact.get("source") or "").strip().lower() == "wikidata"
+    } - {""}
+
+
+def _same_entity(a: CrossWorldCandidate, b: CrossWorldCandidate) -> bool:
+    """One person or club can sit in two worlds under two seed ids."""
+    return (
+        a.entity_id == b.entity_id
+        or may_be_same_name(name_parts(a.entity_name), name_parts(b.entity_name))
+        or bool(_identity_ids(a.entity_metadata) & _identity_ids(b.entity_metadata))
+    )
+
+
+def _bridges_worlds(fact_key: str, value: str, entity_name: str) -> bool:
+    """Whether this entity's fact can honestly be shared with someone in another world."""
+    if fact_key in _LEAGUE_LOCAL_FACT_KEYS:
+        return False
+    if fact_key == "career_titles_zero":
+        return value.casefold() in _NO_TITLES_VALUES
+    if fold_label(value) in _EMPTY_VALUES:
+        return False
+    return fold_label(value) != fold_label(entity_name)
+
+
 def propose_cross_world_shared_fact_duels(
     candidates: Sequence[CrossWorldCandidate],
     *,
     max_gap_rp: int = 25,
     min_gap_rp: int = 3,
     limit: int = 20,
+    accept: Optional[Callable[[CrossWorldFactDuel], bool]] = None,
 ) -> list[CrossWorldFactDuel]:
     """Pair dealable contenders from different domains sharing a verified Tier-1 or Tier-2 fact.
 
     No statistical independence assumption is needed: each duel compares the
     two marginal probabilities directly (which side has the higher chance).
+
+    Facts are tried strongest hook first. ``accept`` may refuse a finished duel,
+    and the pair then stays free for its next shared fact or market.
     """
     if limit <= 0 or min_gap_rp < 1 or max_gap_rp < min_gap_rp:
         return []
@@ -240,7 +304,10 @@ def propose_cross_world_shared_fact_duels(
     ]
 
     # Index eligible candidates by (fact_key, normalized_value).
-    buckets: dict[tuple[str, str], list[tuple[CrossWorldCandidate, dict[str, str]]]] = {}
+    # A place id keeps two towns with one name apart.
+    buckets: dict[
+        tuple[str, str, str], list[tuple[CrossWorldCandidate, dict[str, str]]]
+    ] = {}
     for cand in eligible:
         for fact_key in sorted(ALL_VERIFIED_FACT_KEYS):
             rec = _extract_verified_fact_record(
@@ -248,15 +315,20 @@ def propose_cross_world_shared_fact_duels(
                 fact_key,
                 for_full_field_sum=False,
             )
-            if rec is None:
+            if rec is None or not _bridges_worlds(
+                fact_key, rec["value"], cand.entity_name
+            ):
                 continue
-            bucket_key = (fact_key, rec["value"].casefold())
+            bucket_key = (fact_key, rec["value"].casefold(), rec.get("place_id", ""))
             buckets.setdefault(bucket_key, []).append((cand, rec))
 
     proposals: list[tuple[tuple[int, int, int, int], CrossWorldFactDuel]] = []
     seen_entity_pairs: set[tuple[int, int]] = set()
 
-    for (fact_key, _norm_val), members in buckets.items():
+    ordered = sorted(
+        buckets.items(), key=lambda kv: _DUEL_FACT_PRIORITY.get(kv[0][0], 99)
+    )
+    for (fact_key, _norm_val, _place), members in ordered:
         if len(members) < 2:
             continue
         for i in range(len(members)):
@@ -265,12 +337,10 @@ def propose_cross_world_shared_fact_duels(
                 cand_b, rec_b = members[j]
                 if cand_a.market_id == cand_b.market_id:
                     continue
-                if cand_a.entity_id == cand_b.entity_id:
-                    continue
-                if cand_a.topic.strip().casefold() == cand_b.topic.strip().casefold():
+                if _world(cand_a.topic) == _world(cand_b.topic):
                     continue
                 gap = abs(int(cand_a.percent) - int(cand_b.percent))
-                if gap < min_gap_rp or gap > max_gap_rp:
+                if gap < min_gap_rp or gap > max_gap_rp or _same_entity(cand_a, cand_b):
                     continue
 
                 epair = (
@@ -305,6 +375,8 @@ def propose_cross_world_shared_fact_duels(
                         "b": rec_b,
                     },
                 )
+                if accept is not None and not accept(duel):
+                    continue
                 seen_entity_pairs.add(epair)
                 # Prefer surprising Tier-1/Tier-2 hooks and tighter suspenseful gaps (~8-12 pts).
                 rank_key = (

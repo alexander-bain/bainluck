@@ -384,6 +384,444 @@ def test_alias_quarantine_precedes_verification_and_audit(db):
     assert check(db, [card], adapter)["shortlisted"] == 0 and not adapter.calls
 
 
+# A league is where a club plays. It is never who the club is.
+
+
+def _league_labels():
+    """League spellings for titles, with no real name written in this file.
+
+    The atomizer's own table supplies the abbreviations it turns into one
+    alias for every club that plays there.
+    """
+    from tools.research_loop.atomize import _ALIAS_PATTERNS
+
+    return [c.upper() for pat, c in _ALIAS_PATTERNS if pat.pattern == rf"\b(?:{c})\b"]
+
+
+LEAGUES = _league_labels()
+# An invented league. The atomizer has no entry for it and makes an alias from
+# the phrase, exactly as it would from a club's own two-word name.
+PHRASE = "Cobalt League"
+ORDERS = [False, True]
+PRICES = [(0.32, 0.40), (0.40, 0.32), (0.60, 0.68), (0.68, 0.60)]
+CLUBS = "Quillhaven", "Marrowby", "Fernside", "Oxmoor", "Tarnwick", "Bexley", "Dunmere"
+PARALLEL = [
+    ("Will {a} win the {league} east title?", {"pred": "championship_winner"}),
+    ("Will {b} win the {league} west title?", {"pred": "championship_winner"}),
+]
+CROSSROADS = [
+    ("Will {a} reach the {league} playoffs?", {"pred": "playoff_qualification"}),
+    (
+        "Will the {b} coach leave before the {league} season ends?",
+        {"pred": "ceo_or_coach_exit", "polarity": -1},
+    ),
+]
+
+
+def market(db, title, name, *, pred, p, polarity=1, kind="team", body=None):
+    """Store one market as the pipeline does.
+
+    The alias comes from the title, or for a leg from its parent. The frame
+    keeps only what the title states.
+    """
+    from tools.research_loop.atomize import _make_alias_subject_id
+    from tools.research_loop.gemini_adapter import _ground_frame
+
+    frame = _ground_frame(
+        title,
+        {
+            "index": 0,
+            "primary_entity": name,
+            "primary_entity_type": kind,
+            "secondary_entity": body,
+            "geo_anchor": None,
+            "geo_state": None,
+            "life_domain": "sports",
+            "predicate_family": pred,
+            "polarity": polarity,
+            "salient_number": None,
+            "salient_unit": None,
+        },
+    )
+    assert (frame["primary_entity"], frame["secondary_entity"]) == (name, body)
+    leg, _, parent = title.partition(" — ")
+    alias = _make_alias_subject_id(leg) or _make_alias_subject_id(parent)
+    key = atom(
+        db,
+        title,
+        name,
+        pred=pred,
+        domain="sports",
+        p=p,
+        secondary=body,
+        kind="field_outcome_leg" if parent else "binary_market",
+    )
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "UPDATE market_atoms SET alias_subject_id=? WHERE atom_id=?", (alias, key)
+        )
+        conn.execute(
+            "UPDATE atom_semantics SET primary_entity_type=?,polarity=? WHERE atom_id=?",
+            (kind, polarity, key),
+        )
+    return key
+
+
+def pair(db, rows, written, names, *, league=None, prices=PRICES[0], flipped=False):
+    """Two markets in either input order.
+
+    ``written`` is how each title spells its subject. ``names`` is what each
+    frame calls it.
+    """
+    ids = {}
+    for i in (1, 0) if flipped else (0, 1):
+        title, frame = rows[i]
+        title = title.format(a=written[0], b=written[1], league=league or "")
+        ids[i] = market(db, " ".join(title.split()), names[i], p=prices[i], **frame)
+    return ids[0], ids[1]
+
+
+def league_pair(db, rows, league, *, a="Quillhaven", b="Marrowby", prices, flipped):
+    """Two named subjects. ``None`` removes only the league word."""
+    ids = pair(db, rows, (a, b), (a, b), league=league, prices=prices, flipped=flipped)
+    with closing(sqlite3.connect(db)) as conn:
+        found = {
+            x for (x,) in conn.execute("SELECT alias_subject_id FROM market_atoms")
+        }
+    # Both rows carry the alias of their league, and none without a league.
+    assert len(found) == 1 and (found == {None}) == (league is None)
+    return ids
+
+
+def pool(db):
+    with closing(init_warehouse(db)) as conn:
+        return _load_valid_atoms(conn, require_semantics=True)
+
+
+@pytest.mark.parametrize("league", [*LEAGUES, None])
+@pytest.mark.parametrize("flipped", ORDERS)
+@pytest.mark.parametrize("prices", PRICES)
+def test_league_alias_keeps_rival_clubs_in_one_parallel_lineup(
+    db, league, flipped, prices
+):
+    x, y = league_pair(db, PARALLEL, league, prices=prices, flipped=flipped)
+    [card] = generate_and_rank_combinations(db)
+    assert card.generator == "G1_parallel_family" and set(card.atom_ids) == {x, y}
+
+
+@pytest.mark.parametrize("league", [*LEAGUES, PHRASE, None])
+@pytest.mark.parametrize("flipped", ORDERS)
+@pytest.mark.parametrize("prices", PRICES)
+def test_league_alias_never_makes_two_clubs_one_subject(db, league, flipped, prices):
+    league_pair(db, CROSSROADS, league, prices=prices, flipped=flipped)
+    assert len(pool(db)) == 2
+    generators = {card.generator for card in generate_and_rank_combinations(db)}
+    assert not generators & {"G2_persona_crossroads", "G1b_multi_honor"}
+
+
+@pytest.mark.parametrize("league", [*LEAGUES, PHRASE, None])
+@pytest.mark.parametrize("flipped", ORDERS)
+@pytest.mark.parametrize("prices", PRICES)
+def test_one_club_keeps_its_own_crossroads_inside_a_league(db, league, flipped, prices):
+    x, y = league_pair(
+        db, CROSSROADS, league, b="Quillhaven", prices=prices, flipped=flipped
+    )
+    [card] = generate_and_rank_combinations(db)
+    assert card.generator == "G2_persona_crossroads" and set(card.atom_ids) == {x, y}
+
+
+@pytest.mark.parametrize("leagues", [LEAGUES[:2], LEAGUES[1:3], (PHRASE, "Slate League")])
+@pytest.mark.parametrize("name", ["Lanterns", "Harriers", "Wrens"])
+@pytest.mark.parametrize("flipped", ORDERS)
+@pytest.mark.parametrize("prices", PRICES)
+def test_one_nickname_in_two_leagues_is_not_one_club(db, leagues, name, flipped, prices):
+    """Two sports can each have a team called the Harriers."""
+    rows = [(t.replace("{league}", lg), f) for (t, f), lg in zip(CROSSROADS, leagues)]
+    pair(db, rows, (name, name), (name, name), prices=prices, flipped=flipped)
+    assert len(pool(db)) == 2
+    generators = {card.generator for card in generate_and_rank_combinations(db)}
+    assert not generators & {"G2_persona_crossroads", "G1b_multi_honor"}
+
+
+def test_a_full_club_name_still_joins_across_two_leagues(db):
+    rows = [(t.replace("{league}", lg), f) for (t, f), lg in zip(CROSSROADS, LEAGUES)]
+    name = "Marrowby Harriers"
+    pair(db, rows, (name, name), (name, name))
+    generators = {card.generator for card in generate_and_rank_combinations(db)}
+    assert "G2_persona_crossroads" in generators
+
+
+@pytest.mark.parametrize("league", [*LEAGUES, None])
+def test_league_alias_inherited_by_legs_keeps_rival_clubs_parallel(db, league):
+    rows = [
+        ("{a} — Which club wins the {league} east title?", PARALLEL[0][1]),
+        ("{b} — Which club wins the {league} west title?", PARALLEL[1][1]),
+    ]
+    x, y = league_pair(db, rows, league, prices=PRICES[0], flipped=False)
+    [card] = generate_and_rank_combinations(db)
+    assert card.generator == "G1_parallel_family" and set(card.atom_ids) == {x, y}
+
+
+@pytest.mark.parametrize(
+    "written,names",
+    [
+        # Punctuation only.
+        (("Quill Haven", "Quill-Haven"), ("Quill Haven", "Quill-Haven")),
+        # A short name inside the full name that gave both rows their alias.
+        (("Quillhaven Otters", "Quillhaven Otters"), ("Quillhaven Otters", "Otters")),
+        # Town in one row, nickname in the other. The alias equals neither.
+        (("Quillhaven Otters", "Quillhaven Otters"), ("Quillhaven", "Otters")),
+    ],
+)
+@pytest.mark.parametrize("flipped", ORDERS)
+@pytest.mark.parametrize("relation", ["crossroads", "parallel"])
+def test_one_club_under_two_spellings_stays_one_subject(
+    db, written, names, flipped, relation
+):
+    rows = CROSSROADS if relation == "crossroads" else PARALLEL
+    ids = pair(db, rows, written, names, flipped=flipped)
+    assert len(pool(db)) == 2
+    cards = generate_and_rank_combinations(db)
+    if relation == "parallel":
+        # One club cannot be its own rival.
+        assert not cards
+    else:
+        [card] = cards
+        assert card.generator == "G2_persona_crossroads"
+        assert set(card.atom_ids) == set(ids)
+
+
+# "Elsewhere" is a name the title never writes.
+@pytest.mark.parametrize("league", [LEAGUES[0], PHRASE])
+@pytest.mark.parametrize("missing", [None, "", "unknown", "Elsewhere"])
+@pytest.mark.parametrize("side", [0, 1])
+@pytest.mark.parametrize("rows", [PARALLEL, CROSSROADS], ids=["parallel", "crossroads"])
+def test_unresolved_name_neither_separates_nor_joins_league_clubs(
+    db, league, missing, side, rows
+):
+    from tools.research_loop.combo_engine import _frame_candidates
+
+    league_pair(db, rows, league, prices=PRICES[0], flipped=False)
+    members = pool(db)
+    # Without a name the shared alias is all that is known about the row.
+    # It cannot show that the clubs differ, and it cannot show they are one.
+    members[side]["primary_entity"] = missing
+    assert not _frame_candidates(members, None, None)
+
+
+@pytest.mark.parametrize("flipped", ORDERS)
+@pytest.mark.parametrize("rows", [PARALLEL, CROSSROADS], ids=["parallel", "crossroads"])
+def test_alias_the_title_does_not_show_excludes_and_never_joins(db, flipped, rows):
+    league_pair(db, rows, None, prices=PRICES[0], flipped=flipped)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE market_atoms SET alias_subject_id='shared_tag'")
+    assert len(pool(db)) == 2
+    # A possible alias keeps two rows out of one lineup. It is not a name, so
+    # it cannot say that Quillhaven's coach is Marrowby's.
+    assert not generate_and_rank_combinations(db)
+
+
+@pytest.mark.parametrize("league", [PHRASE, None])
+@pytest.mark.parametrize("flipped", ORDERS)
+@pytest.mark.parametrize(
+    "written",
+    [
+        # A league the atomizer has no entry for.
+        ("Quillhaven", "Marrowby"),
+        # One club under two short names, each followed by its full name.
+        ("QO, the Quillhaven Otters,", "Reds, the Quillhaven Otters,"),
+    ],
+)
+def test_name_shaped_alias_is_never_taken_for_a_league(db, league, flipped, written):
+    names = [text.split(",")[0] for text in written]
+    ids = pair(db, PARALLEL, written, names, league=league, flipped=flipped)
+    assert len(pool(db)) == 2
+    cards = generate_and_rank_combinations(db)
+    if league is None and "," not in written[0]:
+        # Nothing ties the two clubs together, so they stay rivals.
+        [card] = cards
+        assert set(card.atom_ids) == set(ids)
+    else:
+        # A phrase reads the same whether it names a league or the club again.
+        # Reading it as a league would pair one club with itself.
+        assert not cards
+
+
+@pytest.mark.parametrize("league", LEAGUES)
+@pytest.mark.parametrize("framed", [True, False], ids=["in-name", "beside-name"])
+@pytest.mark.parametrize("flipped", ORDERS)
+@pytest.mark.parametrize("rows", [PARALLEL, CROSSROADS], ids=["parallel", "crossroads"])
+def test_league_written_beside_the_name_proves_nothing(
+    db, league, framed, flipped, rows
+):
+    # The league word sits beside the club word, and the frame may keep it in
+    # the name or leave it out. The text cannot say whether it belongs to the
+    # name. So the pair keeps its exclusion and gains no join.
+    written = (f"{league} Quillhaven", f"{league} Marrowby")
+    names = written if framed else ("Quillhaven", "Marrowby")
+    pair(db, rows, written, names, flipped=flipped)
+    assert len(pool(db)) == 2
+    assert not generate_and_rank_combinations(db)
+
+
+@pytest.fixture
+def otters_alias(monkeypatch):
+    """Give one invented club the table entry the atomizer keeps for real ones."""
+    import re
+
+    from tools.research_loop import atomize, combo_engine
+
+    entry = re.compile(r"\b(?:qo|otters|quillhaven otters)\b", re.IGNORECASE)
+    monkeypatch.setattr(
+        atomize,
+        "_ALIAS_PATTERNS",
+        ((entry, "quillhaven_otters"), *atomize._ALIAS_PATTERNS),
+    )
+    combo_engine._title_alias_role.cache_clear()
+    yield
+    combo_engine._title_alias_role.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "written,names,relation",
+    [
+        # Each row names the town, or its initials, beside the listed nickname.
+        (("the Quillhaven Otters", "the QH Otters"), ("Quillhaven", "QH"), "parallel"),
+        # The name is the alias written as one word, and the nickname follows.
+        *(
+            (
+                ("QuillhavenOtters, in the Otters derby,",) * 2,
+                ("QuillhavenOtters",) * 2,
+                r,
+            )
+            for r in ("parallel", "crossroads")
+        ),
+        # Two listed spellings, each with the other in brackets.
+        *(
+            (
+                ("QO (Quillhaven Otters)", "Quillhaven Otters (QO)"),
+                ("QO", "Quillhaven Otters"),
+                r,
+            )
+            for r in ("parallel", "crossroads")
+        ),
+    ],
+)
+@pytest.mark.parametrize("flipped", ORDERS)
+def test_listed_club_alias_beside_its_name_is_not_a_league(
+    db, otters_alias, written, names, relation, flipped
+):
+    rows = CROSSROADS if relation == "crossroads" else PARALLEL
+    ids = pair(db, rows, written, names, flipped=flipped)
+    with closing(sqlite3.connect(db)) as conn:
+        found = [
+            x for (x,) in conn.execute("SELECT alias_subject_id FROM market_atoms")
+        ]
+    assert found == ["quillhaven_otters"] * 2 and len(pool(db)) == 2
+    cards = generate_and_rank_combinations(db)
+    if relation == "crossroads":
+        # One name, or two spellings the table knows: the club meets its coach.
+        [card] = cards
+        assert card.generator == "G2_persona_crossroads"
+        assert set(card.atom_ids) == set(ids)
+    else:
+        # One club is never its own rival.
+        assert not cards
+
+
+@pytest.mark.parametrize("league", [*LEAGUES, None])
+def test_offline_parallel_family_keeps_every_league_club(db, league):
+    from itertools import permutations
+
+    from tools.research_loop.combo_engine import _gen_g1_parallel_family
+
+    ids = [
+        market(
+            db,
+            " ".join(f"Will {name} win the {league or ''} {side} title?".split()),
+            name,
+            pred="championship_winner",
+            p=0.30 + 0.04 * i,
+        )
+        for i, (name, side) in enumerate(
+            [("Quillhaven", "east"), ("Marrowby", "west"), ("Fernside", "north")]
+        )
+    ]
+    for ordered in permutations(pool(db)):
+        [card] = _gen_g1_parallel_family(
+            {"championship_winner": list(ordered)}, single_scores=None
+        )
+        assert set(card.atom_ids) == set(ids)
+
+
+@pytest.mark.parametrize("league", [*LEAGUES, None])
+def test_parallel_refill_reaches_a_league_rival_past_tied_prices(db, league):
+    from itertools import combinations
+
+    from tools.research_loop.combo_engine import _frame_match, _price_window
+
+    ids = [
+        market(
+            db,
+            " ".join(f"Will {name} win the {league or ''} title?".split()),
+            name,
+            pred="championship_winner",
+            # Five tied prices fill the first window with unusable neighbours.
+            p=0.20 if i < 5 else 0.25 + 0.01 * i,
+        )
+        for i, name in enumerate(CLUBS)
+    ]
+    met = set()
+
+    def propose(generator, group):
+        admitted = _frame_match(generator, group)
+        if admitted:
+            met.update(combinations(sorted(m["atom_id"] for m in group), 2))
+        return admitted
+
+    bucket = sorted(pool(db), key=lambda m: (m["p_market"], m["atom_id"]))
+    _price_window("G1_parallel_family", bucket, propose, refill=True)
+    assert (ids[0], ids[5]) in met
+
+
+@pytest.mark.parametrize("league", [*LEAGUES, PHRASE])
+def test_league_alias_never_makes_two_people_one_honoree(db, league):
+    rows = [
+        ("Will {a} win the {league} honor from Lark?", {"body": "Lark"}),
+        ("Will {b} take the {league} prize from Dawn?", {"body": "Dawn"}),
+    ]
+    rows = [(t, dict(f, pred="award_win", kind="person")) for t, f in rows]
+    x, y = league_pair(
+        db, rows, league, a="Vantress", b="Osric", prices=PRICES[0], flipped=False
+    )
+    cards = generate_and_rank_combinations(db)
+    if league == PHRASE:
+        # Unproven either way: no shared honoree, and no lineup yet.
+        assert not cards
+        return
+    [card] = cards
+    assert card.generator == "G1_parallel_family" and set(card.atom_ids) == {x, y}
+
+
+@pytest.mark.parametrize("league", [*LEAGUES, None])
+def test_league_alias_still_counts_toward_exposure(db, league):
+    rows = [
+        (PARALLEL[0][0], "Quillhaven", "championship_winner"),
+        (PARALLEL[1][0], "Marrowby", "championship_winner"),
+        ("Will {a} reach the {league} playoffs?", "Fernside", "playoff_qualification"),
+        ("Will {a} reach the {league} playoffs?", "Oxmoor", "playoff_qualification"),
+        (CROSSROADS[1][0], "Tarnwick", "ceo_or_coach_exit"),
+        (CROSSROADS[1][0], "Bexley", "ceo_or_coach_exit"),
+    ]
+    for i, (title, name, pred) in enumerate(rows):
+        title = " ".join(title.format(a=name, b=name, league=league or "").split())
+        market(db, title, name, pred=pred, p=0.30 + 0.04 * i)
+    cards = generate_and_rank_combinations(db)
+    assert {card.generator for card in cards} == {"G1_parallel_family"}
+    # Three rival pairs exist. A league may still fill only two of the slots.
+    assert len(cards) == (3 if league is None else 2)
+
+
 def test_resume_never_expands_shortlist(db):
     atom(db, "North opens", "North")
     atom(db, "South opens", "South", p=0.39)

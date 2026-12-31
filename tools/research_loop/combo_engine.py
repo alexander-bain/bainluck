@@ -11,6 +11,7 @@ Implements:
 
 from __future__ import annotations
 
+import functools
 import heapq
 import itertools
 import json
@@ -235,17 +236,109 @@ def subject_tokens(member: dict[str, Any]) -> frozenset[str]:
     )
 
 
+@functools.lru_cache(maxsize=1 << 16)
+def _title_alias_role(alias: str, primary: str, text: str) -> str:
+    """Say what a title-derived alias names, from the row alone.
+
+    ``bound``: the alias is the subject. It is one of the subject's keys, or
+    the atomizer gives it for the subject's own name and for no shorter form
+    of that name, or it goes away when the name is blanked out of the
+    proposition.
+
+    ``context``: the alias comes from the atomizer's curated table and is
+    still derived with the name and the word on each side of it blanked out.
+    It names the setting, such as a league or a country, and every subject in
+    that setting carries it.
+
+    Anything else is unproven and returns an empty string. A name that
+    still gives the alias with one word left out may only say where the
+    subject plays. An alias written next to the name may be the rest of that
+    name, or a second name in brackets. The phrase the atomizer generates
+    when its table has no entry is shaped like a name, so a title that spells
+    its subject twice cannot be told from one that names a league.
+    """
+    from .atomize import _make_alias_subject_id
+
+    def derived(value: str) -> str:
+        return _subject_name(_make_alias_subject_id(value))
+
+    key = _subject_name(alias)
+    unresolved = {"", "unknown", "none", "other"}
+    if key in unresolved or _subject_name(primary) in unresolved:
+        return ""
+    if subject_keys(alias) & subject_keys(primary):
+        return "bound"
+    if derived(primary) == key:
+        words = primary.split()
+        shorter = (
+            " ".join(words[:i] + words[i + 1 :])
+            for i, word in enumerate(words)
+            if word.casefold() not in {"the", "a", "an"}
+        )
+        return "" if any(derived(rest) == key for rest in shorter) else "bound"
+    if derived(text) != key:
+        return ""
+    name = rf"(?<!\w){re.escape(primary.strip())}(?!\w)"
+    masked, hits = re.subn(name, " / ", text, flags=re.IGNORECASE)
+    if not hits:
+        return ""
+    if derived(masked) != key:
+        return "bound"
+    near = rf"(?:[\w'.-]+\W+)?{name}(?:\W+[\w'.-]+)?"
+    if derived(re.sub(near, " / ", text, flags=re.IGNORECASE)) != key:
+        return ""
+    return "" if alias.casefold().startswith("ent_") else "context"
+
+
+def _alias_role(member: dict[str, Any]) -> str:
+    alias = member.get("alias_subject_id")
+    if not alias:
+        return ""
+    text = member.get("canonical_proposition") or member.get("raw_title") or ""
+    primary = member.get("primary_entity") or ""
+    return _title_alias_role(str(alias), str(primary), str(text))
+
+
 def _subject(member):
+    if _alias_role(member) == "context":
+        return _subject_name(member.get("primary_entity"))
     return _subject_name(member.get("alias_subject_id")) or _subject_name(member.get("primary_entity"))
 
 
+def _shares_only_a_nickname(a, b):
+    """Two leagues can each have a club called the Harriers.
+
+    A one-word team name with a different alias on each row does not show that
+    both rows are about one club. A full name does.
+    """
+    if "person" in (a.get("primary_entity_type"), b.get("primary_entity_type")):
+        return False
+    names = (re.findall(r"\w+", str(m.get("primary_entity") or "").casefold()) for m in (a, b))
+    if all(len([w for w in name if w != "the"]) > 1 for name in names):
+        return False
+    if "bound" in (_alias_role(a), _alias_role(b)):
+        return False
+    ours, theirs = (subject_keys(m.get("alias_subject_id")) - {"unknown"} for m in (a, b))
+    return bool(ours and theirs and not ours & theirs)
+
+
 def _distinct_subjects(members):
+    """Identity, not exposure. Only a proven context alias can be shared.
+
+    The alias still counts when either row leaves it unproven, so an
+    unresolved name never shows that two rows are different subjects.
+    """
     seen = set()
+    named = set()
     for m in members:
         tokens = subject_tokens(m)
-        if seen & tokens:
+        context = set()
+        if _alias_role(m) == "context":
+            context = subject_keys(m.get("alias_subject_id"))
+        if seen & (tokens - context) or named & context:
             return False
         seen.update(tokens)
+        named.update(tokens - context)
     return True
 
 
@@ -485,7 +578,7 @@ def forbidden_pair(
     title_b = _display_title(b)
 
     # Sports hierarchy & subset entailment on the same team
-    same_subject = bool(subject_tokens(a) & subject_tokens(b))
+    same_subject = not _distinct_subjects((a, b))
     if same_subject:
         et_a = a.get("primary_entity_type")
         et_b = b.get("primary_entity_type")
@@ -1610,8 +1703,11 @@ def _civic_key(value):
 def _indices_for(a):
     # Extra name variants are conservative exclusions. A possible alias
     # alone cannot supply the positive link for a shared-person question.
+    fields = ["primary_entity"]
+    if _alias_role(a) == "bound":
+        fields.append("alias_subject_id")
     entities = sorted({
-        _subject_name(a.get(field)) for field in ("alias_subject_id", "primary_entity")
+        _subject_name(a.get(field)) for field in fields
     } - {"", "unknown"})
     pred, horizon = a["predicate_family"], a["horizon_bucket"]
     if pred not in _PREDICATE_G1_BLOCKLIST:
@@ -1674,6 +1770,8 @@ def _frame_match(generator, members):
                 and all(gen.startswith("G5") for gen, _ in shared)
             )
     opposite = (a["polarity"] or 0) * (b["polarity"] or 0) == -1
+    if generator in {"G1b_multi_honor", "G2_persona_crossroads"} and _shares_only_a_nickname(a, b):
+        return False
     if generator == "G1b_multi_honor":
         return len({_honor(m) for m in members}) == len(members)
     if generator == "G2_persona_crossroads":

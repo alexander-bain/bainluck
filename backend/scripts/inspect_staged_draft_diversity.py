@@ -62,7 +62,7 @@ def _first_evidence(catalog: dict, cards: list[dict]) -> None:
         card["competitions"] = tuple(m["name"] for m in fields)
         card["worlds"] = tuple("culture" if m["domain"] == "awards" else "sports" for m in fields)
         if card["card_kind"] != review.DUEL and "answer_rp" not in card:
-            field, _ = staging._field(fields[0], catalog)
+            field, _ = staging._field(fields[0], catalog, practice=True)
             people = {row["id"]: row["seed_id"] for row in field["outcomes"]}
             formula = card["formula"]
             if card["card_kind"] == "one_of_two":

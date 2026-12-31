@@ -317,13 +317,14 @@ def test_standalone_replay_with_real_catalog_and_synthetic_prices(tmp_path):
     # Select by IDs and shared keys at runtime, keeping fixture text out of the seed.
     catalog = staging.load_catalog()
     markets = []
-    for mid, domain, p in [(1, "tennis", 0.32), (2, "table_tennis", 0.42)]:
+    # Two contests. One contest listed in two sports is never a duel.
+    for mid, domain, cup, p in [(1, "tennis", "Cedar", 0.32), (2, "table_tennis", "Linden", 0.42)]:
         item = next(
             e
             for e in catalog.values()
             if e["domain"] == domain and e["verified_facts"]["handedness"]["value"] == "left"
         )
-        market = _market(mid, domain, "Cedar Cup", [(item["name"], p), ("Unlisted", 1 - p)])
+        market = _market(mid, domain, f"{cup} Cup", [(item["name"], p), ("Unlisted", 1 - p)])
         market["outcomes"][0]["seed_id"] = item["seed_id"]
         markets.append(market)
     source, target = tmp_path / "input.json", tmp_path / "out.json"
