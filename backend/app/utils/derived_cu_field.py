@@ -116,7 +116,21 @@ def _floor_legs(rows: Sequence[dict[str, Any]], raw_mass: float) -> tuple[frozen
 def served_percents(
     rows: Sequence[dict[str, Any]], *, raw_mass: float | None = None, unpriced_beside: bool = False
 ) -> list[int]:
-    """The whole percentages the API prints for these served probabilities.
+    """The whole percentages a reader sees for these served probabilities.
+
+    ``allotted_percents``, or each row rounded alone where the page allots nothing.
+    """
+    whole = allotted_percents(rows, raw_mass=raw_mass, unpriced_beside=unpriced_beside)
+    return whole or [rendered_percent(row["probability"]) for row in rows]
+
+
+def allotted_percents(
+    rows: Sequence[dict[str, Any]], *, raw_mass: float | None = None, unpriced_beside: bool = False
+) -> list[int] | None:
+    """The whole percentages the API allots over this field, or ``None`` when it allots none.
+
+    A field with no allotment is one the market page calls independent prices
+    (``outcome_prices_are_independent``): no card may add its rows together.
 
     A complete one-winner field gets its points by largest remainder over the whole
     field, so 0.334/0.333/0.333 prints 34/33/33 while rounding each row alone prints
@@ -145,7 +159,7 @@ def served_percents(
     if unpriced_beside and not booked:
         scale = _incomplete_scale(rows, raw_mass)
         if scale == 1.0:
-            return [rendered_percent(p) for p in probs]
+            return None
         floor = min(round(_VENUE_FLOOR_PRICE / scale, 8), _SERVED_FLOOR)
         at_floor = [abs(p - floor) <= _FLOOR_MATCH for p in probs]
         exact = [0.0 if at else p * 100 for p, at in zip(probs, at_floor)]
@@ -167,8 +181,7 @@ def served_percents(
             prefer_larger_on_tie=True,
         )
     floors, scaled = _floor_legs(rows, raw_mass) if raw_mass else (frozenset(), True)
-    whole = _allocate(rows, floors) if scaled else None
-    return whole or [rendered_percent(row["probability"]) for row in rows]
+    return _allocate(rows, floors) if scaled else None
 
 
 # --- names -------------------------------------------------------------------------

@@ -13,8 +13,9 @@ A real snapshot has to say how good its prices are, or the market is refused
 - every outcome: bid and ask (null for an empty side)
 Also give, when known: rendered_percent as served, for the whole field; quote_age_hours on
 an outcome; unpriced_catchall on a market, true when the site's own field lists an option
-with no price ("somebody else") that is left out here. What a snapshot could not say is
-counted on stderr.
+with no price ("somebody else") that is left out here. Beside it, give the page's own
+outcome_prices_are_independent. A field the page allots no whole percentages over is
+refused (independent_prices). What a snapshot could not say is counted on stderr.
 
 The original offline export contains answers and evidence. For an answer-free
 /grade/label batch, add --review-batch --max-derived-per-run 30. Use --synthetic
@@ -53,6 +54,7 @@ from app.utils.derived_cu_field import (
     price_scale,
     read_contest,
     served_mass_tolerance,
+    allotted_percents,
     served_percents,
     series_key,
 )
@@ -365,6 +367,11 @@ def _check_market_evidence(market):
         raise ValueError("invalid_evidence")
     if missing:
         raise ValueError("unpriced_option")
+    # An option the snapshot leaves out may have a book nobody bids on, or no book at all.
+    # The page allots over the first and calls the second independent prices. Its own word
+    # is the only thing here that tells them apart.
+    if market.get("unpriced_catchall") is True and "outcome_prices_are_independent" not in market:
+        raise ValueError("missing_evidence")
     rule = market["shared_win"]
     if rule is not None and not _text(rule):
         raise ValueError("invalid_evidence")
@@ -379,13 +386,18 @@ def _check_market_evidence(market):
         raise ValueError("overround_field")
 
 
-def _check_quotes(market, rows):
-    """Refuse a field with a wide, crossed, old or empty book. Return the no-bid rows."""
+def _check_served_mass(market, rows):
+    """Refuse served prices that cannot have come from the mass the snapshot states."""
     # Scaled to 100 when the prices came to more, and left alone when they came to less.
     # Rows at the one-cent floor are served unscaled on top, up to two points of them.
     total, raw = math.fsum(r["probability"] for r in rows), market["raw_mass"]
     if total > 1.02 or (abs(total - 1) > 0.02 and abs(total - raw) > 0.001):
         raise ValueError("invalid_evidence")
+
+
+def _check_quotes(market, rows):
+    """Refuse a field with a wide, crossed, old or empty book. Return the no-bid rows."""
+    raw = market["raw_mass"]
     no_bid = set()
     scale = price_scale(rows, raw)
     for row in rows:
@@ -431,13 +443,15 @@ def _field(market, catalog, *, practice=False):
             "shared_win",
         }
         or market.get("status") not in ("open", "active")
-        or market.get("outcome_prices_are_independent", False) is not False
+        or type(market.get("outcome_prices_are_independent", False)) is not bool
         or not _text(market.get("domain"))
         or not _text(market.get("name"))
         or not isinstance(market.get("outcomes"), list)
         or (practice and not _safe(market["name"], allow_event_year=True))
     ):
         raise ValueError("unsafe_market")
+    if market.get("outcome_prices_are_independent") is True:
+        raise ValueError("independent_prices")
     contest = None
     if not practice:
         # Name the reason. One bucket for all of these hid 42 refusals of 45.
@@ -507,12 +521,17 @@ def _field(market, catalog, *, practice=False):
         names.add(key)
         meta[row["id"]] = entity
         rows.append(dict(row))
-    percents = served_percents(
-        rows,
-        raw_mass=market["raw_mass"] if contest else None,
-        # The export leaves the unpriced option out. The display's own field has it.
-        unpriced_beside=bool(contest) and market.get("unpriced_catchall") is True,
-    )
+    if contest:
+        _check_served_mass(market, rows)
+        # The export leaves the unpriced option out. The page's own field has it.
+        percents = allotted_percents(
+            rows, raw_mass=market["raw_mass"], unpriced_beside=market.get("unpriced_catchall") is True
+        )
+        if percents is None:
+            # The page allots nothing over this field and calls its prices independent.
+            raise ValueError("independent_prices")
+    else:
+        percents = served_percents(rows)
     for row, percent in zip(rows, percents, strict=True):
         if type(row.setdefault("rendered_percent", percent)) is not int or (
             row["rendered_percent"] != percent
@@ -773,6 +792,9 @@ def evidence_gaps(markets):
         gaps["no_shared_win_rule"] += "shared_win" not in market
         gaps["shared_win_rule"] += bool(market.get("shared_win"))
         gaps["unpriced_catchall"] += market.get("unpriced_catchall") is True
+        gaps["catchall_without_the_pages_word"] += (
+            market.get("unpriced_catchall") is True and "outcome_prices_are_independent" not in market
+        )
     return dict(gaps)
 
 

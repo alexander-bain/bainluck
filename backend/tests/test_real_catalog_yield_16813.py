@@ -10,6 +10,7 @@ import pytest
 
 from app.utils import derived_cu_review as review
 from app.utils.derived_cu_field import (
+    allotted_percents,
     option_field_fault,
     price_scale,
     read_contest,
@@ -141,7 +142,7 @@ def test_the_apis_own_percentages_are_reproduced_in_every_row_order(probs, print
 def test_random_fields_have_the_apis_answer_and_no_other(books):
     """Cent and tenth-of-a-cent books, with none, one or several legs at the floor."""
     rng = random.Random(5)
-    matched = floored = 0
+    matched = floored = lonely = 0
     for n in range(4000):
         size = rng.randint(2, 8)
         cents = rng.randint(0, 3) if n % 2 else 0
@@ -156,7 +157,11 @@ def test_random_fields_have_the_apis_answer_and_no_other(books):
         matched += 1
         floored += bool(0.01 in raws)
         assert served_percents(rows, raw_mass=round(sum(raws), 6)) == shown, raws
-    assert matched > 3000 and floored > 1000
+        # No allotment here is no whole percentage on the page: its rule for independent prices.
+        alone = allotted_percents(rows, raw_mass=round(sum(raws), 6)) is None
+        assert alone is not any("rendered_percent" in row for row in rows), raws
+        lonely += alone
+    assert matched > 3000 and floored > 1000 and (books or lonely > 50)
 
 
 def test_a_misplaced_point_is_a_stale_quote_and_a_partial_field_is_checked_whole(catalog):
@@ -219,6 +224,11 @@ def booked(probs, *, books, shown=True):
     return one, printed(rows)
 
 
+def page_calls_independent(probs, *, books):
+    """The market page's own rule: a field it gave no whole percentages has independent prices."""
+    return not any("rendered_percent" in row for row in served(probs, books=books))
+
+
 @pytest.mark.parametrize("books", [True, False])
 @pytest.mark.parametrize(
     "probs, booked_answer, bare_answer",
@@ -232,6 +242,13 @@ def test_one_book_has_one_answer_in_every_order(catalog, probs, booked_answer, b
     one, shown = booked(probs, books=books)
     bare, _ = booked(probs, books=books, shown=False)
     assert shown == (booked_answer if books else bare_answer)
+    if page_calls_independent(probs, books=books):
+        # A cent at the floor under a field that comes to less than one: the page allots nothing.
+        assert not books and probs[0] == 0.40
+        for order in itertools.permutations(range(4)):
+            for given in (one, bare):
+                assert refusal(catalog, {**given, "outcomes": [given["outcomes"][i] for i in order]}) == "independent_prices"
+        return
     cards = run(catalog, one)["cards"]
     assert cards
     for order in itertools.permutations(range(4)):
@@ -261,6 +278,9 @@ def test_a_quote_is_compared_with_the_venues_own_price(catalog, probs, scale):
     """The Checker's case: a field the site never scaled was multiplied by its mass, off its own book."""
     one, _ = booked(probs, books=False)
     assert price_scale(one["outcomes"], one["raw_mass"]) == pytest.approx(scale)
+    if page_calls_independent(probs, books=False):
+        assert scale == 1.0 and refusal(catalog, one) == "independent_prices"
+        return
     for i in range(3):
         for order in itertools.permutations(range(4)):
             near, off = (json.loads(json.dumps({**one, "outcomes": [one["outcomes"][k] for k in order]})) for _ in "ab")
@@ -301,12 +321,17 @@ def test_a_field_beside_an_unpriced_catchall_gets_the_points_the_site_gives_it(c
                     row["rendered_percent"] = shown
             return one
 
-        bare = run(catalog, field(unpriced_catchall=True))["cards"]
-        assert bare and run(catalog, field(printed(site), unpriced_catchall=True))["cards"] == bare
-        assert refusal(catalog, field([rendered_percent(p) for _, p in order], unpriced_catchall=True)) == "stale_quote"
-        # With no catch-all the site allots nothing, and each row is rounded alone.
-        assert refusal(catalog, field(printed(site))) == "stale_quote"
-        assert run(catalog, field([rendered_percent(p) for _, p in order]))["cards"]
+        beside = {"unpriced_catchall": True, "outcome_prices_are_independent": False}
+        bare = run(catalog, field(**beside))["cards"]
+        assert bare and run(catalog, field(printed(site), **beside))["cards"] == bare
+        assert refusal(catalog, field([rendered_percent(p) for _, p in order], **beside)) == "stale_quote"
+        # The omitted row may have no book at all. Then the page allots nothing and says so,
+        # and the same three rows are refused. Not saying which is refused too.
+        assert refusal(catalog, field(unpriced_catchall=True, outcome_prices_are_independent=True)) == "independent_prices"
+        assert refusal(catalog, field(unpriced_catchall=True)) == "missing_evidence"
+        # With no such row the page scales a booked field to a hundred. Left under one, it is not the page's.
+        assert refusal(catalog, field(printed(site))) == "independent_prices"
+        assert refusal(catalog, field([rendered_percent(p) for _, p in order])) == "independent_prices"
 
 
 def test_random_booked_fields_beside_a_catchall_match_the_site():
@@ -345,14 +370,70 @@ def test_a_one_cent_option_beside_an_unpriced_other_prints_what_the_site_prints(
                     row["rendered_percent"] = shown
             return one
 
-        bare = run(catalog, field(unpriced_catchall=True))["cards"]
+        beside = {"unpriced_catchall": True, "outcome_prices_are_independent": False}
+        bare = run(catalog, field(**beside))["cards"]
         assert [c["answer_rp"] for c in bare if c["card_kind"] == "group_by_fact"] == [66]
-        assert run(catalog, field(printed(site), unpriced_catchall=True))["cards"] == bare
+        assert run(catalog, field(printed(site), **beside))["cards"] == bare
         alone = [rendered_percent(r["probability"]) for r in site]
-        assert alone != printed(site) and refusal(catalog, field(alone, unpriced_catchall=True)) == "stale_quote"
+        assert alone != printed(site) and refusal(catalog, field(alone, **beside)) == "stale_quote"
         # Without the Other row the site has a complete field, and its own numbers pass there too.
         whole = served(mids, order)
         assert run(catalog, field(printed(whole), served=whole))["cards"]
+
+
+def test_an_omitted_option_with_no_book_is_told_apart_by_the_pages_own_word(catalog):
+    """The Checker's case: one snapshot described two displays, a 67 group and independent prices."""
+    books = {"Tarn Foxes": (0.34, 0.35), "Marlow Owls": (0.32, 0.33), "Pell Badgers": (0.31, 0.33)}
+    for order in itertools.permutations(books):
+        prices = [round(sum(books[name]) / 2, 6) for name in order]
+
+        def page(other):
+            rows = [{"id": i + 1, "name": n, "probability": p, "kalshi_no_bid": False} for i, (n, p) in enumerate(zip(order, prices))]
+            rows.append({"id": 99, "name": "Other", **other})
+            normalize_display_probs(rows, question="Cup")
+            return json.loads(json.dumps(rows[:-1]))
+
+        no_bid = page({"probability": 0.01, "kalshi_no_bid": True, "ask_ceiling": 0.01})
+        no_book = page({"probability": None})
+        assert dict(zip(order, printed(no_bid))) == {"Tarn Foxes": 35, "Marlow Owls": 32, "Pell Badgers": 32}
+        # With no book on the omitted row the page allots nothing: the rows show 35/33/32 and
+        # the detail route calls the prices independent.
+        assert not any("rendered_percent" in row for row in no_book)
+        assert dict(zip(order, printed(no_book))) == {"Tarn Foxes": 35, "Marlow Owls": 33, "Pell Badgers": 32}
+        assert [r["probability"] for r in no_bid] == [r["probability"] for r in no_book] == prices
+
+        def field(points=None, **extra):
+            one = market(rows=list(zip(order, prices)), raw_mass=0.99, unpriced_catchall=True, **extra)
+            for row, shown in zip(one["outcomes"], points or [None] * 3):
+                row["bid"], row["ask"] = books[row["name"]]
+                row["kalshi_no_bid"] = False
+                if shown is not None:
+                    row["rendered_percent"] = shown
+            return one
+
+        # The two displays are one snapshot until it carries the page's word.
+        assert refusal(catalog, field()) == refusal(catalog, field(printed(no_bid))) == "missing_evidence"
+        assert refusal(catalog, field(printed(no_book))) == "missing_evidence"
+        for points in (None, printed(no_book)):
+            assert refusal(catalog, field(points, outcome_prices_are_independent=True)) == "independent_prices"
+        told = run(catalog, field(outcome_prices_are_independent=False))["cards"]
+        assert [c["answer_rp"] for c in told if c["card_kind"] == "group_by_fact"] == [67]
+        assert run(catalog, field(printed(no_bid), outcome_prices_are_independent=False))["cards"] == told
+        assert refusal(catalog, field(printed(no_book), outcome_prices_are_independent=False)) == "stale_quote"
+
+
+def test_a_field_the_page_left_unscaled_is_held_to_its_own_book(catalog):
+    """Beside a catch-all nobody bids on the page allots 95 points and scales nothing."""
+    rows = [("Tarn Foxes", 0.60), ("Marlow Owls", 0.20), ("Pell Badgers", 0.15)]
+    one = market(rows=rows, raw_mass=0.95, unpriced_catchall=True, outcome_prices_are_independent=False)
+    for row in one["outcomes"]:
+        row["kalshi_no_bid"] = False
+    assert price_scale(one["outcomes"], 0.95) == 1.0
+    field, _ = staging._field(one, catalog)
+    assert [r["rendered_percent"] for r in field["outcomes"]] == [60, 20, 15]
+    assert run(catalog, one)["cards"]
+    one["outcomes"][0].update(bid=0.565, ask=0.575)  # where the price would be if it had been scaled
+    assert refusal(catalog, one) == "price_outside_quote"
 
 
 @pytest.mark.parametrize("booked", [False, True])
@@ -373,6 +454,9 @@ def test_random_fields_beside_an_unpriced_option_match_the_site(booked):
         raw = round(sum(probs), 6)
         site = beside_a_catchall(probs) if booked else beside_an_unpriced_option(probs, "abcdefgh")
         assert served_percents(site, raw_mass=raw, unpriced_beside=True) == printed(site), probs
+        # The page's own rule for independent prices: it gave no row a whole percentage.
+        allotted = allotted_percents(site, raw_mass=raw, unpriced_beside=True)
+        assert (allotted is None) is not any("rendered_percent" in row for row in site), probs
         scale = price_scale(site, raw)
         for row, price in zip(site, probs):
             assert row["probability"] * scale == pytest.approx(price, abs=2e-4 if price == 0.01 else 2e-6)
@@ -735,7 +819,10 @@ def test_a_name_with_or_or_a_comma_is_not_put_in_a_list(catalog):
         ({"raw_mass": float("nan")}, "invalid_evidence"),
         ({"mutually_exclusive": None}, "not_mutually_exclusive"),
         ({"status": "closed"}, "unsafe_market"),
-        ({"outcome_prices_are_independent": True}, "unsafe_market"),
+        ({"outcome_prices_are_independent": True}, "independent_prices"),
+        ({"unpriced_catchall": True}, "missing_evidence"),
+        # No books, an unpriced option, and a field at or under a hundred: the page allots nothing.
+        ({"unpriced_catchall": True, "outcome_prices_are_independent": False}, "independent_prices"),
         ({"note": "trust me"}, "unsafe_market"),
         ({"mutually_exclusive": 1}, "not_mutually_exclusive"),
         ({"outcome_prices_are_independent": 0}, "unsafe_market"),
@@ -747,6 +834,12 @@ def test_a_name_with_or_or_a_comma_is_not_put_in_a_list(catalog):
 )
 def test_what_the_market_says_about_itself_can_only_refuse(catalog, patch, reason):
     assert refusal(catalog, market(**patch)) == reason
+
+
+def test_the_pages_word_refuses_a_practice_field_too(catalog):
+    one = market(name="Cedar Cup", outcome_prices_are_independent=True)
+    assert staging.stage([one], catalog, include_rodeo=True, practice=True) == {
+        "cards": [], "rejected_markets": {"independent_prices": 1}}
 
 
 @pytest.mark.parametrize(
@@ -859,7 +952,7 @@ def test_a_cent_under_a_far_ask_is_no_bid(catalog):
     assert refusal(catalog, one) == "missing_bid"
 
 
-@pytest.mark.parametrize("total, raw, kept", [(1.0, 1.05, True), (1.0, 1.0, True), (0.97, 0.97, True),
+@pytest.mark.parametrize("total, raw, kept", [(1.0, 1.05, True), (1.0, 1.0, True), (0.97, 0.97, False),
                                               (1.4, 1.0, False), (0.9, 1.0, False)])
 def test_the_served_prices_have_to_come_from_the_mass_the_snapshot_states(catalog, total, raw, kept):
     one = market(rows=[(n, round(p * total, 6)) for n, p in FOOTBALL], raw_mass=raw)
@@ -870,6 +963,9 @@ def test_the_served_prices_have_to_come_from_the_mass_the_snapshot_states(catalo
     assert bool(result["cards"]) is kept
     if total == 1.4:
         assert result["rejected_markets"] == {"invalid_evidence": 1}
+    if total == 0.97:
+        # The page scales a complete field up to a hundred. One left at 97 is not its field.
+        assert result["rejected_markets"] == {"independent_prices": 1}
 
 
 def test_a_no_bid_contender_is_not_a_match_in_a_fact_group(catalog):
@@ -1111,24 +1207,25 @@ def test_both_sides_of_a_duel_spend_the_budget(catalog):
 
 def test_the_command_enforces_the_budget_and_counts_what_it_was_not_told(tmp_path, monkeypatch, catalog, capsys):
     monkeypatch.setattr(staging, "load_catalog", lambda: catalog)
-    whole = market(mid=11, name="Cedar Cup", unpriced_catchall=True)
+    whole = market(mid=11, name="Cedar Cup")
+    slot = market(mid=13, name="Elm Cup", unpriced_catchall=True)
     bare = market(mid=9, name="Dell Cup")
     del bare["raw_mass"], bare["unpriced_options"], bare["shared_win"]
     for row in bare["outcomes"]:
         del row["bid"], row["ask"], row["quote_age_hours"]
     markets = [market(mid=i, name=f"Pro Football: 20{30 + i} Champion", shared_win="first_alphabetically")
                for i in range(1, 6)] + [
-        whole, bare, {"id": 12, "name": None}, market(mid=10, name="Pell range", rows=[("1-2", 0.5), ("3+", 0.5)])]
+        whole, slot, bare, {"id": 12, "name": None}, market(mid=10, name="Pell range", rows=[("1-2", 0.5), ("3+", 0.5)])]
     source, target = tmp_path / "in.json", tmp_path / "out.json"
     source.write_text(json.dumps({"markets": markets}))
     staging.main([str(source), "--review-batch", "--output", str(target)])
     out = capsys.readouterr()
     assert json.loads(out.out) == {"Rodeo": 2}
     receipt = json.loads(out.err)
-    assert receipt["refused"] == {"missing_evidence": 1, "range_field": 1, "unsafe_market": 1}
+    assert receipt["refused"] == {"missing_evidence": 2, "range_field": 1, "unsafe_market": 1}
     assert receipt["evidence"] == {
-        "markets": 9, "no_book": 2, "no_quote_age": 2, "no_raw_mass": 2, "no_unpriced_count": 2, "unpriced_catchall": 1,
-        "no_shared_win_rule": 2, "shared_win_rule": 5}
+        "markets": 10, "no_book": 2, "no_quote_age": 2, "no_raw_mass": 2, "no_unpriced_count": 2, "unpriced_catchall": 1,
+        "catchall_without_the_pages_word": 1, "no_shared_win_rule": 2, "shared_win_rule": 5}
     assert "Tarn" not in out.err and "Football" not in out.err
     drafts = json.loads(target.read_text())["drafts"]
     assert sum("Pro Football" in d["card"]["prompt_text"] for d in drafts) == 1

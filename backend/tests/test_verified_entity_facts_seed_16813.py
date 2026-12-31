@@ -97,6 +97,8 @@ def _with_evidence(markets):
         for row in market["outcomes"]:
             row.update(bid=max(row["probability"] - 0.005, 0.001), ask=row["probability"] + 0.005)
             row["quote_age_hours"] = 1
+            # A recorded book: the one-cent row is a price, and the page allots over the field.
+            row["kalshi_no_bid"] = False
     return markets
 
 
