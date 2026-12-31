@@ -171,6 +171,10 @@ describe("#15273 Block 11 (Call 257) — card 15 reveal goes to results in one t
     expect(loadGame(pack)?.phase).toBe("results");
     expect(window.localStorage.getItem("bainluck_guess_finished_any_v1")).toBe("1");
     expect(host!.querySelector('[data-testid="share"]')).not.toBeNull();
+    expect(host!.querySelector('[data-testid="share-highlight-panel"]')).not.toBeNull();
+    await act(async () => {
+      (host!.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement).click();
+    });
     expect(host!.querySelector('[data-testid="share-panel"]')).not.toBeNull();
   });
 

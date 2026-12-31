@@ -31,9 +31,13 @@ export const CARD_ONE_WORDS_TEST = "card_one_2";
 export const CARD_ONE_WORDS_VERSIONS = ["a", "b"] as const;
 export type CardOneWordsVersion = (typeof CARD_ONE_WORDS_VERSIONS)[number];
 
-/** The way on from the five-card score. a: ten more to rank. b: card 6's question. c: five more. */
-export const AFTER_FIVE_TEST = "after_five_1";
-export const AFTER_FIVE_VERSIONS = ["a", "b", "c"] as const;
+/**
+ * Where the five-card score shows. a: on a screen of its own, before card 6. b: in a slim bar above
+ * card 6, so the game never stops, and a tap on the bar opens that same screen. `after_five_1` was
+ * three buttons on the screen.
+ */
+export const AFTER_FIVE_TEST = "after_five_2";
+export const AFTER_FIVE_VERSIONS = ["a", "b"] as const;
 export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
 
 /**
@@ -58,6 +62,14 @@ export const SURPRISE_SEND_TEST = "share_2";
 export const SURPRISE_SEND_VERSIONS = ["a", "b"] as const;
 export type SurpriseSendVersion = (typeof SURPRISE_SEND_VERSIONS)[number];
 
+/**
+ * After an ad's own question, answered before the day's cards (`AdOpenerCard.tsx`).
+ * a: the button for the day's cards alone, as it was. b: one beside it that sends that question.
+ */
+export const OPENER_SEND_TEST = "share_3";
+export const OPENER_SEND_VERSIONS = ["a", "b"] as const;
+export type OpenerSendVersion = (typeof OPENER_SEND_VERSIONS)[number];
+
 export const VERSIONS_STORE = "bl_guess_versions";
 
 /** The steps a version is compared on. The server refuses any other. */
@@ -75,12 +87,14 @@ const COUNTED = new Set([
   "card_15_finish",
   "surprise",
   "question_share",
+  "rival_share",
 ]);
 
 /** Steps that only one test counts, so another test's messages never carry them. */
 const COUNTED_BY: Record<string, string> = {
   surprise: SURPRISE_SEND_TEST,
   question_share: SURPRISE_SEND_TEST,
+  rival_share: OPENER_SEND_TEST,
 };
 
 interface AdTags {
@@ -198,6 +212,8 @@ export const cardOneWords = (round: string): CardOneWordsVersion =>
   versionOf(CARD_ONE_WORDS_TEST, CARD_ONE_WORDS_VERSIONS, round);
 export const surpriseSendVersion = (round: string): SurpriseSendVersion =>
   versionOf(SURPRISE_SEND_TEST, SURPRISE_SEND_VERSIONS, round);
+export const openerSendVersion = (round: string): OpenerSendVersion =>
+  versionOf(OPENER_SEND_TEST, OPENER_SEND_VERSIONS, round);
 export const afterFiveVersion = (round: string): AfterFiveVersion => versionOf(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, round);
 
 /**

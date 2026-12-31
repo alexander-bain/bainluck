@@ -26,6 +26,7 @@
           { "/": "/search" },
           { "/": "/my-stuff" },
           { "/": "/preferences" },
+          { "/": "/guess", "?": { "five": "?" }, "exclude": true, "comment": "A friend's five-card score: the browser holds the game it is compared with, and the app has no screen for it." },
           { "/": "/guess" },
           { "/": "/guess/*" }
         ]

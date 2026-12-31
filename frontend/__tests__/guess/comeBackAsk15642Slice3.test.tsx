@@ -148,13 +148,13 @@ describe("#15642 Slice 3 — Come-back ask, More to play side-by-side, What Bain
     expect(checkIn).not.toBeNull();
     expect(details).not.toBeNull();
 
-    // Strict top-to-bottom order
+    // Strict top-to-bottom order (Beat 4: fun-vote sits inside folded details so at most 1 optional survey sits above it).
     expect(yourCards.compareDocumentPosition(comeBack) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(comeBack.compareDocumentPosition(moreToPlay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(moreToPlay.compareDocumentPosition(whatIs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(whatIs.compareDocumentPosition(funVote) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(funVote.compareDocumentPosition(checkIn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(whatIs.compareDocumentPosition(checkIn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(checkIn.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(details.contains(funVote)).toBe(true);
 
     // Old separate get-the-app row is gone
     expect(host.querySelector('[data-testid="results-get-app-card"]')).toBeNull();

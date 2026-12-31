@@ -7,7 +7,11 @@ import type { Metadata } from "next";
 
 import { metadata as guessMetadata } from "@/app/guess/layout";
 import { generateMetadata as roundMetadata } from "@/app/guess/showdown/r/[roundCode]/layout";
+import { openerShareUrl } from "@/lib/guess/adOpener";
+import { GUESS_PACK } from "@/lib/guess/pack";
+import { scoreBackUrl } from "@/lib/guess/scoreBack";
 import { buildGuessShareMetadata } from "@/lib/guess/sharePreview";
+import type { GamePack, VersusCard } from "@/lib/guess/types";
 import { getSiteUrl } from "@/lib/siteUrl";
 
 /** The address the banner opens, read off the tag the way Safari splits it. */
@@ -38,6 +42,53 @@ describe("#16275 the banner opens the game the page is about", () => {
     // The name does reach the page's own address, so its absence below is a choice.
     expect(meta.alternates?.canonical).toContain("n=Mara");
     expect(bannerAddress(meta)).toBe(`${site}/guess?group=madeupgroup1&day=2020-01-02`);
+  });
+
+  describe("a link that holds what a friend sent", () => {
+    const pack: GamePack = { ...GUESS_PACK, id: "2020-01-02" };
+    const openerCard = GUESS_PACK.cards.find((card) => card.kind === "versus") as VersusCard;
+    const opened = (link: Record<string, string>, opener: VersusCard | null = null) =>
+      bannerAddress(
+        buildGuessShareMetadata({
+          pack,
+          openerCard: opener,
+          rawName: "Mara",
+          rawC: link.c,
+          rawDay: link.day,
+          rawAsk: link.ask,
+          rawCard: link.card,
+          rawOpener: link.opener,
+          rawFive: link.five,
+          rawGroup: link.group,
+        }),
+      );
+    const holds = (address: string | null) => Object.fromEntries(new URL(address ?? "").searchParams);
+    const sent = (url: string) => {
+      const { c, day, five, opener, ask } = Object.fromEntries(new URL(url).searchParams);
+      return Object.fromEntries(Object.entries({ c, day, five, opener, ask }).filter(([, value]) => value !== undefined));
+    };
+
+    it("keeps the card and their pick, an ad's question, or their five-card score", () => {
+      const card = { c: "invite", day: pack.id, ask: "1", card: "2" };
+      expect(holds(opened(card))).toEqual(card);
+      const question = sent(openerShareUrl("boston", 1, "ask_rival"));
+      expect(holds(opened(question, openerCard))).toEqual(question);
+      for (let five = 0; five <= 5; five += 1) {
+        const score = sent(scoreBackUrl(pack, five));
+        expect(score.five).toBe(String(five));
+        expect(holds(opened(score))).toEqual(score);
+      }
+    });
+
+    it("keeps none of it when it does not pass its own checks", () => {
+      for (const broken of [{ ask: "9" }, { five: "6" }, { five: "4", ask: "9" }]) {
+        expect(holds(opened({ c: "invite", day: pack.id, ...broken } as Record<string, string>))).toEqual({ day: pack.id });
+      }
+      expect(holds(opened({ c: "invite", day: pack.id, five: "4", group: "madeupgroup1" }))).toEqual({
+        day: pack.id,
+        group: "madeupgroup1",
+      });
+    });
   });
 
   it("opens the plain game when the group code or the day is not a real one", () => {

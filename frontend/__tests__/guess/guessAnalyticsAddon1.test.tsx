@@ -483,6 +483,12 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
     ]);
 
     // Results share & copy emit with results surface + auto-generated group code
+    const all15Btn = host.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement | null;
+    if (all15Btn) {
+      await act(async () => {
+        all15Btn.click();
+      });
+    }
     const resCopy = host.querySelector('[data-testid="share-panel-copy"]') as HTMLButtonElement;
     const resShare = host.querySelector('[data-testid="share-panel-share"]') as HTMLButtonElement;
     await act(async () => {

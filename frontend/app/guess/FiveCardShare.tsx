@@ -6,11 +6,11 @@
 import { useState } from "react";
 
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
-import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
-import { FIVE_CARD_OTHER_TAG, fiveCardInvite, INVITE_TEST, INVITE_VERSIONS, type Invite } from "@/lib/guess/fiveCardInvite";
+import { dailyFunnelStepCounted, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { FIVE_CARD_BAR_TAG, FIVE_CARD_OTHER_TAG, fiveCardInvite, INVITE_TEST, INVITE_VERSIONS, type Invite } from "@/lib/guess/fiveCardInvite";
 import { cardToSend } from "@/lib/guess/surprise";
 import type { GamePack } from "@/lib/guess/types";
-import { countedVersion, versionOf } from "@/lib/guess/versions";
+import { AFTER_FIVE_TEST, countedVersion, versionOf } from "@/lib/guess/versions";
 import { recordFunnelStep } from "@/lib/funnelCount";
 
 import { AskAFriend, questionShareUrl } from "./OneQuestion";
@@ -37,6 +37,7 @@ export function FiveCardShare({
   right,
   isToday,
   isLegacyPack,
+  fromBar = false,
 }: {
   pack: GamePack;
   guesses: readonly (number | null)[];
@@ -44,6 +45,8 @@ export function FiveCardShare({
   right: number;
   isToday: boolean;
   isLegacyPack: boolean;
+  /** Opened from the bar above card 6. That visit isn't in the test of the three ways to ask. */
+  fromBar?: boolean;
 }) {
   const [picked, setPicked] = useState<number | null>(null);
   const [choosing, setChoosing] = useState(false);
@@ -59,11 +62,15 @@ export function FiveCardShare({
   const invite = fiveCardInvite({ version, card, pick, index, offered, right, cards: pack.perRound });
 
   // A new tab shows version a without having drawn it, so its friends must not be counted for a.
-  const tag = countedVersion(INVITE_TEST, pack.id) === null ? FIVE_CARD_OTHER_TAG : invite.tag;
+  // The same goes for the bar, which a link with `?look=b` shows to a visit that isn't counted.
+  const inTest = fromBar ? countedVersion(AFTER_FIVE_TEST, pack.id) === "b" : countedVersion(INVITE_TEST, pack.id) !== null;
+  const tag = !inTest ? FIVE_CARD_OTHER_TAG : fromBar ? FIVE_CARD_BAR_TAG : invite.tag;
   const url = questionShareUrl(pack, pick, tag, index);
   const sent = (method: "native_share" | "copy" | "text_message") => {
     recordFunnelStep("G", "invite_sent", { flushImmediately: true });
-    if (isToday) recordDailyFunnelStep("five_card_share", { roundKey: pack.id });
+    if (isToday && dailyFunnelStepCounted("five_card_result", pack.id)) {
+      recordDailyFunnelStep("five_card_share", { roundKey: pack.id });
+    }
     trackGuessLinkShare({
       guess_day: pack.id,
       share_method: method,

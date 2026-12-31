@@ -16,7 +16,7 @@ import { BOTS_NEXT_STORE, keepNextBots, nextBotsLine, wasToldOfBots } from "@/li
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
-import { resetVersionsForTests, TOMORROW_TEST } from "@/lib/guess/versions";
+import { AFTER_FIVE_TEST, resetVersionsForTests, TOMORROW_TEST, VERSIONS_STORE } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -40,6 +40,12 @@ describe("#15273: the AI bots as a reason to come back", () => {
   let root: ReturnType<typeof createRoot> | null = null;
   let bots: unknown[];
   const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+  /** Where the five-card score shows: a, on its own screen; b, in the bar above card 6. */
+  const scoreShows = (version: "a" | "b") =>
+    window.sessionStorage.setItem(
+      VERSIONS_STORE,
+      JSON.stringify({ [AFTER_FIVE_TEST]: { round: DAY, version, owed: [], told: [] } }),
+    );
   const line = () => find("five-card-next-bots")?.textContent ?? null;
 
   async function settle(done: () => boolean): Promise<void> {
@@ -103,6 +109,7 @@ describe("#15273: the AI bots as a reason to come back", () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     resetVersionsForTests();
+    scoreShows("a");
     resetFirstDayGroupForTests();
     resetDailyFunnelAttributionForTests();
     saveBetCheckAnswer("no");
@@ -158,6 +165,19 @@ describe("#15273: the AI bots as a reason to come back", () => {
     jest.spyOn(Math, "random").mockReturnValue(0.9);
     await open(AD);
     await playFive();
+    expect(find("five-card-score")).not.toBeNull();
+    expect(line()).toBeNull();
+    expect(counted()).toEqual([]);
+    expect(window.localStorage.getItem(BOTS_NEXT_STORE)).toBeNull();
+  });
+
+  test("someone with the score in the bar above card 6 is in neither half, also once they open it", async () => {
+    scoreShows("b");
+    jest.spyOn(Math, "random").mockReturnValue(0.9);
+    await open(AD);
+    await playFive();
+    expect(find("five-card-bar")).not.toBeNull();
+    await click("five-card-bar-open");
     expect(find("five-card-score")).not.toBeNull();
     expect(line()).toBeNull();
     expect(counted()).toEqual([]);
