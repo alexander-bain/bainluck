@@ -2,14 +2,17 @@
 
 // One question, sent to a friend and answered by them (#15273).
 
-import { useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
-import { fullGuess } from "@/lib/guess/engine";
+import { recordSurpriseForVersions } from "@/lib/guess/dailyFunnelAttribution";
+import { fullGuess, isTap } from "@/lib/guess/engine";
 import { comparePicks, ONE_QUESTION_TAG, pickInWords, questionInWords } from "@/lib/guess/oneQuestion";
 import type { GamePack, PackCard } from "@/lib/guess/types";
 import { buildOutgoingShareUrl, shareContent } from "@/lib/share";
 
 import { ManualChallengeLink } from "./BackTomorrowChecklist";
+import { FirstMomentShield } from "./FirstMomentShield";
+import { PinnedNext } from "./PinnedNext";
 import { QUIET } from "./playStyles";
 
 /**
@@ -26,18 +29,14 @@ export function questionShareUrl(pack: GamePack, pick: number, tag: string = ONE
   });
 }
 
-/** One tap opens the share sheet. Where there is none, it copies the message and the link. */
-export function AskAFriend({
-  text,
-  url,
-  label = "Ask a friend this one",
-  onSent,
-}: {
+interface Sending {
   text: string;
   url: string;
-  label?: string;
   onSent: (method: "native_share" | "copy") => void;
-}) {
+}
+
+/** One tap opens the share sheet. Where there is none, it copies the message and the link. */
+function useSendToFriend({ text, url, onSent }: Sending) {
   const [state, setState] = useState<"" | "sent" | "copied" | "failed">("");
   const send = async () => {
     setState("");
@@ -54,6 +53,20 @@ export function AskAFriend({
       if (!(error instanceof Error && error.name === "AbortError")) setState("failed");
     }
   };
+  return { state, send };
+}
+
+function SharingBlocked({ url }: { url: string }) {
+  return (
+    <>
+      <p className="mt-1 text-sm text-text-primary">Sharing is blocked here.</p>
+      <ManualChallengeLink url={url} />
+    </>
+  );
+}
+
+export function AskAFriend({ label = "Ask a friend this one", ...sending }: Sending & { label?: string }) {
+  const { state, send } = useSendToFriend(sending);
   return (
     <div data-testid="ask-a-friend">
       <button type="button" className={`${QUIET} w-full text-base`} onClick={send} data-testid="ask-a-friend-send">
@@ -61,15 +74,46 @@ export function AskAFriend({
       </button>
       <div role="status">
         {state === "sent" && <p className="mt-1 text-center text-sm font-semibold text-accent-success">Sent.</p>}
-        {state === "failed" && (
-          <>
-            <p className="mt-1 text-sm text-text-primary">Sharing is blocked here.</p>
-            <ManualChallengeLink url={url} />
-          </>
-        )}
+        {state === "failed" && <SharingBlocked url={sending.url} />}
       </div>
     </div>
   );
+}
+
+/**
+ * The same send, right after an answer that surprised the player, or after an ad's own question. It
+ * shares the pinned row with the button that goes on, so it adds no height and moves nothing on the
+ * way to card 5.
+ */
+export function SendRow({ next, label = "Ask a friend", ...sending }: Sending & { next: ReactNode; label?: string }) {
+  const { state, send } = useSendToFriend(sending);
+  return (
+    <>
+      <PinnedNext className="flex gap-2" testId="next-button-sticky">
+        {/* It comes up where an answer was just tapped, so a double tap must not press it. */}
+        <FirstMomentShield className="flex w-[38%] shrink-0">
+          <button
+            type="button"
+            className={`${QUIET} min-h-[52px] w-full px-2 text-sm leading-tight shadow-lg`}
+            onClick={send}
+            data-testid="send-row-button"
+          >
+            {state === "sent" ? "Sent" : state === "copied" ? "Copied. Paste it" : label}
+          </button>
+        </FirstMomentShield>
+        <div className="min-w-0 flex-1">{next}</div>
+      </PinnedNext>
+      <div role="status" data-testid="send-row-status">
+        {state === "failed" && <SharingBlocked url={sending.url} />}
+      </div>
+    </>
+  );
+}
+
+/** Counts that an answer surprised this ad visitor, in both versions, so each has the same base. */
+export function CountSurprise({ round }: { round: string }) {
+  useEffect(() => recordSurpriseForVersions(round), [round]);
+  return null;
 }
 
 /** Above the card a friend was sent: who said what, and what this is. */
@@ -79,7 +123,9 @@ export function FriendAsk({ card, pick }: { card: PackCard; pick: number }) {
       <p className="text-lg font-black leading-tight text-text-primary">
         Your friend said {pickInWords(card, pick)} What do you think?
       </p>
-      <p className="mt-0.5 text-sm leading-tight text-text-primary">Tap your answer. It&apos;s a free daily guessing game.</p>
+      <p className="mt-0.5 text-sm leading-tight text-text-primary">
+        {isTap(card) ? "Tap your answer." : "Pick your chance."} It&apos;s a free daily guessing game.
+      </p>
     </div>
   );
 }
@@ -99,7 +145,7 @@ export function AlreadyAnswered({ card, mine, theirs }: { card: PackCard; mine: 
       <p className="mt-1 text-sm text-text-primary">
         Your friend said {pickInWords(card, theirs)} You said {pickInWords(card, mine)}
       </p>
-      <p className="mt-1 text-base font-black text-text-primary">{comparePicks(mine, theirs, fullGuess(card))}</p>
+      <p className="mt-1 text-base font-black text-text-primary">{comparePicks(mine, theirs, fullGuess(card), card)}</p>
     </div>
   );
 }

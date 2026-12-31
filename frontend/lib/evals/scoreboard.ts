@@ -238,7 +238,7 @@ export function inventoryTruth(): { kind: "reviewed"; asOf: string; source: { la
 }
 
 export const SCOREBOARD_UNREGISTERED_DATE = "2026-12-30";
-export const SCOREBOARD_UNREGISTERED_SHA = "ae8ec70d14";
+export const SCOREBOARD_UNREGISTERED_SHA = "4787697247";
 
 /** The unregistered-script count's label: LAST REVIEWED on the day the script directory was checked. */
 export function unregisteredTruth(): { kind: "reviewed"; asOf: string; source: { label: string; href: string } } {

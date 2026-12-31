@@ -29,7 +29,7 @@ export function FiveCardScoreBar({ daily }: { daily: Daily }) {
           <FiveCardMarks pack={pack} guesses={me.guesses} small />
         </div>
         <p className="mt-0.5 text-sm leading-snug text-text-primary [@media(max-height:599px)]:hidden" data-testid="five-card-bar-note">
-          You can stop here, or play {total - cards} more to rank.
+          You can stop here, or play {Math.min(pack.perRound, total - cards)} more.
         </p>
       </div>
       {/* It comes up near where "Next card" was just tapped, so a double tap must not press it. */}

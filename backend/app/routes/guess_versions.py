@@ -11,6 +11,9 @@ device, session or address, and no answer (608: A). Any other field is refused.
 - All of a message's steps are stored or none. 409 means that nothing was stored.
 - Each stored message writes one ``guess_version_count`` line with the row's running totals to
   the private server log, like ``daily_funnel_count``.
+- Only ``share_2`` counts ``surprise``, a miss by ten points or more on one of the first five
+  cards, and ``question_share``, one card sent to a friend before the score.
+- Only ``share_3`` counts ``rival_share``, an ad's own question sent to a friend.
 """
 
 from __future__ import annotations
@@ -50,6 +53,9 @@ VERSION_STEPS: Tuple[str, ...] = (
     "card_6",
     "card_10",
     "card_15_finish",
+    "surprise",
+    "question_share",
+    "rival_share",
 )
 VersionStep = Literal[
     "landing",
@@ -63,6 +69,9 @@ VersionStep = Literal[
     "card_6",
     "card_10",
     "card_15_finish",
+    "surprise",
+    "question_share",
+    "rival_share",
 ]
 
 SNAPSHOT_PREFIX = "guess-versions:"

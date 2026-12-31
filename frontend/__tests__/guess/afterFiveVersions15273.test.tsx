@@ -137,6 +137,7 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(counted()).toEqual([["a", "five_card_result"]]);
     expect(counted(INVITE_TEST)).toEqual([["a", "five_card_result"]]);
 
+    // Counted for everyone as card_6, and as five_card_continue for a visit that had its score.
     await click("round-button");
     expect(find("prompt")?.textContent).toBe(PACK.cards[5].prompt);
     expect(find("five-card-bar")).toBeNull();
@@ -144,7 +145,8 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     await answer();
     await settle(() => counted().length > 1);
     expect(counted()).toEqual([["a", "five_card_result"], ["a", "card_6"]]);
-    expect(funnel()).not.toContain("card_6");
+    expect(funnel().filter((step) => step === "card_6")).toHaveLength(1);
+    expect(funnel().filter((step) => step === "five_card_continue")).toHaveLength(1);
   });
 
   it("b: the game goes straight on, with the score in a bar above card 6", async () => {
@@ -158,7 +160,7 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(find("five-card-result")).toBeNull();
     expect(find("prompt")?.textContent).toBe(PACK.cards[5].prompt);
     expect(find("five-card-bar-score")?.textContent).toBe(`You got ${RIGHT} of 5`);
-    expect(find("five-card-bar-note")?.textContent).toBe("You can stop here, or play 10 more to rank.");
+    expect(find("five-card-bar-note")?.textContent).toBe("You can stop here, or play 5 more.");
     // The bar takes the place of the board and the marks, so the answers stay as high as before.
     expect(find("board")).toBeNull();
     expect(find("card-progress-marks")).toBeNull();
@@ -173,6 +175,8 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(find("board")).not.toBeNull();
     await settle(() => counted().length > 1);
     expect(counted()).toEqual([["b", "five_card_result"], ["b", "card_6"]]);
+    // The bar's score is one they reached too, so going on from it counts the same.
+    expect(funnel().filter((step) => step === "five_card_continue")).toHaveLength(1);
     await click("next-button");
     expect(find("prompt")?.textContent).toBe(PACK.cards[6].prompt);
     expect(find("five-card-bar")).toBeNull();
@@ -259,7 +263,7 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(counted()).toEqual([["b", "five_card_result"]]);
   });
 
-  it("draws nothing for an ordinary visitor", async () => {
+  it("draws nothing for an ordinary visitor, and card 6 is not a way on from the score", async () => {
     // As if the roll were the bar's: it is never made.
     jest.spyOn(Math, "random").mockReturnValue(0.9);
     await open("/guess?from=start");
@@ -268,5 +272,9 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(find("five-card-bar")).toBeNull();
     expect(find("round-button")?.textContent).toBe("On to Medium");
     expect(counted()).toEqual([]);
+    await click("round-button");
+    await answer();
+    expect(funnel()).toContain("card_6");
+    expect(funnel()).not.toContain("five_card_continue");
   });
 });

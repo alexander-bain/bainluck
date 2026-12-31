@@ -274,6 +274,8 @@ describe("#15229 Decision 728 checklist and #15234 solo board rule", () => {
     Object.defineProperty(navigator, "share", { configurable: true, value: share });
     mockPublicBoard(1);
     await finishGameToResults();
+    const all15Btn = container!.querySelector<HTMLButtonElement>('[data-testid="share-mode-all15"]');
+    if (all15Btn) await act(async () => all15Btn.click());
     const panel = container!.querySelector('[data-testid="share-panel"]')!;
     await act(async () => button("share-panel-share").click());
     expect(panel.querySelector("input")).toBeNull();
@@ -317,6 +319,8 @@ describe("#15229 Decision 728 checklist and #15234 solo board rule", () => {
     await finishGameToResults();
     await act(async () => button("return-self-yes").click());
     await act(async () => button("checklist-btn-challenge").click());
+    const all15Btn = container!.querySelector<HTMLButtonElement>('[data-testid="share-mode-all15"]');
+    if (all15Btn) await act(async () => all15Btn.click());
     await act(async () => button("share-panel-share").click());
     expect(share.mock.calls.map(([payload]) => payload.text)).toEqual([
       "I scored 10 on Oddly Fun. Can you beat me?",

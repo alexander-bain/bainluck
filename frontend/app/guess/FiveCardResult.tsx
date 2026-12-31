@@ -3,6 +3,7 @@
 // For someone who came from a paid ad, five cards are the day's game (#15273): how many they got,
 // whether that beat random picks, and the other ten as the way onto the leaderboard.
 
+import { CROWD_CARDS } from "@/lib/guess/crowd";
 import { stepScore } from "@/lib/guess/engine";
 
 import { Header } from "./DailyHeader";
@@ -27,7 +28,7 @@ export function pureLuckLine(mine: number, pureLuck: number): string {
  */
 export function fiveCardResult(daily: Daily) {
   const {
-    pack, isLegacyPack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak, adScoreInBar,
+    pack, isLegacyPack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak, adScoreInBar, crowd,
   } = daily;
 
   const me = game.here[0];
@@ -72,10 +73,16 @@ export function fiveCardResult(daily: Daily) {
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
             Play {nextFew} more
           </button>
-          <p className="mt-1 text-center text-sm text-text-primary" data-testid="five-card-rank-note">
-            Then you get your next score.
-            <span className="[@media(max-height:599px)]:hidden"> All {total} put you on {dayPossessive} leaderboard.</span>
-          </p>
+          {crowd ? (
+            <p className="mt-1 text-center text-sm font-semibold text-text-primary" data-testid="five-card-next-rival">
+              Can you beat the crowd? See after card {CROWD_CARDS}.
+            </p>
+          ) : (
+            <p className="mt-1 text-center text-sm text-text-primary" data-testid="five-card-rank-note">
+              Then you get your next score.
+              <span className="[@media(max-height:599px)]:hidden"> All {total} put you on {dayPossessive} leaderboard.</span>
+            </p>
+          )}
         </div>
 
         <FiveCardShare pack={pack} guesses={me.guesses} right={right} isToday={isToday} isLegacyPack={isLegacyPack} fromBar={adScoreInBar} />
