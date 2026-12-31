@@ -44,7 +44,7 @@ from app.services.durable_snapshots import (
     publish_cas_snapshot_in_txn,
     read_snapshot,
 )
-from app.services.llm_request import complete_chat
+from app.services.llm_request import complete_chat, finished_text
 from app.services.taste_arena_service import TASTE_ARENA_SURFACE
 from app.tasks.enrich_markets import DISCOVER_LLM_METADATA_KEY
 from app.utils import probability_radar as radar
@@ -597,7 +597,9 @@ def _ask_model(messages: list[dict[str, str]]) -> str | None:
         max_retries=0,
         messages=messages,
     )
-    return response.choices[0].message.content
+    # A report that ended at the token limit can still read as two whole sentences.
+    # The stop reason says it is not the whole report; the filter cannot.
+    return finished_text(response)
 
 
 async def write_scout_report(summary: Mapping[str, Any], *, number: int) -> str | None:
