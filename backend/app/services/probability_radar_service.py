@@ -44,19 +44,19 @@ from app.models.models import (
 )
 from app.services import friends_round_service as rounds
 from app.services import radar_niches_service as niche_facts
+from app.services.guess_markets import daily_card_markets, markets_behind
 from app.services.durable_snapshots import (
     STATUS_CAS_MISS,
     STATUS_OK,
     publish_cas_snapshot_in_txn,
     read_snapshot,
 )
-from app.services.guess_markets import daily_card_markets, markets_behind
 from app.services.llm_request import complete_chat
 from app.services.taste_arena_service import TASTE_ARENA_SURFACE
 from app.tasks.enrich_markets import DISCOVER_LLM_METADATA_KEY
 from app.utils import probability_radar as radar
-from app.utils import radar_niches as niches
 from app.utils import guess_skill_profile as skill_profile
+from app.utils import radar_niches as niches
 from app.utils.async_llm import run_llm_off_loop
 from app.utils.discover_llm_view import get_cu_v2_profile
 from app.utils.durable_state import DurableEnvelope, generation_for
