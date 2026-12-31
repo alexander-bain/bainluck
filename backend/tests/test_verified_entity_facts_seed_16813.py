@@ -93,6 +93,7 @@ def _with_evidence(markets):
     for market in markets:
         market["raw_mass"] = round(sum(r["probability"] for r in market["outcomes"]), 6)
         market["unpriced_options"] = 0
+        market["shared_win"] = None
         for row in market["outcomes"]:
             row.update(bid=max(row["probability"] - 0.005, 0.001), ask=row["probability"] + 0.005)
             row["quote_age_hours"] = 1

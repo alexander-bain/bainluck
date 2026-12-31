@@ -43,6 +43,7 @@ if __name__ == "__main__":
 
 from app.utils.derived_cu_field import (
     bare_letters,
+    has_status_note,
     is_plain_text,
     is_vote_label,
     option_field_fault,
@@ -270,7 +271,9 @@ _PRICE_FORMAT = re.compile(r"\$|(?<!\w)[+-]\d+\b|\b\d+ ?(?:to|/|-) ?\d+\b")
 
 
 def _off_limits(text):
-    return bool(_OFF_LIMITS.search(text) or _OFF_LIMITS.search(bare_letters(text)))
+    # "O.d.d.s" is the word with stops in it.
+    squeezed = re.sub(r"(?<=\b\w)[.\-_\u00b7](?=\w\b)", "", bare_letters(text))
+    return bool(_OFF_LIMITS.search(text) or _OFF_LIMITS.search(squeezed))
 
 
 def _name_ok(name):
@@ -279,6 +282,7 @@ def _name_ok(name):
         or not is_plain_text(name)
         or _off_limits(name)
         or _PRICE_FORMAT.search(name)
+        or has_status_note(name)
     ):
         return False
     spelled = _ABBREVIATED.sub(lambda m: m[1] or m[2], name)
@@ -321,6 +325,13 @@ def _exact_copy_ok(prompt, sub, percents, source_title, names):
     )
 
 
+# How a market settles a win that two contenders share, as the snapshot states it, and the
+# line every card from that market carries (Ruling A). ``None`` is "the market has no such
+# rule". Any other rule is one no card can describe yet.
+SHARED_WIN_LINES = {
+    None: "",
+    "first_alphabetically": "A shared win counts for the name that is first alphabetically.",
+}
 _MAX_SPREAD = 0.10
 _MIN_BID = 0.001  # the smallest step either venue quotes
 _MAX_QUOTE_AGE_HOURS = 24
@@ -340,7 +351,7 @@ def _gap(high, low):
 
 def _check_market_evidence(market):
     """Refuse on what the snapshot says about the field before it was scaled to 100."""
-    if "raw_mass" not in market or "unpriced_options" not in market or any(
+    if "raw_mass" not in market or "unpriced_options" not in market or "shared_win" not in market or any(
         not isinstance(row, dict) or not {"bid", "ask", "quote_age_hours"} <= row.keys()
         for row in market["outcomes"]
     ):
@@ -352,6 +363,11 @@ def _check_market_evidence(market):
         raise ValueError("invalid_evidence")
     if missing:
         raise ValueError("unpriced_option")
+    rule = market["shared_win"]
+    if rule is not None and not _text(rule):
+        raise ValueError("invalid_evidence")
+    if rule not in SHARED_WIN_LINES:
+        raise ValueError("unread_tie_rule")
     raw = market.get("raw_mass")
     if not _number(raw):
         raise ValueError("invalid_evidence")
@@ -410,6 +426,7 @@ def _field(market, catalog, *, practice=False):
             "raw_mass",
             "unpriced_options",
             "unpriced_catchall",
+            "shared_win",
         }
         or market.get("status") not in ("open", "active")
         or market.get("outcome_prices_are_independent", False) is not False
@@ -501,6 +518,7 @@ def _field(market, catalog, *, practice=False):
     if not practice:
         field["no_bid_ids"] = _check_quotes(market, rows)
         field["phrase"] = contest.phrase
+        field["shared_win_line"] = SHARED_WIN_LINES[market["shared_win"]]
     return field, meta
 
 
@@ -567,7 +585,7 @@ def _groups(field, meta):
                 "card_kind": "group_by_fact",
                 "market_id": field["id"],
                 "prompt": prompt,
-                "sub": sub,
+                "sub": _with_shared_win(sub, field),
                 "answer_rp": answer,
                 "unknown_mass": float(unknown),
                 "formula": {
@@ -587,7 +605,22 @@ def _groups(field, meta):
             }
 
 
-def _duels(candidates, prices, titles, *, practice=False):
+def _duel_shared_win(sides, tie_lines):
+    """The shared-win line for a duel. It names the contest when only one side has a rule.
+
+    There is one rule today, so two ruled sides share its line. A second rule would need
+    a line for each side.
+    """
+    ruled = [c for c in sides if tie_lines.get(c.market_id)]
+    if not ruled:
+        return ""
+    line, phrase = tie_lines[ruled[0].market_id]
+    if len(ruled) == 2:
+        return line
+    return f"For {phrase}, {line[0].lower()}{line[1:]}"
+
+
+def _duels(candidates, prices, titles, *, practice=False, tie_lines=None):
     def side(c, key):
         return {
             "market_id": c.market_id,
@@ -619,18 +652,26 @@ def _duels(candidates, prices, titles, *, practice=False):
                 _exact_copy_ok(c.prompt, hook, percents, titles[c.market_id], (c.entity_name,))
                 for c in (a, b)
             )
+        # The line and each contest's words were screened where they were read.
+        note = _duel_shared_win((a, b), tie_lines or {})
         if not fine:
             continue
         yield {
             "card_kind": "cross_world_duel",
             "fact_key": duel.fact_key,
             "fact_value": duel.fact_value,
-            "hook": hook,
+            "hook": f"{hook} {note}" if note else hook,
             "side_a": side(a, duel.fact_key),
             "side_b": side(b, duel.fact_key),
             "higher_side": duel.higher_side,
             "gap_rp": duel.gap_rp,
         }
+
+
+def _with_shared_win(sub, field):
+    """The card's second line, with how a shared win counts where the market has a rule."""
+    line = field.get("shared_win_line")
+    return f"{sub} {line}" if line else sub
 
 
 def _rodeo_specs(field):
@@ -657,7 +698,7 @@ def _rodeo_specs(field):
                 "market_id": field["id"],
                 "formula": dict(spec.formula),
                 "prompt": spec.default_prompt,
-                "sub": spec.default_sub,
+                "sub": _with_shared_win(spec.default_sub, field),
             }
 
 
@@ -674,7 +715,7 @@ def stage(markets, catalog, *, include_rodeo=False, practice=False):
     titles = {m["id"]: m.get("name") for m in markets}
     if len(titles) != len(markets):
         raise ValueError("duplicate_market")
-    cards, candidates, prices = [], [], {}
+    cards, candidates, prices, tie_lines = [], [], {}, {}
     rejected = Counter()
     for market in sorted(markets, key=lambda m: m["id"]):
         try:
@@ -682,6 +723,8 @@ def stage(markets, catalog, *, include_rodeo=False, practice=False):
         except ValueError as rejection:
             rejected[str(rejection)] += 1
             continue
+        if field.get("shared_win_line"):
+            tie_lines[field["id"]] = (field["shared_win_line"], field["phrase"])
         cards.extend(_groups(field, meta))
         if include_rodeo:
             cards.extend(_rodeo_specs(field))
@@ -706,7 +749,7 @@ def stage(markets, catalog, *, include_rodeo=False, practice=False):
                     entity_metadata=item,
                 )
             )
-    cards.extend(_duels(candidates, prices, titles, practice=practice))
+    cards.extend(_duels(candidates, prices, titles, practice=practice, tie_lines=tie_lines))
     return {"cards": cards, "rejected_markets": dict(rejected)}
 
 
@@ -721,6 +764,8 @@ def evidence_gaps(markets):
         gaps["no_unpriced_count"] += "unpriced_options" not in market
         gaps["no_book"] += not rows or any("bid" not in r or "ask" not in r for r in rows)
         gaps["no_quote_age"] += not rows or any("quote_age_hours" not in r for r in rows)
+        gaps["no_shared_win_rule"] += "shared_win" not in market
+        gaps["shared_win_rule"] += bool(market.get("shared_win"))
         gaps["unpriced_catchall"] += market.get("unpriced_catchall") is True
     return dict(gaps)
 

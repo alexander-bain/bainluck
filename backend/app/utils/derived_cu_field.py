@@ -310,7 +310,10 @@ _NOT_THE_TITLE = re.compile(
     r"ministership|ministry|chancellor|reigning|defending|opening|closing|"
     r"attendance|host\w*|coach\w*|fired|before|after|during|sheriff|judge|dressed|speech\w*|"
     r"missing|withdraw\w*|eliminat\w*|"
-    r"(?:eastern|western) conference)\b|[#&?!:/%$]",
+    # a day that will pass, news about a contest, a vote, an honour several people share
+    r"this|tonight\w*|today\w*|tomorrow\w*|weekend\w*|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|"
+    r"attend\w*|boycott\w*|misses|missed|enters?|entered|entering|dj|ads?|airport|speaker\w*|odds|"
+    r"lifetime|achievement|fellowship|peace|conference)\b|[#&?!:/%$]",
     re.IGNORECASE,
 )
 _LEAGUE_TITLE = "Premier League"  # its own name holds a word refused above
@@ -389,6 +392,8 @@ def _names_a_contest(contest: str) -> bool:
     text = contest.replace(_LEAGUE_TITLE, "League")
     return (
         bool(re.search(rf"\b{_CONTEST_NOUN}$", contest))
+        # "the Pell Awards" is a night of many awards. One of them is named by its category.
+        and not contest.endswith(" Awards")
         and not _NOT_THE_TITLE.search(text)
         and not re.search(r"[\d,;()]", text)
         and all(word[0].isupper() for word in re.findall(r"[^\W\d_][^\s]*", text))
@@ -474,6 +479,8 @@ def read_contest(title: str) -> Contest | None:
     year is supplied, converted or dropped, and no league name is expanded. A market whose
     title is a range, a ranking, a stage, a holder on a date or a match has no reading.
     """
+    if any(unicodedata.category(ch) == "Cc" for ch in title):
+        return None  # a line break is not a space: the title may be two things
     name = plain_name(title)
     if wrapped := re.fullmatch(r"Who will win (?:the )?(?P<rest>[^?]+)\?", name):
         name = wrapped["rest"]
@@ -606,15 +613,57 @@ _CATCHALL_RE = re.compile(
     r"other\W.*|all others?|tie|tied|draw|a (?:tie|draw)|dead heat|shared|joint \w+|"
     r"cancel+ed|postponed|abandoned|void(?:ed)?|vacant|never|not (?:awarded|held|announced)|"
     r"no (?:one|body|winner|award|result|contest|champion|decision|release|replacement|event|"
-    r"tournament|title|other|\w+ (?:chosen|awarded|by .*|before .*|in 20\d\d)))",
+    r"tournament|title|other|\w+ (?:chosen|awarded|by .*|before .*|in 20\d\d))|"
+    # nobody wins it, or more than one does
+    r"no-?one|noone|no (?:\w+ ){0,2}(?:cup|trophy|prize|award|title|recipient|season|race|final|ceremony|show)|"
+    r"(?:\w+ )?vacant|(?:\w+-way |a )?tie(?: for .*)?|the draw|dead-heat|two winners|shared(?: \w+)?|"
+    r".*\b(?:ends?|ended|finish\w*|result\w*) in a (?:tie|draw)\b.*|"
+    r".*\b(?:won't|wont|will not) be (?:held|awarded|given|played|completed)\b.*|"
+    r".*\b(?:does(?:n't| not)|did(?:n't| not)|will not|won't) (?:happen|take place|occur)\b.*|"
+    r".*\b(?:not completed|not given|never held|called off|rained out|voided|suspended)\b.*|"
+    r"several|washout|deadlock(?:ed)?|hung|unawarded|forfeit(?:ed)?|refund(?:ed)?|push|lockout|strike|"
+    r"incomplete|null|ends early|inconclusive|unresolved|"
+    # a kind of contender, not one of them
+    r"write-?ins?(?: \w+)?|independents?|.*\bto be named\b.*|"
+    r"an? (?:rookie|newcomer|amateur|debutante?|qualifier|outsider|unknown|woman|man|player|team|club|film))",
     re.IGNORECASE,
 )
 _PLACEHOLDER_RE = re.compile(
     r"(?:[\W\d_]*|(?:film|movie|show|song|album|artist|actor|actress|director|person|player|candidate|"
     r"country|team|club|company|contestant|entrant|nominee|name|option|outcome|runner)"
-    r" (?:[a-z]{1,2}|\d{1,3})|placeholder\b.*|.*\btb[ad]\b.*|(.)\1{3,})",
+    r" (?:[a-z]{1,2}|\d{1,3})|placeholder\b.*|.*\btb[ad]\b.*|(.)\1{3,}|"
+    # a slot in the draw, not who fills it
+    r"(?:winner|loser|runner-up) of .+|bye|(?:top|bottom|\d+(?:st|nd|rd|th)|no\.? ?\d+) seed|"
+    r"(?:driver|rider|horse|golfer|fighter|boxer|car|seed|qualifier|finalist|semi-?finalist|entry|act|band|"
+    r"group|pot) (?:[a-z]|\d{1,3}))",
     re.IGNORECASE,
 )
+
+
+_SPELLED = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+_QUANTITY = rf"(?:\d[\d,.]*|{_SPELLED})"
+#: An option nobody is called: "3 or more", "Two to four", "Before June", "10-12", "2nd seed". One bare
+#: month or number can be a name. One of these among names still refuses the field.
+_CLEAR_RANGE_RE = re.compile(
+    rf"(?:{_LESS_OR_MORE}|before|after|by|until|through|prior to)\s"
+    rf"(?:{_QUANTITY}\b.*|{_MONTH}(?:\s.*)?|q[1-4]\b.*|20\d\d\b.*)"
+    rf"|{_QUANTITY}{_OR_MORE}.*|{_QUANTITY}\s?(?:-|to)\s?{_QUANTITY}|\d+(?:st|nd|rd|th)\s\w+",
+    re.IGNORECASE,
+)
+#: Words beside a name that say how the contender is doing, in the venue's shorthand.
+_STATUS_NOTE = re.compile(
+    r"\s(?:ML|ATS|DNF|DNS|DQ|WD|MC|CUT|KO|TKO|T\d+)$"
+    r"|(?i:\s(?:has won|have won|by k\.?o\.?|by decision|long ?shot|fav\w*|\d+(?:st|nd|rd|th)|doubtful|"
+    r"disqualified|questionable|probable|clinch(?:es|ed)|repeats|seeded|unseeded|retiring|withdrew)$)"
+    r"|(?i:^(?:champions?|defending|reigning)\s)"
+    r"|(?i:\s(?:beats|defeats|def\.?|x)\s)"
+    r"|\([^)]*\)\s*$|[*\u2020\u2021]"
+)
+
+
+def has_status_note(name: str) -> bool:
+    """Whether a name carries a note on its standing: "(WD)", "ML", "2nd", "has won", "*"."""
+    return bool(_STATUS_NOTE.search(plain_name(name)))
 
 
 def _leg(name: str) -> str | None:
@@ -627,13 +676,19 @@ def _leg(name: str) -> str | None:
 
 
 def _joins_two_others(names: Sequence[str]) -> bool:
-    """One option that is two of the others together: both would pay on a shared win."""
-    joined = [n.casefold() for n in names if re.search(r" (?:and|or|&) |[/,]", n)]
+    """One option that is two of the others together: both would pay on a shared win.
+
+    "A over B" and "A vs B" name a result between two contenders. One of the others in it
+    is enough.
+    """
     plain = [n.casefold() for n in names]
-    return any(
-        sum(1 for other in plain if other and other != one and re.search(rf"\b{re.escape(other)}\b", one)) > 1
-        for one in joined
-    )
+
+    def others_in(one: str) -> int:
+        return sum(1 for other in plain if other and other != one and re.search(rf"\b{re.escape(other)}\b", one))
+
+    joined = [n.casefold() for n in names if re.search(r" (?:and|or|&) |[/,]", n)]
+    result = [n.casefold() for n in names if re.search(r" (?:over|beats|defeats|def\.?|vs?\.?|versus|x) ", n, re.IGNORECASE)]
+    return any(others_in(one) > 1 for one in joined) or any(others_in(one) for one in result)
 
 
 def option_field_fault(names: Sequence[str]) -> str | None:
@@ -654,6 +709,8 @@ def option_field_fault(names: Sequence[str]) -> str | None:
         if kind and re.search(r"\d|before|after|by |earlier|later|within|no change", n, re.IGNORECASE)
     ]
     if any(kinds) and (not rest or (len(measured) >= 2 and 2 * len(measured) >= len(cleaned))):
+        return "range_field"
+    if any(_CLEAR_RANGE_RE.fullmatch(re.sub(r"[\u2010-\u2015\u2212]", "-", n)) for n in cleaned):
         return "range_field"
     if any(_PLACEHOLDER_RE.fullmatch(n) and not kind for n, kind in zip(cleaned, kinds)):
         return "placeholder_option"

@@ -44,8 +44,11 @@ A served percentage says nothing about how good its price is. Outside `--synthet
 | `bid`, `ask` | option | The book, before scaling. `null` means nobody is bidding. |
 | `kalshi_no_bid` | option, where the source records it | Keep the key, even when it is `false`. It is how the site tells a one-cent price from the one-cent floor. |
 | `quote_age_hours` | option | Hours since the price moved or was confirmed. Refused above 24. |
+| `shared_win` | market | How the market's own rules settle a win that two contenders share. `"first_alphabetically"`: for the tied name that comes first in the alphabet. `null`: the market has no such rule and follows the official result. Any other rule is refused as `unread_tie_rule`. |
 
-The receipt on the terminal counts each refusal reason: `range_field`, `placeholder_option`, `catchall_option`, `unread_title`, `off_limits_subject`, `unsafe_title`, `unsafe_outcome`, `missing_bid`, `wide_quote`, `price_outside_quote`, `old_quote`, `thin_field`, `overround_field`, `unpriced_option`, `missing_evidence` and the older reasons.
+The receipt on the terminal counts each refusal reason: `range_field`, `placeholder_option`, `catchall_option`, `unread_title`, `off_limits_subject`, `unsafe_title`, `unsafe_outcome`, `missing_bid`, `wide_quote`, `price_outside_quote`, `old_quote`, `unread_tie_rule`, `thin_field`, `overround_field`, `unpriced_option`, `missing_evidence` and the older reasons.
+
+Every card from a market with `"first_alphabetically"` ends its second line with "A shared win counts for the name that is first alphabetically." A duel with one such side names that side's contest in the line. Practice cards never carry it.
 
 No event series fills more than 15% of a delivered batch, though each may have one card. A conference title, a player award and the championship are one series. A duel counts for both of its series.
 
