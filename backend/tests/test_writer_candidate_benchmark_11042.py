@@ -442,301 +442,124 @@ def test_a_word_from_the_markets_name_does_not_excuse_a_different_banned_word():
 
 
 HANDED = [("Marlow Owls", 41.0), ("Tessaly Herons", 33.0), ("Quill Otters", 26.0)]
+YES_NO = [("Yes", 37.0), ("No", 63.0)]
+NO_HIGH, YES_HIGH = YES_NO, [("Yes", 63.0), ("No", 37.0)]
 
 
 @pytest.mark.parametrize(
     "text, faults",
     [
-        ("Marlow Owls lead at 41%.", []),
-        ("Marlow Owls lead at 41 percent, Tessaly Herons trail at 33%.", []),
+        ("Marlow Owls lead at 41%.", ["percent_restated:41"]),
+        ("Marlow Owls lead at 41 percent, Tessaly Herons trail at 33%.", ["percent_restated:33", "percent_restated:41"]),
+        ("Tessaly Herons sit at 41%.", ["percent_restated:41"]),
+        ("Marlow Owls at 41 pct", ["percent_restated:41"]),
+        ("Marlow Owls at 41 per cent", ["percent_restated:41"]),
+        ("Marlow Owls at 41\uFF05", ["percent_restated:41"]),
         ("Marlow Owls lead at 42%.", ["percent_not_handed:42"]),
         ("Marlow Owls lead at 41.5%.", ["percent_not_handed:41.5"]),
-        ("Tessaly Herons sit at 41%.", ["percent_on_wrong_outcome:41"]),
         ("Roughly a 40% chance for the field.", ["percent_not_handed:40"]),
-        ("Tessaly Herons trail. Marlow Owls hold 41%.", []),
+        ("Up 11 points since Feb 18.", []),
+        ("Marlow Owls lead the field into the 2021 Summit Series.", []),
     ],
 )
-def test_every_percent_is_a_handed_percent_beside_its_own_outcome(text, faults):
+def test_a_line_never_restates_a_percent_the_card_shows(text, faults):
     assert bench.reader_text_faults([text], handed=HANDED) == faults
 
 
-SWAPPED = ["percent_on_wrong_outcome:33", "percent_on_wrong_outcome:41"]
-
-
-@pytest.mark.parametrize(
-    "text, faults",
-    [
-        # the Coordinator's case, both orders, and the valid control in both orders
-        ("Marlow Owls rose to 33% while Tessaly Herons slipped to 41%", SWAPPED),
-        ("Tessaly Herons slipped to 41% while Marlow Owls rose to 33%", SWAPPED),
-        ("Marlow Owls rose to 41% while Tessaly Herons slipped to 33%", []),
-        ("Tessaly Herons slipped to 33% while Marlow Owls rose to 41%", []),
-        # the percent before its outcome
-        ("41% for Marlow Owls and 33% for Tessaly Herons", []),
-        ("33% for Marlow Owls and 41% for Tessaly Herons", SWAPPED),
-        ("Marlow Owls lead at 41%, with 33% for Tessaly Herons", []),
-        # three outcomes
-        ("Marlow Owls hold 41%, Tessaly Herons 33% and Quill Otters 26%", []),
-        ("Marlow Owls hold 41%, Tessaly Herons 26% and Quill Otters 33%",
-         ["percent_on_wrong_outcome:26", "percent_on_wrong_outcome:33"]),
-        # one percent, several names: the name before it owns it, however near another stands
-        ("Marlow Owls at 41% lead Tessaly Herons and Quill Otters", []),
-        ("Marlow Owls at 33% lead Tessaly Herons and Quill Otters", ["percent_on_wrong_outcome:33"]),
-        ("Marlow Owls rose to 41% after beating Tessaly Herons.", []),
-        ("Marlow Owls rose to 33% after beating Tessaly Herons.", ["percent_on_wrong_outcome:33"]),
-        ("Marlow Owls slipped to 33% behind Tessaly Herons", ["percent_on_wrong_outcome:33"]),
-        ("Marlow Owls rose to 33% for the first time since Tessaly Herons led", ["percent_on_wrong_outcome:33"]),
-        ("Marlow Owls rose to 33% for Tessaly Herons", ["percent_not_attributable:33"]),
-        ("Marlow Owls rose to 41% for Tessaly Herons", ["percent_not_attributable:41"]),
-        # the name is in another clause: the explicit "for B" decides
-        ("After Marlow Owls lost, it's 33% for Tessaly Herons.", []),
-        ("After Marlow Owls lost, it's 41% for Tessaly Herons.", ["percent_on_wrong_outcome:41"]),
-        ("Marlow Owls lead the field, with 33% for Tessaly Herons", []),
-        ("Marlow Owls lead the field, with 41% for Tessaly Herons", ["percent_on_wrong_outcome:41"]),
-        ("After Marlow Owls lost, the favorite sits at 41%", ["percent_not_attributable:41"]),
-        ("Marlow Owls' rivals rose to 41%", ["percent_not_attributable:41"]),
-        ("Marlow Owls, who lead the series, sit at 41%", ["percent_not_attributable:41"]),
-        ("Marlow Owls, Tessaly Herons and Quill Otters sit at 41%, 33% and 26%",
-         ["percent_not_attributable:26", "percent_not_attributable:33", "percent_not_attributable:41"]),
-        # a joining word between two outcomes leaves the number with neither
-        ("Marlow Owls and Tessaly Herons at 33%", ["percent_not_attributable:33"]),
-        ("Marlow Owls vs Tessaly Herons at 33%", ["percent_not_attributable:33"]),
-        ("Marlow Owls over Tessaly Herons at 33%", ["percent_not_attributable:33"]),
-        ("With Marlow Owls fading, Tessaly Herons climbed to 33%", []),
-        ("Tessaly Herons spent the whole of one long bruising week climbing to 33%", ["percent_not_attributable:33"]),
-        ("Tessaly Herons spent a bruising week climbing to 33%", []),
-        # other ways to write a percent
-        ("Tessaly Herons sit at 41 pct", ["percent_on_wrong_outcome:41"]),
-        ("Tessaly Herons sit at 41 per-cent", ["percent_on_wrong_outcome:41"]),
-        ("Tessaly Herons sit at 41\uff05", ["percent_on_wrong_outcome:41"]),
-        ("Tessaly Herons sit at 33 pct", []),
-        # nobody, or two outcomes, to give the percent to: a reader could not tell either
-        ("Marlow Owls lead Tessaly Herons at 41%", ["percent_not_attributable:41"]),
-        ("They now sit at 41%.", ["percent_not_attributable:41"]),
-        ("A 41% chance, the highest of the three.", ["percent_not_attributable:41"]),
-        ("Roughly 41% back Marlow Owls", []),
-        # a percent ahead of a name counts as its own only behind a linking word
-        ("Hovering near 33%, Tessaly Herons trail", ["percent_not_attributable:33"]),
-        ("Hovering near 33% for Tessaly Herons", []),
-        ("Roughly 33% back Marlow Owls", ["percent_on_wrong_outcome:33"]),
-        # a percent that is nobody's stays the other fault
-        ("Marlow Owls rose to 42% while Tessaly Herons slipped to 33%", ["percent_not_handed:42"]),
-        # split into two sentences, each is checked alone
-        ("Marlow Owls rose to 33%. Tessaly Herons slipped to 41%.", SWAPPED),
-    ],
-)
-def test_in_a_line_naming_several_outcomes_each_percent_sits_beside_its_own(text, faults):
-    assert bench.reader_text_faults([text], handed=HANDED) == faults
-
-
-@pytest.mark.parametrize("subject, other", [(a, b) for a in HANDED for b in HANDED if a != b])
-def test_a_percent_goes_to_the_outcome_the_sentence_puts_it_on(subject, other):
-    """The Checker's case, all six ordered pairs: the opponent's figure on the subject, then its own."""
-    (name, own), (rival, theirs) = subject, other
-    wrong = f"{name} rose to {int(theirs)}% after beating {rival}."
-    right = f"{name} rose to {int(own)}% after beating {rival}."
-    assert bench.reader_text_faults([wrong], handed=HANDED) == [f"percent_on_wrong_outcome:{int(theirs)}"]
-    assert bench.reader_text_faults([right], handed=HANDED) == []
-
-
-@pytest.mark.parametrize("subject, other", [(a, b) for a in HANDED for b in HANDED if a != b])
-@pytest.mark.parametrize("frame", ["After {a} lost, it's {x}% for {b}.", "{a} lead the field, with {x}% for {b}"])
-def test_a_percent_handed_to_the_second_outcome_is_checked_against_the_second(subject, other, frame):
-    """The Checker's second case, all six ordered pairs and both wordings: "X% for B" is B's number."""
-    (first, firsts), (second, seconds) = subject, other
-    wrong = frame.format(a=first, b=second, x=int(firsts))
-    right = frame.format(a=first, b=second, x=int(seconds))
-    assert bench.reader_text_faults([wrong], handed=HANDED) == [f"percent_on_wrong_outcome:{int(firsts)}"]
-    assert bench.reader_text_faults([right], handed=HANDED) == []
-
-
-#: Wordings and the outcome each one puts the number on ("a" the first named, "b" the
-#: second), or None where nobody could say. A wording may be refused outright; what it
-#: may never do is let a number through on an outcome it is not.
-WORDINGS = [
-    ("{a} rose to {x}% after beating {b}.", "a"),
-    ("{a} at {x}% lead {b}", "a"),
-    ("{a} slipped to {x}% behind {b}", "a"),
-    ("{a} fell to {x}% as {b} climbed", "a"),
-    ("{x}% for {a} after {b} lost", "a"),
-    ("{x}% back {a}, ahead of {b}", "a"),
-    ("{b} trail {a}, who hold {x}%", "a"),
-    ("{a} lead {b} at {x}%", "a"),
-    ("{a} over {b} at {x}%", "a"),
-    ("{a} beat {b} to reach {x}%", "a"),
-    ("{a} now trail {b} by a wide margin at {x}%", "a"),
-    ("After {a} lost, it's {x}% for {b}.", "b"),
-    ("{a} lead the field, with {x}% for {b}", "b"),
-    ("It's {x}% for {b}, not {a}.", "b"),
-    ("With {a} fading, {b} climbed to {x}%", "b"),
-    ("{a} fell as {b} climbed to {x}%", "b"),
-    ("Behind {a}, {b} sit at {x}%", "b"),
-    ("{a}' rivals {b} rose to {x}%", "b"),
-    ("{a} vs {b} at {x}%", None),
-    ("{a} and {b} at {x}%", None),
-    ("{a} or {b}: one of them is at {x}%", None),
+#: Every wording the Checker raised over eight rounds, and what each was once read as.
+#: Each let a contradicting line through under some pattern, or was a true line a
+#: pattern refused. None is read any more: with a card percent in it, it is refused.
+TEAM_WORDINGS = [
+    "{a} rose to {x}% while {b} slipped to {y}%",
+    "{a} rose to {x}% after beating {b}.",
+    "{a} at {x}% lead {b}",
+    "{a} slipped to {x}% behind {b}",
+    "{a} fell to {x}% as {b} climbed",
+    "{x}% for {a} after {b} lost",
+    "{x}% back {a}, ahead of {b}",
+    "{b} trail {a}, who hold {x}%",
+    "{a} lead {b} at {x}%",
+    "{a} over {b} at {x}%",
+    "{a} beat {b} to reach {x}%",
+    "{a} now trail {b} by a wide margin at {x}%",
+    "After {a} lost, it's {x}% for {b}.",
+    "{a} lead the field, with {x}% for {b}",
+    "It's {x}% for {b}, not {a}.",
+    "With {a} fading, {b} climbed to {x}%",
+    "{a} fell as {b} climbed to {x}%",
+    "Behind {a}, {b} sit at {x}%",
+    "{a}' rivals {b} rose to {x}%",
+    "{a} vs {b} at {x}%",
+    "{a} and {b} at {x}%",
+    "{a} or {b}: one of them is at {x}%",
+    "Whoever meets {a} sits at {x}%.",
+    "'{a}' rose to {x}%.",
+    "They sit at {x}%.",
 ]
-
-
-def test_no_wording_lets_a_number_through_on_an_outcome_it_is_not():
-    accepted_true = 0
-    for wording, owner in WORDINGS:
-        for (a, a_pct), (b, b_pct) in [(x, y) for x in HANDED for y in HANDED if x != y]:
-            for _, shown in HANDED:
-                line = wording.format(a=a, b=b, x=int(shown))
-                faults = bench.reader_text_faults([line], handed=HANDED)
-                true_value = {"a": a_pct, "b": b_pct, None: None}[owner]
-                if shown != true_value:
-                    assert faults, f"a wrong or unattributable number got through: {line!r}"
-                elif not faults:
-                    accepted_true += 1
-    # The rule is strict, not empty: most true lines in a tight frame still pass.
-    assert accepted_true >= 6 * 10
-
-
-YES_NO = [("Yes", 37.0), ("No", 63.0)]
-BOTH_SIDES = [
+BINARY_WORDINGS = [
     "{a} rose to {x}% while {b} fell to {y}%.",
     "{a} at {x}%, {b} at {y}%",
     "{a} at {x}% and {b} at {y}%",
     "{a}: {x}%, {b}: {y}%",
     "{a} {x}%, {b} {y}%",
-]
-
-
-def test_on_a_yes_no_board_the_percent_is_the_markets_own():
-    assert bench.reader_text_faults(["Up to 37% this week."], handed=YES_NO) == []
-    assert bench.reader_text_faults(["Yes climbs to 63%."], handed=YES_NO) == ["percent_on_wrong_outcome:63"]
-    assert bench.reader_text_faults(["Up to 38% this week."], handed=YES_NO) == ["percent_not_handed:38"]
-    # with no side named, the number is the card's own: the Yes percent it shows
-    assert bench.reader_text_faults(["Now at 63%."], handed=YES_NO) == ["percent_on_wrong_outcome:63"]
-    assert bench.reader_text_faults(["63% for No"], handed=YES_NO) == []
-    # nothing here can tell the outcome from the ordinary word, so the word is taken for the outcome
-    assert bench.reader_text_faults(["There is no change at 37%."], handed=YES_NO) == ["percent_on_wrong_outcome:37"]
-    assert bench.reader_text_faults(["There is nothing new at 37%."], handed=YES_NO) == []
-    assert bench.reader_text_faults(["Yes is at 37%. No is at 63%."], handed=YES_NO) == []
-    # a figure from the market's own wording is not taken for a side's percent
-    title = "Will turnout stay above 63%?"
-    assert bench.reader_text_faults(["Turnout stays above 63%"], source_text=title, handed=YES_NO) == []
-    assert bench.reader_text_faults(["Turnout stays above 63%"], handed=YES_NO) == ["percent_on_wrong_outcome:63"]
-
-
-@pytest.mark.parametrize("wording", BOTH_SIDES)
-@pytest.mark.parametrize("first, second", [(YES_NO[0], YES_NO[1]), (YES_NO[1], YES_NO[0])], ids=["yes first", "no first"])
-def test_a_line_naming_both_sides_of_a_yes_no_card_cannot_swap_them(wording, first, second):
-    """The Checker's case: both orders, five wordings, the swap and the correct control."""
-    (a, a_pct), (b, b_pct) = first, second
-    right = wording.format(a=a, x=int(a_pct), b=b, y=int(b_pct))
-    swapped = wording.format(a=a, x=int(b_pct), b=b, y=int(a_pct))
-    assert bench.reader_text_faults([right], handed=YES_NO) == []
-    assert bench.reader_text_faults([swapped], handed=YES_NO) == [
-        "percent_on_wrong_outcome:37", "percent_on_wrong_outcome:63",
-    ]
-
-
-NO_HIGH, YES_HIGH = YES_NO, [("Yes", 63.0), ("No", 37.0)]
-ONE_SIDE_IN_A_FRAME = ["{a} rose to {x}%.", "{a}: {x}%", "{x}% for {a}"]
-#: The Checker's four: one side named, and punctuation or a possessive between it and the figure.
-ONE_SIDE_OUT_OF_FRAME = [
+    "{a} rose to {x}%.",
+    "{a}: {x}%",
+    "{x}% for {a}",
     "{a} ({x}%) gained ground.",
     "{a}, now at {x}%, gained ground.",
     "{a}\u2019s share rose to {x}%.",
     "{a}'s share rose to {x}%.",
     "Support for {a} is up this week, reaching {x}%.",
+    "Support for '{a}' rose to {x}%.",
+    "Support for \u201c{a}\u201d rose to {x}%.",
+    "Support for {lower} rose to {x}%.",
+    "Now at {x}%.",
+    "Up to {x}% this week.",
+    "There is no change at {x}%.",
+    "The Owls' chance of advancing shows no change at {x}%.",
+    "The Owls have seen no movement from {x}%.",
+    "The Owls' chances show no movement at {x}%.",
+    "The Owls' chance is unchanged at {x}%.",
+    "No change at {x}%.",
+    "The chance they fall short is {x}%.",
 ]
 
 
+@pytest.mark.parametrize("wording", TEAM_WORDINGS)
+def test_no_wording_puts_a_card_percent_in_a_line_on_a_board_of_teams(wording):
+    for (a, a_pct), (b, b_pct) in [(x, y) for x in HANDED for y in HANDED if x != y]:
+        for x in (a_pct, b_pct):
+            y = b_pct if x == a_pct else a_pct
+            line = wording.format(a=a, b=b, x=int(x), y=int(y))
+            faults = bench.reader_text_faults([line], handed=HANDED)
+            assert faults and all(f.startswith("percent_restated:") for f in faults), line
+            assert f"percent_restated:{int(x)}" in faults
+
+
 @pytest.mark.parametrize("board", [NO_HIGH, YES_HIGH], ids=["no high", "yes high"])
-@pytest.mark.parametrize("side", ["Yes", "No"])
-@pytest.mark.parametrize("wording", ONE_SIDE_IN_A_FRAME)
-def test_one_named_side_in_a_frame_takes_only_its_own_percent(board, side, wording):
-    own = int(dict(board)[side])
-    other = 100 - own
-    assert bench.reader_text_faults([wording.format(a=side, x=own)], handed=board) == []
-    assert bench.reader_text_faults([wording.format(a=side, x=other)], handed=board) == [
-        f"percent_on_wrong_outcome:{other}"
+@pytest.mark.parametrize("wording", BINARY_WORDINGS)
+def test_no_wording_puts_a_card_percent_in_a_line_on_a_yes_no_card(board, wording):
+    for a, b in (("Yes", "No"), ("No", "Yes")):
+        for x in (37, 63):
+            line = wording.format(a=a, b=b, lower=a.lower(), x=x, y=100 - x)
+            faults = bench.reader_text_faults([line], handed=board)
+            assert faults and all(f.startswith("percent_restated:") for f in faults), line
+            assert f"percent_restated:{x}" in faults
+
+
+def test_a_percent_from_the_markets_own_wording_may_be_repeated_unless_the_card_shows_it_too():
+    source = "Will inflation exceed 3.5% in 2021?"
+    assert bench.reader_text_faults(["Inflation tops 3.5% in 2021"], source_text=source, handed=YES_NO) == []
+    assert bench.reader_text_faults(["Inflation tops 3% in 2021"], source_text=source, handed=YES_NO) == [
+        "percent_not_handed:3"
     ]
-
-
-@pytest.mark.parametrize("board", [NO_HIGH, YES_HIGH], ids=["no high", "yes high"])
-@pytest.mark.parametrize("side", ["Yes", "No"])
-@pytest.mark.parametrize("wording", ONE_SIDE_OUT_OF_FRAME)
-def test_a_named_side_no_frame_reads_is_never_given_the_yes_figure(board, side, wording):
-    """The Checker's case: "No (37%) gained ground." passed beside a card showing No 63%.
-
-    A side is named, so the figure is not the card's own unnamed number. No frame
-    says whose it is, so neither figure passes: the same answer on both sides and
-    on both boards.
-    """
-    for figure in (37, 63):
-        assert bench.reader_text_faults([wording.format(a=side, x=figure)], handed=board) == [
-            f"percent_not_attributable:{figure}"
-        ]
-
-
-def test_a_named_side_is_not_excused_by_a_figure_in_the_markets_own_wording():
+    # the title's figure is also the No percent: nothing can say which one a line means
     title = "Will turnout stay above 63%?"
-    assert bench.reader_text_faults(["Yes (63%) gained ground."], source_text=title, handed=YES_NO) == [
-        "percent_not_attributable:63"
+    assert bench.reader_text_faults(["Turnout stays above 63%"], source_text=title, handed=[("Yes", 21.0)]) == []
+    assert bench.reader_text_faults(["Turnout stays above 63%"], source_text=title, handed=YES_NO) == [
+        "percent_restated:63"
     ]
-
-
-@pytest.mark.parametrize("yes, no", [(37, 63), (63, 37)])
-@pytest.mark.parametrize("wording", ONE_SIDE_OUT_OF_FRAME)
-def test_the_yes_figure_on_a_named_no_never_reaches_the_judge_or_the_blind_batch(budget, wording, yes, no):
-    """Fresh results through the real two-line writer checks, with the fixture's own title."""
-    frozen = lines_input()
-    frozen["data"]["top_outcomes"] = [{"name": "Yes", "rendered_percent": yes}, {"name": "No", "rendered_percent": no}]
-    wrong, correct = wording.format(a="No", x=yes), f"No rose to {no}%."
-    title = "Marlow Owls to reach the 2021 Summit Series"
-
-    def answer(payload):
-        line = wrong if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else correct
-        return json.dumps({"name_line": title, "second_line": line})
-
-    results = run(bench.CARD_LINES_TASK, [frozen], StandInClients(answer), budget)
-    assert results["rows"]["7001/sonnet"]["status"] == "rejected"
-    assert results["rows"]["7001/sonnet"]["faults"] == [f"percent_not_attributable:{yes}"]
-    assert results["rows"]["7001/default"]["status"] == "written"
-
-    judge = spec(task=bench.CARD_LINES_TASK)
-    judged = []
-
-    def grade(item):
-        judged.append(item["card"]["headline"])
-        return "keep"
-
-    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
-    assert judged == [correct] and "sonnet" not in scores
-    with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
-        bench.build_pair_manifest(results, challenger="sonnet")
-    assert wrong not in json.dumps(bench.build_pair_manifest(results, challenger="default-low")[0])
-
-
-QUOTED = [("'", "'"), ('"', '"'), ("\u2018", "\u2019"), ("\u201c", "\u201d"), ("`", "`"), ("", "")]
-
-
-@pytest.mark.parametrize("board", [NO_HIGH, YES_HIGH], ids=["no high", "yes high"])
-@pytest.mark.parametrize("side", ["yes", "no", "Yes", "NO"])
-@pytest.mark.parametrize("opening, closing", QUOTED, ids=["single", "double", "curly single", "curly double", "backtick", "bare"])
-def test_a_quoted_or_lowercase_side_is_the_outcome_all_the_same(board, side, opening, closing):
-    """The Checker's case: "Support for 'no' rose to 37%." took the Yes figure beside No 63%."""
-    own = int({name.lower(): pct for name, pct in board}[side.lower()])
-    other = 100 - own
-    line = f"Support for {opening}{side}{closing} rose to {{x}}%."
-    assert bench.reader_text_faults([line.format(x=own)], handed=board) == []
-    assert bench.reader_text_faults([line.format(x=other)], handed=board) == [f"percent_on_wrong_outcome:{other}"]
-
-
-def test_a_quoted_name_is_the_name_on_any_board():
-    assert bench.reader_text_faults(["'Marlow Owls' rose to 41%."], handed=HANDED) == []
-    assert bench.reader_text_faults(["\u201cMarlow Owls\u201d rose to 33%."], handed=HANDED) == [
-        "percent_on_wrong_outcome:33"
-    ]
-    # an apostrophe after a bare name is still a possessive, not a closing mark
-    assert bench.reader_text_faults(["Marlow Owls' rivals rose to 33%."], handed=HANDED) == [
-        "percent_not_attributable:33"
-    ]
+    assert bench.reader_text_faults(["No sits at 63%"], source_text=title, handed=YES_HIGH) == ["percent_restated:63"]
 
 
 def yes_only(yes: int, form: str) -> dict:
@@ -760,7 +583,7 @@ def test_the_discover_writer_is_checked_against_the_rows_its_card_shows(yes, for
     assert writer.handed(both) == writer.handed(frozen)
 
 
-def test_an_outcome_handed_to_the_writer_but_not_on_the_card_still_owns_its_percent():
+def test_a_percent_handed_to_the_writer_but_not_on_the_card_is_not_restated_either():
     frozen = field_input()
     frozen["data"]["top_outcomes"] = [
         {"name": name, "rendered_percent": pct}
@@ -769,37 +592,36 @@ def test_an_outcome_handed_to_the_writer_but_not_on_the_card_still_owns_its_perc
     ]
     handed = bench.CardLinesWriter().handed(frozen)
     assert handed[-1] == ("Cinder Rams", 9.0) and len(handed) == 5
-    assert bench.reader_text_faults(["Cinder Rams rose to 9%."], handed=handed) == []
-    assert bench.reader_text_faults(["Cinder Rams rose to 31%."], handed=handed) == ["percent_on_wrong_outcome:31"]
+    assert bench.reader_text_faults(["Cinder Rams rose to 9%."], handed=handed) == ["percent_restated:9"]
 
 
-@pytest.mark.parametrize("form", ["rendered_percent", "probability"])
-@pytest.mark.parametrize("yes", [37, 63])
-@pytest.mark.parametrize(
-    "wording, right",
-    [("No rose to {x}%.", []), ("{x}% for No", []), ("No ({x}%) gained ground.", ["percent_not_attributable:{x}"]),
-     ("Support for \u2018no\u2019 rose to {x}%.", [])],
-    ids=["rose to", "for No", "in brackets", "quoted lowercase"],
-)
-def test_with_only_the_yes_row_handed_no_cannot_carry_the_yes_figure(budget, wording, right, yes, form):
-    """The Checker's case: "No rose to 37%." reached the blind pair beside a card showing No 63%."""
-    no = 100 - yes
-    frozen = yes_only(yes, form)
-    wrong, correct = wording.format(x=yes), wording.format(x=no)
-    title = "Marlow Owls to reach the 2021 Summit Series"
+def field_input(market_id: int = 7101) -> dict:
+    return {
+        "data": {
+            "id": market_id,
+            "name": "Who wins the 2021 Summit Series?",
+            "sport_name": "baseball",
+            "market_type": "multi",
+            "resolution_date": "2021-10-01",
+            "top_outcomes": [{"name": name, "rendered_percent": int(pct)} for name, pct in HANDED],
+        },
+        "headline": None,
+        "context_summary": None,
+        "reason": None,
+    }
+
+
+PLAIN_LINE = "Settles when the Summit Series field is set."
+
+
+def through_the_writer(budget, frozen, line, plain=PLAIN_LINE, title="Marlow Owls to reach the 2021 Summit Series"):
+    """The Sonnet stand-in writes ``line``; every other candidate writes a line with no percent."""
 
     def answer(payload):
-        model = payload["model"]
-        line = wrong if model == llm_models.CLAUDE_SONNET_MODEL else correct if model == llm_models.REPLACEMENT_MODEL else ""
-        return json.dumps({"name_line": title, "second_line": line})
+        second = line if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else plain
+        return json.dumps({"name_line": title, "second_line": second})
 
     results = run(bench.CARD_LINES_TASK, [frozen], StandInClients(answer), budget)
-    assert results["rows"]["7001/sonnet"]["status"] == "rejected"
-    assert results["rows"]["7001/sonnet"]["faults"] == [
-        f"percent_not_attributable:{yes}" if right else f"percent_on_wrong_outcome:{yes}"
-    ]
-    assert results["rows"]["7001/replacement"]["faults"] == [fault.format(x=no) for fault in right]
-
     judge = spec(task=bench.CARD_LINES_TASK)
     judged = []
 
@@ -808,14 +630,73 @@ def test_with_only_the_yes_row_handed_no_cannot_carry_the_yes_figure(budget, wor
         return "keep"
 
     scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
-    assert wrong not in judged and "sonnet" not in scores
+    return results, judged, scores
+
+
+def never_shown(results, judged, scores, line, input_id):
+    assert results["rows"][f"{input_id}/sonnet"]["status"] == "rejected"
+    assert results["rows"][f"{input_id}/default"]["status"] == "written"
+    assert judged == [PLAIN_LINE] and "sonnet" not in scores
     with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
         bench.build_pair_manifest(results, challenger="sonnet")
-    if not right:
-        public, _ = bench.build_pair_manifest(results, challenger="replacement")
-        assert correct in json.dumps(public, ensure_ascii=False) and wrong not in json.dumps(public, ensure_ascii=False)
+    public, private = bench.build_pair_manifest(results, challenger="default-low")
+    assert private["pairs"] == 1 and line not in json.dumps(public, ensure_ascii=False)
+    assert {item["card"]["headline"] for item in public["items"]} == {PLAIN_LINE}
+
+
+@pytest.mark.parametrize(
+    "line, faults",
+    [
+        ("Marlow Owls rose to 33% while Tessaly Herons slipped to 41%", ["percent_restated:33", "percent_restated:41"]),
+        ("Marlow Owls rose to 33% after beating Tessaly Herons.", ["percent_restated:33"]),
+        ("Marlow Owls lead Tessaly Herons at 41%.", ["percent_restated:41"]),
+        ("After Marlow Owls lost, it's 41% for Tessaly Herons.", ["percent_restated:41"]),
+        ("Whoever meets the Marlow Owls sits at 41%.", ["percent_restated:41"]),
+        ("Marlow Owls rose to 41% after beating Tessaly Herons.", ["percent_restated:41"]),
+    ],
+    ids=["swapped", "one wrong figure", "ambiguous", "handed to the second outcome", "about the opponent", "true"],
+)
+def test_a_team_line_with_a_card_percent_never_reaches_the_judge_or_the_blind_batch(budget, line, faults):
+    results, judged, scores = through_the_writer(budget, field_input(), line, title="Who wins the 2021 Summit Series?")
+    assert results["rows"]["7101/sonnet"]["faults"] == faults
+    never_shown(results, judged, scores, line, 7101)
+
+
+BINARY_LINES = [
+    "Yes rose to {x}% while No fell to {y}%.",
+    "No ({x}%) gained ground.",
+    "No rose to {x}%.",
+    "{x}% for No",
+    "Support for \u2018no\u2019 rose to {x}%.",
+    "The Owls' chance of advancing shows no change at {x}%.",
+    "The Owls have seen no movement from {x}%.",
+    "The Owls' chances show no movement at {x}%.",
+    "No change at {x}%.",
+    "The chance they fall short is {x}%.",
+]
+
+
+@pytest.mark.parametrize("rows", ["yes alone, rendered", "yes alone, probability", "both rows"])
+@pytest.mark.parametrize("yes", [37, 63])
+@pytest.mark.parametrize("wording", BINARY_LINES)
+def test_a_yes_no_line_with_either_card_percent_never_reaches_the_judge_or_the_blind_batch(budget, wording, yes, rows):
+    """The Checker's cases, in both directions: the Yes figure and the No figure are refused alike."""
+    if rows == "both rows":
+        frozen = lines_input()
+        frozen["data"]["top_outcomes"] = [
+            {"name": "Yes", "rendered_percent": yes}, {"name": "No", "rendered_percent": 100 - yes},
+        ]
+    else:
+        frozen = yes_only(yes, "rendered_percent" if rows.endswith("rendered") else "probability")
+    for x in (yes, 100 - yes):
+        line = wording.format(x=x, y=100 - x)
+        results, judged, scores = through_the_writer(budget, frozen, line)
+        faults = results["rows"]["7001/sonnet"]["faults"]
+        assert f"percent_restated:{x}" in faults and all(f.startswith("percent_restated:") for f in faults)
+        never_shown(results, judged, scores, line, 7001)
+        public, _ = bench.build_pair_manifest(results, challenger="default-low")
         assert {(r["label"], r["percent"]) for i in public["items"] for r in i["card"]["preview_rows"]} == {
-            ("Yes", yes), ("No", no)
+            ("Yes", yes), ("No", 100 - yes)
         }
 
 
@@ -823,19 +704,19 @@ def test_with_only_the_yes_row_handed_no_cannot_carry_the_yes_figure(budget, wor
 
 
 def accepted_by_older_rules(budget) -> tuple[dict, str]:
-    """Results in which a swapped line was stored as a good card, as an older set of rules left it."""
-    swapped, correct = "Yes rose to 63% while No fell to 37%.", "Yes rose to 37% while No fell to 63%."
+    """Results in which a line restating the card's percents was stored as a good card, as older rules left it."""
+    restated = "Yes rose to 63% while No fell to 37%."
     title = "Marlow Owls to reach the 2021 Summit Series"
 
     def answer(payload):
-        line = swapped if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else correct
+        line = restated if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else PLAIN_LINE
         return json.dumps({"name_line": title, "second_line": line})
 
     results = json.loads(json.dumps(run(bench.CARD_LINES_TASK, [lines_input()], StandInClients(answer), budget)))
     row = results["rows"]["7001/sonnet"]
-    assert row["status"] == "rejected" and json.loads(row["raw"])["second_line"] == swapped
-    row.update(status="written", faults=[], detail="", fields={"name_line": title, "second_line": swapped})
-    return results, swapped
+    assert row["status"] == "rejected" and json.loads(row["raw"])["second_line"] == restated
+    row.update(status="written", faults=[], detail="", fields={"name_line": title, "second_line": restated})
+    return results, restated
 
 
 def never_answers(payload):
@@ -850,7 +731,7 @@ def test_an_earlier_answer_is_kept_but_checked_again_by_todays_rules(budget):
     assert silent.sent == []
     row = again["rows"]["7001/sonnet"]
     assert row["status"] == "rejected"
-    assert row["faults"] == ["percent_on_wrong_outcome:37", "percent_on_wrong_outcome:63"]
+    assert row["faults"] == ["percent_restated:37", "percent_restated:63"]
     assert row["cost_usd"] == earlier["rows"]["7001/sonnet"]["cost_usd"]
     assert again["rows"]["7001/default"] == earlier["rows"]["7001/default"]
     assert bench.summarize(again)["sonnet"]["passed_checks"] == 0
@@ -891,36 +772,6 @@ def test_a_row_with_no_stored_answer_is_asked_again_and_is_never_scored_or_paire
         bench.build_pair_manifest(earlier, challenger="sonnet")
     assert bench.build_pair_manifest(earlier, challenger="default-low")[1]["left_out"] == {}
     assert bench.rechecked(earlier)["rows"]["7001/sonnet"]["status"] == "unchecked"
-
-
-def test_a_yes_no_card_that_contradicts_itself_never_reaches_the_judge_or_the_blind_batch(budget):
-    """Through the real two-line writer checks, beside a card showing Yes 37% and No 63%."""
-    swapped, correct = "Yes rose to 63% while No fell to 37%.", "Yes rose to 37% while No fell to 63%."
-    title = "Marlow Owls to reach the 2021 Summit Series"
-
-    def answer(payload):
-        line = swapped if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else correct
-        return json.dumps({"name_line": title, "second_line": line})
-
-    results = run(bench.CARD_LINES_TASK, [lines_input()], StandInClients(answer), budget)
-    assert results["rows"]["7001/sonnet"]["status"] == "rejected"
-    assert results["rows"]["7001/sonnet"]["faults"] == ["percent_on_wrong_outcome:37", "percent_on_wrong_outcome:63"]
-    assert results["rows"]["7001/default"]["status"] == "written"
-
-    judge = spec(task=bench.CARD_LINES_TASK)
-    judged = []
-
-    def grade(item):
-        judged.append(item["card"]["headline"])
-        return "keep"
-
-    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
-    assert judged == [correct] and "sonnet" not in scores
-    with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
-        bench.build_pair_manifest(results, challenger="sonnet")
-    public, _ = bench.build_pair_manifest(results, challenger="default-low")
-    assert swapped not in json.dumps(public)
-    assert {row["percent"] for item in public["items"] for row in item["card"]["preview_rows"]} == {37, 63}
 
 
 # --- one input per market -----------------------------------------------------
@@ -975,74 +826,6 @@ def test_distinct_inputs_each_keep_their_own_answers_and_their_own_pair(budget):
         "Marlow Owls set to reach the 2021 Summit Series", "Marlow Owls to reach the 2021 Summit Series",
         "Tessaly Herons set to reach the 2021 Summit Series", "Tessaly Herons to reach the 2021 Summit Series",
     ]
-
-
-def field_input(market_id: int = 7101) -> dict:
-    return {
-        "data": {
-            "id": market_id,
-            "name": "Who wins the 2021 Summit Series?",
-            "sport_name": "baseball",
-            "market_type": "multi",
-            "resolution_date": "2021-10-01",
-            "top_outcomes": [{"name": name, "rendered_percent": int(pct)} for name, pct in HANDED],
-        },
-        "headline": None,
-        "context_summary": None,
-        "reason": None,
-    }
-
-
-@pytest.mark.parametrize(
-    "second_line, correct, faults",
-    [
-        ("Marlow Owls rose to 33% while Tessaly Herons slipped to 41%",
-         "Marlow Owls rose to 41% while Tessaly Herons slipped to 33%", SWAPPED),
-        ("Tessaly Herons slipped to 41% while Marlow Owls rose to 33%",
-         "Marlow Owls rose to 41% while Tessaly Herons slipped to 33%", SWAPPED),
-        ("Marlow Owls rose to 33% after beating Tessaly Herons.",
-         "Marlow Owls rose to 41% after beating Tessaly Herons.", ["percent_on_wrong_outcome:33"]),
-        ("Marlow Owls lead Tessaly Herons at 41%.",
-         "Marlow Owls rose to 41% after beating Tessaly Herons.", ["percent_not_attributable:41"]),
-        ("After Marlow Owls lost, it's 41% for Tessaly Herons.",
-         "After Marlow Owls lost, it's 33% for Tessaly Herons.", ["percent_on_wrong_outcome:41"]),
-    ],
-    ids=["swapped", "swapped, other order", "one wrong figure", "ambiguous", "handed to the second outcome"],
-)
-def test_a_wrong_or_ambiguous_line_never_reaches_the_judge_or_the_blind_batch(budget, second_line, correct, faults):
-    """Through the real two-line writer checks: only the correct line is scored or paired."""
-
-    def answer(payload):
-        line = second_line if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else correct
-        return json.dumps({"name_line": "Who wins the 2021 Summit Series?", "second_line": line})
-
-    results = run(bench.CARD_LINES_TASK, [field_input()], StandInClients(answer), budget)
-    swapped = results["rows"]["7101/sonnet"]
-    assert swapped["status"] == "rejected" and swapped["faults"] == faults
-    assert results["rows"]["7101/default"]["status"] == "written"
-    assert results["rows"]["7101/default"]["fields"]["second_line"] == correct
-
-    judge = spec(task=bench.CARD_LINES_TASK)
-    judged = []
-
-    def grade(item):
-        judged.append(item["card"]["headline"])
-        return "keep"
-
-    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
-    assert judged == [correct] and "sonnet" not in scores
-    with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
-        bench.build_pair_manifest(results, challenger="sonnet")
-    public, private = bench.build_pair_manifest(results, challenger="default-low")
-    assert private["pairs"] == 1
-    assert {item["card"]["headline"] for item in public["items"]} == {correct}
-    assert second_line not in json.dumps(public)
-
-
-def test_a_percent_in_the_markets_own_wording_may_be_repeated():
-    source = "Will inflation exceed 3.5% in 2021?"
-    assert bench.reader_text_faults(["Inflation tops 3.5% in 2021"], source_text=source) == []
-    assert bench.reader_text_faults(["Inflation tops 3% in 2021"], source_text=source) == ["percent_not_handed:3"]
 
 
 # --- candidates ---------------------------------------------------------------
@@ -1961,6 +1744,109 @@ def test_a_judge_cannot_qualify_on_a_blind_batch_half_written_by_its_own_model(t
     assert (saved["cards"], saved["own_writing"], saved["calibrated"]) == (20, 20, False)
     assert bench.main(argv) == 0, "with no judge named, the one that wrote none of the cards is asked"
     assert json.loads((out / "calibration-discover_card_lines-opus.json").read_text())["cards"] == 40
+
+
+FORTY = [f"{first} {second}" for first in ("Amberfield", "Birchwater", "Cobaltmoor", "Dapplegate", "Emberwick")
+         for second in ("Larks", "Voles", "Newts", "Pikes", "Wrens", "Stoats", "Moths", "Shrews")]
+
+
+def test_a_card_is_the_judges_own_before_the_person_has_reached_its_other_copy(tmp_path, budget, capsys):
+    """The Checker's run: forty inputs, one identical line, graded to 79 positions and then to all 80.
+
+    The shared card sits at two places, one written by the judge's model. With that
+    copy still ungraded, the judge used to be sent the other copy and qualify on 40
+    cards; one more grade then took it back to 39. Both runs must count 39.
+    """
+    shared_club = FORTY[5]
+
+    def answer(payload):
+        club = next(c for c in FORTY if c in payload["messages"][0]["content"])
+        own_lead = payload["model"] == llm_models.CLAUDE_SONNET_MODEL and club != shared_club
+        return json.dumps({"name_line": f"{club} {'set to reach' if own_lead else 'to reach'} the 2021 Summit Series",
+                           "second_line": ""})
+
+    inputs = [lines_input(7001 + i, f"Will the {club} reach the 2021 Summit Series?") for i, club in enumerate(FORTY)]
+    two_writers = [c for c in bench.candidates_for(bench.CARD_LINES_TASK) if c.label in ("default", "sonnet")]
+    results = bench.run_writers(bench.CARD_LINES_TASK, inputs, two_writers, clients=StandInClients(answer).both(),
+                                budget=budget, frozen_at=FROZEN_AT)
+    assert results["stopped"] == ""
+    public, private = bench.build_pair_manifest(results, challenger="sonnet", seed=0)
+    batch_path, key_path = tmp_path / "blind_batch.json", tmp_path / "key_map.private.json"
+    batch_path.write_text(json.dumps(public))
+    key_path.write_text(json.dumps(private))
+    items = bench.load_label_items([batch_path], task=bench.CARD_LINES_TASK)
+    authors = bench.load_authors([key_path])
+    shown = {key: bench.card_digest(item) for key, item in items.items()}
+    assert len(items) == 80 and len(set(shown.values())) == 79
+    copies = sorted(key for key, card in shown.items() if list(shown.values()).count(card) == 2)
+    assert len(copies) == 2
+    by_sonnet = next(key for key in copies if private["items"][key.split("/")[1]]["writer"] == "sonnet")
+    by_default = next(key for key in copies if key != by_sonnet)
+    use = {card: n % 2 == 0 for n, card in enumerate(sorted(set(shown.values())))}  # balanced, the same on both copies
+    everything = {key: ("keep" if use[card] else "drop") for key, card in shown.items()}
+    partial = {key: grade for key, grade in everything.items() if key != by_sonnet}
+    assert len(partial) == 79
+
+    sonnet, opus = spec(task=bench.CARD_LINES_TASK, label="sonnet"), spec(task=bench.CARD_LINES_TASK)
+    by_title = {item["card"]["title"]: everything[key] for key, item in items.items()}
+    for human in (partial, everything):
+        agreeing = StandInClients(lambda payload: json.dumps(
+            {"grade": by_title[json.loads(payload["messages"][0]["content"])["card"]["title"]]}
+        ))
+        judged = bench.judge_items(items, spec=sonnet, client=agreeing.anthropic, budget=budget, authors=authors, only=human)
+        assert len(agreeing.sent) == 39 and by_default not in judged["grades"]
+        assert not any(shared_club in sent["messages"][0]["content"] for sent in agreeing.sent)
+        assert judged["left_out"] == {"own_writing": 40, "author_unknown": 0}
+        result = bench.calibrate(human, judged["grades"], sonnet, authors=authors, shown=shown)
+        assert (result.cards, result.own_writing, result.calibrated) == (39, 40, False), len(human)
+        # nor with grades for every card pressed on it
+        result = bench.calibrate(human, everything, sonnet, authors=authors, shown=shown)
+        assert (result.cards, result.own_writing, result.calibrated) == (39, 40, False), len(human)
+        with pytest.raises(bench.UncalibratedJudge, match="only 39 cards"):
+            bench.require_calibrated(result, sonnet)
+        independent = bench.calibrate(human, everything, opus, authors=authors, shown=shown)
+        assert (independent.cards, independent.own_writing, independent.calibrated) == (79, 0, True)
+
+    # and through the command, from saved grades for every card
+    out = tmp_path / "bench"
+    out.mkdir()
+    by_card = {shown[key]: grade for key, grade in everything.items()}
+    (out / "judged-discover_card_lines-sonnet.json").write_text(json.dumps({"spec": sonnet.__dict__, "by_card": by_card}))
+    (out / "results.json").write_text(json.dumps(results))
+    for name, human in (("partial", partial), ("everything", everything)):
+        export = tmp_path / f"{name}-grades.json"
+        export.write_text(json.dumps({"grades": [
+            {"slate_id": public["batch_id"], "item_key": key.split("/")[1], "grade": grade, "grader": "owner"}
+            for key, grade in human.items()
+        ]}))
+        code = bench.main(["calibrate", "--task", bench.CARD_LINES_TASK, "--items", str(batch_path), "--grades",
+                           str(export), "--owner-grader", "owner", "--authors", str(key_path), "--judge", "sonnet",
+                           "--out-dir", str(out)])
+        saved = json.loads((out / "calibration-discover_card_lines-sonnet.json").read_text())
+        assert code == 1 and (saved["cards"], saved["own_writing"], saved["calibrated"]) == (39, 40, False), name
+        capsys.readouterr()
+        assert bench.main(["score", "--judge", "sonnet", "--out-dir", str(out), "--live"]) == 2
+        assert "did not reach the bar" in capsys.readouterr().err
+
+
+def test_a_copy_at_an_ungraded_place_decides_whose_card_it_is():
+    judge = spec(label="sonnet")
+    human = {"batch/k1": "keep", "batch/k2": "drop"}
+    shown = {"batch/k1": "card one", "batch/k2": "card two", "batch/k9": "card one"}  # k9: a second copy, not graded
+    authors = bench.Authors(by_key={
+        "batch/k1": frozenset({ANOTHER_WRITER}), "batch/k2": frozenset({ANOTHER_WRITER}),
+        "batch/k9": frozenset({judge.model}),
+    })
+    loose = bench.CalibrationBar(min_cards=1, min_per_side=0, min_use_agreement_low=0.0, min_reject_recall=0.0)
+    result = bench.calibrate(human, human, judge, loose, authors=authors, shown=shown)
+    assert (result.cards, result.own_writing) == (1, 1) and result.confusion["reject"]["reject"] == 1
+    # an ungraded copy nobody recorded an author for leaves the card unplaced
+    unknown = bench.Authors(by_key={key: models for key, models in authors.by_key.items() if key != "batch/k9"})
+    result = bench.calibrate(human, human, judge, loose, authors=unknown, shown=shown)
+    assert (result.cards, result.own_writing, result.author_unknown) == (1, 0, 1)
+    # with only the graded places in hand the card looks like someone else's: that was the fault
+    graded_only = {key: shown[key] for key in human}
+    assert bench.calibrate(human, human, judge, loose, authors=authors, shown=graded_only).cards == 2
 
 
 def test_the_calibrate_command_needs_to_be_told_who_wrote_the_cards(tmp_path, capsys):

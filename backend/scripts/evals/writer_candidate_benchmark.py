@@ -9,8 +9,8 @@ The order is fixed, and the code enforces it:
    the Sonnet and Haiku models, the replacement text model) write from the same frozen
    inputs, through each writer's own prompt builder and validators. Deterministic
    checks run before any judge sees a card: no betting word or price format the
-   writer brought in, no market called a "question", and every percent on the card is
-   a percent that was handed in, beside the outcome it belongs to.
+   writer brought in, no market called a "question", no percent the card already
+   shows restated in a line, and no percent from anywhere but the market's own wording.
 3. **Then a person again.** The run ends in a blind pair manifest in the format
    ``/grade/label`` reads (opaque keys, a private key map kept apart), for a person to
    confirm before any default writer changes. This module changes no default.
@@ -315,26 +315,26 @@ def not_independent(spec: JudgeSpec, authors: Authors, keys: Iterable[str]) -> s
     return ""
 
 
-def independent_keys(
-    spec: JudgeSpec, authors: Authors, shown: Mapping[str, str]
-) -> tuple[set[str], dict[str, int]]:
-    """The places whose card this judge may grade, and how many distinct cards it may not, by reason.
+def independence(spec: JudgeSpec, authors: Authors, shown: Mapping[str, str]) -> dict[str, str]:
+    """For each distinct card, why this judge may not grade it; empty when it may.
 
-    ``shown`` gives each place's card digest, so a card is decided once for every
-    place it sits at.
+    ``shown`` gives the card digest at every place of every batch in hand, graded or
+    not. A card is decided once, over every place it sits at: a copy nobody has graded
+    yet still makes the card the judge's own. Deciding on the graded places alone
+    would let a judge qualify on its own card until the person reached the other copy.
     """
     places: dict[str, list[str]] = {}
     for key, card in shown.items():
         places.setdefault(card, []).append(key)
-    allowed: set[str] = set()
-    left_out = {OWN_WRITING: 0, AUTHOR_UNKNOWN: 0}
-    for keys in places.values():
-        why = not_independent(spec, authors, keys)
-        if why:
-            left_out[why] += 1
-        else:
-            allowed.update(keys)
-    return allowed, left_out
+    return {card: not_independent(spec, authors, keys) for card, keys in places.items()}
+
+
+def _left_out(why: Mapping[str, str], cards: Iterable[str]) -> dict[str, int]:
+    counts = {OWN_WRITING: 0, AUTHOR_UNKNOWN: 0}
+    for card in set(cards):
+        if why.get(card):
+            counts[why[card]] += 1
+    return counts
 
 
 def load_authors(paths: Iterable[Path]) -> Authors:
@@ -501,7 +501,9 @@ def calibrate(
     Only cards the judge did not write count (``authors``): agreeing with a person
     about its own cards says nothing about how it will grade anyone else's. A card
     its model wrote, or one of unknown authorship, is left out before the bar is
-    applied, so the bar's counts are counts of cards that qualify.
+    applied, so the bar's counts are counts of cards that qualify. Give ``shown`` for
+    every place in the batches, graded or not: a card is the judge's own if its model
+    wrote any copy of it, including one the person has not reached.
 
     Both are keyed ``"<batch id>/<item key>"``: an item key alone is a position in
     one batch and repeats in every other. ``shown`` gives each key's card digest. The
@@ -514,9 +516,11 @@ def calibrate(
     """
     by_card: dict[str, dict[str, set[str]]] = {}
     places: Counter[str] = Counter()
-    allowed, left_out = independent_keys(spec, authors, {key: (shown or {}).get(key) or key for key in human})
+    everywhere = {**{key: key for key in human}, **{key: card for key, card in (shown or {}).items() if card}}
+    why = independence(spec, authors, everywhere)
+    left_out = _left_out(why, (everywhere[key] for key in human))
     for key, grade in human.items():
-        if key not in allowed:
+        if why[everywhere[key]]:
             continue
         card = (shown or {}).get(key) or key
         entry = by_card.setdefault(card, {"person": set(), "judge": set()})
@@ -635,12 +639,15 @@ def judge_items(
     budget: JobBudget,
     authors: Authors,
     known: Optional[Mapping[str, str]] = None,
+    only: Optional[Iterable[str]] = None,
 ) -> dict[str, Any]:
     """The judge grades each distinct card it did not write, once, in key order, until the cap refuses.
 
-    ``authors`` says who wrote each card. A card the judge's own model wrote, or one
-    nobody can say who wrote, is never sent to it and gets no grade, even one saved
-    earlier. ``known`` holds grades this same judge already gave, by card digest: a
+    ``items`` is every item of the batches in hand, and ``only`` the places to grade
+    (all of them when not given): whose card it is gets decided over the whole batch,
+    not over the part a person has graded so far. ``authors`` says who wrote each
+    card. A card the judge's own model wrote, or one nobody can say who wrote, is
+    never sent to it and gets no grade, even one saved earlier. ``known`` holds grades this same judge already gave, by card digest: a
     grade is kept only for the very card it was given for, wherever that card now
     sits, and is not paid for again. A key is never enough: the same key in another
     batch is another card. One unreadable answer or failed request never ends the run.
@@ -650,9 +657,14 @@ def judge_items(
     grades: dict[str, str] = {}
     unreadable: list[str] = []
     stopped = ""
-    allowed, left_out = independent_keys(spec, authors, {key: card_digest(item) for key, item in items.items()})
-    for key in sorted(allowed):
-        shown = card_digest(items[key])
+    digests = {key: card_digest(item) for key, item in items.items()}
+    why = independence(spec, authors, digests)
+    wanted = sorted(items if only is None else set(only) & set(items))
+    left_out = _left_out(why, (digests[key] for key in wanted))
+    for key in wanted:
+        shown = digests[key]
+        if why[shown]:
+            continue
         if shown not in by_card and shown not in failed and not stopped:
             try:
                 result = ask_judge(client, items[key], spec=spec, budget=budget)
@@ -838,122 +850,10 @@ MARKET_CALLED_A_QUESTION_RE = re.compile(r"\b(?:questions?|quer(?:y|ies)|quiz(?:
 _PERCENT_RE = re.compile(
     r"(?<![\w.])(\d{1,3}(?:\.\d+)?)\s?(?:[%\uFF05\u066A]|percent\b|per[ -]cent\b|pct\b)", re.IGNORECASE
 )
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+")
 
 
 def percents_in(text: str) -> set[float]:
     return {float(match.group(1)) for match in _PERCENT_RE.finditer(str(text or ""))}
-
-
-#: Words that hand a percent to the outcome named right after it: "41% for A".
-_PERCENT_THEN_NAME_RE = re.compile(r"\s*(?:for|back|backs|backing)\s+(?:the\s+)?", re.IGNORECASE)
-#: What ends a clause between a name and its percent: "After A lost, it's 41%" does not put 41% on A.
-_CLAUSE_BREAK_RE = re.compile(
-    r"[,;:()\u2014\u2013]|\s-\s|^\s*['\u2019]"
-    r"|\b(?:while|after|before|as|and|but|with|when|since|until|because|though|although|that|which|who|whose|"
-    r"than|over|against|versus|vs|or|if|once|despite)\b",
-    re.IGNORECASE,
-)
-#: What separates two outcomes named one after the other. A joining word does not:
-#: in "A and B at 41%" or "A over B at 41%" nobody can say whose the number is.
-_STRONG_BREAK_RE = re.compile(r"[,;:()\u2014\u2013]|\s-\s")
-_MAX_WORDS_NAME_TO_PERCENT = 6
-_QUOTE_MARKS = "\"'`\u2018\u2019\u201c\u201d"
-
-
-def _same_clause(gap: str) -> bool:
-    if gap.strip() == ":":  # a label: "A: 41%"
-        return True
-    return not _CLAUSE_BREAK_RE.search(gap) and len(gap.split()) <= _MAX_WORDS_NAME_TO_PERCENT
-
-
-def _attribution_faults(
-    sentence: str, by_name: Mapping[str, float], *, yes_no: bool = False, excused: frozenset[float] = frozenset()
-) -> list[str]:
-    """Outcome percents in one sentence that are not plainly their own outcome's.
-
-    A percent is an outcome's only in one of two tight frames:
-
-    - **name, then percent, in one clause**: "A rose to 41%", "A at 41% lead B", "A:
-      41%". The name and the percent are a few words apart with no comma, dash,
-      possessive or joining word between them. "After A lost, it's 41%" is not this
-      frame.
-    - **percent, a linking word, then name**: "41% for A", "41% back A".
-
-    One frame, one outcome: that outcome owns the percent, and a percent that is
-    another outcome's is ``percent_on_wrong_outcome``. So "A rose to 33% after beating
-    B" puts the number on A, and "After A lost, it's 41% for B" puts it on B. No frame,
-    a second outcome named just before the first with only words between them ("A lead
-    B at 41%", "A and B at 41%"), or two frames naming different outcomes ("A rose to
-    41% for B") is ``percent_not_attributable``: a reader could not tell whose number
-    it is either.
-
-    This is strict on purpose and still not a reading of English: it cannot tell "A
-    rivals rose to 41%" from "A rose to 41%". The writer is told not to restate a
-    card's percents at all, so a line that does must fit a frame exactly.
-
-    A name is a name in any case, and with quotation marks around it: "'no' rose to
-    37%" names No just as "No rose to 37%" does.
-
-    A Yes/No board (``yes_no``) is read the same way with one difference: in a
-    sentence that holds neither word, a percent is the market's own number, the Yes
-    percent the card shows. It must be that one, unless the market's own wording
-    carries the figure (``excused``). So "Yes rose to 63% while No fell to 37%" beside
-    a card showing Yes 37% is two faults, and "Now at 63%" is one.
-
-    A sentence that holds "yes" or "no" is never read that second way, capital or
-    not: nothing here can tell the outcome from the ordinary word, so the word is
-    taken for the outcome. "No (37%) gained ground" and "support for no is up,
-    reaching 37%" hold No outside both frames: the figure is not the card's unnamed
-    number, and nothing says it is No's, so it is ``percent_not_attributable``
-    whichever figure it is, exactly as on any other board. "There is no change at 37%"
-    reads as No at 37%.
-    """
-    tokens: list[tuple[int, int, str, float, str]] = []  # start, end, kind, percent, text
-    for name in sorted(by_name, key=len, reverse=True):
-        # A name in quotation marks takes both marks with it, so the closing one is not
-        # read as a possessive or a break between the name and its percent.
-        pattern = rf"(?<!\w)(?:[{_QUOTE_MARKS}]{re.escape(name)}[{_QUOTE_MARKS}]|{re.escape(name)})(?!\w)"
-        for match in re.finditer(pattern, sentence, re.IGNORECASE):
-            if not any(match.start() < end and start < match.end() for start, end, *_ in tokens):
-                tokens.append((match.start(), match.end(), "name", by_name[name], name))
-    outcome_values = set(by_name.values())
-    for match in _PERCENT_RE.finditer(sentence):
-        value = float(match.group(1))
-        kind = "percent" if value in outcome_values else "other percent"
-        tokens.append((match.start(), match.end(), kind, value, match.group(1)))
-    tokens.sort()
-    side_named = any(kind == "name" for _, _, kind, _, _ in tokens)
-
-    faults: list[str] = []
-    for i, (start, end, kind, value, text) in enumerate(tokens):
-        if kind != "percent":
-            continue
-        # Frame one: the outcomes named in the same clause just before the percent.
-        before: list[float] = []
-        reach, j = start, i - 1
-        if j >= 0 and tokens[j][2] == "name" and _same_clause(sentence[tokens[j][1] : reach]):
-            before.append(tokens[j][3])
-            reach, j = tokens[j][0], j - 1
-            # Any outcome named just before that one, with only words between them, is a
-            # second candidate for the same percent.
-            while j >= 0 and tokens[j][2] == "name" and not _STRONG_BREAK_RE.search(sentence[tokens[j][1] : reach]):
-                before.append(tokens[j][3])
-                reach, j = tokens[j][0], j - 1
-        # Frame two: the outcome named right after it behind a linking word.
-        after: list[float] = []
-        if i + 1 < len(tokens) and tokens[i + 1][2] == "name":
-            if _PERCENT_THEN_NAME_RE.fullmatch(sentence[end : tokens[i + 1][0]]):
-                after.append(tokens[i + 1][3])
-        owners = before + after
-        if yes_no and not owners and not side_named:
-            if value != by_name.get("yes", value) and value not in excused:
-                faults.append(f"percent_on_wrong_outcome:{text}")
-        elif len(owners) != 1:
-            faults.append(f"percent_not_attributable:{text}")
-        elif owners[0] != value:
-            faults.append(f"percent_on_wrong_outcome:{text}")
-    return faults
 
 
 def reader_text_faults(
@@ -965,19 +865,30 @@ def reader_text_faults(
     """Faults in the words a reader would see, with no model involved.
 
     ``source_text`` is the wording the writer was handed (the market's own name and
-    context); ``handed`` is every (outcome name, percent) it was handed. A betting
-    word, a price format or a word for "question" is a fault when the writer brought
-    it in, not when the market's own name carries it. A percent on the card must be a
-    handed percent, exactly, and an outcome's percent must be plainly that outcome's
-    (``_attribution_faults``, which also says how a Yes/No board is read).
+    context); ``handed`` is every (outcome name, percent) on the card or handed to the
+    writer. A betting word, a price format or a word for "question" is a fault when
+    the writer brought it in, not when the market's own name carries it.
+
+    Percents. A line never restates a percent the card shows (``percent_restated``),
+    whoever it seems to be about. The Discover writer's own brief says so (Call 383:
+    the second line tells a reader what the title and percentages do not already say),
+    and no check here could do better: a card shows each outcome's percent beside its
+    name, and whether a sentence puts the same figure on the same outcome is a matter
+    of reading English. "No change at 63%" is about the Yes side; "whoever meets the
+    Owls sits at 41%" is not about the Owls. Eight rounds of ever tighter patterns
+    each let a contradicting line through, so the rule is the one with nothing to
+    read. It holds for a figure the market's own wording also carries: the figure is
+    refused when it is a card percent too. Any other percent must come from the
+    market's own wording (``percent_not_handed``).
+
+    A percent is a figure written as one (%, percent, per cent, pct). A bare number, a
+    number of points or a spelled-out figure is not read.
     """
     faults: set[str] = set()
     source = str(source_text or "")
     source_low = source.lower()
-    source_percents = frozenset(percents_in(source))
-    allowed = {float(pct) for _, pct in handed if pct is not None} | source_percents
-    by_name = {name.strip().lower(): float(pct) for name, pct in handed if name.strip() and pct is not None}
-    yes_no_board = bool(by_name) and set(by_name) <= {"yes", "no"}
+    source_percents = percents_in(source)
+    card_percents = {float(pct) for _, pct in handed if pct is not None}
     for text in texts:
         clean = str(text or "")
         for label, pattern in (
@@ -988,11 +899,12 @@ def reader_text_faults(
             for match in pattern.finditer(clean):
                 if match.group(0).lower() not in source_low:
                     faults.add(f"{label}:{match.group(0).lower()}")
-        for sentence in _SENTENCE_SPLIT_RE.split(clean):
-            for match in _PERCENT_RE.finditer(sentence):
-                if float(match.group(1)) not in allowed:
-                    faults.add(f"percent_not_handed:{match.group(1)}")
-            faults.update(_attribution_faults(sentence, by_name, yes_no=yes_no_board, excused=source_percents))
+        for match in _PERCENT_RE.finditer(clean):
+            value = float(match.group(1))
+            if value in card_percents:
+                faults.add(f"percent_restated:{match.group(1)}")
+            elif value not in source_percents:
+                faults.add(f"percent_not_handed:{match.group(1)}")
     return sorted(faults)
 
 
@@ -1722,16 +1634,19 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     judged_path = out_dir / f"judged-{args.task}-{args.judge}.json"
     judged = _read(judged_path) if judged_path.exists() else {}
     by_card = dict(judged.get("by_card") or {}) if judged.get("spec") == asdict(spec) else {}
-    graded_items = {key: items[key] for key in human}
     if args.live:
         client = _judge_client(spec, True)
         with capped_spend(out_dir, float(args.max_usd)) as budget:
-            judged = judge_items(graded_items, spec=spec, client=client, budget=budget, authors=authors, known=by_card)
+            judged = judge_items(
+                items, spec=spec, client=client, budget=budget, authors=authors, known=by_card, only=human
+            )
         _write(judged_path, judged)
         by_card = judged["by_card"]
     # A saved grade counts only for the very card it was given for, never for a key.
-    shown = {key: card_digest(item) for key, item in graded_items.items()}
-    judge_grades = {key: by_card[digest] for key, digest in shown.items() if digest in by_card}
+    # Every place of every batch is handed on, graded or not: whose card it is depends
+    # on all its copies.
+    shown = {key: card_digest(item) for key, item in items.items()}
+    judge_grades = {key: by_card[shown[key]] for key in human if shown[key] in by_card}
     calibration = calibrate(human, judge_grades, spec, authors=authors, shown=shown)
     _write(out_dir / f"calibration-{args.task}-{args.judge}.json", calibration.to_json())
     print(f"distinct cards graded by both: {calibration.cards} (at {calibration.positions} places)")
