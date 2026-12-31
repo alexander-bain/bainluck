@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Vision
 import XCTest
 @testable import Bain_Luck
 
@@ -297,6 +298,114 @@ final class LabelEarningsTests: XCTestCase {
         try LabelAssignedSetTests.capture("earnings-settings") {
             LabelPlanForm(values: .constant(LabelPlan()), kinds: [], configured: false, changed: false, discard: {}, save: {})
         }
+    }
+
+    func testHelperDisplayNameAndNavigationTitleRules() {
+        XCTAssertEqual(LabelProgressPanel.displayHelperName("Maya Lin · 1428"), "Maya Lin")
+        XCTAssertEqual(LabelProgressPanel.displayHelperName("Devon Park · 9"), "Devon Park")
+        XCTAssertEqual(LabelProgressPanel.displayHelperName("Reviewer 1042"), "Helper")
+        XCTAssertEqual(LabelProgressPanel.displayHelperName("Maya Lin"), "Maya Lin")
+        XCTAssertEqual(LabelProgressPanel.displayHelperName("Team 2027"), "Team 2027")
+        XCTAssertEqual(LabelProgressPanel.displayHelperName("Maya · 2026 Review"), "Maya · 2026 Review")
+
+        XCTAssertEqual(LabelProgressPanel.navigationTitle(owner: true, local: false), "Helper progress")
+        XCTAssertEqual(LabelProgressPanel.navigationTitle(owner: false, local: false), "Your progress")
+        XCTAssertEqual(LabelProgressPanel.navigationTitle(owner: false, local: true), "Practice progress")
+    }
+
+    func testOwnerProgressSingleBannerNoNumericIdsAndRatesFormPolish() async throws {
+        let kinds = [
+            LabelPlanOffer.Kind(key: "triage", label: "Discover review"),
+            LabelPlanOffer.Kind(key: "compare", label: "Compare pair")
+        ]
+        let editor: [String: Any] = [
+            "revision": token(),
+            "kinds": [["key": "triage", "label": "Discover review"], ["key": "compare", "label": "Compare pair"]],
+            "values": NSNull()
+        ]
+        let h1: [String: Any] = ["label": "Maya Lin · 1428", "facts": ["correct": 18, "total": 20], "consistency": ["correct": 9, "total": 10], "pending": 3, "held": 0, "effects": []]
+        let h2: [String: Any] = ["label": "Devon Park · 1903", "facts": ["correct": 14, "total": 15], "consistency": ["correct": 4, "total": 5], "pending": 1, "held": 0, "effects": []]
+        let snap: LabelReviewProgress = try decode(["personal": h1, "helpers": [h1, h2], "plan_editor": editor])
+        let model = LabelProgressModel(owner: true, read: { snap })
+        await model.refresh()
+
+        func renderAndOCR<V: View>(_ view: V, name: String?, height: CGFloat) throws -> [String] {
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: height)
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let win = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            win.frame = bounds
+            win.overrideUserInterfaceStyle = .light
+            let hc = UIHostingController(
+                rootView: view
+                    .environment(\.colorScheme, .light)
+                    .environment(\.scenePhase, .active)
+                    .frame(width: 390, height: height)
+            )
+            hc.view.frame = bounds
+            win.rootViewController = hc
+            win.makeKeyAndVisible()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+            hc.view.layoutIfNeeded()
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 2.0
+            let img = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
+                hc.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
+            }
+            if let name,
+               let dir = ProcessInfo.processInfo.environment["SLICE1_17021_RENDER_DIR"],
+               !dir.isEmpty,
+               let data = img.pngData() {
+                try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                try? data.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+            }
+            win.isHidden = true
+            win.rootViewController = nil
+            guard let cg = img.cgImage else { return [] }
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.recognitionLanguages = ["en-US"]
+            let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+            try handler.perform([req])
+            return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        }
+
+        let progressStrings = try renderAndOCR(
+            LabelProgressDetails(owner: true, local: false, model: model),
+            name: "label-progress-after-390.png",
+            height: 980
+        )
+        let joinedProgress = progressStrings.joined(separator: " | ")
+        XCTAssertTrue(joinedProgress.contains("Helper progress"), "Owner title must be Helper progress: \(joinedProgress)")
+        XCTAssertTrue(joinedProgress.contains("Set rates below to start tracking"), "Single unconfigured banner missing: \(joinedProgress)")
+        XCTAssertFalse(joinedProgress.contains("Earnings are unavailable."), "Must not repeat Earnings are unavailable inside helper cards: \(joinedProgress)")
+        XCTAssertTrue(joinedProgress.contains("Maya Lin"), "Display name missing: \(joinedProgress)")
+        XCTAssertTrue(joinedProgress.contains("Devon Park"), "Second display name missing: \(joinedProgress)")
+        XCTAssertFalse(joinedProgress.contains("1428"), "Raw user ID 1428 leaked: \(joinedProgress)")
+        XCTAssertFalse(joinedProgress.contains("1903"), "Raw user ID 1903 leaked: \(joinedProgress)")
+
+        let ratesStrings = try renderAndOCR(
+            NavigationStack {
+                Form {
+                    Section("Shared settings") {
+                        LabelPlanForm(
+                            values: .constant(LabelPlan()),
+                            kinds: kinds,
+                            configured: false,
+                            changed: false,
+                            initiallyExpanded: true,
+                            discard: {},
+                            save: {}
+                        )
+                    }
+                }
+            },
+            name: "label-rates-after-390.png",
+            height: 1680
+        )
+        let joinedRates = ratesStrings.joined(separator: " | ")
+        XCTAssertTrue(joinedRates.contains("$"), "Currency prefix $ missing: \(joinedRates)")
+        XCTAssertTrue(joinedRates.contains("0.05") || joinedRates.contains("25.00"), "Numeric placeholder missing: \(joinedRates)")
+        XCTAssertTrue(joinedRates.contains("Save for everyone"), "Save button missing: \(joinedRates)")
     }
 
     func testUseTextFallsBackToTheWorkAndRespectsSuppliedWording() {
