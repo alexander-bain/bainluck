@@ -383,10 +383,25 @@ describe("#15273: sending it, and the friend who opens it", () => {
     expect(counted()).toEqual([expect.objectContaining({ step: "landing", utm_content: "one_question_back" })]);
   });
 
-  test.each(["0", "6", "15", "x", "2.5"])("a link with card %s opens the usual first screen", async (card) => {
+  test.each(["0", "16", "x", "2.5"])("a link with card %s opens the usual first screen", async (card) => {
     await open(`/guess?c=invite&day=${DAY}&ask=0&card=${card}&${TAGS}`);
     expect(find("guess-home-container")).not.toBeNull();
     expect(find("friend-card")).toBeNull();
+  });
+
+  it("opens FriendCard for a shareable card past card 5, and falls back to home for unsupported kinds", async () => {
+    const chanceIdx = PACK.cards.findIndex((c, i) => i >= 5 && c.kind === "chance");
+    if (chanceIdx >= 0) {
+      await open(friendLink(chanceIdx + 1, 55));
+      expect(find("friend-card")).not.toBeNull();
+      expect(find("friend-card-lock")).not.toBeNull();
+    }
+    const unsupportedIdx = PACK.cards.findIndex((c, i) => i >= 5 && (c.kind === "count" || c.kind === "duo"));
+    if (unsupportedIdx >= 0) {
+      await open(friendLink(unsupportedIdx + 1, 1));
+      expect(find("guess-home-container")).not.toBeNull();
+      expect(find("friend-card")).toBeNull();
+    }
   });
 
   it("previews that card, in words and in its picture, without the answer", () => {

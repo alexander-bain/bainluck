@@ -190,7 +190,9 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
     const returnCard =
       host.querySelector('[data-testid="return-forecast-card"]') ??
       host.querySelector('[data-testid="return-self-forecast"]')!;
-    expect(Boolean(returnCard.compareDocumentPosition(boardEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    // Beat 3 (solo parity): inline public board sits above return-forecast card, rendered once.
+    expect(host.querySelectorAll('[data-testid="public-board"]')).toHaveLength(1);
+    expect(Boolean(boardEl.compareDocumentPosition(returnCard) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 
   it("keeps 'You won your group.' when a multi-player game ends with You as the sole winner", async () => {

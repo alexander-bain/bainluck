@@ -117,3 +117,73 @@ export function scrollToShowOnPage(doc: Document, viewportHeight: number, target
   });
   return scrollToShow(spans, anchorTop, clearArea(doc, viewportHeight, anchorTop));
 }
+
+/** An answer's percentages and the words that explain them: what the button under it must not cover. */
+const ANSWER_TO_READ = '[data-testid="context"], [data-testid^="world-number"], [data-testid="row-percent"]';
+
+/** Where the answer's percentages and explanation are now, or null when `cta` isn't under one. */
+function answerToRead(cta: HTMLElement | null): Span | null {
+  const answer = cta?.closest?.("section");
+  if (!answer) return null;
+  const read = Array.from(answer.querySelectorAll(ANSWER_TO_READ), spanOf).filter((s): s is Span => s !== null);
+  if (read.length === 0) return null;
+  return { top: Math.min(...read.map((s) => s.top)), bottom: Math.max(...read.map((s) => s.bottom)) };
+}
+
+/**
+ * Whether the button under an answer, pinned above the bars, would sit on the answer's percentages
+ * or explanation with the page at its top. `cta` keeps its `bottom` when it isn't pinned, so the
+ * answer is the same in both states and the button can't flip back and forth.
+ */
+export function pinnedButtonCovers(cta: HTMLElement | null): boolean {
+  const win = cta?.ownerDocument.defaultView;
+  const read = answerToRead(cta);
+  if (!cta || !win || !read) return false;
+  const height = cta.getBoundingClientRect().height;
+  const gap = Number.parseFloat(win.getComputedStyle(cta).bottom);
+  if (height <= 0 || !Number.isFinite(gap)) return false;
+  return read.bottom + win.scrollY + VIEW_MARGIN_PX > win.innerHeight - gap - height;
+}
+
+/**
+ * How far to move the page as an answer comes up (down is positive, 0 to leave it).
+ *
+ * The question may have left the page scrolled past where the answer starts. So the page goes back
+ * far enough to show the answer from its first line (`first`), and to a button in its own place
+ * under it (`button`; null while it is pinned, and so on screen anyway) when the two fit together.
+ * When they don't, the answer wins.
+ */
+export function scrollForAnswer(first: number, button: Span | null, clear: Span): number {
+  const most = first - VIEW_MARGIN_PX - clear.top;
+  if (button) {
+    const least = button.bottom + VIEW_MARGIN_PX - clear.bottom;
+    if (least <= most) return Math.round(Math.min(Math.max(0, least), most));
+  }
+  return Math.round(Math.min(0, most));
+}
+
+/**
+ * Whether the board of scores comes above this answer on the page. Asked of the page's order, not
+ * of where things are now: past the top, the answer's first line can be higher than the stuck board.
+ */
+function boardIsAbove(answer: Element): boolean {
+  const board = answer.ownerDocument.querySelector('[data-testid="board"]');
+  if (!board) return false;
+  const order = Number.parseInt(answer.ownerDocument.defaultView?.getComputedStyle(answer).order ?? "", 10);
+  if (order < 0) return false;
+  return Boolean(board.compareDocumentPosition(answer) & 4); // DOCUMENT_POSITION_FOLLOWING
+}
+
+/** Measure the answer over `cta` and say how far to move the page. */
+export function scrollForAnswerOnPage(cta: HTMLElement | null, inItsPlace: boolean): number {
+  const win = cta?.ownerDocument.defaultView;
+  const read = answerToRead(cta);
+  const answer = cta?.closest?.("section");
+  if (!cta || !win || !read || !answer) return 0;
+  const button = spanOf(cta);
+  // The top of the panel, not a line looked up by name: each answer screen opens with its own.
+  const first = Math.min(read.top, spanOf(answer)?.top ?? read.top);
+  // The board counts as stuck over the page when it is above the answer, and never otherwise.
+  const under = boardIsAbove(answer) ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
+  return scrollForAnswer(first, inItsPlace ? button : null, clearArea(cta.ownerDocument, win.innerHeight, under));
+}

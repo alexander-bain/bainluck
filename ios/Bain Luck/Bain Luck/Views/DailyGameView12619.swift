@@ -71,7 +71,7 @@ struct DailyGameView12619: View {
     @State private var lastLoadedBoardKey: String?
     @State private var canReloadExistingBoard = false
     @State private var moreDetailsExpanded15642 = false
-    @State private var inlineLeaderboardExpanded = false
+    @State private var inlineLeaderboardExpandedOverride: Bool? = nil
     @State private var yourCardsExpanded15642 = false
     @State private var comeBackAskDismissed15642: Bool
     @State private var comeBackAskAcceptedInSession15642 = false
@@ -366,6 +366,8 @@ struct DailyGameView12619: View {
                         .frame(maxWidth: .infinity)
                 }
                 .background(DS.surface)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("dailyGame.lockInFooter")
             }
         }
         .confirmationDialog("Leave this unfinished game?", isPresented: $confirmLeaveOlderDaily) {
@@ -1055,7 +1057,10 @@ struct DailyGameView12619: View {
             .background(DS.greenReadable.opacity(0.12))
             .clipShape(RoundedRectangle(cornerRadius: dynamicTypeSize.isAccessibilitySize ? 12 : 999, style: .continuous))
 
-        return VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 12 : 10) {
+        let isCompactMultiLeader = !dynamicTypeSize.isAccessibilitySize
+            && card.kind == .leader
+            && card.tapOptions.count > 2
+        return VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 12 : (isCompactMultiLeader ? 6 : 10)) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
                     topicChip
@@ -1098,7 +1103,8 @@ struct DailyGameView12619: View {
 
             answerControls(card: card)
         }
-        .padding(dynamicTypeSize.isAccessibilitySize ? 14 : 12)
+        .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 14 : 12)
+        .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 14 : (isCompactMultiLeader ? 10 : 12))
         .background(DS.cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
@@ -1129,17 +1135,20 @@ struct DailyGameView12619: View {
     }
 
     private func emojiStage(card: DailyGameCard12619) -> some View {
-        HStack(spacing: 18) {
+        let compactMultiOptionLeader = !dynamicTypeSize.isAccessibilitySize
+            && card.kind == .leader
+            && card.tapOptions.count > 2
+        return HStack(spacing: 18) {
             if card.extras.indices.contains(0) {
-                Text(card.extras[0]).font(dynamicTypeSize.isAccessibilitySize ? .title2 : .title3)
+                Text(card.extras[0]).font(dynamicTypeSize.isAccessibilitySize ? .title2 : (compactMultiOptionLeader ? .body : .title3))
             }
-            Text(card.emoji).font(.system(size: dynamicTypeSize.isAccessibilitySize ? 38 : 30))
+            Text(card.emoji).font(.system(size: dynamicTypeSize.isAccessibilitySize ? 38 : (compactMultiOptionLeader ? 20 : 30)))
             if card.extras.indices.contains(1) {
-                Text(card.extras[1]).font(dynamicTypeSize.isAccessibilitySize ? .title2 : .title3)
+                Text(card.extras[1]).font(dynamicTypeSize.isAccessibilitySize ? .title2 : (compactMultiOptionLeader ? .body : .title3))
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: dynamicTypeSize.isAccessibilitySize ? 76 : 48)
+        .frame(height: dynamicTypeSize.isAccessibilitySize ? 76 : (compactMultiOptionLeader ? 28 : 48))
         .background(DS.trackBg)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityHidden(true)
@@ -1195,14 +1204,44 @@ struct DailyGameView12619: View {
             }
 
         case .leader:
-            VStack(alignment: .leading, spacing: 8) {
-                Text(DailyGameCopy12619.leaderQuestionHint)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DS.textSecondaryReadable)
+            let hasMoreThanTwo = card.tapOptions.count > 2
+            let compactMulti = hasMoreThanTwo && !dynamicTypeSize.isAccessibilitySize
+            VStack(alignment: .leading, spacing: compactMulti ? 5 : 8) {
+                if hasMoreThanTwo {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(DailyGameCopy12619.leaderQuestionHint)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(DailyGameCopy12619.leaderOptionsCountLabel(card.tapOptions.count))
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(DS.blueReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("dailyGame12619.leaderOptionsCount")
+                        }
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(DailyGameCopy12619.leaderQuestionHint)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                            Spacer(minLength: 4)
+                            Text(DailyGameCopy12619.leaderOptionsCountLabel(card.tapOptions.count))
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(DS.blueReadable)
+                                .accessibilityIdentifier("dailyGame12619.leaderOptionsCount")
+                        }
+                    }
+                } else {
+                    Text(DailyGameCopy12619.leaderQuestionHint)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
                 ForEach(Array(card.tapOptions.enumerated()), id: \.offset) { idx, opt in
                     choiceRowButton(
                         title: "\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces),
-                        index: idx
+                        index: idx,
+                        compact: compactMulti
                     )
                 }
             }
@@ -1335,7 +1374,7 @@ struct DailyGameView12619: View {
         .buttonStyle(.plain)
     }
 
-    private func choiceRowButton(title: String, index: Int) -> some View {
+    private func choiceRowButton(title: String, index: Int, compact: Bool = false) -> some View {
         let selected = vm.draftGuess == index
         return Button {
             vm.selectTapOption(index)
@@ -1351,7 +1390,8 @@ struct DailyGameView12619: View {
                         .foregroundStyle(DS.textOnAccent)
                 }
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, compact ? 9 : 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(selected ? DS.blueReadable : DS.trackBg)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1863,7 +1903,36 @@ struct DailyGameView12619: View {
         let groupIds = resolvedGroupHumanEntryIds
         let fullOverlap = isFullDayOverlap(groupHumanEntryIds: groupIds)
         let groupRows = activeGroupAnnotatedRows()
-        let isInMultiPlayerGroup = groupRows.count >= 2
+        let distinctGroupHumanCount: Int = {
+            var seenPositiveIds = Set<Int>()
+            var seenZeroKeys = Set<String>()
+            for row in groupRows {
+                let entry = row.ranked.entry
+                if entry.entryId > 0 {
+                    seenPositiveIds.insert(entry.entryId)
+                } else {
+                    seenZeroKeys.insert(entry.nickname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                }
+            }
+            return seenPositiveIds.count + seenZeroKeys.count
+        }()
+        let isInMultiPlayerGroup = distinctGroupHumanCount >= 2
+        let isPendingJoinActive = activeGroupBoardCode.map { isPendingJoinBoard(for: $0) } ?? false
+        let isGroupBoardLoadedForCurrentDay: Bool = {
+            guard let code = activeGroupBoardCode,
+                  case .loaded(let board) = groupBoardVM.state else {
+                return false
+            }
+            guard board.groupCode == code else { return false }
+            if let targetDay = effectiveGroupDay {
+                return board.day == targetDay
+            }
+            return true
+        }()
+        let isSoloOrNoGroup = activeGroupBoardCode == nil
+            || (isGroupBoardLoadedForCurrentDay && !isInMultiPlayerGroup && !isPendingJoinActive)
+        let showGroupBoardCard = !isSoloOrNoGroup
+        let effectiveInlineLeaderboardExpanded = inlineLeaderboardExpandedOverride ?? isSoloOrNoGroup
         let hasSenderInGroup = groupRows.contains { $0.isSender }
         let humanMaxPts = groupRows.map(\.ranked.entry.points).max() ?? Int.min
         let activeGroupDayKey = effectiveGroupDay ?? currentBoardDayPT ?? ""
@@ -2124,9 +2193,13 @@ struct DailyGameView12619: View {
                     .accessibilityHidden(true)
             }
 
-            // 3. Your group + fixed-height rank/overlap slot directly beneath it.
-            if let activeGroupCode = activeGroupBoardCode {
-                if isPendingJoinBoard(for: activeGroupCode) {
+            // 3. Section 3 leaderboard: solo / 1-person-group players see "Everyone today"
+            // expanded immediately; active 2+ human groups (or pending joins) keep "Your group"
+            // at the top with a 1-tap inline "Everyone today" toggle directly beneath it.
+            // Background group board sync stays attached to dayRankSlot so a friend joining
+            // a saved code later automatically surfaces "Your group".
+            if showGroupBoardCard, let activeGroupCode = activeGroupBoardCode {
+                if isPendingJoinActive {
                     pendingJoinBoardPanel858A(groupCode: activeGroupCode)
                 }
 
@@ -2165,11 +2238,20 @@ struct DailyGameView12619: View {
                         )
                         : nil
                 )
-                .task(id: "\(activeGroupCode)|\(effectiveGroupDay ?? "")") {
-                    await syncGroupBoardAndWinnerCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
+            }
+
+            dayRankSlot(
+                fullDayOverlap: fullOverlap,
+                isLeaderboardExpanded: effectiveInlineLeaderboardExpanded,
+                scrollProxy: scrollProxy
+            )
+                .task(id: "\(activeGroupBoardCode ?? "")|\(effectiveGroupDay ?? "")") {
+                    if let activeGroupCode = activeGroupBoardCode {
+                        await syncGroupBoardAndWinnerCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
+                    }
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active {
+                    if phase == .active, let activeGroupCode = activeGroupBoardCode {
                         Task {
                             await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
                         }
@@ -2178,9 +2260,6 @@ struct DailyGameView12619: View {
                 .onChange(of: groupBoardVM.state) { _, _ in
                     syncWinnerCrownFromLoadedBoard()
                 }
-            }
-
-            dayRankSlot(fullDayOverlap: fullOverlap, scrollProxy: scrollProxy)
                 .task(id: "\(pack.id)|\(vm.edition?.day ?? "")") {
                     await autoSyncFinishedBoard(pack: pack)
                 }
@@ -2213,7 +2292,22 @@ struct DailyGameView12619: View {
                     await refreshStatsSlot15642(pack: pack, force: false)
                 }
 
-            if !fullOverlap && inlineLeaderboardExpanded {
+            if !showGroupBoardCard,
+               let activeGroupCode = activeGroupBoardCode,
+               let reportDay = effectiveGroupDay ?? currentBoardDayPT,
+               boardReportController.hasConfirmedReport(
+                   board: .group,
+                   groupCode: activeGroupCode,
+                   day: reportDay
+               ) {
+                Text(DailyGameCopy12619.boardReportConfirmed)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dailyGame12619.groupBoard.reportConfirmed")
+            }
+
+            if !fullOverlap && effectiveInlineLeaderboardExpanded {
                 DailyGamePublicBoardCard12619(
                     vm: publicBoardVM,
                     currentPlayerEntryId: currentPlayerPublicBoardEntryId,
@@ -2246,6 +2340,26 @@ struct DailyGameView12619: View {
                     allowServerMeWithoutExplicitId: vm.restoredAccountGame == nil
                 )
                 .id("dailyGame12619.everyoneTodayAnchor")
+            }
+
+            if !showGroupBoardCard, activeGroupBoardCode != nil {
+                DailyGameJoinFriendBoardSection12619(
+                    vm: groupBoardVM,
+                    onJoin: { rawInput in
+                        await joinFriendBoard(rawInput: rawInput, pack: pack)
+                    },
+                    isDisabled: isPostingFinishedScore || isPreparingChallenge || groupBoardVM.isSubmitting || boardPostPackChangedMessage != nil
+                )
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DS.cardBg)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(DS.border, lineWidth: 1)
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("dailyGame12619.soloJoinFriendCard")
             }
 
             unnamedBoardRenameSlot858A(pack: pack, summaryDayHoldSlotKey: summaryDayHoldSlotKey)
@@ -2355,7 +2469,7 @@ struct DailyGameView12619: View {
 
                 if moreDetailsExpanded15642 {
                     VStack(alignment: .leading, spacing: 14) {
-                    if !fullOverlap && !inlineLeaderboardExpanded {
+                    if !fullOverlap && !effectiveInlineLeaderboardExpanded {
                         DailyGamePublicBoardCard12619(
                             vm: publicBoardVM,
                             currentPlayerEntryId: currentPlayerPublicBoardEntryId,
@@ -2846,7 +2960,11 @@ struct DailyGameView12619: View {
     }
 
     @ViewBuilder
-    private func dayRankSlot(fullDayOverlap: Bool, scrollProxy: ScrollViewProxy) -> some View {
+    private func dayRankSlot(
+        fullDayOverlap: Bool,
+        isLeaderboardExpanded: Bool,
+        scrollProxy: ScrollViewProxy
+    ) -> some View {
         let noun = vm.isShowingTodaysDaily
             ? "today"
             : "on \(DailyGameCopy12619.formattedBoardDay(currentBoardDayPT ?? ""))"
@@ -2885,7 +3003,7 @@ struct DailyGameView12619: View {
                             .frame(minHeight: 44, alignment: .leading)
                             .accessibilityIdentifier("dailyGame12619.firstToPlayToday")
                     } else if board.totalCount > 0 {
-                        let toggleSuffix = inlineLeaderboardExpanded ? "Hide board" : "See board"
+                        let toggleSuffix = isLeaderboardExpanded ? "Hide board" : "See board"
                         let buttonLabel = verifiedMe.map {
                             "\(DailyGamePublicBoardLogic12619.ordinal($0.rank)) of \(board.totalCount) \(noun) · \(toggleSuffix)"
                         } ?? "See all \(board.totalCount) \(noun) · \(toggleSuffix)"
@@ -2896,7 +3014,7 @@ struct DailyGameView12619: View {
                                 hasGroup: activeGroupBoardCode != nil,
                                 isLegacyPack: false
                             )
-                            inlineLeaderboardExpanded.toggle()
+                            inlineLeaderboardExpandedOverride = !isLeaderboardExpanded
                         } label: {
                             Text(buttonLabel)
                                 .font(.subheadline.weight(.bold))

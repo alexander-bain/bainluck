@@ -17,8 +17,10 @@ import type { RoastFaceVote } from "@/lib/guess/api";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { shareMessage } from "@/lib/guess/link";
 import { hasShortQuestion } from "@/lib/guess/shortQuestion";
-import { cardOneVersion, cardOneWords } from "@/lib/guess/versions";
+import { isSurprise } from "@/lib/guess/surprise";
+import { cardOneVersion, cardOneWords, surpriseSendVersion } from "@/lib/guess/versions";
 import {
+  CARD_SURPRISE_TAG,
   comparePicks,
   ONE_QUESTION_PASSED_ON_TAG,
   ONE_QUESTION_TAG,
@@ -37,9 +39,10 @@ import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
 import { DOTS, GameBoardWithGraphs, HOUSE_DOT } from "./DailyBoard";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { AdVisitorIdentity } from "./FirstScreenHero";
-import { AskAFriend, FriendAsk, questionShareUrl } from "./OneQuestion";
+import { AskAFriend, CountSurprise, FriendAsk, questionShareUrl, SendRow } from "./OneQuestion";
 import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
 import { PickedInAd } from "./PickedInAd";
+import { PinnedNext } from "./PinnedNext";
 import PureLuckFace from "./PureLuckFace";
 import { ReturnForecastCard } from "./ReturnForecastCard";
 import { SendTodaysGame } from "./SharePanel";
@@ -316,7 +319,7 @@ export function dailyCard(daily: Daily) {
           {askedPick !== null ? (
             <FriendAsk card={card} pick={askedPick} />
           ) : answersFirst ? (
-            <AdVisitorIdentity scoreAfter={adScoreAfterFive ? pack.perRound : null} clover={cloverOnCard} />
+            <AdVisitorIdentity gameDay={adGame ? pack.id : null} scoreAfter={adScoreAfterFive ? pack.perRound : null} clover={cloverOnCard} />
           ) : (
             aroundCard
           )}
@@ -421,30 +424,46 @@ export function dailyCard(daily: Daily) {
         : selfVerdictMiss === 1
           ? "1 point away."
           : `${selfVerdictMiss} points away.`;
+    const keptHere =
+      game.here.length === 1 && kept.some((answer) => answer.index === game.index && answer.pick === selfGuess);
+    const canSendCard = !isLegacyPack && !groupCode && game.here.length === 1 && isTap(card) && selfGuess !== null;
+    const cardSent = (method: "native_share" | "copy") => {
+      recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+      recordDailyFunnelStep("question_share", { roundKey: pack.id });
+      trackGuessLinkShare({
+        guess_day: pack.id,
+        share_method: method,
+        share_surface: "one_question",
+        has_group: false,
+        is_legacy_pack: false,
+      });
+    };
+    // An answer on the way to the score that surprised someone who came from an ad or from a friend.
+    // A card that a friend sent has its own button, beside how the two compared.
+    const surprised =
+      canSendCard && opensOnCard && game.index < pack.perRound && askedPick === null && !keptHere && isSurprise(card, selfGuess);
+    const sendSurprise = surprised && (!adGame || surpriseSendVersion(pack.id) === "b");
     // The day's lead question is the one worth sending by itself. A friend who was sent it gets this
     // beside how they compared, above the button for the next card, and can pass it on (#15273).
-    const sendCardOne = game.index === 0 &&
-      !isLegacyPack && !groupCode && game.here.length === 1 && isTap(card) && selfGuess !== null && (
-        <AskAFriend
-          label={askedPick === null ? undefined : "Ask another friend"}
-          text={questionShareText(card, selfGuess)}
-          url={questionShareUrl(pack, selfGuess, askedPick === null ? ONE_QUESTION_TAG : ONE_QUESTION_PASSED_ON_TAG)}
-          onSent={(method) => {
-            recordFunnelStep("G", "invite_sent", { flushImmediately: true });
-            recordDailyFunnelStep("question_share", { roundKey: pack.id });
-            trackGuessLinkShare({
-              guess_day: pack.id,
-              share_method: method,
-              share_surface: "one_question",
-              has_group: false,
-              is_legacy_pack: false,
-            });
-          }}
-        />
-      );
+    const sendCardOne = game.index === 0 && canSendCard && !sendSurprise && (
+      <AskAFriend
+        label={askedPick === null ? undefined : "Ask another friend"}
+        text={questionShareText(card, selfGuess)}
+        url={questionShareUrl(pack, selfGuess, askedPick === null ? ONE_QUESTION_TAG : ONE_QUESTION_PASSED_ON_TAG)}
+        onSent={cardSent}
+      />
+    );
+    // Someone who opened on a card usually has the privacy notice up for the whole game. On a short
+    // phone their answer goes above the scores and marks, so its percentage and the button both fit.
+    const answerFirst = opensOnCard ? " [@media(max-width:767px)_and_(max-height:700px)]:order-first" : "";
+    const nextButton = (
+      <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => next(0)} data-testid="next-button">
+        {nextWord}
+      </button>
+    );
     return (
       <div className="px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4">
-        <div className="mx-auto max-w-md space-y-2">
+        <div className={`mx-auto max-w-md ${answerFirst ? "flex flex-col gap-2" : "space-y-2"}`}>
           {boardError && (
             <BoardErrorBanner
               error={boardError}
@@ -456,12 +475,12 @@ export function dailyCard(daily: Daily) {
             />
           )}
           {adAnswered ? (
-            <AdVisitorIdentity scoreAfter={adScoreAfterFive ? pack.perRound : null} answered={1} />
+            <AdVisitorIdentity gameDay={pack.id} scoreAfter={adScoreAfterFive ? pack.perRound : null} answered={1} />
           ) : (
             aboveReveal
           )}
-          <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
-            {game.here.length === 1 && kept.some((answer) => answer.index === game.index && answer.pick === selfGuess) && (
+          <section className={`${PANEL} space-y-3${answerFirst}`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
+            {keptHere && (
               <p className="text-sm font-semibold text-text-primary" data-testid="kept-answer-note">
                 You already answered this one, from your friend&apos;s link.
               </p>
@@ -482,7 +501,7 @@ export function dailyCard(daily: Daily) {
             <CardReveal card={card} slots={slots} />
             {note && askedPick === null && !adAnswered && (
               <p className="text-center text-base font-black text-text-primary" data-testid="tap-note">
-                {note}
+                {sendSurprise ? `${note} Would a friend get it?` : note}
               </p>
             )}
             {/* A tap card's answer already shows who tapped what, so the chips are for sliders. */}
@@ -501,17 +520,25 @@ export function dailyCard(daily: Daily) {
                 {line.text}
               </p>
             )}
-            <div className={GAME_STICKY_CTA_CLASS} data-testid="next-button-sticky">
-              {onToToday ? (
-                <a className={`${PRIMARY} flex items-center justify-center shadow-lg`} href={todaysGameAfterQuestion()} data-testid="todays-game-link">
-                  Play today&apos;s game
-                </a>
-              ) : (
-                <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => next(0)} data-testid="next-button">
-                  {nextWord}
-                </button>
-              )}
-            </div>
+            {surprised && adGame && <CountSurprise round={pack.id} />}
+            {sendSurprise ? (
+              <SendRow
+                next={nextButton}
+                text={questionShareText(card, selfGuess)}
+                url={questionShareUrl(pack, selfGuess, adGame ? CARD_SURPRISE_TAG : ONE_QUESTION_PASSED_ON_TAG, game.index)}
+                onSent={cardSent}
+              />
+            ) : (
+              <PinnedNext testId="next-button-sticky">
+                {onToToday ? (
+                  <a className={`${PRIMARY} flex items-center justify-center shadow-lg`} href={todaysGameAfterQuestion()} data-testid="todays-game-link">
+                    Play today&apos;s game
+                  </a>
+                ) : (
+                  nextButton
+                )}
+              </PinnedNext>
+            )}
             {askedPick === null && sendCardOne}
             <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
             {!isLegacyPack && browserSaved && game.index === 0 && (

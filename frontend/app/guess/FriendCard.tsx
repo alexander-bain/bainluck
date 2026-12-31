@@ -8,7 +8,7 @@ import { useState } from "react";
 
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
-import { fullGuess, pointsFor } from "@/lib/guess/engine";
+import { fullGuess, isTap, missFor, pointsFor, startGuess } from "@/lib/guess/engine";
 import { saveFriendAnswer } from "@/lib/guess/friendAnswers";
 import {
   comparePicks,
@@ -26,7 +26,8 @@ import { DOTS } from "./DailyBoard";
 import { withoutMarketWord } from "./DailyCard";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { AskAFriend, FriendAsk, questionShareUrl } from "./OneQuestion";
-import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
+import { PinnedNext } from "./PinnedNext";
+import { PANEL, PRIMARY } from "./playStyles";
 
 export function FriendCard({
   pack,
@@ -45,6 +46,8 @@ export function FriendCard({
 }) {
   const [mine, setMine] = useState<number | null>(answered);
   const card = pack.cards[asked.index];
+  const isTapCard = isTap(card);
+  const [draft, setDraft] = useState<number | null>(() => (isTapCard ? null : startGuess(card)));
   const context = card.context ? withoutMarketWord(card.context) : "";
 
   const answer = (value: number) => {
@@ -73,16 +76,38 @@ export function FriendCard({
         <FriendAsk card={card} pick={asked.pick} />
         <section className={`${PANEL} space-y-3`} data-testid="card" data-kind={card.kind}>
           {head}
-          <CardFace card={card} value={null} onChange={answer} />
+          <CardFace
+            card={card}
+            value={isTapCard ? null : draft}
+            onChange={isTapCard ? answer : setDraft}
+          />
         </section>
-        <p className="text-center text-base font-bold text-text-primary">Tap your answer</p>
+        {isTapCard ? (
+          <p className="text-center text-base font-bold text-text-primary">Tap your answer</p>
+        ) : (
+          <button
+            type="button"
+            className={`${PRIMARY} shadow-lg`}
+            disabled={draft === null}
+            onClick={() => {
+              if (draft !== null) answer(draft);
+            }}
+            data-testid="friend-card-lock"
+          >
+            Lock in
+          </button>
+        )}
       </div>
     );
   }
 
   const right = fullGuess(card);
+  const myPoints = pointsFor(card, mine);
+  const myMiss = isTapCard ? 0 : missFor(card, mine);
+  const verdictOutcome = isTapCard ? (mine === right ? "right" : "wrong") : myPoints >= 12 ? "right" : "wrong";
+  const verdictLabel = isTapCard ? undefined : myMiss === 0 ? "Exact!" : `Off by ${myMiss}`;
   const slots = [
-    { name: "You", guess: mine, points: pointsFor(card, mine), dot: DOTS[0], house: false },
+    { name: "You", guess: mine, points: myPoints, dot: DOTS[0], house: false },
     { name: "Your friend", guess: asked.pick, points: pointsFor(card, asked.pick), dot: DOTS[1], house: false },
   ];
   return (
@@ -91,11 +116,11 @@ export function FriendCard({
       data-testid="friend-card-answered"
     >
       <section className={`${PANEL} space-y-3`} data-testid="reveal" data-kind={card.kind}>
-        <RevealVerdictBar outcome={mine === right ? "right" : "wrong"} points={pointsFor(card, mine)} />
+        <RevealVerdictBar outcome={verdictOutcome} points={myPoints} label={verdictLabel} />
         {/* These come up where an answer was just tapped, so a double tap must press neither. */}
         <FirstMomentShield className="space-y-2">
           <p className="text-center text-base font-black text-text-primary" data-testid="friend-compare">
-            {comparePicks(mine, asked.pick, right)}
+            {comparePicks(mine, asked.pick, right, card)}
           </p>
           <AskAFriend
             label="Ask another friend"
@@ -116,21 +141,23 @@ export function FriendCard({
         </FirstMomentShield>
         {head}
         <CardReveal card={card} slots={slots} />
-        <FirstMomentShield className={GAME_STICKY_CTA_CLASS}>
-          {isToday ? (
-            <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => onPlay(mine)} data-testid="friend-card-play">
-              Play today&apos;s game
-            </button>
-          ) : (
-            <a
-              className={`${PRIMARY} flex items-center justify-center shadow-lg`}
-              href={todaysGameAfterQuestion()}
-              data-testid="todays-game-link"
-            >
-              Play today&apos;s game
-            </a>
-          )}
-        </FirstMomentShield>
+        <PinnedNext>
+          <FirstMomentShield>
+            {isToday ? (
+              <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => onPlay(mine)} data-testid="friend-card-play">
+                Play today&apos;s game
+              </button>
+            ) : (
+              <a
+                className={`${PRIMARY} flex items-center justify-center shadow-lg`}
+                href={todaysGameAfterQuestion()}
+                data-testid="todays-game-link"
+              >
+                Play today&apos;s game
+              </a>
+            )}
+          </FirstMomentShield>
+        </PinnedNext>
       </section>
     </div>
   );

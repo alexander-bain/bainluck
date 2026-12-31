@@ -18,7 +18,7 @@ import { FIRST_DAY_GROUP_STORE, resetFirstDayGroupForTests } from "@/lib/guess/f
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { loadGame } from "@/lib/guess/storage";
 import type { GamePack, VersusCard } from "@/lib/guess/types";
-import { resetVersionsForTests } from "@/lib/guess/versions";
+import { OPENER_SEND_TEST, resetVersionsForTests, SURPRISE_SEND_TEST } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -72,6 +72,15 @@ const steps = () =>
     const { step, utm_content } = JSON.parse(String(init?.body));
     return `${step}:${utm_content}`;
   });
+/** Each side-by-side test this visit is counted in, and the row it is counted on. */
+const testsDrawn = () => [
+  ...new Set(
+    calls("/api/guess/versions/step").map(([, init]) => {
+      const { test, utm_content } = JSON.parse(String(init?.body));
+      return `${test}:${utm_content}`;
+    }),
+  ),
+];
 /** Everything the general step counter has sent, with what still waited to go. */
 const gameSteps = async (): Promise<string[]> => {
   await act(async () => flushFunnelCounts());
@@ -160,12 +169,23 @@ describe("#15273: tapping a side of an ad answers card 1", () => {
     await open(`/guess?${AD}&${BEARS}`);
     expect(steps()).toEqual(["landing:two_sides_in_ad"]);
     expect(firstDay()).toMatchObject({ reached: "visit", tags: { utm_content: "two_sides_in_ad" } });
-    expect(calls("/api/guess/versions/step")).toHaveLength(0);
+    // In no test of how card 1 looks. The one of what follows a surprise has a row apart too.
+    expect(testsDrawn()).toEqual([`${SURPRISE_SEND_TEST}:two_sides_in_ad`]);
 
     await tap("next-button");
     await tap("tap-0");
     expect(steps()).toEqual(["landing:two_sides_in_ad", "card_2:two_sides_in_ad"]);
     expect(firstDay().reached).toBe("card_1");
+  });
+
+  it("can offer to send the card when the side tapped was a surprise", async () => {
+    jest.spyOn(Math, "random").mockReturnValue(0.99);
+    await open(`/guess?${AD}&${MARS}`);
+    expect(find("picked-in-ad")).not.toBeNull();
+    expect(find("send-row-button")?.textContent).toBe("Ask a friend");
+    expect(find("reveal-verdict-miss")?.textContent).toBe("Not this time.");
+    await tap("next-button");
+    expect(find("card")?.textContent).toContain(pack.cards[1].prompt);
   });
 
   it("stays on that row after a reload, and doesn't answer again", async () => {
@@ -230,7 +250,7 @@ describe("#15273: tapping a side of an ad answers card 1", () => {
     await tap("tap-0");
     expect(steps()).toEqual(["landing:two_sides", "card_1_tap:two_sides", "card_1:two_sides"]);
     // They met another card than the one they tapped, so they are in no test of card 1.
-    expect(calls("/api/guess/versions/step")).toHaveLength(0);
+    expect(testsDrawn()).toEqual([`${SURPRISE_SEND_TEST}:two_sides`]);
   });
 
   it("changes nothing for a link that is no ad's", async () => {
@@ -248,6 +268,10 @@ describe("#15273: tapping a side of an ad that asks its own question", () => {
     expect(find("ad-opener-verdict")?.textContent).toContain("Good guess!");
     expect(find("ad-visitor-identity")?.textContent).toContain(`${pack.perRound} quick guesses, then your score`);
     expect(steps()).toEqual(["landing:two_sides_in_ad"]);
+    expect(testsDrawn().sort()).toEqual([
+      `${SURPRISE_SEND_TEST}:two_sides_in_ad`,
+      `${OPENER_SEND_TEST}:two_sides_in_ad`,
+    ]);
 
     await tap("ad-opener-play");
     expect(find("reveal")).toBeNull();

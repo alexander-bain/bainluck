@@ -12,10 +12,13 @@ Three rules, each enforced by ``tests/test_llm_model_registry_11042.py``:
    ``temperature=`` itself, and no model id appears as a string literal anywhere
    else in ``backend/app`` or ``backend/scripts`` Python sources.
 2. **Selection is task-scoped and attended.** ``LLM_MODEL_<TASK>`` overrides one
-   task, ``LLM_MODEL`` overrides all, and with neither set the task keeps today's
-   model. Merging this module changes NO production request: the replacement is
-   enabled by a config var after the frozen-input comparison and a bounded canary
-   (#11042 slice 5), and undone with ``heroku config:unset``.
+   task, ``LLM_MODEL`` overrides all, and with neither set a task asks its
+   registered default. Since 2026-12-30 (Decision 922 C) that default is the
+   replacement for every task without an entry in ``_TASK_DEFAULT_MODEL``; five
+   tasks are held there on the old model until their checks are done. Until the
+   old model's shutdown date, ``LLM_MODEL_<TASK>`` or ``LLM_MODEL`` set to the old
+   id puts a task, or all of them, back on it, and ``heroku config:unset`` undoes
+   that.
 3. **Unknown fails closed.** A configured model with no recorded request shape or
    price raises ``UnsupportedModelError`` — every call site already turns an
    exception into its existing deterministic/no-copy fallback — and a response
@@ -93,13 +96,29 @@ class ModelSpec:
     #: After this date the provider no longer serves the model.
     shutdown: Optional[date] = None
     replacement: Optional[str] = None
-    #: Provider family: ``"openai"`` (Chat Completions) or ``"anthropic"`` (Messages).
+    #: Provider family: ``"openai"`` (Chat Completions), ``"anthropic"`` (Messages) or
+    #: ``"google"`` (Chat Completions, sent to Google's own address by the caller's client).
     provider: str = "openai"
     #: Anthropic adaptive-thinking effort level (``output_config.effort``):
     #: ``"low" | "medium" | "high" | "xhigh" | "max"``.
     effort: Optional[str] = None
     #: Whether the model accepts sampling kwargs (``temperature``, ``top_p``, ``top_k``).
     supports_sampling: bool = True
+    #: A second list rate for long prompts: above ``long_prompt_over`` prompt tokens the
+    #: whole request is billed at ``long_input_per_m`` / ``long_output_per_m``. The
+    #: provider page does not say which prompt tokens count toward the line, so every
+    #: prompt-side token does (cache writes and reads too): a bound, never an undercount.
+    long_prompt_over: Optional[int] = None
+    long_input_per_m: Optional[float] = None
+    long_output_per_m: Optional[float] = None
+
+    def rates_for_prompt(self, prompt_tokens: int) -> tuple[float, float]:
+        """``(input, output)`` USD per million tokens for a prompt of this size."""
+        if self.long_prompt_over is not None and prompt_tokens > self.long_prompt_over:
+            if self.long_input_per_m is None or self.long_output_per_m is None:
+                raise UnsupportedModelError(f"no recorded long-prompt rate for model {self.model!r}")
+            return self.long_input_per_m, self.long_output_per_m
+        return self.input_per_m, self.output_per_m
 
 
 LEGACY_MODEL = "gpt-4o-mini"
@@ -108,11 +127,21 @@ REPLACEMENT_MODEL = "gpt-6-luna"
 #: List prices read Nov 19, 2026: Sonnet $2/$10, Opus $4/$20 per million tokens.
 CLAUDE_SONNET_MODEL = "claude-sonnet-5-5"
 CLAUDE_OPUS_MODEL = "claude-opus-5-5"
+#: The small Claude model, registered so an offline eval or ``LLM_MODEL_<TASK>`` can
+#: select it (#11042). No task defaults to it. Anthropic's model and pricing pages,
+#: read 2026-12-30: $0.10 / $0.50 per MTok for prompts up to 100,000 tokens and
+#: $0.50 / $2.50 above; effort is supported and defaults to medium, so none is sent
+#: unless a task asks; the page says to omit temperature, top_p and top_k.
+CLAUDE_HAIKU_MODEL = "claude-haiku-5-5"
 #: Strongest model for Daily card writing & judge (684: A, PR #15015).
 #: Anthropic Claude Fable 5.2 list prices read 2026-12-07: $8.00 / $40.00 per MTok;
 #: adaptive thinking always on, billed as output, counts toward max_tokens;
 #: effort via output_config.effort ("max"); temperature/top_p/top_k & forced tool_choice unsupported.
 STRONGEST_MODEL = "claude-fable-5-2"
+#: The two others who play the Daily beside it (#15273). List prices read Dec 30, 2026:
+#: Astra $8/$40 (developers.openai.com), Gemini Carbon $4/$20 (Google's pricing page).
+ASTRA_MODEL = "gpt-6.3-astra"
+GEMINI_MODEL = "gemini-4-carbon"
 
 #: Rates from the provider model pages as recorded in #11042 (2026-10-14) and
 #: #13102 (2026-11-19). Re-check them at the canary: a lower listed rate does
@@ -149,6 +178,17 @@ MODELS: dict[str, ModelSpec] = {
         output_per_m=20.00,
         provider="anthropic",
     ),
+    CLAUDE_HAIKU_MODEL: ModelSpec(
+        model=CLAUDE_HAIKU_MODEL,
+        reasoning=False,
+        input_per_m=0.10,
+        output_per_m=0.50,
+        provider="anthropic",
+        supports_sampling=False,
+        long_prompt_over=100_000,
+        long_input_per_m=0.50,
+        long_output_per_m=2.50,
+    ),
     STRONGEST_MODEL: ModelSpec(
         model=STRONGEST_MODEL,
         reasoning=False,
@@ -157,6 +197,22 @@ MODELS: dict[str, ModelSpec] = {
         provider="anthropic",
         effort="max",
         supports_sampling=False,
+    ),
+    ASTRA_MODEL: ModelSpec(
+        model=ASTRA_MODEL,
+        reasoning=True,
+        input_per_m=8.00,
+        output_per_m=40.00,
+        reasoning_effort="low",
+        provider="openai",
+    ),
+    GEMINI_MODEL: ModelSpec(
+        model=GEMINI_MODEL,
+        reasoning=True,
+        input_per_m=4.00,
+        output_per_m=20.00,
+        reasoning_effort="low",
+        provider="google",
     ),
 }
 
@@ -201,6 +257,8 @@ TASKS: dict[str, str] = {
     "guess_daily_second_look": "Nightly /guess second-look prompt-vs-outcome grounding check (#14495)",
     # utils/guess_rodeo_bank.py (#14919, Decision 671: A)
     "guess_rodeo_writer": "Stage 2 Rodeo single-card statement writer (#14919)",
+    # tasks/guess_bots.py (#15273)
+    "guess_bot_play": "An AI bot's own game on the day's fifteen /guess cards, once a night (#15273)",
     # utils/card_lines_writer.py (Call 383 Part 2, #15876)
     "discover_card_lines": "Discover card two-line name and second-line writer (#15876)",
     # Offline and scheduled ground-truth extraction scripts.
@@ -208,13 +266,30 @@ TASKS: dict[str, str] = {
     "enrich_ground_truth": "enrich saved ground-truth records for matching review",
 }
 
-#: Tasks whose default model differs from ``LEGACY_MODEL`` (e.g., Anthropic tasks).
+#: Tasks whose default model is not ``REPLACEMENT_MODEL``: the Anthropic tasks, and the
+#: five the owner holds on ``LEGACY_MODEL`` (Decision 922 C, ruled 2026-12-30). Every
+#: other task asks the replacement by default from that day, ahead of the old model's
+#: 2027-01-14 shutdown. The old model stays in ``MODELS`` so ``LLM_MODEL_<TASK>`` can
+#: put one task back on it until that date.
+#:
+#: The five held tasks keep the old model until their targeted checks are done (due
+#: 2027-01-07): the Dec 14 saved-input comparison found the replacement changing what
+#: a number or a verdict means on the first four, and ``radar_scout_report`` was
+#: registered after that comparison and has none. Releasing one is deleting its line
+#: here, or ``LLM_MODEL_<TASK>`` set to the replacement. Nothing holds past the
+#: shutdown date: ``resolve_model`` moves all five to the replacement on that day.
 _TASK_DEFAULT_MODEL: dict[str, str] = {
     "fun_scout_sets": CLAUDE_SONNET_MODEL,
     "guess_daily_writer": STRONGEST_MODEL,
     "guess_daily_second_look": STRONGEST_MODEL,
     "guess_rodeo_writer": STRONGEST_MODEL,
     "discover_card_lines": STRONGEST_MODEL,
+    "guess_bot_play": STRONGEST_MODEL,
+    "cu_v2": LEGACY_MODEL,
+    "audit_match": LEGACY_MODEL,
+    "oscars_category_preview": LEGACY_MODEL,
+    "oscars_movers_summary": LEGACY_MODEL,
+    "radar_scout_report": LEGACY_MODEL,
 }
 
 
@@ -222,7 +297,7 @@ def default_model_for_task(task: str) -> str:
     """Return the default model registered for ``task``."""
     if task not in TASKS:
         raise UnsupportedModelError(f"unregistered LLM task {task!r}")
-    return _TASK_DEFAULT_MODEL.get(task, LEGACY_MODEL)
+    return _TASK_DEFAULT_MODEL.get(task, REPLACEMENT_MODEL)
 
 #: Pre-registry per-family override, still honoured so an existing deployment
 #: setting keeps its meaning. Neither production app sets it (2026-10-14 read).
@@ -297,6 +372,47 @@ def resolve_model(
 _UNSET: Any = object()
 VALID_ANTHROPIC_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high", "xhigh", "max"})
 
+#: Tasks that ask an Anthropic model for an effort other than the model's own
+#: (``ModelSpec.effort``). Recorded here and not in the caller, so the effort a task
+#: runs at is read in one place and ``LLM_EFFORT_<TASK>`` governs it.
+_TASK_DEFAULT_EFFORT: dict[str, str] = {
+    # Call 187: "high second look". The Daily's two verification calls (the grounding
+    # check and the day-overlap check) share this task and this effort.
+    "guess_daily_second_look": "high",
+    # One short game a night, held under $1 for all three bots (#15273).
+    "guess_bot_play": "low",
+}
+
+
+def default_effort_for_task(task: str) -> Optional[str]:
+    """The effort registered for ``task`` itself, or ``None`` when it uses its model's."""
+    if task not in TASKS:
+        raise UnsupportedModelError(f"unregistered LLM task {task!r}")
+    return _TASK_DEFAULT_EFFORT.get(task)
+
+
+def effort_for_task(task: str, model: str) -> Optional[str]:
+    """The Anthropic effort ``task`` asks ``model`` for, or ``None`` when none is sent.
+
+    Order: ``LLM_EFFORT_<TASK>``, the task's registered default, the model's own.
+    The variable fails closed: a value outside ``VALID_ANTHROPIC_EFFORTS``, or any
+    value while the task's model is not an Anthropic one, raises
+    ``UnsupportedModelError`` and the call site takes its existing fallback. A call
+    site that passes its own effort (the Daily writer's high-then-medium ladder) is
+    not governed by the variable: an explicit argument is that call's own choice.
+    """
+    if task not in TASKS:
+        raise UnsupportedModelError(f"unregistered LLM task {task!r}")
+    spec = MODELS.get(model)
+    if spec is None:
+        raise UnsupportedModelError(f"no recorded request shape/price for model {model!r}")
+    configured = (os.getenv(f"LLM_EFFORT_{task.upper()}") or "").strip()
+    if configured:
+        return validate_effort_override(model, configured)
+    if spec.provider != "anthropic":
+        return None
+    return _TASK_DEFAULT_EFFORT.get(task, spec.effort)
+
 
 def validate_effort_override(model: str, effort_override: Any) -> Optional[str]:
     """Validate an explicit Anthropic effort override against ``VALID_ANTHROPIC_EFFORTS``."""
@@ -335,11 +451,14 @@ def chat_request_kwargs(
     call site has always had; with ``reasoning_effort="none"`` no hidden
     reasoning tokens compete for it.
     """
+    model = resolve_model(task, today=today, model_override=model_override)
     return model_request_kwargs(
-        resolve_model(task, today=today, model_override=model_override),
+        model,
         max_output_tokens=max_output_tokens,
         temperature=temperature,
-        effort_override=effort_override,
+        effort_override=(
+            effort_for_task(task, model) if effort_override is _UNSET else effort_override
+        ),
     )
 
 
@@ -408,7 +527,8 @@ def cost_upper_bound_usd(model: str, messages: Any, max_output_tokens: int) -> f
     if spec is None:
         raise UnsupportedModelError(f"no recorded price for model {model!r}")
     prompt = prompt_tokens_upper_bound(messages)
-    return (prompt * spec.input_per_m + max_output_tokens * spec.output_per_m) / 1_000_000
+    input_per_m, output_per_m = spec.rates_for_prompt(prompt)
+    return (prompt * input_per_m + max_output_tokens * output_per_m) / 1_000_000
 
 
 def extract_advisor_iteration_tokens(usage: Any) -> tuple[int, int]:
@@ -484,6 +604,12 @@ def estimate_cost_usd(
         return None
     if prompt < 0 or completion < 0:
         return None
+    if spec.provider == "google":
+        # Google bills thinking as output. Where it is in the total and not in the completion
+        # count, the difference is still charged.
+        total_tokens = getattr(usage, "total_tokens", None)
+        if isinstance(total_tokens, int) and not isinstance(total_tokens, bool):
+            completion = max(completion, total_tokens - prompt)
     cache_write_tok = 0
     cache_read_tok = 0
     if is_anthropic_usage or spec.provider == "anthropic":
@@ -491,12 +617,13 @@ def estimate_cost_usd(
         ok_r, cache_read_tok = _optional_nonneg_int(usage, "cache_read_input_tokens")
         if not ok_w or not ok_r:
             return None
+    input_per_m, output_per_m = spec.rates_for_prompt(prompt + cache_write_tok + cache_read_tok)
     input_cost_per_m = (
         prompt
         + cache_write_tok * ANTHROPIC_CACHE_WRITE_MULTIPLIER
         + cache_read_tok * ANTHROPIC_CACHE_READ_MULTIPLIER
-    ) * spec.input_per_m
-    total = (input_cost_per_m + completion * spec.output_per_m) / 1_000_000
+    ) * input_per_m
+    total = (input_cost_per_m + completion * output_per_m) / 1_000_000
     adv_in, adv_out = extract_advisor_iteration_tokens(usage)
     if adv_in or adv_out:
         adv_spec = MODELS.get(advisor_model or STRONGEST_MODEL)

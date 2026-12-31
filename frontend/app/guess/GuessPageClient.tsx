@@ -23,13 +23,14 @@ import {
   pacificTodayPackId,
   savePendingGroup,
 } from "@/lib/guess/storage";
-import type { GamePack, VersusCard } from "@/lib/guess/types";
+import type { GamePack, PackCard, VersusCard } from "@/lib/guess/types";
 import { isPaidAdLink } from "@/lib/guess/adLink";
-import { adOpenerFrom, fetchAdOpener, keepAdOpenerAnswered } from "@/lib/guess/adOpener";
+import { adOpenerAnswer, adOpenerFrom, askedOpenerFrom, fetchAdOpener, keepAdOpenerAnswered } from "@/lib/guess/adOpener";
 import { adPickFor, adPickMarked, hasAdPick, inAdSearch, markAdPick } from "@/lib/guess/adPick";
 import { hasTwoAnswers } from "@/lib/guess/engine";
 import { loadFriendAnswers } from "@/lib/guess/friendAnswers";
 import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "@/lib/guess/oneQuestion";
+import { friendScoreFrom } from "@/lib/guess/scoreBack";
 import { hasShortQuestion } from "@/lib/guess/shortQuestion";
 import {
   CARD_ONE_TEST,
@@ -38,6 +39,10 @@ import {
   CARD_ONE_WORDS_VERSIONS,
   drawVersion,
   resumeVersions,
+  SURPRISE_SEND_TEST,
+  SURPRISE_SEND_VERSIONS,
+  OPENER_SEND_TEST,
+  OPENER_SEND_VERSIONS,
 } from "@/lib/guess/versions";
 
 import { AdOpenerCard } from "./AdOpenerCard";
@@ -45,6 +50,7 @@ import DailyGame from "./DailyGame";
 import { FriendCard } from "./FriendCard";
 import GameLoading from "./GameLoading";
 import { AlreadyAnswered } from "./OneQuestion";
+import { TwoScores } from "./ScoreBack";
 import usePacificDay from "@/hooks/usePacificGuessDay";
 
 const EDITION_TIMEOUT_MS = 8000;
@@ -58,16 +64,26 @@ interface ResolvedEdition {
   autoStartFromDoor: boolean;
   startedFromAd: boolean;
   /** The question this visitor's ad asked, answered before the day's cards. */
-  adOpener?: { name: string; card: VersusCard; picked: number | null } | null;
+  adOpener?: {
+    name: string;
+    card: VersusCard;
+    picked: number | null;
+    theirs: number | null;
+    answered: number | null;
+  } | null;
   /** Their answer to card 1, given by the side of the ad they tapped. */
   adPick?: number | null;
+  /** A friend sent that question, so this is a friend's game after it. */
+  startedFromFriend?: boolean;
   friendPick?: number | null;
   /** One of cards 2 to 5 that a friend sent, answered by itself before the game. */
   friendCard?: (FriendQuestion & { answered: number | null }) | null;
   /** This visitor's own answer to that card, for the game to keep. */
   keptAnswer?: FriendQuestion | null;
   /** Both answers to a card, when this visitor had given theirs before a friend's link arrived. */
-  alreadyAnswered?: { index: number; mine: number; theirs: number } | null;
+  alreadyAnswered?: { card: PackCard; mine: number; theirs: number } | null;
+  /** What a friend got on that day's first five cards. */
+  friendScore?: number | null;
   initialGroupError: string | null;
   earlierDayNotice: string | null;
   expiredDayNotice: string | null;
@@ -153,7 +169,8 @@ export default function GuessPage({
     const groupErr = rawGroup && !validGroup ? "That group link is incomplete, so no group board was loaded." : null;
     const deadline = setTimeout(() => request.abort(), EDITION_TIMEOUT_MS);
     // Asked for beside today's cards, so that waiting for one is waiting for both.
-    const openerName = fromPaidAd ? adOpenerFrom(params) : null;
+    const askedOpener = plainVisit ? askedOpenerFrom(params) : null;
+    const openerName = fromPaidAd ? adOpenerFrom(params) : askedOpener?.name ?? null;
     const openerRequest = openerName ? fetchAdOpener(openerName) : null;
 
     try {
@@ -169,8 +186,9 @@ export default function GuessPage({
       const savedGame = asked === null ? null : loadGame(resp.pack);
       const kept = asked === null ? null : loadFriendAnswers(resp.pack).find((old) => old.index === asked.index)?.pick ?? null;
       const earlierPick = asked === null ? null : savedGame?.here[0]?.guesses[asked.index] ?? kept;
-      // An ad visitor on a new game draws a version of card 1. One already on their way isn't in the
-      // test, and neither is one whose ad asks its own question first or takes the answer itself.
+      // An ad visitor on a new game draws their versions. One already on their way isn't in the tests,
+      // and one whose ad asks its own question first, or takes the answer itself, is in no test of
+      // how card 1 looks.
       const newAdGame =
         fromPaidAd && isToday && asked === null && !loadGame(resp.pack) && !loadPendingGroup(resp.pack.id);
       const sideTapped = newAdGame && hasAdPick(params);
@@ -180,10 +198,12 @@ export default function GuessPage({
       const picked = sideTapped ? adPickFor(params, openerCard ?? resp.pack.cards[0]) : null;
       if (picked !== null) {
         markAdPick(resp.pack.id, window.location.search);
-        if (openerCard && openerName) keepAdOpenerAnswered(openerName);
+        if (openerCard && openerName) keepAdOpenerAnswered(openerName, picked);
       }
       // A saved game may hold the pick of another ad. This visit is then not that ad's.
       const answeredInAd = fromPaidAd && adPickMarked(resp.pack.id, window.location.search);
+      if (newAdGame) drawVersion(SURPRISE_SEND_TEST, SURPRISE_SEND_VERSIONS, resp.pack.id);
+      if (newAdGame && openerName) drawVersion(OPENER_SEND_TEST, OPENER_SEND_VERSIONS, resp.pack.id);
       if (newAdGame && !params.has("opener") && !sideTapped && resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0])) {
         drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, resp.pack.id);
         if (hasShortQuestion(resp.pack.cards[0])) {
@@ -192,9 +212,10 @@ export default function GuessPage({
       } else if (fromPaidAd) {
         resumeVersions();
       }
+      const openerAnswer = askedOpener ? adOpenerAnswer(askedOpener.name) : null;
       const search = answeredInAd
         ? inAdSearch(window.location.search)
-        : earlierPick === null
+        : earlierPick === null && openerAnswer === null
           ? window.location.search
           : alreadyAnsweredSearch(window.location.search);
       if (isToday || asked !== null) {
@@ -202,7 +223,7 @@ export default function GuessPage({
         captureDailyFunnelAttribution(search);
         recordDailyFunnelStep("landing", { roundKey: resp.pack.id, search });
       }
-      if (newAdGame && !sideTapped && openerRequest) openerCard = await openerRequest;
+      if (((newAdGame && !sideTapped) || (askedOpener && isToday)) && openerRequest) openerCard = await openerRequest;
       if (activeRequest.current !== request) return;
       if (validGroup) {
         savePendingGroup(resp.pack.id, validGroup);
@@ -217,6 +238,10 @@ export default function GuessPage({
         (savedGame === null || (savedGame.here.length === 1 && earlierPick === null))
           ? { ...asked, answered: kept }
           : null;
+      // The same for an ad's question that a friend sent. Without it, theirs is an ordinary first visit.
+      const theirs = askedOpener && openerCard && !effectiveGroup ? askedOpener.pick : null;
+      const friendScore = effectiveGroup ? null : friendScoreFrom(params, resp.pack);
+      const answeredMidGame = theirs !== null && openerAnswer !== null && loadGame(resp.pack) !== null;
       const sameCards =
         !savedGame?.packChanged &&
         !(savedGame?.packVersion && resp.pack_version && savedGame.packVersion !== resp.pack_version);
@@ -230,7 +255,7 @@ export default function GuessPage({
                 ? `/guess?group=${encodeURIComponent(restoredGroup)}${window.location.hash}`
                 : `/guess?group=${encodeURIComponent(restoredGroup)}&day=${encodeURIComponent(resp.pack.id)}${window.location.hash}`,
             );
-          } else if (isToday && rawDay && asked === null) {
+          } else if (isToday && rawDay && asked === null && friendScore === null) {
             const nextParams = new URLSearchParams(params);
             nextParams.delete("day");
             const nextQuery = nextParams.toString();
@@ -252,16 +277,24 @@ export default function GuessPage({
         initialGroupCode: effectiveGroup,
         isLegacyPack: false,
         isToday,
-        autoStartFromDoor: (fromStartDoor && !effectiveGroup && isToday) || friendPick !== null,
+        autoStartFromDoor:
+          (fromStartDoor && !effectiveGroup && isToday) || friendPick !== null || (theirs !== null && !answeredMidGame),
         startedFromAd: fromPaidAd && !effectiveGroup && isToday,
-        adOpener: openerName && openerCard ? { name: openerName, card: openerCard, picked } : null,
+        startedFromFriend: theirs !== null && !answeredMidGame,
+        adOpener:
+          openerName && openerCard && !answeredMidGame && (newAdGame || theirs !== null)
+            ? { name: openerName, card: openerCard, picked, theirs, answered: openerAnswer }
+            : null,
         adPick: openerCard ? null : picked,
         friendPick,
         friendCard,
         alreadyAnswered:
           asked !== null && earlierPick !== null && sameCards && savedGame?.here.length === 1
-            ? { index: asked.index, mine: earlierPick, theirs: asked.pick }
-            : null,
+            ? { card: resp.pack.cards[asked.index], mine: earlierPick, theirs: asked.pick }
+            : answeredMidGame && openerCard && openerAnswer !== null && theirs !== null
+              ? { card: openerCard, mine: openerAnswer, theirs }
+              : null,
+        friendScore,
         initialGroupError: groupErr,
         earlierDayNotice: earlierNotice,
         expiredDayNotice: null,
@@ -395,9 +428,17 @@ export default function GuessPage({
       )}
       {edition?.alreadyAnswered && (
         <AlreadyAnswered
-          card={edition.pack.cards[edition.alreadyAnswered.index]}
+          card={edition.alreadyAnswered.card}
           mine={edition.alreadyAnswered.mine}
           theirs={edition.alreadyAnswered.theirs}
+        />
+      )}
+      {edition && typeof edition.friendScore === "number" && (
+        <TwoScores
+          pack={edition.pack}
+          packVersion={edition.packVersion ?? null}
+          theirs={edition.friendScore}
+          isToday={edition.isToday && !previousEdition}
         />
       )}
       {edition?.friendCard ? (
@@ -419,10 +460,13 @@ export default function GuessPage({
       ) : edition?.adOpener ? (
         <AdOpenerCard
           key={edition.adOpener.name}
+          name={edition.adOpener.name}
           card={edition.adOpener.card}
           pack={edition.pack}
           picked={edition.adOpener.picked}
-          onAnswered={() => keepAdOpenerAnswered(edition.adOpener?.name ?? "")}
+          theirs={edition.adOpener.theirs}
+          answered={edition.adOpener.answered}
+          onAnswered={(mine) => keepAdOpenerAnswered(edition.adOpener?.name ?? "", mine)}
           onPlay={() => {
             window.scrollTo(0, 0);
             setEdition((now) => (now ? { ...now, adOpener: null } : now));
@@ -440,6 +484,7 @@ export default function GuessPage({
           autoStartFromDoor={edition.autoStartFromDoor}
           startedFromAd={edition.startedFromAd}
           adPick={edition.adPick ?? null}
+          startedFromFriend={edition.startedFromFriend}
           friendPick={edition.friendPick ?? null}
           keptAnswer={edition.keptAnswer ?? null}
           initialGroupError={edition.initialGroupError}

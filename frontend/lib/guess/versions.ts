@@ -36,6 +36,31 @@ export const AFTER_FIVE_TEST = "after_five_1";
 export const AFTER_FIVE_VERSIONS = ["a", "b", "c"] as const;
 export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
 
+/**
+ * The next rival. a: as it was. b: the five-card score says the crowd is next, the stop after card 10
+ * compares the player with everyone's average and names the AI bots, and the results compare the player
+ * with them. Drawn apart from the ways on above, so a visit counts in both tests. The two are the same
+ * on a day with no average and no bots. `after_five_3` was b without the bots.
+ */
+export const RIVALS_TEST = "after_five_4";
+export const RIVALS_VERSIONS = ["a", "b"] as const;
+
+/**
+ * Right after an answer that surprised them (`surprise.ts`), on any of the first five cards.
+ * a: "Next card" alone, as it was. b: "Ask a friend" beside it. (`share_1` is the score screen's.)
+ */
+export const SURPRISE_SEND_TEST = "share_2";
+export const SURPRISE_SEND_VERSIONS = ["a", "b"] as const;
+export type SurpriseSendVersion = (typeof SURPRISE_SEND_VERSIONS)[number];
+
+/**
+ * After an ad's own question, answered before the day's cards (`AdOpenerCard.tsx`).
+ * a: the button for the day's cards alone, as it was. b: one beside it that sends that question.
+ */
+export const OPENER_SEND_TEST = "share_3";
+export const OPENER_SEND_VERSIONS = ["a", "b"] as const;
+export type OpenerSendVersion = (typeof OPENER_SEND_VERSIONS)[number];
+
 export const VERSIONS_STORE = "bl_guess_versions";
 
 /** The steps a version is compared on. The server refuses any other. */
@@ -51,7 +76,17 @@ const COUNTED = new Set([
   "card_6",
   "card_10",
   "card_15_finish",
+  "surprise",
+  "question_share",
+  "rival_share",
 ]);
+
+/** Steps that only one test counts, so another test's messages never carry them. */
+const COUNTED_BY: Record<string, string> = {
+  surprise: SURPRISE_SEND_TEST,
+  question_share: SURPRISE_SEND_TEST,
+  rival_share: OPENER_SEND_TEST,
+};
 
 interface AdTags {
   utm_source: string;
@@ -127,6 +162,12 @@ function isLooking(): boolean {
   return anyAsked() || rows.some((one) => one.out);
 }
 
+/** Whether this tab was opened to look at a version. Reads no storage for anyone who isn't in a test. */
+export function isPreviewTab(): boolean {
+  if (typeof window === "undefined") return false;
+  return drawn === null ? anyAsked() : isLooking();
+}
+
 /** Picks up what this tab drew before a reload. Only an ad visitor's game reads the tab's storage. */
 export function resumeVersions(): void {
   if (typeof window !== "undefined") all();
@@ -151,9 +192,19 @@ export function versionOf<V extends string>(test: string, versions: readonly V[]
   return versions.find((one) => one === version) ?? "a";
 }
 
+/** The version this visit drew, if it counts. Null for one that was shown a version by its link. */
+export function countedVersion(test: string, round: string): string | null {
+  const mine = all()[test];
+  return mine?.round === round && !mine.out ? mine.version : null;
+}
+
 export const cardOneVersion = (round: string): CardOneVersion => versionOf(CARD_ONE_TEST, CARD_ONE_VERSIONS, round);
 export const cardOneWords = (round: string): CardOneWordsVersion =>
   versionOf(CARD_ONE_WORDS_TEST, CARD_ONE_WORDS_VERSIONS, round);
+export const surpriseSendVersion = (round: string): SurpriseSendVersion =>
+  versionOf(SURPRISE_SEND_TEST, SURPRISE_SEND_VERSIONS, round);
+export const openerSendVersion = (round: string): OpenerSendVersion =>
+  versionOf(OPENER_SEND_TEST, OPENER_SEND_VERSIONS, round);
 export const afterFiveVersion = (round: string): AfterFiveVersion => versionOf(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, round);
 
 /**
@@ -164,7 +215,8 @@ export const afterFiveVersion = (round: string): AfterFiveVersion => versionOf(A
 export function countVersionStep(step: string, round: string, tags: AdTags): void {
   // Nothing drawn or picked up: not an ad visitor's game, so the tab's storage isn't touched.
   if (drawn === null || !COUNTED.has(step) || isLooking()) return;
-  const rows = Object.entries(all()).filter(([, one]) => one.round === round);
+  const only = COUNTED_BY[step];
+  const rows = Object.entries(all()).filter(([test, one]) => one.round === round && (!only || only === test));
   const first = rows.find(([, one]) => one.tags)?.[1].tags ?? {
     utm_source: tags.utm_source,
     utm_content: tags.utm_content,

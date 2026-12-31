@@ -464,6 +464,24 @@ function readLegacyRaw(packId: string): Record<string, unknown> | null {
   return null;
 }
 
+/** Whether one person alone answered at least the first `count` cards of a day on this browser. */
+export function savedAloneWithFirst(packId: string, count: number): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const text = readSavedSlot(packId);
+    const raw = text ? (JSON.parse(text) as Record<string, unknown>) : readLegacyRaw(packId);
+    if (!raw || raw.packId !== packId || !Array.isArray(raw.here) || raw.here.length !== 1) return false;
+    const guesses = (raw.here[0] as { guesses?: unknown } | null)?.guesses;
+    return (
+      Array.isArray(guesses) &&
+      guesses.length >= count &&
+      guesses.slice(0, count).every((guess) => typeof guess === "number")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function loadGame(pack: GamePack): SavedGame | null {
   try {
     pruneExpiredSavedGames();

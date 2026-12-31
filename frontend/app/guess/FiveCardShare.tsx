@@ -6,11 +6,11 @@
 import { useState } from "react";
 
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
-import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
-import { fiveCardInvite, INVITE_TEST, INVITE_VERSIONS, type Invite } from "@/lib/guess/fiveCardInvite";
+import { dailyFunnelStepCounted, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { FIVE_CARD_OTHER_TAG, fiveCardInvite, INVITE_TEST, INVITE_VERSIONS, type Invite } from "@/lib/guess/fiveCardInvite";
 import { cardToSend } from "@/lib/guess/surprise";
 import type { GamePack } from "@/lib/guess/types";
-import { versionOf } from "@/lib/guess/versions";
+import { countedVersion, versionOf } from "@/lib/guess/versions";
 import { recordFunnelStep } from "@/lib/funnelCount";
 
 import { AskAFriend, questionShareUrl } from "./OneQuestion";
@@ -58,10 +58,14 @@ export function FiveCardShare({
   const version = versionOf(INVITE_TEST, INVITE_VERSIONS, pack.id);
   const invite = fiveCardInvite({ version, card, pick, index, offered, right, cards: pack.perRound });
 
-  const url = questionShareUrl(pack, pick, invite.tag, index);
+  // A new tab shows version a without having drawn it, so its friends must not be counted for a.
+  const tag = countedVersion(INVITE_TEST, pack.id) === null ? FIVE_CARD_OTHER_TAG : invite.tag;
+  const url = questionShareUrl(pack, pick, tag, index);
   const sent = (method: "native_share" | "copy" | "text_message") => {
     recordFunnelStep("G", "invite_sent", { flushImmediately: true });
-    if (isToday) recordDailyFunnelStep("five_card_share", { roundKey: pack.id });
+    if (isToday && dailyFunnelStepCounted("five_card_result", pack.id)) {
+      recordDailyFunnelStep("five_card_share", { roundKey: pack.id });
+    }
     trackGuessLinkShare({
       guess_day: pack.id,
       share_method: method,

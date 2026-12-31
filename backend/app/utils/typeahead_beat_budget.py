@@ -1694,7 +1694,7 @@ def free_background_slots(
 #: adding 1 to 121 (#1910). The fall-through half is UNMOVED at **45**: the beat
 #: names its queue, the benign direction this guard reserves.
 #:
-#: Cost: one Oscars aggregation query an hour, and six gpt-4o-mini calls when
+#: Cost: one Oscars aggregation query an hour, and six small-model calls when
 #: there is anything to preview — the beat self-gates on DATA, so if the markets
 #: go away it costs the query alone and no OpenAI call. It is here rather than on
 #: the request path because that is where it was: `GET /api/oscars` measured
@@ -2313,7 +2313,11 @@ def free_background_slots(
 #: to the `freshness_warmers` lane served ahead of `background` on
 #: `worker-background`: explicit 131 -> 125, fall-through UNMOVED at 37,
 #: total 168 -> 162.
-BACKGROUND_BEAT_COUNT = 162
+#: RE-DERIVED for the Daily's AI bots (#15273): 162 -> 163
+#: (`play-guess-bots`, 08:12, 10:12 & 13:12 UTC on `background`: at most three
+#: LLM requests a day, mostly waiting on the network; the two later runs do
+#: nothing once all three bots have played).
+BACKGROUND_BEAT_COUNT = 163
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT
