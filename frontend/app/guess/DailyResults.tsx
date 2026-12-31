@@ -177,7 +177,9 @@ function CallSheetShareSection({
             onSent={(method) => {
               recordFunnelStep("G", "invite_sent", { flushImmediately: true });
               if (!isLegacyPack && isToday) {
-                recordDailyFunnelStep("question_share", { roundKey: pack.id });
+                // Keep the overall Daily funnel attribution, but never credit pre-score `share_2.question_share`
+                // (`guess_versions.py:14-15`) after the 15-card results screen.
+                recordDailyFunnelStep("question_share", { roundKey: pack.id, versionStep: null });
               }
               trackGuessLinkShare({
                 guess_day: pack.id,

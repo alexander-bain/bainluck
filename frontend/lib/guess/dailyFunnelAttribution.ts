@@ -209,14 +209,18 @@ export function dailyFunnelStepCounted(step: DailyFunnelStep, roundKey: string):
  */
 export function recordDailyFunnelStep(
   step: DailyFunnelStep,
-  options: { roundKey?: string; search?: string | null; viewportWidth?: number; versionStep?: string } = {},
+  options: { roundKey?: string; search?: string | null; viewportWidth?: number; versionStep?: string | null } = {},
 ): boolean {
   const roundKey = (options.roundKey || "daily").trim() || "daily";
+  const versionStep = options.versionStep === undefined ? step : options.versionStep;
   const dedupKey = `${roundKey}:${step}`;
   if (firedSteps.has(dedupKey)) {
     // One page can send an ad's question and then a card. The funnel counts that page once, and each
-    // of the two tests still counts its own first send.
-    if (step === "question_share" && inMemoryUtm) countVersionStep(options.versionStep ?? step, roundKey, inMemoryUtm);
+    // of the two tests still counts its own first send. A post-score send passes `versionStep: null`
+    // so it never credits a pre-score experiment step.
+    if (step === "question_share" && versionStep && inMemoryUtm) {
+      countVersionStep(versionStep, roundKey, inMemoryUtm);
+    }
     return false;
   }
 
@@ -232,8 +236,11 @@ export function recordDailyFunnelStep(
   firedSteps.add(dedupKey);
   firedStepUtm.set(dedupKey, utmAttributionKey(utm));
   // For a visit that drew a version of a screen. Everyone else has drawn none, so this does nothing.
-  // `versionStep` is the name a test counts this step by, where it isn't the funnel's own.
-  countVersionStep(options.versionStep ?? step, roundKey, utm);
+  // `versionStep` is the name a test counts this step by, where it isn't the funnel's own, or `null`
+  // when a step (such as a post-score results highlight share) should not credit an experiment step.
+  if (versionStep) {
+    countVersionStep(versionStep, roundKey, utm);
+  }
 
   if (typeof fetch !== "function") return false;
 
