@@ -49,7 +49,9 @@ from app.utils.discover_image_policy import filter_refused_image_url
 from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY, get_cu_v2_profile
 from app.utils.durable_state import DurableEnvelope, generation_for
 from app.utils.fun_label_batch import FUN_SINGLES, fun_item_key, fun_reserved
+from app.utils.futures_liveness import ENTITY_LINKS_METADATA_KEY
 from app.utils.graded_card import rendered_percent
+from app.utils.radar_niches import market_facts
 from app.utils.ranking_grade_card import build_ranking_grade, snapshot_card_or_marker
 
 logger = logging.getLogger(__name__)
@@ -116,11 +118,18 @@ _pool: tuple[float, list[rules.PoolCard]] | None = None
 _pool_lock = asyncio.Lock()
 
 
-def _site_card(market: FuturesMarket, withheld: set[int] | None) -> rules.Card | None:
+def _site_card(
+    market: FuturesMarket,
+    withheld: set[int] | None,
+    moves: dict[int, dict[str, int]] | None = None,
+) -> rules.Card | None:
     """One market as a card, with the name and the numbers its own page shows.
 
     The numbers come from the site's card for the market, never from the stored
     row, so somebody who looks the market up finds what the round told them.
+
+    ``moves`` is filled with how far each option moved in a day, in points. That is
+    not put on the card: a card is sent before the guess is made.
     """
     from app.routes.events import _format_futures_for_search
 
@@ -137,6 +146,7 @@ def _site_card(market: FuturesMarket, withheld: set[int] | None) -> rules.Card |
         return None
 
     rows: list[tuple[str, int, Any]] = []
+    moved: dict[str, int] = {}
     for row in site.get("top_outcomes") or ():
         chance = row.get("probability")
         if chance is None:
@@ -151,6 +161,8 @@ def _site_card(market: FuturesMarket, withheld: set[int] | None) -> rules.Card |
                     row.get("id"),
                 )
             )
+            if (change := row.get("movement")) is not None:
+                moved[rows[-1][0].casefold()] = round(100 * float(change))
 
     by_name = {name.casefold(): percent for name, percent, _id in rows}
     if by_name and set(by_name) <= {"yes", "no"}:
@@ -158,6 +170,8 @@ def _site_card(market: FuturesMarket, withheld: set[int] | None) -> rules.Card |
         if not 8 <= yes <= 92:
             return None
         kind, options = rules.YES_NO, rules.yes_no_options(yes)
+        up = moved.get("yes", -moved["no"] if "no" in moved else None)
+        moved = {} if up is None else {"yes": up}
     else:
         rows = sorted(rows, key=lambda row: row[1], reverse=True)[
             : rules.MAX_NAMED_OPTIONS
@@ -174,6 +188,13 @@ def _site_card(market: FuturesMarket, withheld: set[int] | None) -> rules.Card |
             {"id": f"o{outcome_id}", "label": name, "percent": percent}
             for name, percent, outcome_id in rows
         ]
+        moved = {
+            option["id"]: moved[option["label"].casefold()]
+            for option in options
+            if option["label"].casefold() in moved
+        }
+    if moves is not None:
+        moves[int(market.id)] = moved
     return {
         "market_id": int(market.id),
         "title": title,
@@ -189,9 +210,15 @@ def _site_card(market: FuturesMarket, withheld: set[int] | None) -> rules.Card |
 
 
 async def price_cards(
-    db: AsyncSession, market_ids: Iterable[int]
+    db: AsyncSession,
+    market_ids: Iterable[int],
+    *,
+    about: dict[int, dict[str, Any]] | None = None,
 ) -> dict[int, rules.Card]:
-    """These markets as cards, at the numbers the site shows now."""
+    """These markets as cards, at the numbers the site shows now.
+
+    ``about`` is filled with what is stored with each of them that no card carries.
+    """
     from app.routes.futures import withheld_price_outcome_ids_for_markets
 
     ids = sorted({int(i) for i in market_ids})
@@ -215,14 +242,24 @@ async def price_cards(
         await withheld_price_outcome_ids_for_markets(db, markets) if markets else {}
     )
     cards: dict[int, rules.Card] = {}
+    moves: dict[int, dict[str, int]] = {}
     for market in markets:
         try:
-            card = _site_card(market, withheld.get(market.id))
+            card = _site_card(market, withheld.get(market.id), moves)
         except Exception:  # one bad market must not empty the round
             logger.exception("friends round: market %s could not be drawn", market.id)
             continue
-        if card is not None:
-            cards[int(market.id)] = card
+        if card is None:
+            continue
+        cards[int(market.id)] = card
+        if about is not None:
+            links = (market.market_metadata or {}).get(ENTITY_LINKS_METADATA_KEY)
+            about[int(market.id)] = {
+                "moves": moves.get(int(market.id)) or {},
+                "league": market.llm_league,
+                "shape": market.market_type,
+                "linked": links.get("title") if isinstance(links, Mapping) else None,
+            }
     return cards
 
 
@@ -321,7 +358,10 @@ async def build_pool(
 ) -> list[rules.PoolCard]:
     """Every card that may be dealt now. The policy's rule for one card decides."""
     shortlist = await _shortlist(db, now or datetime.now(UTC))
-    cards = await price_cards(db, [market_id for market_id, _p, _v in shortlist])
+    about: dict[int, dict[str, Any]] = {}
+    cards = await price_cards(
+        db, [market_id for market_id, _p, _v in shortlist], about=about
+    )
     crowd = await _crowd_guesses(db, set(cards))
     pool = []
     for market_id, profile, volume in shortlist:
@@ -332,7 +372,19 @@ async def build_pool(
             card, profile, volume_24h=volume, guess=crowd.get(market_id)
         )
         if not leg_reasons(leg, DEFAULT_POLICY.min_leg_quality):
-            pool.append(rules.PoolCard(card, leg))
+            stored = about.get(market_id) or {}
+            facts = market_facts(
+                profile,
+                category=card["llm_sport_category"] or card["category"],
+                league=stored.get("league"),
+                shape=stored.get("shape"),
+                linked=stored.get("linked"),
+            )
+            pool.append(
+                rules.PoolCard(
+                    card, leg, {"facts": facts, "moves": stored.get("moves") or {}}
+                )
+            )
     return pool
 
 

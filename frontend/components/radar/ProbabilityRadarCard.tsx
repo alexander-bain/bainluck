@@ -1,7 +1,6 @@
 "use client";
 
-import Link from "next/link";
-import { useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useState } from "react";
 
 import ErrorBoundary from "@/components/ErrorBoundary";
 import { useProbabilityRadarFor, type RadarAccount, type RadarState } from "@/hooks/useProbabilityRadar";
@@ -10,24 +9,33 @@ import {
   RADAR_LOAD_FAILED,
   coinWords,
   countWords,
+  edgesOf,
+  lastRoom,
+  leadOf,
   leanWords,
-  takeawayOf,
+  picksOf,
+  rememberRoom,
+  roomOf,
   type ProbabilityRadar,
   type RadarBiasBucket,
   type RadarEdition,
+  type RadarRoom,
   type RadarTasteTopic,
   type RadarTopicAccuracy,
 } from "@/lib/probabilityRadar";
 
 import { EditionProgress, NextStep, RADAR_PANEL, RADAR_QUIET, RadarMark, Takeaway } from "./RadarBits";
+import { RadarEdges, RadarPicks } from "./RadarInsights";
 
 /**
  * Your Probability Radar, the top card of My Stuff (#16662).
  *
- * Closed, it says three things to somebody who has never seen it: what they are good
- * at, next to a coin flip; how far the next edition is; and the one thing to do next.
- * The person opens the rest themselves, so nothing below it moves unless they ask, and
- * while it loads it already takes that room.
+ * Closed, it leads with the most specific thing it knows about this person, next to a
+ * coin flip; then what they are good at and what they keep missing, each with its count;
+ * then up to three open markets, each with why it is there; then how far the next edition
+ * is and the one thing to do next. An account with little to go on gets the first and the
+ * last of these. The person opens the rest themselves, so nothing below it moves unless
+ * they ask, and while it loads it already takes about that room.
  *
  * Every number and sentence is the server's. A radar that could not be read says
  * so and offers another try; it is never drawn as an empty one.
@@ -54,8 +62,29 @@ function LiveCard({ account }: { account: RadarAccount }) {
   return <ProbabilityRadarCardView state={useProbabilityRadarFor(account)} />;
 }
 
-/** Loading or read, the closed card takes the same room, so nothing under it moves when it arrives. */
-const CLOSED_HEIGHT = "min-h-[29.75rem] md:min-h-[19.25rem]";
+/**
+ * Loading or read, the closed card takes the same room, so nothing under it moves when it
+ * arrives. A card with more to say is taller, so this browser remembers which room the last
+ * one took, and the wait takes that one the next time.
+ */
+const CLOSED_HEIGHT: Record<RadarRoom, string> = {
+  small: "min-h-[29.75rem] md:min-h-[19.25rem]",
+  picks: "min-h-[59rem] md:min-h-[31.75rem]",
+  full: "min-h-[70rem] md:min-h-[43rem]",
+};
+
+const useBeforePaint = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
+function useRoom(state: RadarState): RadarRoom {
+  const [last, setLast] = useState<RadarRoom>("small");
+  const room = state.status === "ready" ? roomOf(state.radar) : null;
+  // Read after the first draw, so the server's page and the browser's first one agree.
+  useBeforePaint(() => {
+    if (room === null) setLast(lastRoom());
+    else rememberRoom(room);
+  }, [room]);
+  return room ?? last;
+}
 
 export function ProbabilityRadarCardView({
   state,
@@ -64,16 +93,17 @@ export function ProbabilityRadarCardView({
   state: RadarState;
   startOpen?: boolean;
 }) {
+  const room = useRoom(state);
   if (state.status === "signed_out") return null;
   return (
     <section
       id="probability-radar"
-      className={`${RADAR_PANEL} ${state.status === "error" ? "" : CLOSED_HEIGHT} flex scroll-mt-20 flex-col`}
+      className={`${RADAR_PANEL} ${state.status === "error" ? "" : CLOSED_HEIGHT[room]} flex scroll-mt-20 flex-col`}
       data-testid="probability-radar-card"
       data-radar-status={state.status}
       aria-labelledby="probability-radar-title"
     >
-      {state.status === "loading" && <Loading />}
+      {state.status === "loading" && <Loading room={room} />}
       {state.status === "error" && <Failed message={state.message} retry={state.retry} />}
       {state.status === "ready" && (
         <Ready radar={state.radar} unlockedNow={state.unlockedNow} startOpen={startOpen} />
@@ -101,18 +131,52 @@ function Title({ edition, fresh = false }: { edition: number | null; fresh?: boo
   );
 }
 
-function Loading() {
+/**
+ * The parts of the closed card. On a phone they read top to bottom in this order. On a wide
+ * screen the picks stand beside the other two, or the next edition does when there are none.
+ */
+function Closed({ about, picks, next }: { about: React.ReactNode; picks: React.ReactNode; next: React.ReactNode }) {
+  if (!picks) {
+    return (
+      <div className="flex flex-1 flex-col md:mt-3 md:grid md:grid-cols-2 md:gap-8">
+        {/* A short takeaway sits in the middle of its room, so every card is one height. */}
+        <div className="my-auto space-y-5 pb-4 pt-3 md:py-0">{about}</div>
+        <div className="md:my-auto">{next}</div>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-1 flex-col pt-3 md:grid md:grid-cols-2 md:grid-rows-[1fr_auto] md:gap-x-8 md:gap-y-5">
+      <div className="mb-auto space-y-5 pb-5 md:pb-0">{about}</div>
+      <div className="pb-3 md:row-span-2 md:pb-0">{picks}</div>
+      <div>{next}</div>
+    </div>
+  );
+}
+
+const BLANK = "animate-pulse rounded-md bg-surface-elevated motion-reduce:animate-none";
+const BLANK_BOX = "animate-pulse rounded-2xl bg-surface-elevated motion-reduce:animate-none";
+
+function Loading({ room }: { room: RadarRoom }) {
   return (
     <div role="status" aria-label="Loading your Probability Radar" className="flex flex-1 flex-col">
       <Title edition={null} />
-      <div className="mt-4 flex-1 animate-pulse space-y-3 motion-reduce:animate-none">
-        <div className="h-7 w-11/12 rounded bg-surface-elevated" />
-        <div className="h-7 w-2/3 rounded bg-surface-elevated" />
-        <div className="h-6 w-full rounded bg-surface-elevated" />
-        <div className="h-6 w-full rounded bg-surface-elevated" />
-        <div className="h-4 w-1/2 rounded bg-surface-elevated" />
-        <div className="h-44 rounded-2xl bg-surface-elevated md:hidden" />
-      </div>
+      <Closed
+        about={
+          <>
+            <div className="space-y-3">
+              <div className={`${BLANK} h-7 w-11/12`} />
+              <div className={`${BLANK} h-7 w-2/3`} />
+              <div className={`${BLANK} h-5 w-full`} />
+              <div className={`${BLANK} h-5 w-full`} />
+              <div className={`${BLANK} h-4 w-1/2`} />
+            </div>
+            {room === "full" && <div className={`${BLANK_BOX} h-48 md:h-40`} />}
+          </>
+        }
+        picks={room !== "small" && <div className={`${BLANK_BOX} h-96 md:h-full`} />}
+        next={<div className={`${BLANK_BOX} h-44`} />}
+      />
     </div>
   );
 }
@@ -143,21 +207,27 @@ function Ready({
   const [open, setOpen] = useState(startOpen);
   const detailsId = useId();
   const { edition, progress } = radar;
+  const picks = picksOf(radar);
   // Grading is only offered to somebody the grading page is open to, or who has used it.
   const grades = progress.steps.some((step) => step.kind === "grade") || (edition?.taste.pairs ?? 0) > 0;
   return (
     <>
       <Title edition={edition?.number ?? null} fresh={unlockedNow !== null} />
-      <div className="flex flex-1 flex-col md:mt-3 md:grid md:grid-cols-2 md:gap-8">
-        {/* A short takeaway sits in the middle of its room, so every card is one height. */}
-        <div className="my-auto pb-4 pt-3 md:py-0">
-          <Takeaway takeaway={edition ? takeawayOf(edition) : NO_EDITION_YET} />
-        </div>
-        <div className="space-y-3 rounded-2xl bg-surface-elevated p-3 md:my-auto md:p-4">
-          <EditionProgress progress={progress} />
-          <NextStep steps={progress.steps} />
-        </div>
-      </div>
+      <Closed
+        about={
+          <>
+            <Takeaway takeaway={edition ? leadOf(edition) : NO_EDITION_YET} />
+            {edition && <RadarEdges {...edgesOf(edition)} />}
+          </>
+        }
+        picks={picks.length > 0 && <RadarPicks picks={picks} />}
+        next={
+          <div className="space-y-3 rounded-2xl bg-surface-elevated p-3 md:p-4">
+            <EditionProgress progress={progress} />
+            <NextStep steps={progress.steps} />
+          </div>
+        }
+      />
       {edition && (
         <>
           <button
@@ -174,7 +244,7 @@ function Ready({
             </span>
           </button>
           <div id={detailsId} hidden={!open} data-testid="radar-details">
-            {open && <Details edition={edition} radar={radar} grades={grades} />}
+            {open && <Details edition={edition} grades={grades} />}
           </div>
         </>
       )}
@@ -182,7 +252,7 @@ function Ready({
   );
 }
 
-function Details({ edition, radar, grades }: { edition: RadarEdition; radar: ProbabilityRadar; grades: boolean }) {
+function Details({ edition, grades }: { edition: RadarEdition; grades: boolean }) {
   return (
     <div className="grid gap-6 pb-2 pt-3 md:grid-cols-2 md:gap-x-8">
       {edition.scout.written_by === "model" && (
@@ -234,32 +304,6 @@ function Details({ edition, radar, grades }: { edition: RadarEdition; radar: Pro
           ) : (
             <Empty>Grade a round of pairs and this fills in.</Empty>
           )}
-        </Block>
-      )}
-
-      {radar.wheelhouse.length > 0 && (
-        <Block title="Open now in your topics" note="Live markets to look at next." testId="radar-wheelhouse">
-          <ul className="space-y-2">
-            {radar.wheelhouse.map((market) => (
-              <li key={market.market_id}>
-                <Link
-                  href={market.href}
-                  className="flex min-h-[64px] items-center gap-3 rounded-2xl border border-surface-border bg-surface-card px-3 py-2.5 transition-transform active:scale-[0.99]"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-xs font-black uppercase tracking-wide text-text-secondary-strong">
-                      {market.topic_label}
-                    </span>
-                    <span className="block text-sm font-bold leading-snug text-text-primary">{market.title}</span>
-                    <span className="block text-sm leading-snug text-text-secondary-strong">
-                      {market.answer ?? "Chance of yes"}
-                    </span>
-                  </span>
-                  <span className="shrink-0 text-2xl font-black tabular-nums text-text-primary">{market.percent}%</span>
-                </Link>
-              </li>
-            ))}
-          </ul>
         </Block>
       )}
     </div>
