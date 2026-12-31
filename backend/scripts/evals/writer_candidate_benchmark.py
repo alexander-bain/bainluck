@@ -1071,33 +1071,23 @@ class RodeoWriter:
             *reader_text_faults([statement, sub], source_text=source),
             *self.grounding_faults(statement, sub, frozen),
         ]
-        return Written("rejected" if faults else "written", fields, tuple(faults))
+        return Written("rejected" if faults else "written", fields, tuple(dict.fromkeys(faults)))
 
     @staticmethod
     def grounding_faults(statement: str, sub: str, frozen: Mapping[str, Any]) -> list[str]:
         """The statement is about the handed market and outcome, and nothing else.
 
-        The writer's own rules check the statement's form, not whose market it is: a
-        statement about another club passes them. So the Discover writer's truth guard
-        is applied here too. Every number, date and bound of the market's name, and of
-        the outcome's name when it is more than Yes or No, must be in the statement;
-        every name must be in the statement or its second line.
+        Delegates to production's ``rodeo_statement_grounding_faults`` (#17023) so
+        the benchmark and Rodeo card-bank gate enforce identical grounding rules.
         """
-        handed = [str(frozen.get("name") or "")]
-        outcome = str(frozen.get("outcome_name") or "").strip()
-        if outcome.lower() not in {"yes", "no", ""}:
-            handed.append(outcome)
-        faults: list[str] = []
-        for source in handed:
-            _, reasons = card_lines_writer.written_title_preserves_market_facts(source, statement)
-            for reason in reasons:
-                kind, _, name = reason.partition(":")
-                if kind == "missing_name" and re.search(
-                    rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", sub, re.IGNORECASE
-                ):
-                    continue
-                faults.append(f"not_grounded:{reason}")
-        return sorted(set(faults))
+        from app.utils import guess_rodeo_rules as rules
+
+        return rules.rodeo_statement_grounding_faults(
+            statement,
+            sub,
+            market_name=str(frozen.get("name") or ""),
+            outcome_name=str(frozen.get("outcome_name") or ""),
+        )
 
     @staticmethod
     def _result(frozen: Mapping[str, Any], sides: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:

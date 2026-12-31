@@ -334,6 +334,11 @@ _COPY_BAN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("copy-handicap-notation", re.compile(r"\b[A-Z]{2,4}\s[+\u2212-]\d+(?:\.\d+)?\b")),
 )
 
+_RODEO_BETTING_WORD_RE = re.compile(
+    r"\b(?:bets?|betting|bettors?|wagers?|wagered|wagering)\b",
+    re.IGNORECASE,
+)
+
 
 def is_dealable(percent: Any) -> bool:
     """True iff ``percent`` is a whole percentage inside ``5..95`` inclusive."""
@@ -958,12 +963,126 @@ def statement_faults(
         if pattern.search(combined):
             faults.append(rule_id)
 
+    source_titles = f"{market_name or ''} {outcome_name or ''}"
+    seen_betting_words: set[str] = set()
+    for match in _RODEO_BETTING_WORD_RE.finditer(combined):
+        word = match.group(0).lower()
+        if word in seen_betting_words:
+            continue
+        if not _source_contains_verbatim_phrase(word, source_titles):
+            seen_betting_words.add(word)
+            faults.append(f"betting_word:{word}")
+
     if sub_clean and has_context_lean_language(sub_clean):
         faults.append("context_gives_away_lean")
 
     faults.extend(rodeo_sub_label_faults(sub))
 
     return faults
+
+
+def _half_point_covered_by_whole_number(
+    num_str: str,
+    prompt_clean: str,
+    source_text: str,
+) -> bool:
+    """True when ``num_str`` is a count half-point line (e.g. 3.5 goals) expressed as a whole number."""
+    if "." not in num_str:
+        return False
+    int_part, frac_part = num_str.split(".", 1)
+    if not int_part.isdigit() or frac_part.rstrip("0") != "5":
+        return False
+    stripped = _VERSION_WORD_DECIMAL_RE.sub(" ", source_text)
+    stripped = _MODEL_VERSION_DECIMAL_RE.sub(" ", stripped)
+    stripped = _MARKET_MODEL_VERSION_RE.sub(" ", stripped)
+    stripped = re.sub(r"\bv\d+\.\d+\b", " ", stripped, flags=re.I)
+    has_spread_context = bool(_SPREAD_MARKER_RE.search(stripped))
+    pattern = re.compile(rf"(?<![A-Za-z0-9.]){re.escape(num_str)}(?![0-9])")
+    found_any = False
+    for dec_match in pattern.finditer(stripped):
+        found_any = True
+        prefix_window = stripped[max(0, dec_match.start() - 12) : dec_match.start()]
+        suffix_window = stripped[dec_match.end() : dec_match.end() + 28]
+        nearby_window = stripped[max(0, dec_match.start() - 30) : dec_match.end() + 28]
+        if (
+            re.search(r"[$£€]\s*$", prefix_window)
+            or re.match(r"^[A-Za-z%°]", suffix_window)
+            or _MEASURE_NEAR_DECIMAL_RE.search(nearby_window)
+        ):
+            return False
+        is_whole_count = bool(
+            _COUNT_UNIT_PREFIX_RE.search(prefix_window)
+            or _SUFFIX_COUNT_UNIT_RE.match(suffix_window)
+            or has_spread_context
+        )
+        if not is_whole_count:
+            return False
+        floor_n = int(int_part)
+        ceil_n = floor_n + 1
+        ctx_window = stripped[max(0, dec_match.start() - 25) : dec_match.end() + 10]
+        allowed_whole = (
+            (floor_n, ceil_n) if _UNDER_LINE_CONTEXT_RE.search(ctx_window) else (ceil_n,)
+        )
+        matched_whole = False
+        for whole_n in allowed_whole:
+            if re.search(rf"(?<!\d){whole_n}(?!\d)", prompt_clean):
+                matched_whole = True
+                break
+            word = _WHOLE_NUMBER_WORDS.get(whole_n)
+            if word and re.search(rf"\b{word}\b", prompt_clean, re.I):
+                matched_whole = True
+                break
+        if not matched_whole:
+            return False
+    return found_any
+
+
+def rodeo_statement_grounding_faults(
+    prompt: Any,
+    sub: Any = "",
+    *,
+    market_name: str = "",
+    outcome_name: str = "",
+) -> list[str]:
+    """Verify a Rodeo statement is grounded in the handed market and outcome (#17023)."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return []
+    prompt_clean = re.sub(r"\s+", " ", prompt.strip())
+    sub_clean = re.sub(r"\s+", " ", sub.strip()) if isinstance(sub, str) else ""
+    handed: list[str] = []
+    market_clean = str(market_name or "").strip()
+    if market_clean:
+        handed.append(market_clean)
+    outcome_clean = str(outcome_name or "").strip()
+    if outcome_clean.lower() not in {"yes", "no", ""}:
+        handed.append(outcome_clean)
+    if not handed:
+        return []
+
+    from app.utils.card_lines_writer import _fold_ascii, written_title_preserves_market_facts
+
+    sub_folded = _fold_ascii(sub_clean)
+    faults: list[str] = []
+    for source in handed:
+        _, reasons = written_title_preserves_market_facts(source, prompt_clean)
+        for reason in reasons:
+            kind, _, detail = reason.partition(":")
+            if (
+                kind == "missing_name"
+                and sub_folded
+                and re.search(
+                    rf"(?<![A-Za-z0-9]){re.escape(detail)}(?![A-Za-z0-9])",
+                    sub_folded,
+                    re.IGNORECASE,
+                )
+            ):
+                continue
+            if kind in {"missing_number", "missing_name"} and _half_point_covered_by_whole_number(
+                detail, prompt_clean, source
+            ):
+                continue
+            faults.append(f"not_grounded:{reason}")
+    return sorted(set(faults))
 
 
 def _coerce_dt_year(value: Any) -> Optional[str]:

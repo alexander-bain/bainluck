@@ -1090,8 +1090,9 @@ def test_the_rodeo_check_runs_every_rule_family_production_runs_on_a_new_card():
     gate = bank[start : bank.index("            if faults:\n                llm_rejected += 1", start)]
     called = set(re.findall(r"\b(\w+_faults|validate_review_score_card|is_placeholder_card_text)\b", gate))
     assert called == {
-        "statement_faults", "statement_market_faults", "writer_context_requirement_faults", "sub_faults",
-        "rodeo_writer_sheet_v3_faults", "validate_review_score_card", "is_placeholder_card_text",
+        "statement_faults", "statement_market_faults", "rodeo_statement_grounding_faults",
+        "writer_context_requirement_faults", "sub_faults", "rodeo_writer_sheet_v3_faults",
+        "validate_review_score_card", "is_placeholder_card_text",
     }
     check = ast.get_source_segment(MODULE.read_text(), next(
         n for n in ast.walk(ast.parse(MODULE.read_text()))

@@ -344,6 +344,23 @@ def _token_present_in_written(entity: str, written_folded: str, written_compact:
     return False
 
 
+_PERCENT_JOIN = r"[\s\-\u2010-\u2015\u2212]{0,2}"
+_PERCENT_UNIT_RE = re.compile(
+    r"(?<![\w.])(\d{1,3}(?:\.\d+)?)"
+    + _PERCENT_JOIN
+    + r"(?:[%\uFF05\u066A]|percent\b|per"
+    + _PERCENT_JOIN
+    + r"cent\b|pct\b|p\.c\.|"
+    r"(?:in|out\s+of)\s+(?:a\s+|one\s+)?(?:100|hundred)\b|/\s?100\b)",
+    re.IGNORECASE,
+)
+
+
+def extract_percent_values(text: str) -> set[float]:
+    """Return numeric values written with a percent unit (``%``, ``percent``, ``pct``, etc.)."""
+    return {float(match.group(1)) for match in _PERCENT_UNIT_RE.finditer(str(text or ""))}
+
+
 def written_title_preserves_market_facts(
     source_title: str,
     written_title: str,
@@ -394,6 +411,13 @@ def written_title_preserves_market_facts(
             re.search(rf"\b{re.escape(w)}\b", dst_folded) for w in side_a
         ):
             reasons.append(f"inverted_bound:{side_b[0]}_to_{side_a[0]}")
+
+    # 2b. Preserve required threshold percentage units ("over 50% of their games" != "over 50 games", #17023).
+    src_percents = extract_percent_values(src)
+    if src_percents:
+        dst_percents = extract_percent_values(dst)
+        for value in sorted(src_percents - dst_percents):
+            reasons.append(f"title_percent_lost:{value:g}")
 
     # 3. Every month/date in source_title must survive (e.g. Dec <-> December).
     dst_months = {
