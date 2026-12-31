@@ -831,6 +831,27 @@ def test_one_club_spelled_two_ways_is_not_two_contenders(db, league, reverse, pr
         ("NP", "Foxes", ("team", "team"), False),
         ("NP", "New Pell Foxes", ("team", "team"), False),
         ("NP", "Tarn Valley Foxes", ("team", "team"), True),
+        ("NPF", "New Pell Foxes", ("team", "team"), False),  # the nickname is in the code
+        ("NPF", "New Pell", ("team", "team"), False),
+        ("NPF", "NP Foxes", ("team", "team"), False),
+        ("NPF", "NP", ("team", "team"), False),
+        ("NPF", "Foxes", ("team", "team"), False),
+        ("CDR", "Cedar Owls", ("team", "team"), False),
+        ("NPF", "Tarn Valley Foxes", ("team", "team"), True),
+        ("NPF", "New Tarn Owls", ("team", "team"), True),
+        ("NPF", "TVO", ("team", "team"), True),
+        ("WAS", "WSH", ("team", "team"), False),
+        ("AI", "Ada Ito", (None, None), True),
+        ("New Pell", "Foxes", (None, "team"), True),
+        ("NPX", "Napa Owls", ("team", "team"), False),
+        ("TWS", "Tarn White Sox", ("team", "team"), False),
+        ("NPF", "New Pell Foxes", ("sports_team", "basketball team"), False),
+        ("New Pell Foxes", "NP Foxes", ("franchise", "city"), False),
+        ("Tessa J. Brooks", "Milo Brooks", ("politician", "elected politician"), True),
+        ("Tessa J. Brooks", "Milo Brooks", ("person", "person"), True),
+        ("Tessa J. Brooks", "Milo Brooks", (None, None), False),  # nobody said they are people
+        ("Tessa J. Brooks", "Milo Brooks", ("person", None), True),
+        ("NP Rockets", "New Pell Rockets", ("company", "company"), True),
         ("Ada Tarn", "Foxes", ("person", "team"), True),
         ("AI", "Ada Ito", ("topic", "person"), True),
         ("New Pell", "Tarn Valley", ("team", "team"), True),
@@ -867,6 +888,41 @@ def _atomize(tmp_path, titles):
         return conn.execute(
             "SELECT alias_subject_id,story_cluster_id,twin_equivalence_id,entailment_group_id FROM market_atoms ORDER BY external_id"
         ).fetchall()
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_club_and_its_code_are_one_club(db, reverse, prices):
+    """The Checker's case: the full name has the club's alias and the code has the league's."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    clubs = {"GSW": "Golden State Warriors", "NYK": "New York Knicks", "LAL": "Los Angeles Lakers", "SAS": "San Antonio Spurs"}
+    for n, (code, full) in enumerate(clubs.items()):
+        for m, other in enumerate(clubs.values()):
+            path = db.with_name(f"{n}{m}.sqlite")
+            with closing(init_warehouse(path)) as conn, conn:
+                conn.execute("INSERT INTO catalog_snapshots VALUES ('s','t','x',0,0,NULL)")
+            rows = [(f"Will the {other} reach the NBA playoffs?", other, _PLAYOFFS),
+                    (f"Can {code} qualify for the NBA postseason?", code, _PLAYOFFS)]
+            assert "nba" in _club_atoms(path, rows, reverse=reverse, prices=prices)
+            assert bool(_pairs(path, "G1_parallel_family")) is (other != full), (code, other)
+            assert bool(semantic_shortlist(path)) is (other != full), (code, other)
+
+
+@pytest.mark.parametrize("prices", [(0.32, 0.34), (0.34, 0.32), (0.62, 0.64), (0.64, 0.62)])
+@pytest.mark.parametrize("middle", ["J. ", ""])
+def test_a_middle_initial_is_not_a_place_code(db, prices, middle):
+    """The Checker's case: two people with one surname were read as a club and its code."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    for title, name, p in (
+        (f"Will North Pell senator Tessa {middle}Brooks launch a presidential campaign?", f"Tessa {middle}Brooks", prices[0]),
+        ("Will Tarn City mayor Milo Brooks announce a run for president?", "Milo Brooks", prices[1]),
+    ):
+        key = atom(db, title, name, pred="presidential_campaign_launch", domain="politics", p=p)
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("UPDATE atom_semantics SET primary_entity_type='person', polarity=1 WHERE atom_id=?", (key,))
+    assert _pairs(db, "G1_parallel_family") == [{"0", "1"}] and semantic_shortlist(db)
 
 
 @pytest.mark.parametrize("prices", _PRICES)
@@ -919,6 +975,9 @@ def test_two_clubs_reach_the_shortlist_from_the_real_story(db, league):
         ("Cedar Falls", "Tarn Foxes", True),  # a place that ends like a nickname
         ("Pell Heat", "Tarn Magic", False),
         ("Pell A's", "Tarn Owls", False),
+        ("Athletics", "Tarn Owls", False),  # one word is that club's whole name
+        ("the A's", "Tarn Owls", False),
+        ("Athletics", "Tarn Athletics", True),
         ("Pell A\u2019s", "Tarn Athletics", True),
         ("New Pell Diamondbacks", "Tarn D-backs", True),
         ("Pell Nets", "Tarn Hornets", False),

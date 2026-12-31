@@ -377,9 +377,17 @@ def _link_keys(member):
     return {primary}
 
 
+# The entity type is the extractor's own word: "team", "sports_team", "politician".
+_CLUB_KIND = re.compile(r"team|club|franchise")
+_NOT_A_CLUB = re.compile(
+    r"person|people|human|politician|athlete|player|coach|artist|actor|actress|musician|singer|celebrity|"
+    r"author|director|executive|company|corporation|business|brand|product|film|movie|album|song|show|topic"
+)
+
+
 def _may_be_a_club(member, alias):
     kind = _norm_entity(member.get("primary_entity_type"))
-    return kind == "team" or (alias in _LEAGUE_ALIASES and kind != "person")
+    return bool(_CLUB_KIND.search(kind)) or (alias in _LEAGUE_ALIASES and not _NOT_A_CLUB.search(kind))
 
 
 def _club_words(name):
@@ -430,32 +438,51 @@ def _one_nickname(a, b):
     )
 
 
+def _code_for(code, name):
+    """Whether a code can stand for a name: its letters in order, from the same first one.
+
+    GSW is Golden State Warriors and MTL is Montreal. Two codes are compared by the first
+    letter alone, since one club has several.
+    """
+    if len(name) == 1 and _cut(name[0]):
+        return code[0].casefold() == name[0][0].casefold()
+    letters = iter("".join(name).casefold())
+    initials = "".join(w if _cut(w) else w[0] for w in name).casefold()
+    code = code.casefold()
+    code = code.removesuffix("x") or code  # JAX and PHX close on a letter for show
+    return code.startswith(initials) or (
+        code[0] == name[0][0].casefold() and all(ch in letters for ch in code)
+    )
+
+
 def _one_club(a, b):
     """Two spellings that may be one club, however much of either name is there.
 
-    What both give has to agree: related nicknames, and places by their words or initials.
+    What both give has to agree: related nicknames, and places by their words or codes.
+    A person is never a club: "Tessa J. Brooks" has no place code and no nickname.
     """
-    (place_a, nick_a), (place_b, nick_b) = (
-        _club_words(str(m.get("primary_entity") or "")) for m in (a, b)
-    )
-    coded = any(map(_cut, (*place_a, *place_b)))
+    if any(_NOT_A_CLUB.search(_norm_entity(m.get("primary_entity_type"))) for m in (a, b)):
+        return False
+    names = [_club_words(str(m.get("primary_entity") or "")) for m in (a, b)]
+    (place_a, nick_a), (place_b, nick_b) = names
     if nick_a and nick_b:
         if not _one_nickname(nick_a, nick_b):
             return False
         # A missing place or a code ("NP", "CLE") cannot tell related nicknames apart.
         one, two = ({w.casefold() for w in place} for place in (place_a, place_b))
+        coded = any(map(_cut, (*place_a, *place_b)))
         return coded or one.issubset(two) or one.issuperset(two)
     clubs = [_may_be_a_club(m, _subject_name(m.get("alias_subject_id"))) for m in (a, b)]
     if all(clubs) and bool(nick_a) != bool(nick_b) and not (place_a and place_b):
         return True  # "New Pell" and "the Foxes" share nothing to tell them apart by
-    # One of them is a place alone. Its code may stand for the other's place.
-    if not coded or not any(clubs):
+    if not any(clubs):
         return False
-
-    def initials(place):
-        return "".join(w if _cut(w) else w[0] for w in place).casefold()
-
-    return initials(place_a) == initials(place_b)
+    # One of them may be a code and nothing else, for the place or for the whole name.
+    whole = [re.findall(r"[^\W_]+", _without_article(str(m.get("primary_entity") or ""))) for m in (a, b)]
+    return any(
+        len(whole[i]) == 1 and _cut(whole[i][0]) and whole[1 - i] and _code_for(whole[i][0], whole[1 - i])
+        for i in (0, 1)
+    )
 
 
 def _story(member):
@@ -472,7 +499,10 @@ def _story(member):
     cluster = member.get("story_cluster_id")
     if not cluster or _subject_name(member.get("alias_subject_id")) not in _LEAGUE_ALIASES:
         return cluster
-    nickname = _club_nickname(str(member.get("primary_entity") or ""))
+    name = str(member.get("primary_entity") or "")
+    nickname = _club_nickname(name)
+    if _club_words(name) == ([], "athletics"):
+        nickname = "athletics"  # the one club of these leagues that goes by one word
     return f"{cluster}|{nickname}" if nickname else cluster
 
 
