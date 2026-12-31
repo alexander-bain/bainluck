@@ -2,80 +2,6 @@ import Combine
 import Foundation
 import SwiftUI
 
-/// Parsed `/guess?day=YYYY-MM-DD&card=<1..15>&ask=<0..100>` single-card friend link (`#15273`),
-/// mirroring `frontend/lib/guess/oneQuestion.ts` (`readCardNumber`, `readAsk`, `comparePicks`)
-/// with strict raw matching (no whitespace trimming).
-nonisolated struct DailyFriendCardLink15273: Equatable, Sendable, Hashable {
-    let day: String
-    let cardNumber: Int
-    let cardIndex: Int
-    let ask: Int
-
-    private static let isoDayRegex = try! NSRegularExpression(pattern: "\\A\\d{4}-\\d{2}-\\d{2}\\z")
-    private static let cardNumberRegex = try! NSRegularExpression(pattern: "\\A(?:[1-9]|1[0-5])\\z")
-    private static let askRegex = try! NSRegularExpression(pattern: "\\A(?:100|[1-9]?\\d)\\z")
-
-    private static func matches(_ regex: NSRegularExpression, _ value: String) -> Bool {
-        regex.firstMatch(in: value, range: NSRange(location: 0, length: value.utf16.count)) != nil
-    }
-
-    static func parse(queryItems: [URLQueryItem]?) -> DailyFriendCardLink15273? {
-        guard let queryItems, !queryItems.isEmpty else { return nil }
-        if let rawGroup = queryItems.first(where: { $0.name == "group" })?.value,
-           !rawGroup.isEmpty {
-            return nil
-        }
-        guard let rawDay = queryItems.first(where: { $0.name == "day" })?.value,
-              matches(isoDayRegex, rawDay) else {
-            return nil
-        }
-        guard let rawAsk = queryItems.first(where: { $0.name == "ask" })?.value,
-              matches(askRegex, rawAsk),
-              let ask = Int(rawAsk) else {
-            return nil
-        }
-        let rawCard = queryItems.first(where: { $0.name == "card" })?.value
-        let cardNumber: Int
-        if rawCard == nil || rawCard == "" {
-            cardNumber = 1
-        } else if let rawCard,
-                  matches(cardNumberRegex, rawCard),
-                  let card = Int(rawCard),
-                  DailyGameCallHighlights.supportedSingleCardNumbers.contains(card) {
-            cardNumber = card
-        } else {
-            return nil
-        }
-        return DailyFriendCardLink15273(
-            day: rawDay,
-            cardNumber: cardNumber,
-            cardIndex: cardNumber - 1,
-            ask: ask
-        )
-    }
-
-    static func comparePicks(mine: Int, friend: Int, right: Int, isTap: Bool = true) -> String {
-        if !isTap {
-            let myMiss = abs(mine - right)
-            let friendMiss = abs(friend - right)
-            if myMiss == friendMiss {
-                return "You and your friend were tied."
-            }
-            return myMiss < friendMiss ? "You were closer." : "Your friend was closer."
-        }
-        if mine == friend {
-            return mine == right ? "You and your friend both got it." : "You and your friend both missed it."
-        }
-        if mine == right {
-            return "You got it. Your friend didn't."
-        }
-        if friend == right {
-            return "Your friend got this one."
-        }
-        return "Neither of you got it."
-    }
-}
-
 /// Tab identifiers for programmatic tab switching.
 enum AppTab: Int, Hashable {
     case feed = 0
@@ -161,7 +87,6 @@ final class NavigationCoordinator: ObservableObject {
     )
     @Published var activeDailyGameGroupCode: String?
     @Published var linkedEarlierBoard: DailyGameGroupBoardLogic12619.EarlierBoard?
-    @Published var pendingDailyFriendCardLink15273: DailyFriendCardLink15273?
     @Published var playDoorPath: [PlayDoorRoute14973] = []
     @Published var showBugReport = false
     @Published var liveGameTitle: String = "Bain Luck"
@@ -579,7 +504,6 @@ final class NavigationCoordinator: ObservableObject {
                 case "showdown":
                     linkedEarlierBoard = nil
                     activeDailyGameGroupCode = nil
-                    pendingDailyFriendCardLink15273 = nil
                     if let roundCode = ShowdownLinkURL15350.roundCode(from: url) {
                         playDoorPath = [.showdownLink(roundCode: roundCode)]
                     } else {
@@ -591,7 +515,6 @@ final class NavigationCoordinator: ObservableObject {
                 case "rodeo", "known-for-rodeo":
                     linkedEarlierBoard = nil
                     activeDailyGameGroupCode = nil
-                    pendingDailyFriendCardLink15273 = nil
                     playDoorPath = [.rodeo]
                     pendingRoute = nil
                     selectedTab = .play
@@ -599,7 +522,6 @@ final class NavigationCoordinator: ObservableObject {
                 case "start":
                     linkedEarlierBoard = nil
                     activeDailyGameGroupCode = nil
-                    pendingDailyFriendCardLink15273 = nil
                     playDoorPath = []
                     pendingRoute = nil
                     selectedTab = .play
@@ -617,9 +539,6 @@ final class NavigationCoordinator: ObservableObject {
             )
             activeDailyGameGroupCode = linkedEarlierBoard == nil &&
                 DailyGameGroupBoardLogic12619.isValidGroupCode(rawGroup) ? rawGroup : nil
-            pendingDailyFriendCardLink15273 = (linkedEarlierBoard == nil && activeDailyGameGroupCode == nil)
-                ? DailyFriendCardLink15273.parse(queryItems: queryItems)
-                : nil
             playDoorPath = (linkedEarlierBoard == nil && activeDailyGameGroupCode == nil) ? [.daily] : []
             pendingRoute = nil
             selectedTab = .play
@@ -653,13 +572,6 @@ final class NavigationCoordinator: ObservableObject {
         let query = pendingSearchQuery
         pendingSearchQuery = nil
         return query
-    }
-
-    /// Clears a single-card friend link once its comparison has been shown on the reveal screen.
-    func consumeDailyFriendCardLink15273(_ link: DailyFriendCardLink15273) {
-        if pendingDailyFriendCardLink15273 == link {
-            pendingDailyFriendCardLink15273 = nil
-        }
     }
 
     /// Command-K from another tab: the menu selects Search, then asks. Separate

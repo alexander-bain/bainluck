@@ -36,8 +36,6 @@ struct DailyGameView12619: View {
     private let comeBackDismissStore: DailyGameComeBackDismissStore15642
     private let initialNotificationsAuthorized: Bool?
     private let initialMorningReminderEnabled: Bool?
-    private let friendCardLink15273: DailyFriendCardLink15273?
-    private let onConsumeFriendCardLink15273: ((DailyFriendCardLink15273) -> Void)?
     private let rivalsService15273: DailyGameRivalsServiceProtocol15273
     private let crowdSender15273: DailyGameCrowdSender15273
     private let preloadedCrowd15273: Bool
@@ -81,9 +79,6 @@ struct DailyGameView12619: View {
     @State private var moreDetailsExpanded15642 = false
     @State private var inlineLeaderboardExpandedOverride: Bool? = nil
     @State private var yourCardsExpanded15642 = false
-    @State private var shareMode15273: DailyGameShareMode = .allFifteen
-    @State private var selectedSingleCardIsTwist15273 = false
-    @State private var displayedFriendCardLink15273: DailyFriendCardLink15273? = nil
     @State private var comeBackAskDismissed15642: Bool
     @State private var comeBackAskAcceptedInSession15642 = false
     @State private var selectedMarketId15642: Int?
@@ -186,8 +181,6 @@ struct DailyGameView12619: View {
         initialMoreDetailsExpanded15642: Bool = false,
         initialYourCardsExpanded15642: Bool = false,
         initialComeBackReminderDismissed15642: Bool? = nil,
-        friendCardLink15273: DailyFriendCardLink15273? = nil,
-        onConsumeFriendCardLink15273: ((DailyFriendCardLink15273) -> Void)? = nil,
         rivalsService15273: DailyGameRivalsServiceProtocol15273 = APIClient.shared,
         crowdSender15273: DailyGameCrowdSender15273? = nil,
         initialCrowd15273: DailyGameCrowd15273? = nil,
@@ -223,8 +216,6 @@ struct DailyGameView12619: View {
         self.onExploreDiscover = onExploreDiscover
         self.initialNotificationsAuthorized = initialNotificationsAuthorized
         self.initialMorningReminderEnabled = initialMorningReminderEnabled
-        self.friendCardLink15273 = friendCardLink15273
-        self.onConsumeFriendCardLink15273 = onConsumeFriendCardLink15273
         self.rivalsService15273 = rivalsService15273
         self.crowdSender15273 = crowdSender15273 ?? DailyGameCrowdSender15273()
         let initialRivalsDay = vm.pack?.id ?? vm.edition?.day
@@ -517,17 +508,12 @@ struct DailyGameView12619: View {
         .onChange(of: vm.edition?.day) { _, _ in
             resetRivalsIfDayChanged15273(to: vm.pack?.id ?? vm.edition?.day)
         }
-        .onChange(of: vm.currentIndex) { _, _ in
-            displayedFriendCardLink15273 = nil
-        }
         .onChange(of: vm.phase) { oldPhase, newPhase in
             switch newPhase {
             case .loading, .stepComplete:
                 showInPlayGraphsCall218 = false
-                displayedFriendCardLink15273 = nil
             case .finished:
                 showInPlayGraphsCall218 = false
-                displayedFriendCardLink15273 = nil
                 if !vm.isPracticeReplay, vm.restoredAccountGame == nil, let pack = vm.pack, isSignedIn {
                     let uid = resolvedAccountUserId
                     accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
@@ -542,9 +528,7 @@ struct DailyGameView12619: View {
                         accountSyncController.saveFinishedDaily(payload: payload, isSignedIn: true, userId: uid)
                     }
                 }
-            case .failed, .betCheckGate, .playingCard:
-                displayedFriendCardLink15273 = nil
-            case .revealedCard:
+            case .failed, .betCheckGate, .playingCard, .revealedCard:
                 break
             }
         }
@@ -1730,37 +1714,6 @@ struct DailyGameView12619: View {
                 }
             }
 
-            if let friendLink = displayedFriendCardLink15273 ?? friendCardLink15273,
-               let myGuess = reveal.guess,
-               friendLink.day == (vm.edition?.day ?? pack.id),
-               friendLink.cardIndex == vm.currentIndex,
-               DailyGameCallHighlights.isSingleCardShareSupported(card: card, cardIndex: vm.currentIndex),
-               DailyGameScoring12619.isValidGuess(card, guess: friendLink.ask) {
-                let friendSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: friendLink.ask)
-                let compareLine = DailyFriendCardLink15273.comparePicks(
-                    mine: myGuess,
-                    friend: friendLink.ask,
-                    right: DailyGameScoring12619.fullGuess(card),
-                    isTap: DailyGameScoring12619.isTap(card)
-                )
-                Text("Friend said \(friendSummary). \(compareLine)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DS.blueReadable)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DS.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .accessibilityIdentifier("dailyGame12619.friendCardComparison")
-                    .onAppear {
-                        if displayedFriendCardLink15273 != friendLink {
-                            displayedFriendCardLink15273 = friendLink
-                        }
-                        onConsumeFriendCardLink15273?(friendLink)
-                    }
-            }
-
             if vm.canAdvanceCurrentReveal {
                 Button {
                     vm.advanceAfterReveal()
@@ -1965,32 +1918,25 @@ struct DailyGameView12619: View {
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
                     .task(id: "\(pack.id)|crowd15273|\(rightFirstTen)") {
-                    let requestedDay = pack.id
-                    resetRivalsIfDayChanged15273(to: requestedDay)
-                    if !vm.isPracticeReplay {
-                        await crowdSender15273.sendIfNeeded(
-                            day: requestedDay,
-                            right: rightFirstTen,
-                            service: rivalsService15273
-                        )
-                    }
-                    let skipPreloadedCrowd = preloadedCrowd15273 && preloadedDay15273 == requestedDay
-                    if !skipPreloadedCrowd {
-                        let loadedCrowd = await rivalsService15273.fetchCrowd(day: requestedDay)
-                        if !Task.isCancelled, vm.pack?.id == requestedDay {
-                            crowd15273 = loadedCrowd
-                            crowdDay15273 = requestedDay
+                        let requestedDay = pack.id
+                        resetRivalsIfDayChanged15273(to: requestedDay)
+                        let skipPreloadedCrowd = preloadedCrowd15273 && preloadedDay15273 == requestedDay
+                        if !skipPreloadedCrowd {
+                            let loadedCrowd = await rivalsService15273.fetchCrowd(day: requestedDay)
+                            if !Task.isCancelled, vm.pack?.id == requestedDay {
+                                crowd15273 = loadedCrowd
+                                crowdDay15273 = requestedDay
+                            }
+                        }
+                        let skipPreloadedBots = preloadedBots15273 && preloadedDay15273 == requestedDay
+                        if !skipPreloadedBots && (botsDay15273 != requestedDay || bots15273.isEmpty) {
+                            let loadedBots = await rivalsService15273.fetchBots(pack: pack)
+                            if !Task.isCancelled, vm.pack?.id == requestedDay {
+                                bots15273 = loadedBots
+                                botsDay15273 = requestedDay
+                            }
                         }
                     }
-                    let skipPreloadedBots = preloadedBots15273 && preloadedDay15273 == requestedDay
-                    if !skipPreloadedBots && (botsDay15273 != requestedDay || bots15273.isEmpty) {
-                        let loadedBots = await rivalsService15273.fetchBots(pack: pack)
-                        if !Task.isCancelled, vm.pack?.id == requestedDay {
-                            bots15273 = loadedBots
-                            botsDay15273 = requestedDay
-                        }
-                    }
-                }
             }
 
             DailyGameResultGraphsViewCall213(
@@ -2207,33 +2153,11 @@ struct DailyGameView12619: View {
                     }
 
                     if vm.isShowingTodaysDaily {
-                        if dynamicTypeSize.isAccessibilitySize {
-                            Text(DailyGameCopy12619.hoursUntilNextDailyCards())
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(DS.textPrimary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("dailyGame12619.nextCardsHoursLine")
-                            if !vm.isPracticeReplay {
-                                heroGlobalRankPillSlot15273
-                                    .padding(.top, 2)
-                            }
-                        } else {
-                            HStack(alignment: .center, spacing: 8) {
-                                Text(DailyGameCopy12619.hoursUntilNextDailyCards())
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(DS.textPrimary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                    .accessibilityIdentifier("dailyGame12619.nextCardsHoursLine")
-                                Spacer(minLength: 4)
-                                if !vm.isPracticeReplay {
-                                    heroGlobalRankPillSlot15273
-                                }
-                            }
-                        }
-                    } else if !vm.isPracticeReplay {
-                        heroGlobalRankPillSlot15273
-                            .padding(.top, 2)
+                        Text(DailyGameCopy12619.hoursUntilNextDailyCards())
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("dailyGame12619.nextCardsHoursLine")
                     }
                 }
                 .onAppear {
@@ -2337,8 +2261,8 @@ struct DailyGameView12619: View {
                     .stroke(DS.border, lineWidth: 1.5)
             )
 
-            // 2. Call Sheet highlights + dual-mode share hero right below the headline.
-            sendChallengeHeroCard(pack: pack)
+            // 2. Send to a friend — primary CTA right below the headline.
+            sendChallengeHeroCard
 
             if challengeShareFailed {
                 Text("The challenge couldn’t be sent. Try sending it again.")
@@ -2886,60 +2810,8 @@ struct DailyGameView12619: View {
         )
     }
 
-    @ViewBuilder
-    private var heroGlobalRankPillSlot15273: some View {
-        let livePillText: String? = {
-            guard case .loaded(let board) = publicBoardVM.state,
-                  let me = verifiedPublicBoardMe555(in: board) else {
-                return nil
-            }
-            return DailyGameCallHighlights.globalRankPillText(
-                rank: me.rank,
-                totalCount: board.totalCount,
-                isToday: vm.isShowingTodaysDaily
-            )
-        }()
-
-        ZStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing) {
-            Text("#12 of 48 · Top 25%")
-                .font(.caption.weight(.bold).monospacedDigit())
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .hidden()
-                .accessibilityHidden(true)
-
-            if let livePillText {
-                Text(livePillText)
-                    .font(.caption.weight(.bold).monospacedDigit())
-                    .foregroundStyle(DS.blueReadable)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    .minimumScaleFactor(0.75)
-                    .fixedSize(horizontal: dynamicTypeSize.isAccessibilitySize ? false : true, vertical: true)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(DS.surface)
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .stroke(DS.blueReadable.opacity(0.35), lineWidth: 1)
-                    )
-                    .accessibilityLabel(livePillText)
-                    .accessibilityIdentifier("dailyGame12619.heroGlobalRankPill")
-            }
-        }
-    }
-
-    private func sendChallengeHeroCard(pack: DailyGamePack12619) -> some View {
-        let highlights = DailyGameCallHighlights.compute(pack: pack, answers: vm.answers)
-        let shareableSingleCards = DailyGameCallHighlights.shareableSingleCardHighlights(pack: pack, answers: vm.answers)
-        let hasDistinctTwist: Bool = {
-            guard let s = highlights.sharpestCall, let t = highlights.biggestTwist else { return false }
-            return s.id != t.id
-        }()
-        let activeShareMode: DailyGameShareMode = shareableSingleCards.isEmpty ? .allFifteen : shareMode15273
-
-        return VStack(alignment: .leading, spacing: 10) {
+    private var sendChallengeHeroCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
             Text(DailyGameCopy12619.challengeHeading(score: vm.totalPoints))
                 .font(.headline.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
@@ -2948,86 +2820,7 @@ struct DailyGameView12619: View {
                 .font(.subheadline)
                 .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
-
-            if let sharpest = highlights.sharpestCall {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Your Call Sheet")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    callHighlightRow15273(
-                        badge: "Your sharpest call",
-                        highlight: sharpest,
-                        accent: DS.greenReadable,
-                        accessibilityId: "dailyGame12619.callHighlights.sharpest"
-                    )
-
-                    if hasDistinctTwist, let twist = highlights.biggestTwist {
-                        Divider().overlay(DS.border)
-                        callHighlightRow15273(
-                            badge: highlights.isPerfectRun ? "Closest call" : "Biggest twist",
-                            highlight: twist,
-                            accent: highlights.isPerfectRun ? DS.blueReadable : DS.amber,
-                            accessibilityId: "dailyGame12619.callHighlights.twist"
-                        )
-                    }
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(DS.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(DS.border, lineWidth: 1)
-                )
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("dailyGame12619.callHighlights")
-
-                if !shareableSingleCards.isEmpty {
-                    shareModeToggle15273
-                }
-            }
-
-            if activeShareMode == .singleCard, let firstShareable = shareableSingleCards.first {
-                let secondShareable = shareableSingleCards.count >= 2 ? shareableSingleCards[1] : nil
-                let chosenHighlight: DailyGameCallHighlightCard = (
-                    selectedSingleCardIsTwist15273 ? secondShareable : firstShareable
-                ) ?? firstShareable
-
-                if let secondShareable {
-                    singleCardChoiceRow15273(
-                        firstLabel: "Card \(firstShareable.cardIndex + 1): \(firstShareable.card.short)",
-                        secondLabel: "Card \(secondShareable.cardIndex + 1): \(secondShareable.card.short)"
-                    )
-                }
-
-                Button {
-                    let dayPT = currentBoardDayPT ?? pack.id
-                    AnalyticsService.trackGuessResultsTap(
-                        guessDay: dayPT,
-                        tapTarget: "share_single_card",
-                        hasGroup: activeGroupBoardCode != nil,
-                        isLegacyPack: false
-                    )
-                    let text = DailyGameCallHighlights.singleCardShareText(
-                        highlight: chosenHighlight,
-                        day: dayPT
-                    )
-                    pendingShareItem = DailyGameShareItem12619(text: text, dayPT: dayPT)
-                } label: {
-                    Text("Send this card")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(DS.textOnAccent)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(DS.blueReadable)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("dailyGame12619.sendSingleCardButton")
-            } else if sendNameAskOrigin15642 == .hero {
+            if sendNameAskOrigin15642 == .hero {
                 sendNameAskInlineCard15642
             } else {
                 challengeShareControl(fillWidth: true, origin: .hero)
@@ -3038,161 +2831,7 @@ struct DailyGameView12619: View {
         .background(DS.cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(DS.border, lineWidth: 1))
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dailyGame12619.challengeHero")
-    }
-
-    @ViewBuilder
-    private func callHighlightRow15273(
-        badge: String,
-        highlight: DailyGameCallHighlightCard,
-        accent: Color,
-        accessibilityId: String
-    ) -> some View {
-        let metaLine = "Your call: \(highlight.yourCallDisplay) · World: \(highlight.worldDisplay) · \(highlight.points) pts"
-        VStack(alignment: .leading, spacing: 3) {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(badge)
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(accent)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(highlight.card.prompt)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(metaLine)
-                        .font(.caption.weight(.medium).monospacedDigit())
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(badge)
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(accent)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Text("\(highlight.points) pts")
-                        .font(.caption.weight(.bold).monospacedDigit())
-                        .foregroundStyle(DS.textPrimary)
-                }
-                Text(highlight.card.prompt)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DS.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Your call: \(highlight.yourCallDisplay) · World: \(highlight.worldDisplay)")
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier(accessibilityId)
-    }
-
-    @ViewBuilder
-    private var shareModeToggle15273: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(spacing: 6) {
-                shareModeButton15273(
-                    mode: .allFifteen,
-                    title: "Challenge on all 15",
-                    accessibilityId: "dailyGame12619.shareMode.allFifteen"
-                )
-                shareModeButton15273(
-                    mode: .singleCard,
-                    title: "Send this card",
-                    accessibilityId: "dailyGame12619.shareMode.singleCard"
-                )
-            }
-        } else {
-            HStack(spacing: 6) {
-                shareModeButton15273(
-                    mode: .allFifteen,
-                    title: "Challenge on all 15",
-                    accessibilityId: "dailyGame12619.shareMode.allFifteen"
-                )
-                shareModeButton15273(
-                    mode: .singleCard,
-                    title: "Send this card",
-                    accessibilityId: "dailyGame12619.shareMode.singleCard"
-                )
-            }
-        }
-    }
-
-    private func shareModeButton15273(
-        mode: DailyGameShareMode,
-        title: String,
-        accessibilityId: String
-    ) -> some View {
-        let isSelected = shareMode15273 == mode
-        return Button {
-            shareMode15273 = mode
-        } label: {
-            Text(title)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(isSelected ? DS.textOnAccent : DS.textPrimary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(isSelected ? DS.textPrimary : DS.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(isSelected ? DS.textPrimary : DS.border, lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-        .accessibilityIdentifier(accessibilityId)
-    }
-
-    @ViewBuilder
-    private func singleCardChoiceRow15273(firstLabel: String, secondLabel: String) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(spacing: 6) {
-                singleCardChoicePill15273(isTwist: false, title: firstLabel)
-                singleCardChoicePill15273(isTwist: true, title: secondLabel)
-            }
-        } else {
-            HStack(spacing: 6) {
-                singleCardChoicePill15273(isTwist: false, title: firstLabel)
-                singleCardChoicePill15273(isTwist: true, title: secondLabel)
-            }
-        }
-    }
-
-    private func singleCardChoicePill15273(isTwist: Bool, title: String) -> some View {
-        let isSelected = selectedSingleCardIsTwist15273 == isTwist
-        return Button {
-            selectedSingleCardIsTwist15273 = isTwist
-        } label: {
-            Text(title)
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(isSelected ? DS.blueReadable : DS.textSecondaryReadable)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(isSelected ? DS.blueReadable.opacity(0.12) : DS.surface)
-                .clipShape(Capsule())
-                .overlay(
-                    Capsule()
-                        .stroke(isSelected ? DS.blueReadable : DS.border, lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-        .accessibilityIdentifier(
-            isTwist
-                ? "dailyGame12619.singleCardChoice.twist"
-                : "dailyGame12619.singleCardChoice.sharpest"
-        )
     }
 
     private var resolvedGroupHumanEntryIds: Set<Int> {
@@ -6828,10 +6467,6 @@ struct DailyGameTabHost12619: View {
             onExploreDiscover: {
                 navCoordinator.playDoorPath = []
                 navCoordinator.selectedTab = .discover
-            },
-            friendCardLink15273: groupCode == nil ? navCoordinator.pendingDailyFriendCardLink15273 : nil,
-            onConsumeFriendCardLink15273: { link in
-                navCoordinator.consumeDailyFriendCardLink15273(link)
             }
         )
     }
