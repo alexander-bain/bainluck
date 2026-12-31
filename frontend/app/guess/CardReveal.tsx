@@ -403,10 +403,12 @@ function SideReveal({ card, slots }: { card: SideCard; slots: RevealSlot[] }) {
   );
 }
 
-function VersusReveal({ card, slots }: { card: VersusCard; slots: RevealSlot[] }) {
+function VersusReveal({ card, slots, tight = false }: { card: VersusCard; slots: RevealSlot[]; tight?: boolean }) {
   return (
     <div className="space-y-2">
-      <div className="text-center text-sm font-bold uppercase tracking-wide text-text-secondary">The world says</div>
+      <div className={`text-center text-sm font-bold uppercase tracking-wide text-text-secondary${tight ? " [@media(max-width:767px)_and_(max-height:700px)]:hidden" : ""}`}>
+        The world says
+      </div>
       <ChoiceRows
         right={fullGuess(card)}
         slots={slots}
@@ -481,12 +483,13 @@ function LeaderReveal({ card, slots }: { card: LeaderCard; slots: RevealSlot[] }
   );
 }
 
-export default function CardReveal({ card, slots }: { card: PackCard; slots: RevealSlot[] }) {
+/** `tight`: the answer to a pick made in an ad. On a short phone its two rows and the button come first (#15273). */
+export default function CardReveal({ card, slots, tight }: { card: PackCard; slots: RevealSlot[]; tight?: boolean }) {
   switch (card.kind) {
     case "side":
       return <SideReveal card={card} slots={slots} />;
     case "versus":
-      return <VersusReveal card={card} slots={slots} />;
+      return <VersusReveal card={card} slots={slots} tight={tight} />;
     case "four":
       return <FourReveal card={card} slots={slots} />;
     case "leader":

@@ -9,10 +9,10 @@ reserves budget, bounds concurrency and owns retries (slice 3).
 import os
 import logging
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 from functools import lru_cache
 
-from app.services.llm_request import complete_chat
+from app.services.llm_request import complete_chat, finished_text, stop_reason
 
 logger = logging.getLogger(__name__)
 
@@ -1369,6 +1369,19 @@ Explanation:"""
         return None
 
 
+def _whole_reader_text(response: Any) -> Optional[str]:
+    """A model's sentence for a reader, or ``None`` when it did not finish one (#11042).
+
+    A reply that stopped at the token limit or at a content filter is cut off, and
+    it used to go to the page as written. No text is the caller's existing "no
+    blurb this run".
+    """
+    result = (finished_text(response) or "").strip()
+    if result.startswith('"') and result.endswith('"'):
+        result = result[1:-1]
+    return result or None
+
+
 def generate_oscars_category_preview(
     category_name: str,
     nominees: list[dict],
@@ -1423,10 +1436,7 @@ Preview:"""
             "oscars_category_preview", client, max_output_tokens=150, temperature=0.2,
             messages=[{"role": "user", "content": prompt}],
         )
-        result = response.choices[0].message.content.strip()
-        if result.startswith('"') and result.endswith('"'):
-            result = result[1:-1]
-        return result
+        return _whole_reader_text(response)
     except Exception as e:
         logger.error(f"Oscars category preview error: {e}")
         return None
@@ -1476,10 +1486,7 @@ Summary:"""
             "oscars_movers_summary", client, max_output_tokens=100, temperature=0.2,
             messages=[{"role": "user", "content": prompt}],
         )
-        result = response.choices[0].message.content.strip()
-        if result.startswith('"') and result.endswith('"'):
-            result = result[1:-1]
-        return result
+        return _whole_reader_text(response)
     except Exception as e:
         logger.error(f"Oscars movers summary error: {e}")
         return None
@@ -1598,7 +1605,7 @@ Summary:"""
 # Audit matching — structured JSON responses for quality audits
 # =========================================================================
 
-def audit_match(prompt: str) -> Optional[dict]:
+def audit_match(prompt: str, *, decides: tuple[str, ...] = ()) -> Optional[dict]:
     """
     Send an audit prompt to the task's registered model and parse a structured JSON response.
 
@@ -1622,14 +1629,74 @@ def audit_match(prompt: str) -> Optional[dict]:
             response_format={"type": "json_object"},
         )
 
-        raw = response.choices[0].message.content.strip()
+        raw = finished_text(response)
+        if raw is None:
+            raise ValueError(f"the model gave no finished verdict (stopped: {stop_reason(response) or 'no text'})")
 
         import json
-        return json.loads(raw)
+        return _typed_audit_verdict(json.loads(raw.strip()), decides=decides)
 
     except Exception as e:
         logger.error(f"Audit match LLM error: {e}")
         return None
+
+
+#: The yes-or-no fields the matching audit's prompts ask for. Each is read with a
+#: default that means "nothing to report", so a value that is not a real boolean must
+#: not be read at all: the string "false" is truthy.
+_AUDIT_VERDICT_BOOLEANS = (
+    "same_market", "correct_link", "is_game_level", "home_coverage_ok", "away_coverage_ok",
+)
+
+
+#: The text fields the audit reads. The combined report keys a table on
+#: ``pattern_category``, so a list there failed the whole report as an unhashable key.
+_AUDIT_VERDICT_TEXT = (
+    "pattern_category", "reason", "suggested_rule", "matches_key", "team_a", "team_b", "team_name",
+)
+
+
+def _typed_audit_verdict(verdict: Any, *, decides: tuple[str, ...] = ()) -> dict:
+    """An audit verdict with the types its readers compare against, or a raise (#11042).
+
+    JSON mode promises a JSON object, not the types inside it. The audit compares
+    ``confidence`` with a number and reads each yes-or-no field as a boolean: a
+    confidence of ``"0.9"`` raised in the middle of an audit, ``"false"`` read as
+    yes, and a list where a category was asked for failed the report that counts
+    categories. The exact strings ``"true"``, ``"false"`` and a numeric string are taken
+    for what they say. Anything else is not a verdict: the caller logs it and gets
+    ``None``, the same as an answer that did not parse. ``decides`` names the fields the
+    caller's finding rests on. Every read of a missing one had a default that meant
+    "fine", so a reply that only gave a reason counted as a clean check.
+    """
+    if not isinstance(verdict, dict):
+        raise ValueError("the audit verdict is not a JSON object")
+    typed = dict(verdict)
+    for key in decides:
+        # An absent key is no decision. ``null`` is one where the prompt offers it.
+        if key not in typed:
+            raise ValueError(f"the audit verdict does not say {key}")
+    for key in _AUDIT_VERDICT_BOOLEANS:
+        if key not in typed or isinstance(typed[key], bool):
+            continue
+        said = typed[key].strip().lower() if isinstance(typed[key], str) else None
+        if said not in ("true", "false"):
+            raise ValueError(f"the audit verdict's {key} is neither true nor false")
+        typed[key] = said == "true"
+    for key in _AUDIT_VERDICT_TEXT:
+        if typed.get(key) is not None and not isinstance(typed[key], str):
+            raise ValueError(f"the audit verdict's {key} is not text")
+    if "confidence" in typed:
+        value = typed["confidence"]
+        if isinstance(value, str):
+            try:
+                value = float(value.strip())
+            except ValueError:
+                value = None
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+            raise ValueError("the audit verdict's confidence is not a number from 0 to 1")
+        typed["confidence"] = float(value)
+    return typed
 
 
 def enrich_event_taxonomy(

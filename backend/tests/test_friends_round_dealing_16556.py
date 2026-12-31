@@ -355,6 +355,64 @@ async def test_cards_come_from_public_markets_only(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_what_the_radar_needs_is_kept_beside_the_card_and_not_on_it(monkeypatch):
+    """The niches, the names and a day's move (#16662), from the site's own card."""
+
+    async def nothing_withheld(_db, _markets):
+        return {}
+
+    monkeypatch.setattr(
+        futures_routes, "withheld_price_outcome_ids_for_markets", nothing_withheld
+    )
+    moved, still, only_no, undated = (
+        market(n, p) for n, p in ((1, 40), (2, 55), (3, 30), (4, 60))
+    )
+    for row in (moved, still, only_no):
+        row.mutually_exclusive = False
+    # The site only shows this one's move when it holds yesterday's whole field.
+    undated.outcomes[0].probability_change_24h = 0.2
+    moved.outcomes[0].probability_change_24h = 0.09
+    moved.outcomes[1].probability_change_24h = -0.09
+    moved.market_type = "duel"
+    moved.market_metadata = {"cu_entity_links": {"title": [7, "x"], "options": [8]}}
+    still.llm_sport_category, still.llm_league = "basketball", "NBA"
+    only_no.outcomes[1].probability_change_24h = 0.06
+    rows = [
+        listed(1, subtopic="awards", oddity=4),
+        listed(2, topic="sports", subtopic="basketball"),
+        listed(3),
+        listed(4),
+    ]
+    pool = await rounds.build_pool(
+        Reads(rows, [moved, still, only_no, undated], []), NOW
+    )
+    entry = {e.market_id: e for e in pool}
+    assert entry[1].about["moves"] == {"yes": 9}
+    assert entry[1].about["facts"] == {
+        "niches": ["area:awards", "odd:odd", "shape:duel"],
+        "entities": [7],
+        "oddity": 4,
+    }
+    assert entry[2].about["facts"]["niches"][:2] == ["area:nba", "area:basketball"]
+    assert entry[2].about["moves"] == entry[4].about["moves"] == {}
+    assert entry[3].about["moves"] == {"yes": -6}  # the site shows the other side's
+    # A card is sent before its guess is made, whole but for the options' numbers. So
+    # nothing may be added to it that hints at them, under any name.
+    for e in pool:
+        assert set(e.card) == {
+            "market_id",
+            "title",
+            "kind",
+            "options",
+            "category",
+            "llm_sport_category",
+            "image_url",
+            "resolution_date",
+        }
+        assert all(set(o) == {"id", "label", "percent"} for o in e.card["options"])
+
+
+@pytest.mark.asyncio
 async def test_a_card_kept_back_for_the_owners_blind_test_is_not_dealt(monkeypatch):
     kept_back = rounds.fun_item_key(("kalshi", "INVENTED-2"))
     monkeypatch.setattr(rounds, "fun_reserved", lambda _set, key: key == kept_back)

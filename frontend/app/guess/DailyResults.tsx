@@ -177,7 +177,9 @@ function CallSheetShareSection({
             onSent={(method) => {
               recordFunnelStep("G", "invite_sent", { flushImmediately: true });
               if (!isLegacyPack && isToday) {
-                recordDailyFunnelStep("question_share", { roundKey: pack.id });
+                // Keep the overall Daily funnel attribution, but never credit pre-score `share_2.question_share`
+                // (`guess_versions.py:14-15`) after the 15-card results screen.
+                recordDailyFunnelStep("question_share", { roundKey: pack.id, versionStep: null });
               }
               trackGuessLinkShare({
                 guess_day: pack.id,
@@ -853,7 +855,33 @@ export function dailyResults(daily: Daily) {
           );
         })()}
 
-        {solo && me && <BotsResult pack={pack} mine={totalPoints(pack, me)} bots={bots} />}
+        {solo && me && (
+          <BotsResult
+            pack={pack}
+            mine={totalPoints(pack, me)}
+            bots={bots}
+            record={
+              auth?.isAuthenticated && myStats?.recent_plays?.some((play) => play.day === pack.id)
+                ? (myStats.bots_record ?? null)
+                : null
+            }
+            signIn={
+              auth?.isAuthAvailable && !auth.isAuthenticated && !auth.isLoading
+                ? {
+                    error: auth.authError ?? null,
+                    onApple: () => {
+                      acceptReturnAsk("account");
+                      void signInFromMoment("first_guess_finish", auth.signInWithApple);
+                    },
+                    onGoogle: () => {
+                      acceptReturnAsk("account");
+                      void signInFromMoment("first_guess_finish", auth.signInWithGoogle);
+                    },
+                  }
+                : null
+            }
+          />
+        )}
 
         {!isLegacyPack && isToday && (
           <p className="text-center text-sm font-semibold text-text-primary" data-testid="daily-next-cards-note">

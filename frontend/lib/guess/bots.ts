@@ -4,9 +4,14 @@
  * Fable, Astra and Gemini each play once at night, with nothing to look things up in. This only reads
  * what they answered. The score is worked out here with the same scoring as a player's. They are on no
  * leaderboard. A bot whose game is missing or can't be read is left out, and with none nothing is shown.
+ *
+ * A signed-in player's record against them comes with their other stats. A browser where one was asked
+ * for or shown gets the bots' scores every day from then on, whatever version or link it opens with.
+ * That is one mark in this browser and is never sent.
  */
 
 import { API_URL } from "../api";
+import type { GuessBotsRecord } from "./api";
 import { emptyEntry, isValidGuess, totalPoints } from "./engine";
 import type { GamePack } from "./types";
 
@@ -43,6 +48,28 @@ export async function loadBots(pack: GamePack): Promise<BotGame[]> {
   } catch {
     return [];
   }
+}
+
+export const BOTS_RECORD_STORE = "bl_guess_bots_record";
+
+export function keepBotsRecord(): void {
+  try {
+    window.localStorage.setItem(BOTS_RECORD_STORE, "1");
+  } catch {
+    // Storage is blocked: the bots show as they would have.
+  }
+}
+
+export function keepsBotsRecord(): boolean {
+  try {
+    return typeof window !== "undefined" && window.localStorage.getItem(BOTS_RECORD_STORE) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function botsRecordLine({ beat_days: beaten, total_days: days }: GuessBotsRecord): string {
+  return `You've beaten every AI bot on ${beaten} of ${days} ${days === 1 ? "day" : "days"} so far.`;
 }
 
 /** Only a higher score beats a bot. */

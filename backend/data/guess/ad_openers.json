@@ -57,6 +57,115 @@
         "112833": "2029-12-31"
       }
     },
+    "spursrobot": {
+      "kind": "versus",
+      "topic": "Odd stuff",
+      "emoji": "🤖",
+      "prompt": "Which is more likely?",
+      "short": "The Spurs win the NBA title, or a robot walks on Mars before a person",
+      "context": "The NBA Finals are in June 2027. The robot has to look human, and it has until 2035.",
+      "options": [
+        {
+          "market_id": 20569230,
+          "outcome_name": "San Antonio Spurs",
+          "label": "The Spurs win the 2027 NBA championship",
+          "short": "Spurs win the title",
+          "emoji": "🏀"
+        },
+        {
+          "market_id": 108236,
+          "outcome_name": "Yes",
+          "label": "A humanoid robot walks on Mars before a person does",
+          "short": "Robot walks on Mars first",
+          "emoji": "🤖"
+        }
+      ],
+      "event_dates": {
+        "108236": "2035-01-01"
+      }
+    },
+    "teslagta": {
+      "kind": "versus",
+      "topic": "Odd stuff",
+      "emoji": "🎮",
+      "prompt": "Which is more likely?",
+      "short": "Tesla and SpaceX announce a merger, or GTA 6 Online comes out",
+      "context": "The merger counts if a signed deal is announced before 2028. GTA 6 Online has to be out before July 2027.",
+      "options": [
+        {
+          "market_id": 7266228,
+          "outcome_name": "Before 2028",
+          "label": "Tesla and SpaceX announce a merger deal before 2028",
+          "short": "Tesla and SpaceX merge",
+          "emoji": "🚗"
+        },
+        {
+          "market_id": 60473244,
+          "outcome_name": "Before July 2027",
+          "label": "GTA 6 Online comes out before July 2027",
+          "short": "GTA 6 Online is out",
+          "emoji": "🎮"
+        }
+      ],
+      "event_dates": {
+        "7266228": "2028-01-01",
+        "60473244": "2027-07-01"
+      }
+    },
+    "yankeesopenai": {
+      "kind": "versus",
+      "topic": "Sports",
+      "emoji": "⚾",
+      "prompt": "Which is more likely?",
+      "short": "The Yankees reach the World Series, or OpenAI announces bankruptcy",
+      "context": "The World Series is in October 2027. OpenAI has until the end of 2028.",
+      "options": [
+        {
+          "market_id": 68948432,
+          "outcome_name": "New York Yankees",
+          "label": "The Yankees reach the 2027 World Series",
+          "short": "Yankees reach the Series",
+          "emoji": "⚾"
+        },
+        {
+          "market_id": 61321742,
+          "outcome_name": "December 31, 2028",
+          "label": "OpenAI announces bankruptcy by the end of 2028",
+          "short": "OpenAI goes bankrupt",
+          "emoji": "🤖"
+        }
+      ],
+      "event_dates": {
+        "61321742": "2028-12-31"
+      }
+    },
+    "odysseyarsenal": {
+      "kind": "versus",
+      "topic": "Stars",
+      "emoji": "🎬",
+      "prompt": "Which is more likely?",
+      "short": "The Odyssey wins Best Picture, or Arsenal win the Premier League",
+      "context": "The Oscars are in March 2027. The Premier League season ends in May 2027.",
+      "options": [
+        {
+          "market_id": 6173044,
+          "outcome_name": "The Odyssey",
+          "label": "The Odyssey wins Best Picture at the 2027 Oscars",
+          "short": "The Odyssey wins",
+          "emoji": "🎬"
+        },
+        {
+          "market_id": 31834301,
+          "outcome_name": "Arsenal",
+          "label": "Arsenal win the Premier League this season",
+          "short": "Arsenal win the league",
+          "emoji": "⚽"
+        }
+      ],
+      "event_dates": {
+        "6173044": "2027-03-14"
+      }
+    },
     "celticsroadster": {
       "kind": "versus",
       "topic": "Sports",
@@ -109,6 +218,62 @@
       ],
       "event_dates": {
         "109435": "2029-01-20"
+      }
+    },
+    "toystorycanada": {
+      "kind": "versus",
+      "topic": "Stars",
+      "emoji": "🎵",
+      "prompt": "Which is more likely?",
+      "short": "Toy Story 5’s song wins an Oscar, or a Canadian team wins the Stanley Cup",
+      "context": "The Oscars are in March 2027. Any Canadian team counts, in any season up to June 2030.",
+      "options": [
+        {
+          "market_id": 65957929,
+          "outcome_name": "I Knew It, I Knew You - Toy Story 5",
+          "label": "Toy Story 5’s song wins an Oscar in March 2027",
+          "short": "Toy Story 5 song wins",
+          "emoji": "🎵"
+        },
+        {
+          "market_id": 171,
+          "outcome_name": "Yes",
+          "label": "A Canadian team wins the Stanley Cup by June 2030",
+          "short": "Canada wins the Cup",
+          "emoji": "🏒"
+        }
+      ],
+      "event_dates": {
+        "65957929": "2027-03-14",
+        "171": "2030-06-30"
+      }
+    },
+    "seattlespacex": {
+      "kind": "versus",
+      "topic": "Sports",
+      "emoji": "🏀",
+      "prompt": "Which is more likely?",
+      "short": "The NBA is back in Seattle, or SpaceX lands on Mars",
+      "context": "Both have until the end of 2029. Seattle needs a regular-season home game. For SpaceX, any safe landing counts, with or without people.",
+      "options": [
+        {
+          "market_id": 175,
+          "outcome_name": "Yes",
+          "label": "An NBA team plays a home game in Seattle before 2030",
+          "short": "NBA back in Seattle",
+          "emoji": "🏀"
+        },
+        {
+          "market_id": 108273,
+          "outcome_name": "Yes",
+          "label": "SpaceX lands something safely on Mars before 2030",
+          "short": "SpaceX lands on Mars",
+          "emoji": "🚀"
+        }
+      ],
+      "event_dates": {
+        "175": "2029-12-31",
+        "108273": "2029-12-31"
       }
     }
   }

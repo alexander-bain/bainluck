@@ -17,7 +17,7 @@ import { buildOutgoingShareUrl } from "../share";
 import { isPaidAdLink } from "./adLink";
 import { isValidGuess } from "./engine";
 import { questionShareText, readAsk } from "./oneQuestion";
-import type { VersusCard } from "./types";
+import type { PackCard, VersusCard } from "./types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 export const OPENER_NAME = /^[a-z0-9_]{1,24}$/;
@@ -109,6 +109,13 @@ export function isPlayableOpener(card: unknown): card is VersusCard {
     options.every((option) => Boolean(option?.label) && Number.isFinite(option.percent)) &&
     isValidGuess(card as VersusCard, 0)
   );
+}
+
+/** Whether the day's card 1 already asks what the ad asked. The two sides can be in either order. */
+export function isCardOneToo(opener: VersusCard, cardOne: PackCard | undefined): boolean {
+  if (cardOne?.kind !== "versus") return false;
+  const labels = new Set(cardOne.options.map((option) => option.label));
+  return opener.options.every((option) => labels.has(option.label));
 }
 
 /** The ad's question at live prices. Null, never an error, when it can't be asked now. */
