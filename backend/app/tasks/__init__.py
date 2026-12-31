@@ -779,7 +779,7 @@ celery_app.conf.task_queues = [
     # #13102: Nightly Fun Scout priority lane, served after `discover_base`
     # and before the general `background` FIFO backlog so 1:00 AM PT runs are
     # never starved for hours by overnight maintenance jobs. The Daily's AI
-    # bots (#15273) ride it for the same reason.
+    # bots and its night-before check (#15273) ride it for the same reason.
     Queue(SCOUT_NIGHTLY_QUEUE, routing_key=SCOUT_NIGHTLY_QUEUE),
     # Short-cadence user-facing Search & Related-Markets freshness warmers,
     # served after `discover_base` and `scout_nightly` and before `background`.
@@ -796,6 +796,9 @@ celery_app.conf.task_routes = {
     # #15273: the AI bots play on it too. On `background` their first night's run
     # waited hours behind the backlog, with players already on the day's cards.
     "app.tasks.play_guess_bots": {"queue": SCOUT_NIGHTLY_QUEUE},
+    # #15273: so does the night-before check of tomorrow's cards. On `background` its
+    # 03:25 and 05:25 UTC runs arrived about seven hours late, after the day had started.
+    "app.tasks.precheck_tomorrow_guess_daily": {"queue": SCOUT_NIGHTLY_QUEUE},
     # Short-cadence Search & Related-Markets freshness warmers run ahead of
     # general `background` backfills on `worker-background`.
     "app.tasks.warm_typeahead": {"queue": FRESHNESS_WARMERS_QUEUE},
@@ -11846,7 +11849,7 @@ celery_app.conf.beat_schedule = {
     "precheck-tomorrow-guess-daily": {
         "task": "app.tasks.precheck_tomorrow_guess_daily",
         "schedule": crontab(minute=25, hour="3,5"),
-        "options": {"queue": "background"},
+        "options": {"queue": SCOUT_NIGHTLY_QUEUE},
     },
     # #14564 / 606: A — compute tomorrow's return forecast weights at 03:15 UTC and grade prior forecast at 15:15 UTC.
     "compute-guess-return-forecast": {
