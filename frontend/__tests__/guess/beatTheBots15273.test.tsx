@@ -3,7 +3,8 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 
 import { BotsResult } from "@/app/guess/BotsResult";
-import { botsHeadline, loadBots, type BotGame } from "@/lib/guess/bots";
+import * as guessAnalytics from "@/lib/guess/analytics";
+import { botsHeadline, botsRecordLine, keepsBotsRecord, loadBots, type BotGame } from "@/lib/guess/bots";
 import { fullGuess, packMax } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import type { GamePack } from "@/lib/guess/types";
@@ -33,6 +34,8 @@ describe("#15273: the AI bots are the rivals after card 15", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     host.remove();
+    window.localStorage.clear();
+    jest.restoreAllMocks();
     globalThis.fetch = realFetch;
   });
 
@@ -84,8 +87,48 @@ describe("#15273: the AI bots are the rivals after card 15", () => {
     expect(find("bots-reasons")).toBeNull();
   });
 
-  test("with no bots nothing is drawn", async () => {
-    await act(async () => root.render(<BotsResult pack={PACK} mine={140} bots={[]} />));
+  test("someone signed out is offered a record, and a sign-in starts from it", async () => {
+    const shown = jest.spyOn(guessAnalytics, "trackGuessSignInGateShown").mockImplementation(() => undefined);
+    const tapped = jest.spyOn(guessAnalytics, "trackGuessSignInGateTap").mockImplementation(() => undefined);
+    const signIn = { error: null, onApple: jest.fn(), onGoogle: jest.fn() };
+    await act(async () => root.render(<BotsResult pack={PACK} mine={140} bots={[bot("Fable", 150)]} signIn={signIn} />));
+    expect(find("bots-sign-in-choices")).toBeNull();
+    expect(shown).not.toHaveBeenCalled();
+    await act(async () => find("bots-sign-in-button")?.click());
+    expect(shown).toHaveBeenCalledTimes(1);
+    expect(keepsBotsRecord()).toBe(false);
+    await act(async () => find("bots-sign-in-google")?.click());
+    expect(signIn.onGoogle).toHaveBeenCalledTimes(1);
+    expect(signIn.onApple).not.toHaveBeenCalled();
+    expect(tapped).toHaveBeenCalledWith({ game: "daily", action: "google" });
+    // The bots are there tomorrow too, whatever link that visit opens with.
+    expect(keepsBotsRecord()).toBe(true);
+  });
+
+  test("someone signed in sees the record in place of the offer", async () => {
+    const signIn = { error: null, onApple: jest.fn(), onGoogle: jest.fn() };
+    const record = { beat_days: 2, total_days: 3 };
+    await act(async () =>
+      root.render(<BotsResult pack={PACK} mine={140} bots={[bot("Fable", 130)]} record={record} signIn={signIn} />),
+    );
+    expect(find("bots-record")?.textContent).toBe("You've beaten every AI bot on 2 of 3 days so far.");
+    expect(find("bots-sign-in-ask")).toBeNull();
+    expect(keepsBotsRecord()).toBe(true);
+    expect(botsRecordLine({ beat_days: 0, total_days: 1 })).toBe("You've beaten every AI bot on 0 of 1 day so far.");
+  });
+
+  test("while it isn't known who is playing, there is neither", async () => {
+    await act(async () => root.render(<BotsResult pack={PACK} mine={140} bots={[bot("Fable", 150)]} />));
+    expect(find("bots-record")).toBeNull();
+    expect(find("bots-sign-in-ask")).toBeNull();
+    expect(keepsBotsRecord()).toBe(false);
+  });
+
+  test("with no bots nothing is drawn, a record included", async () => {
+    await act(async () =>
+      root.render(<BotsResult pack={PACK} mine={140} bots={[]} record={{ beat_days: 1, total_days: 1 }} />),
+    );
     expect(host.innerHTML).toBe("");
+    expect(keepsBotsRecord()).toBe(false);
   });
 });

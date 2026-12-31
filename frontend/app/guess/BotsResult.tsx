@@ -1,18 +1,37 @@
 "use client";
 
-// After card 15, for ad visitors in the version with rivals (#15273): the player's score beside the AI
-// bots', and why each bot answered as it did.
+// After card 15, for ad visitors in the version with rivals and for anyone who keeps a record (#15273):
+// the player's score beside the AI bots', why each bot answered as it did, and a record against them.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-import { botsHeadline, type BotGame } from "@/lib/guess/bots";
+import { preloadFirebaseAuth } from "@/lib/firebase";
+import { trackGuessSignInGateShown, trackGuessSignInGateTap } from "@/lib/guess/analytics";
+import type { GuessBotsRecord } from "@/lib/guess/api";
+import { botsHeadline, botsRecordLine, keepBotsRecord, type BotGame } from "@/lib/guess/bots";
 import { fullPoints, guessLabel, pointsFor } from "@/lib/guess/engine";
 import type { GamePack } from "@/lib/guess/types";
 
 import { PANEL } from "./playStyles";
+import SignInProviderButtons from "./SignInProviderButtons";
 
-export function BotsResult({ pack, mine, bots }: { pack: GamePack; mine: number; bots: BotGame[] }) {
+interface Props {
+  pack: GamePack;
+  mine: number;
+  bots: BotGame[];
+  /** A signed-in player's days against the bots, once this game is in it. */
+  record?: GuessBotsRecord | null;
+  /** For someone who isn't signed in. */
+  signIn?: { error: string | null; onApple: () => void; onGoogle: () => void } | null;
+}
+
+export function BotsResult({ pack, mine, bots, record = null, signIn = null }: Props) {
   const [open, setOpen] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const recordShown = bots.length > 0 && record !== null;
+  useEffect(() => {
+    if (recordShown) keepBotsRecord();
+  }, [recordShown]);
   if (bots.length === 0) return null;
   const rows = [
     ...bots.map(({ key, name, points }) => ({ key, name, points })),
@@ -78,6 +97,47 @@ export function BotsResult({ pack, mine, bots }: { pack: GamePack; mine: number;
           </ol>
         )}
       </div>
+      {record && (
+        <p className="text-center text-base font-black text-text-primary" data-testid="bots-record">
+          {botsRecordLine(record)}
+        </p>
+      )}
+      {!record && signIn && (
+        <div className="space-y-2" data-testid="bots-sign-in-ask">
+          <p className="text-sm text-text-primary">
+            Can you beat them day after day? Sign in and we&apos;ll keep your record. It&apos;s free.
+          </p>
+          {asking ? (
+            <SignInProviderButtons
+              testIdPrefix="bots-sign-in"
+              errorText={signIn.error}
+              onApple={() => {
+                keepBotsRecord();
+                trackGuessSignInGateTap({ game: "daily", action: "apple" });
+                signIn.onApple();
+              }}
+              onGoogle={() => {
+                keepBotsRecord();
+                trackGuessSignInGateTap({ game: "daily", action: "google" });
+                signIn.onGoogle();
+              }}
+            />
+          ) : (
+            <button
+              type="button"
+              className="min-h-[48px] w-full rounded-2xl border-2 border-text-primary bg-surface-card px-5 text-base font-black text-text-primary"
+              data-testid="bots-sign-in-button"
+              onClick={() => {
+                void preloadFirebaseAuth().catch(() => {});
+                setAsking(true);
+                trackGuessSignInGateShown({ game: "daily" });
+              }}
+            >
+              Keep my record
+            </button>
+          )}
+        </div>
+      )}
     </section>
   );
 }

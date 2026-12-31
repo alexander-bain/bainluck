@@ -9,6 +9,7 @@ jest.mock("@/hooks", () => ({
 }));
 
 import GuessPageClient from "@/app/guess/GuessPageClient";
+import { BOTS_RECORD_STORE } from "@/lib/guess/bots";
 import { addToCrowd, crowdAverageLine, crowdVerdict, CROWD_SENT_KEY, loadCrowd, rightOfFirstTen } from "@/lib/guess/crowd";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { fullGuess } from "@/lib/guess/engine";
@@ -196,6 +197,25 @@ describe("#15273: the crowd is the rival after card 10", () => {
       expect(text("bots-headline")).toBe("Fable beat you today.");
     }
     expect(saved).toHaveLength(1);
+  });
+
+  test.each([
+    ["1", "Fable beat you today."],
+    [null, null],
+  ])("an ordinary visit has the bots in its results only where a record is kept: %s", async (kept, headline) => {
+    bots = [{ key: "fable", name: "Fable", answers: PACK.cards.map((card) => fullGuess(card)), reasons: PACK.cards.map(() => "") }];
+    if (kept) window.localStorage.setItem(BOTS_RECORD_STORE, kept);
+    await open("/guess?from=start");
+    for (let i = 0; i < 15; i++) {
+      if (find("tap-0")) await click("tap-0");
+      if (find("lock-button")) await click("lock-button");
+      await click("next-button");
+      if (find("round-button")) await click("round-button");
+    }
+    await settle(() => find("winner") !== null && (kept === null || find("bots-headline") !== null));
+    expect(find("winner")).not.toBeNull();
+    expect(text("bots-headline")).toBe(headline);
+    expect(calls("/api/guess/bots").length > 0).toBe(kept !== null);
   });
 
   test("version a sees no crowd and still adds to it", async () => {

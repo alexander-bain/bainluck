@@ -13,7 +13,7 @@ import { isMetaAdVisit } from "@/lib/metaAdVisit";
 import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
 import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
 import { forgetAdPick, keepAdPickWithGame } from "@/lib/guess/adPick";
-import { loadBots, type BotGame } from "@/lib/guess/bots";
+import { keepsBotsRecord, loadBots, type BotGame } from "@/lib/guess/bots";
 import { addToCrowd, loadCrowd, rightOfFirstTen, type Crowd } from "@/lib/guess/crowd";
 import {
   AFTER_FIVE_TEST,
@@ -1716,7 +1716,7 @@ export function useDailyGame({
   const adScoreInBar = adScoreAfterFive && isToday && afterFiveVersion(pack.id) === "b";
   const adScoreBarUp = adScoreInBar && game.phase === "play" && game.index === pack.perRound;
   // The version with rivals. Both are asked for with card 5, so the crowd is there with the score.
-  const wantsBots =
+  const hasRivals =
     adGame &&
     isToday &&
     !isLegacyPack &&
@@ -1724,7 +1724,10 @@ export function useDailyGame({
     (game.phase === "results" || game.index + 1 >= pack.perRound) &&
     versionOf(RIVALS_TEST, RIVALS_VERSIONS, pack.id) === "b";
   // A finished game is saved in a group of its own, so only the crowd, which comes before that, asks for none.
-  const wantsCrowd = wantsBots && adScoreAfterFive;
+  const wantsCrowd = hasRivals && adScoreAfterFive;
+  // Someone who keeps a record against the bots has them in the results every day, whatever the version.
+  const keepsRecord = useMemo(() => isToday && !isLegacyPack && keepsBotsRecord(), [isToday, isLegacyPack]);
+  const wantsBots = hasRivals || (keepsRecord && game.here.length === 1 && game.phase === "results");
   const [loadedCrowd, setLoadedCrowd] = useState<{ day: string; crowd: Crowd | null } | null>(null);
   const crowd = wantsCrowd && loadedCrowd?.day === pack.id ? loadedCrowd.crowd : null;
   const [loadedBots, setLoadedBots] = useState<{ pack: GamePack; bots: BotGame[] } | null>(null);
@@ -2473,7 +2476,7 @@ export function useDailyGame({
         }
         // Drawn here, because the button under this card's result already says where it leads.
         if (adFiveCards) drawVersion(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, pack.id);
-        if (adFiveCards) drawVersion(RIVALS_TEST, RIVALS_VERSIONS, pack.id);
+        if (adFiveCards && !keepsRecord) drawVersion(RIVALS_TEST, RIVALS_VERSIONS, pack.id);
       } else if (game.index === 5 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_6", { roundKey: pack.id });
         if (dailyFunnelStepCounted("five_card_result", pack.id)) {
@@ -2516,7 +2519,7 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [card, draftAt, pack, kept, game.turn, game.here, game.index, isLegacyPack, isToday, friendPick, adFiveCards, pickedInAd]);
+  }, [card, draftAt, pack, kept, game.turn, game.here, game.index, isLegacyPack, isToday, friendPick, adFiveCards, pickedInAd, keepsRecord]);
 
   const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
 
