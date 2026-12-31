@@ -62,6 +62,16 @@ describe("#16275 — AASA Universal Links cover /guess queries and subroutes", (
     );
   });
 
+  test("a friend's five-card score opens in the browser, which holds the game it is compared with", () => {
+    const components: Array<{ "/": string; "?"?: Record<string, string>; exclude?: boolean }> = detail.components;
+    const score = components.findIndex((entry) => entry["?"]?.five === "?");
+    expect(components[score]).toMatchObject({ "/": "/guess", exclude: true });
+    // The first match wins, so it has to stand before the rule that sends /guess to the app.
+    expect(score).toBeLessThan(components.findIndex((entry) => entry["/"] === "/guess" && !entry["?"]));
+    // Nothing else is kept out of the app.
+    expect(components.filter((entry) => entry.exclude)).toHaveLength(1);
+  });
+
   test("preserves App Clip association", () => {
     expect(aasa?.appclips?.apps).toEqual([CLIP_ID]);
   });
