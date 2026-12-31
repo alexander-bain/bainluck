@@ -440,11 +440,11 @@ def test_a_band_counts_a_market_once_too():
 
 def test_a_card_without_a_market_is_still_one_card():
     """A bank card about a game names no market. Guessed five times, it is one guess."""
-    day = {"game_kind": "daily", "day_pt": "2031-03-04"}
+    day = {"game_kind": "daily", "day_pt": "day one"}
     again = {**slider(34, 20), "card_id": "srv-9", "game_kind": "rodeo"}
     showdown = {**again, "card_id": " SRV-9", "game_kind": "showdown"}
     first = {**slider(34, 20), "card_id": "e1", **day}
-    next_day = {**first, "day_pt": "2031-03-05"}
+    next_day = {**first, "day_pt": "day two"}
     kept = build(
         [(a, ()) for a in (again, showdown, again, first, first, next_day)], {}
     )
