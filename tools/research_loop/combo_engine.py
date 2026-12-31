@@ -20,7 +20,6 @@ import random
 import re
 import sqlite3
 import sys
-import unicodedata
 from array import array
 from collections import Counter, defaultdict
 from contextlib import closing
@@ -28,8 +27,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .atomize import _ALIAS_PATTERNS
-from .club_codes import CLUBS, NICKNAMES, clubs_for, is_listed, plays_in
 from .gemini_adapter import has_number_literal
 from .schema import ComboCandidate, sha256_text
 from .split_guard import excluded_stories, subject_key, subject_keys
@@ -223,377 +220,32 @@ def _subject_name(value):
     return subject_key(str(value or ""))
 
 
-def _name_words(text):
-    return frozenset(re.findall(r"[^\W_]+", text.casefold()))
-
-
-def _spelling_key(text):
-    return _subject_name(re.sub(r"^\s*the\s+", "", text, flags=re.IGNORECASE))
-
-
-def _known_aliases():
-    """Every spelling the atomizer folds into each canonical alias."""
-    known = {}
-    for pattern, canon in _ALIAS_PATTERNS:
-        body = pattern.pattern.removeprefix(r"\b(?:").removesuffix(r")\b")
-        names = [canon.replace("_", " "), *body.replace("\\", "").split("|")]
-        known[_subject_name(canon)] = (
-            {_spelling_key(n) for n in names}, [_name_words(n) for n in names]
-        )
-    return known
-
-
-_KNOWN_ALIASES = _known_aliases()
-_NO_SUBJECT = frozenset({
-    "", "unknown", "none", "other", "na", "null", "nan", "nil", "various", "multiple", "unspecified", "notspecified",
-    "tbd", "tba", "notapplicable", "nobody", "noone", "field", "thefield", "general", "misc",
-    # a kind of subject, not one of them
-    "someone", "anyone", "person", "people", "president", "primeminister", "ceo", "governor", "senator",
-    "mayor", "king", "pope", "company", "thecompany", "team", "player", "club", "country", "government",
-    "court", "party", "candidate", "winner", "film", "movie", "album", "song", "artist", "actor", "actress",
-})
-# Many unrelated subjects carry these words in their own full names.
-_SHARED_ALIASES = frozenset({
-    "unitedstates", "unitedkingdom", "newyorkcity", "sanfrancisco", "washingtondc",
-    "artificialintelligence",
-})
-# Spellings in the alias table that are also the full name of something else. So is any
-# one-word short form ("Chiefs", "SWIFT", "Eagles"): a rugby club, a bank network and a
-# band. Alone they cannot say which one the member is, so they never link.
-_AMBIGUOUS_SPELLINGS = frozenset({"oklahomacity"})
-# Two or more clubs carry each of these, so two equal names may be two clubs.
-_SHARED_NICKNAMES = frozenset({
-    "bears", "bills", "blues", "broncos", "bulldogs", "cardinals", "chiefs", "cowboys", "devils", "dolphins",
-    "eagles", "giants", "hawks", "heat", "hornets", "hurricanes", "jaguars", "jazz", "jets", "kings", "lions",
-    "magic", "panthers", "pirates", "raiders", "rangers", "rockets", "royals", "saints", "sharks", "spartans",
-    "stars", "storm", "suns", "thunder", "tigers", "titans", "trojans", "united", "warriors", "wild",
-    "wildcats",
-})
-
-
-# Nicknames whose letters do not begin the full name. For keeping two names apart only.
-_OTHER_FORMS = {
-    "sixers": "76ers", "niners": "49ers", "wolves": "timberwolves", "canes": "hurricanes", "habs": "canadiens",
-    "dubs": "warriors", "philly": "philadelphia", "cincy": "cincinnati", "barca": "barcelona", "avs": "avalanche", "isles": "islanders",
-    "fins": "dolphins", "phins": "dolphins", "boys": "cowboys", "buccos": "pirates", "dbacks": "diamondbacks",
-    "backs": "diamondbacks", "halos": "angels", "skins": "redskins", "vikes": "vikings", "bravos": "braves",
-    "griz": "grizzlies", "wiz": "wizards", "pack": "packers",
-    # one place spelled two ways
-    "st": "saint", "ste": "sainte", "mt": "mount", "ft": "fort", "n": "north", "s": "south", "e": "east", "w": "west",
-}
-_SHORT_SPELLINGS = tuple(
-    (re.compile(rf"\b{short}$", re.IGNORECASE), full)
-    for short, full in (("A's", "Athletics"), ("O's", "Orioles"), ("M's", "Mariners"), ("D-?backs", "Diamondbacks"))
-)
-# Fans' words that more than one club answers to, with the clubs that do.
-_SLANG = {
-    "sox": ("sox red", "sox white"),
-    "bolts": ("chargers", "lightning"),
-    "birds": ("eagles", "falcons", "ravens", "cardinals", "seahawks", "orioles", "jays"),
-    "bombers": ("yankees",),
-}
-_SINGULAR_NICKNAMES = frozenset({
-    "heat", "magic", "jazz", "thunder", "wild", "avalanche", "lightning", "kraken", "mammoth",
-})
-# Places that end as a plural nickname does.
-_PLACES_IN_S = frozenset({
-    "angeles", "orleans", "minneapolis", "indianapolis", "annapolis", "dallas", "vegas", "louis", "memphis",
-    "texas", "kansas", "arkansas", "illinois", "massachusetts", "paris", "athens", "columbus", "states", "cities",
-    "falls", "springs", "rapids", "heights", "hills", "plains", "lakes", "rivers", "islands", "pines", "oaks",
-    "shores", "woods", "fields", "gardens", "meadows", "sands", "keys", "waters", "bluffs", "corners", "mills",
-    "parks", "gates", "bridges", "wells", "cross", "moines", "cruces", "christi", "wales", "cyprus", "honduras",
-})
-# A title that names a league gets the league as its alias, whichever club it is about.
-_LEAGUE_ALIASES = frozenset({"nfl", "nba", "mlb", "nhl"})
-
-
-def _without_article(name):
-    """"the Comets" is the bare nickname, not a longer name."""
-    return re.sub(r"^\s*the\s+(?=\S)", "", name, flags=re.IGNORECASE)
-
-
-def _is_ambiguous(name, alias):
-    primary = _subject_name(name)
-    return primary in _AMBIGUOUS_SPELLINGS or (
-        primary != alias and len(_name_words(_without_article(name))) < 2
-    )
-
-
-def _alias_role(member):
-    """Resolve identity, not the raw alias: "same", "clue" or None.
-
-    The atomizer aliases the first name it recognizes in a title, which may
-    be a league, opponent, city or topic. "same" names the primary itself.
-    "clue" is a possible name for it: exclude on it, never link on it. None
-    names something else. Generated ent_ phrases are always clues, since a
-    nickname and a venue look alike there.
-    """
-    alias = _subject_name(member.get("alias_subject_id"))
-    if alias in ("", "unknown"):
-        return None
-    name = str(member.get("primary_entity") or "")
-    primary = _subject_name(name)
-    if primary in _NO_SUBJECT:
-        return "clue"
-    if alias == primary:
-        return "same"
-    if alias not in _KNOWN_ALIASES:
-        return "clue"
-    spellings, names = _KNOWN_ALIASES[alias]
-    if _spelling_key(name) in spellings:
-        return "clue" if _is_ambiguous(name, alias) else "same"
-    # "Lakers" and "Donald J. Trump" may be the canonical subject. A shared
-    # one-word nickname ("Valley Eagles") is not evidence of that.
-    words, canon = _name_words(name), names[0]
-    shortened = words and any(words <= n for n in names)
-    extended = len(canon) > 1 and canon <= words and alias not in _SHARED_ALIASES
-    return "clue" if shortened or extended else None
-
-
-def _link_keys(member):
-    """The only keys that may claim two members share a subject."""
-    name = _without_article(str(member.get("primary_entity") or ""))
-    primary = _subject_name(name)
-    # One letter names nothing by itself: C, C++ and C# are three languages.
-    if not primary or primary in _NO_SUBJECT or primary in _SHARED_NICKNAMES:
-        return set()
-    # The key drops every sign and folds "ß". One that is part of a name ("Tarn+", a
-    # "$" token) has to stay, or it links to the name without it.
-    if signs := "".join(re.findall(r"[+#$!@*\u00df\u1e9e]", name)):
-        return {primary + signs}
-    if len(primary) < 2:
-        return set()
-    alias = _subject_name(member.get("alias_subject_id"))
-    # A generated alias only repeats the words. A listed one says who they mean.
-    if _alias_role(member) == "same" and (
-        alias in _KNOWN_ALIASES or not _may_be_a_club(member, alias) or _club_nickname(name)
-    ):
-        return {primary, alias}
-    if alias == primary and _may_be_a_club(member, alias):
-        return set()
-    if _may_be_a_club(member, alias) and not _club_nickname(name):
-        # "Comets" or "New Pell" in a basketball title and in a hockey title are two
-        # clubs. Half a club's name links only beside the same alias, never without one.
-        return set() if alias in ("", "unknown") else {f"{primary}@{alias}"}
-    return {primary}
-
-
-# The entity type is the extractor's own word: "team", "sports_team", "politician".
-_CLUB_KIND = re.compile(r"team|club|franchise")
-_NOT_A_CLUB = re.compile(
-    r"person|people|human|politician|athlete|player|coach|artist|actor|actress|musician|singer|celebrity|"
-    r"author|director|executive|company|corporation|business|brand|product|film|movie|album|song|show|topic"
-)
-
-
-def _may_be_a_club(member, alias):
-    kind = _norm_entity(member.get("primary_entity_type"))
-    return bool(_CLUB_KIND.search(kind)) or (alias in _LEAGUE_ALIASES and not _NOT_A_CLUB.search(kind))
-
-
-def _club_words(name):
-    """A club's place and nickname, spelled out: ("New Pell", "A's") is [New, Pell], athletics.
-
-    Either half can be missing. A name with no nickname is all place.
-    """
-    text = _without_article(name).replace("\u2019", "'").strip()
-    for short, full in _SHORT_SPELLINGS:
-        text = short.sub(full, text)
-    words = re.findall(r"[^\W_]+", text)
-    if not words:
-        return [], None
-    place, last = words[:-1], words[-1].casefold()
-    last = _OTHER_FORMS.get(last, last)
-    if last == "sox" and place and place[-1].casefold() in ("red", "white"):
-        # "sox red" is no short form of "reds".
-        return place[:-1], f"sox {place[-1].casefold()}"
-    plural = last.endswith("s") and last not in _PLACES_IN_S and len(last) >= 4
-    if last in _SLANG or plural or last in _SINGULAR_NICKNAMES:
-        return place, last
-    return words, None
-
-
-def _cut(word):
-    return word.isupper() and len(word) < 4
-
-
-def _club_nickname(name):
-    """The nickname that ends a club's full name, or None when the name is not full.
-
-    Clubs are plural but for a few. A name that ends any other way is taken for the
-    place alone, which another club or another sport can share. A nickname alone, a
-    place cut to its initials and fans' slang are not full either.
-    """
-    place, nickname = _club_words(name)
-    return None if not place or nickname in _SLANG or any(map(_cut, place)) else nickname
-
-
-def _one_nickname(a, b):
-    """Whether one nickname may be the other cut short: Mavs, Timberwolves and Wolves."""
-    if a in _SLANG or b in _SLANG:
-        return a == b or a in _SLANG.get(b, ()) or b in _SLANG.get(a, ())
-    short, long = sorted((a, b), key=len)
-    stem = short.removesuffix("s")
-    return short == long or (len(stem) >= 3 and long.startswith(stem)) or (
-        len(short) >= 5 and long.endswith(short)
-    )
-
-
-def _readings(member, other=None):
-    """The names a member may go by beside another: a listed code spelled out, or as it stands.
-
-    A code is a club's only for a subject that can be a club: AZ the company is no club.
-    It may be neither ("POR" beside "Portugal"), so it is also read as it stands, unless
-    the other name is a club or a place on the same list.
-    """
-    name = _without_article(str(member.get("primary_entity") or ""))
-    if _NOT_A_CLUB.search(_norm_entity(member.get("primary_entity_type"))):
-        return [name]
-    spelled = clubs_for(name, _subject_name(member.get("alias_subject_id")))
-    if not spelled or other is None:
-        return [*spelled, name]
-    beside = _without_article(str(other.get("primary_entity") or ""))
-    place, nickname = _club_words(beside)
-    same = [n for n in NICKNAMES if nickname and _one_nickname(_club_words(n)[1], nickname)]
-    # Beside "the Lakers", PHX need not be read as Phoenix: no Lakers play there.
-    if same and not place:
-        spelled = [s for s in spelled if s.casefold() in CLUBS or any(plays_in(n, s) for n in same)]
-    return spelled if same or is_listed(beside) else [*spelled, name]
-
-
-def _code_for(code, name):
-    """Whether a code on no list can stand for a name.
-
-    Its letters have to run through the name in order, from the same first one. Two codes
-    are compared by the first letter alone, since one club has several.
-    """
-    if len(name) == 1 and _cut(name[0]):
-        return code[0].casefold() == name[0][0].casefold()
-    letters = iter("".join(name).casefold())
-    initials = "".join(w if _cut(w) else w[0] for w in name).casefold()
-    code = code.casefold()
-    return code.startswith(initials) or (
-        code[0] == name[0][0].casefold() and all(ch in letters for ch in code)
-    )
-
-
-def _one_club(a, b):
-    """Two spellings that may be one club, however much of either name is there.
-
-    What both give has to agree: related nicknames, and places by their words or codes.
-    A person is never a club: "Tessa J. Brooks" has no place code and no nickname.
-    """
-    if any(_NOT_A_CLUB.search(_norm_entity(m.get("primary_entity_type"))) for m in (a, b)):
-        return False
-    clubs = [_may_be_a_club(m, _subject_name(m.get("alias_subject_id"))) for m in (a, b)]
-    return any(_one_club_name(x, y, clubs) for x in _readings(a, b) for y in _readings(b, a))
-
-
-def _one_club_name(a, b, clubs):
-    (place_a, nick_a), (place_b, nick_b) = _club_words(a), _club_words(b)
-    one, two = (Counter(w.casefold() for w in place) for place in (place_a, place_b))
-    if nick_a and nick_b:
-        if not _one_nickname(nick_a, nick_b):
-            return False
-        # A missing place or a code ("NP", "CLE") cannot tell related nicknames apart.
-        coded = any(map(_cut, (*place_a, *place_b)))
-        return coded or not one - two or not two - one
-    if all(clubs) and bool(nick_a) != bool(nick_b) and not (place_a and place_b):
-        return True  # "New Pell" and "the Foxes" share nothing to tell them apart by
-    if not any(clubs):
-        return False
-    for place, nick, other in ((place_a, nick_a, place_b), (place_b, nick_b, place_a)):
-        if place and not nick and len(other) == 1 and _cut(other[0]) and _code_for(other[0], place):
-            return True  # "New Pell" and "NP Foxes"
-    # One of them may be a code and nothing else, for the place or for the whole name.
-    whole = [re.findall(r"[^\W_]+", name) for name in (a, b)]
-    return any(
-        len(whole[i]) == 1 and _cut(whole[i][0]) and whole[1 - i] and _code_for(whole[i][0], whole[1 - i])
-        for i in (0, 1)
-    )
-
-
-def _story(member):
-    """The story a member may not share with another member of its card.
-
-    The stored cluster is also the split between development and sealed rows, so it
-    joins on any shared alias and every market that names one league is one cluster.
-    That keeps the split safe and is left alone. Inside such a cluster two clubs are
-    two stories, told apart by the nickname that ends a full name: no two clubs of one
-    of these leagues share it, however the place before it is spelled. A name that is
-    only a place or only a nickname could be the other club, so it stays in the
-    league's story.
-    """
-    cluster = member.get("story_cluster_id")
-    if not cluster or _subject_name(member.get("alias_subject_id")) not in _LEAGUE_ALIASES:
-        return cluster
-    name = _readings(member)[0]
-    nickname = _club_nickname(name)
-    if _club_words(name) == ([], "athletics"):
-        nickname = "athletics"  # the one club of these leagues that goes by one word
-    return f"{cluster}|{nickname}" if nickname else cluster
-
-
 def subject_tokens(member: dict[str, Any]) -> frozenset[str]:
     """Bind both the warehouse alias and normalized display spelling.
 
     A punctuation variant cannot create another contender or get another
     exposure. The display name remains useful when either alias is missing.
-    For exclusion only: a shared token is never a factual link (_link_keys).
     """
     cluster = member.get("_screen_cluster")
     extra = frozenset({"entity_cluster:" + cluster}) if cluster else frozenset()
     return extra | frozenset(
         token
         for key in ("alias_subject_id", "primary_entity")
-        if key == "primary_entity" or _alias_role(member)
         for token in subject_keys(member.get(key)) if token != "unknown"
     )
 
 
 def _subject(member):
-    return _subject_name(member.get("alias_subject_id" if _alias_role(member) else "primary_entity"))
-
-
-def _bare_words(name):
-    name = unicodedata.normalize("NFKD", name)
-    if _subject_name(name) in _NO_SUBJECT:
-        return Counter()
-    bare = "".join(ch for ch in name if not unicodedata.combining(ch))
-    return Counter(_OTHER_FORMS.get(w, w) for w in re.findall(r"[^\W_]+", bare.casefold()))
-
-
-def _may_shorten(words, other):
-    """Every word begins a different word of the other name: "Mavs", "Steph Tarn"."""
-    left = list(other.elements())
-    for word in words.elements():
-        stem = word.removesuffix("s") if len(word) > 3 else word
-        match = next((w for w in left if w == word or (len(stem) >= 3 and w.startswith(stem))), None)
-        if match is None:
-            return False
-        left.remove(match)
-    return True
+    return _subject_name(member.get("alias_subject_id")) or _subject_name(member.get("primary_entity"))
 
 
 def _distinct_subjects(members):
-    """No shared token, and no name that may be the short form of another's.
-
-    "Mavericks" and "Dallas Mavericks", or one name with and without its accents, may be
-    one subject. That is enough to keep them apart from each other. It links nothing.
-    """
-    members = list(members)
-    if any(_one_club(a, b) for i, a in enumerate(members) for b in members[:i]):
-        return False
-    for i, a in enumerate(members):
-        for b in members[:i]:
-            if subject_tokens(a) & subject_tokens(b):
-                return False
-            # A listed code is compared as the club it is: ORL does not begin New Orleans.
-            ours, theirs = (
-                [words for words in map(_bare_words, _readings(m, o)) if words] for m, o in ((a, b), (b, a))
-            )
-            if any(_may_shorten(x, y) or _may_shorten(y, x) for x in ours for y in theirs):
-                return False
+    seen = set()
+    for m in members:
+        tokens = subject_tokens(m)
+        if seen & tokens:
+            return False
+        seen.update(tokens)
     return True
 
 
@@ -815,14 +467,9 @@ def forbidden_pair(
     if ent_a and ent_b and ent_a == ent_b:
         return True, "same_entailment_ladder"
 
-    sc_a, sc_b = _story(a), _story(b)
+    sc_a = a.get("story_cluster_id")
+    sc_b = b.get("story_cluster_id")
     if sc_a and sc_b and sc_a == sc_b:
-        return True, "same_story_cluster"
-    # Inside one stored cluster both names have to be full, with unrelated nicknames.
-    cluster = a.get("story_cluster_id")
-    if cluster and cluster == b.get("story_cluster_id") and (
-        cluster in (sc_a, sc_b) or _one_nickname(sc_a.split("|")[-1], sc_b.split("|")[-1])
-    ):
         return True, "same_story_cluster"
 
     pg_a = a.get("parent_group_id")
@@ -1881,7 +1528,7 @@ def _dense_neighbors(atoms, *, contrast=False, stable=True, lexical=True):
                 for j, b in enumerate(ordered)
                 if j not in blocked
                 and b["predicate_family"] != a["predicate_family"]
-                and _story(b) != _story(a)
+                and b["story_cluster_id"] != a["story_cluster_id"]
                 and (not words or _set_jaccard(anchor_words, words[j]) <= _LEXICAL_LIMIT)
                 and (
                     not contrast
@@ -1901,7 +1548,7 @@ def _dense_neighbors(atoms, *, contrast=False, stable=True, lexical=True):
     mat = np.asarray([a["_vector"] for a in ordered], dtype=np.float32)
     mat /= np.linalg.norm(mat, axis=1, keepdims=True)
     predicates = np.unique([a["predicate_family"] for a in ordered], return_inverse=True)[1]
-    stories = np.unique([_story(a) for a in ordered], return_inverse=True)[1]
+    stories = np.unique([a["story_cluster_id"] for a in ordered], return_inverse=True)[1]
     if contrast:
         price = np.array([round(_atom_prob(a), 4) for a in ordered])
         stakes = np.array([_atom_stakes(a) for a in ordered])
@@ -1963,7 +1610,9 @@ def _civic_key(value):
 def _indices_for(a):
     # Extra name variants are conservative exclusions. A possible alias
     # alone cannot supply the positive link for a shared-person question.
-    entities = sorted(_link_keys(a))
+    entities = sorted({
+        _subject_name(a.get(field)) for field in ("alias_subject_id", "primary_entity")
+    } - {"", "unknown"})
     pred, horizon = a["predicate_family"], a["horizon_bucket"]
     if pred not in _PREDICATE_G1_BLOCKLIST:
         yield "G1_parallel_family", (pred, a["life_domain"], horizon, a["polarity"])
@@ -2079,9 +1728,7 @@ def _conflict_runs(generator, bucket, *, skip_linked=False):
     if generator == "G3_civic_collision" or generator.startswith("G5"):
         fields.append("life_domain")
     n = len(bucket)
-    columns = [
-        [_story(row) if field == "story_cluster_id" else row.get(field) for row in bucket] for field in fields
-    ]
+    columns = [[row.get(field) for row in bucket] for field in fields]
     if skip_linked and generator.startswith("G5"):
         # G5 cannot reuse a G3 place or a G4 numerical relation. Match
         # the admission keys exactly, including their missing-value rules.
@@ -2767,7 +2414,8 @@ def _legacy_candidates(rep_atoms, atom_map, single_scores, g6_proposals):
         pred = (a.get("predicate_family") or "").strip()
         if pred:
             idx_predicate[pred].append(a)
-        for ent in sorted(_link_keys(a)):
+        ent = _subject_name(a.get("primary_entity"))
+        if ent:
             idx_entity[ent].append(a)
         ga = a.get("geo_anchor")
         gs = a.get("geo_state")
