@@ -121,6 +121,8 @@ interface Drawn {
   tags?: AdTags;
   /** This tab was shown a version by its link, so nothing more of it counts. */
   out?: boolean;
+  /** Not in this test any more that day, and not drawn for it again. What it counted stays counted. */
+  left?: boolean;
 }
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -204,10 +206,12 @@ export function drawVersion(test: string, versions: readonly string[], round: st
   keep();
 }
 
-/** From here on this tab is in that test no more. What it counted before stays counted. */
-export function leaveTest(test: string): void {
-  if (typeof window === "undefined" || !all()[test]) return;
-  delete all()[test];
+/** Keeps this tab out of a test for the day, whether or not it had drawn a version of it. */
+export function leaveTest(test: string, round: string): void {
+  if (typeof window === "undefined") return;
+  const mine = all();
+  const before = mine[test]?.round === round ? mine[test] : { round, version: "a", owed: [], told: [] };
+  mine[test] = { ...before, left: true };
   keep();
 }
 
@@ -223,7 +227,7 @@ export function versionOf<V extends string>(test: string, versions: readonly V[]
 /** The version this visit drew, if it counts. Null for one that was shown a version by its link. */
 export function countedVersion(test: string, round: string): string | null {
   const mine = all()[test];
-  return mine?.round === round && !mine.out ? mine.version : null;
+  return mine?.round === round && !mine.out && !mine.left ? mine.version : null;
 }
 
 export const cardOneVersion = (round: string): CardOneVersion => versionOf(CARD_ONE_TEST, CARD_ONE_VERSIONS, round);
@@ -235,7 +239,7 @@ const counted = (one: Drawn, step: string): boolean => one.told.includes(step) |
 export function cardOneNudge(round: string): CardOneNudgeVersion | null {
   if (typeof window === "undefined") return null;
   const mine = all()[CARD_ONE_NUDGE_TEST];
-  if (mine?.round !== round || answered === round || counted(mine, "card_1")) return null;
+  if (mine?.round !== round || mine.left || answered === round || counted(mine, "card_1")) return null;
   return versionOf(CARD_ONE_NUDGE_TEST, CARD_ONE_NUDGE_VERSIONS, round);
 }
 export const surpriseSendVersion = (round: string): SurpriseSendVersion =>
@@ -260,7 +264,7 @@ export function countVersionStep(step: string, round: string, tags: AdTags): voi
     utm_content: tags.utm_content,
   };
   for (const [test, one] of rows) {
-    if (counted(one, step)) continue;
+    if (one.left || counted(one, step)) continue;
     one.tags ??= first;
     one.owed.push(step);
     keep();

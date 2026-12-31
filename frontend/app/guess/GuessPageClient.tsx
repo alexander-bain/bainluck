@@ -217,7 +217,11 @@ export default function GuessPage({
       const answeredInAd = fromPaidAd && adPickMarked(resp.pack.id, window.location.search);
       if (newAdGame) drawVersion(SURPRISE_SEND_TEST, SURPRISE_SEND_VERSIONS, resp.pack.id);
       if (newAdGame && openerName) drawVersion(OPENER_SEND_TEST, OPENER_SEND_VERSIONS, resp.pack.id);
-      if (newAdGame && !sideTapped && (openerName || (resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0])))) {
+      // This tab may have waited on the ad's question before, on a link with no pick. That question is
+      // answered now, so the day's card 1 is another card, and no part of the nudge's test. The same goes
+      // for a later visit from that ad.
+      if (picked !== null) leaveTest(CARD_ONE_NUDGE_TEST, resp.pack.id);
+      if (newAdGame && !sideTapped && !answeredInAd && (openerName || (resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0])))) {
         drawVersion(CARD_ONE_NUDGE_TEST, CARD_ONE_NUDGE_VERSIONS, resp.pack.id);
       }
       if (newAdGame && !params.has("opener") && !sideTapped && resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0])) {
@@ -228,9 +232,6 @@ export default function GuessPage({
       } else if (fromPaidAd) {
         resumeVersions();
       }
-      // This tab may have waited on the ad's question before, on a link with no pick. That question is
-      // answered now, so the day's card 1 is another card, and no part of the nudge's test.
-      if (picked !== null) leaveTest(CARD_ONE_NUDGE_TEST);
       const openerAnswer = askedOpener ? adOpenerAnswer(askedOpener.name) : null;
       const search = answeredInAd
         ? inAdSearch(window.location.search)

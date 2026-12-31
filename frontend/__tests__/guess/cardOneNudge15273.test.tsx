@@ -212,26 +212,55 @@ describe("#15273: a nudge on an ad visitor's first card", () => {
     expect(steps()).toEqual([]);
   });
 
-  it("is over for a tab that comes back with the ad's question answered in the ad", async () => {
-    draw(0.9);
-    await open(`${AD}&opener=boston`);
-    await pass(NUDGE_AFTER_MS + 100);
-    expect(steps()).toEqual(["b:landing", "b:nudge_due"]);
-    await act(async () => root?.unmount());
-    resetAdPickForTests();
-    resetVersionsForTests();
-    resetDailyFunnelAttributionForTests();
+  describe("once the ad's question was answered in the ad", () => {
+    const PLAIN = `${AD}&opener=boston`;
+    const PICKED = `${PLAIN}&pick=side-1&over=side-2`;
+    /** The same browser on another link. `newTab` forgets what the tab kept. */
+    const goTo = async (address: string, newTab = false) => {
+      await act(async () => root?.unmount());
+      if (newTab) window.sessionStorage.clear();
+      resetAdPickForTests();
+      resetVersionsForTests();
+      resetDailyFunnelAttributionForTests();
+      await open(address);
+    };
+    const answersCardOneAfterTheWait = async () => {
+      expect(find("card")).not.toBeNull();
+      await pass(NUDGE_AFTER_MS + 100);
+      expect(moving()).toBe(0);
+      await tap("tap-0");
+      expect(find("reveal")).not.toBeNull();
+    };
 
-    // The same tab, now on the link of the side they tapped. The day's card 1 is another question.
-    await open(`${AD}&opener=boston&pick=side-1&over=side-2`);
-    expect(find("ad-opener-answered")).not.toBeNull();
-    await tap("ad-opener-play");
-    await pass(NUDGE_AFTER_MS + 100);
-    expect(find("card")).not.toBeNull();
-    expect(moving()).toBe(0);
-    await tap("tap-0");
-    expect(find("reveal")).not.toBeNull();
-    expect(steps()).toEqual(["b:landing", "b:nudge_due"]);
+    it("is over for a tab that had waited on that question", async () => {
+      draw(0.9);
+      await open(PLAIN);
+      await pass(NUDGE_AFTER_MS + 100);
+      await goTo(PICKED);
+      expect(find("ad-opener-answered")).not.toBeNull();
+      await tap("ad-opener-play");
+      await answersCardOneAfterTheWait();
+      expect(steps()).toEqual(["b:landing", "b:nudge_due"]);
+    });
+
+    it("doesn't draw that tab again when it opens the ad's plain link", async () => {
+      draw(0.9);
+      await open(PLAIN);
+      await pass(NUDGE_AFTER_MS + 100);
+      await goTo(PICKED);
+      draw(0);
+      await goTo(PLAIN);
+      await answersCardOneAfterTheWait();
+      expect(steps()).toEqual(["b:landing", "b:nudge_due"]);
+    });
+
+    it.each([["the same tab", false], ["a new tab", true]] as const)("never draws a visitor who began with the pick, in %s", async (_, newTab) => {
+      draw(0.9);
+      await open(PICKED);
+      await goTo(PLAIN, newTab);
+      await answersCardOneAfterTheWait();
+      expect(steps()).toEqual([]);
+    });
   });
 
   it("waits for someone who has left for another app", async () => {
