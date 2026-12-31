@@ -197,6 +197,16 @@ describe("#15273: the crowd is the rival after card 10", () => {
       expect(text("bots-headline")).toBe("Fable beat you today.");
     }
     expect(saved).toHaveLength(1);
+
+    // A new tab: this browser's own storage stays, and the version went with the old tab.
+    const address = `${window.location.pathname}${window.location.search}`;
+    await act(async () => root?.unmount());
+    window.sessionStorage.clear();
+    resetVersionsForTests();
+    await open(address);
+    await settle(() => find("bots-headline") !== null);
+    expect(text("bots-headline")).toBe("Fable beat you today.");
+    expect(window.localStorage.getItem(BOTS_RECORD_STORE)).toBeNull();
   });
 
   test.each([
