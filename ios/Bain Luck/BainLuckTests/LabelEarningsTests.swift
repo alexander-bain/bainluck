@@ -300,17 +300,154 @@ final class LabelEarningsTests: XCTestCase {
         }
     }
 
-    func testHelperDisplayNameAndNavigationTitleRules() {
+    func testHelperDisplayNameAndNavigationTitleRules() throws {
         XCTAssertEqual(LabelProgressPanel.displayHelperName("Maya Lin · 1428"), "Maya Lin")
         XCTAssertEqual(LabelProgressPanel.displayHelperName("Devon Park · 9"), "Devon Park")
         XCTAssertEqual(LabelProgressPanel.displayHelperName("Reviewer 1042"), "Helper")
+        XCTAssertEqual(LabelProgressPanel.displayHelperName(" · 1428"), "Helper")
+        XCTAssertEqual(LabelProgressPanel.displayHelperName("   "), "Helper")
         XCTAssertEqual(LabelProgressPanel.displayHelperName("Maya Lin"), "Maya Lin")
         XCTAssertEqual(LabelProgressPanel.displayHelperName("Team 2027"), "Team 2027")
         XCTAssertEqual(LabelProgressPanel.displayHelperName("Maya · 2026 Review"), "Maya · 2026 Review")
 
+        func row(_ label: String) throws -> LabelReviewProgress.Summary {
+            try decode([
+                "label": label,
+                "facts": ["correct": 1, "total": 2],
+                "consistency": ["correct": 1, "total": 1],
+                "pending": 0,
+                "held": 0,
+                "effects": [],
+            ])
+        }
+
+        // Distinct names stay clean.
+        XCTAssertEqual(
+            LabelProgressPanel.displayHelperNames(for: [try row("Maya Lin · 1428"), try row("Devon Park · 1903")]),
+            ["Maya Lin", "Devon Park"]
+        )
+        // Duplicate display names stay strictly distinct without exposing raw numeric user IDs.
+        XCTAssertEqual(
+            LabelProgressPanel.displayHelperNames(for: [try row("Maya Lin · 1428"), try row("Maya Lin · 1903")]),
+            ["Maya Lin (1)", "Maya Lin (2)"]
+        )
+        // Both blank after stripping IDs.
+        XCTAssertEqual(
+            LabelProgressPanel.displayHelperNames(for: [try row(" · 1428"), try row(" · 1903")]),
+            ["Helper 1", "Helper 2"]
+        )
+        // One blank / Reviewer + one literal "Helper".
+        XCTAssertEqual(
+            LabelProgressPanel.displayHelperNames(for: [try row("Reviewer 1428"), try row("Helper · 1903")]),
+            ["Helper 1", "Helper 2"]
+        )
+        // Literal "Helper 1" alongside two blank reviewers still stays strictly unique.
+        let mixed = LabelProgressPanel.displayHelperNames(for: [
+            try row("Helper 1"),
+            try row("Reviewer 101"),
+            try row("Reviewer 202"),
+        ])
+        XCTAssertEqual(Set(mixed).count, 3)
+        XCTAssertFalse(mixed.joined(separator: " ").contains("101"))
+        XCTAssertFalse(mixed.joined(separator: " ").contains("202"))
+
         XCTAssertEqual(LabelProgressPanel.navigationTitle(owner: true, local: false), "Helper progress")
         XCTAssertEqual(LabelProgressPanel.navigationTitle(owner: false, local: false), "Your progress")
         XCTAssertEqual(LabelProgressPanel.navigationTitle(owner: false, local: true), "Practice progress")
+    }
+
+    func testDuplicateHelpersStayDistinctAndCollapsedPendingEditsKeepSaveAndDiscardVisible() async throws {
+        // 1. Duplicate display names render distinct headers with zero raw numeric IDs.
+        let editor: [String: Any] = [
+            "revision": token(),
+            "kinds": [["key": "triage", "label": "Discover review"], ["key": "compare", "label": "Compare pair"]],
+            "values": NSNull(),
+        ]
+        let d1: [String: Any] = ["label": "Maya Lin · 1428", "facts": ["correct": 18, "total": 20], "consistency": ["correct": 9, "total": 10], "pending": 2, "held": 0, "effects": []]
+        let d2: [String: Any] = ["label": "Maya Lin · 1903", "facts": ["correct": 15, "total": 20], "consistency": ["correct": 8, "total": 10], "pending": 1, "held": 0, "effects": []]
+        let d3: [String: Any] = ["label": "Reviewer 5555", "facts": ["correct": 10, "total": 12], "consistency": ["correct": 4, "total": 5], "pending": 0, "held": 0, "effects": []]
+        let d4: [String: Any] = ["label": "Helper · 6666", "facts": ["correct": 9, "total": 12], "consistency": ["correct": 3, "total": 5], "pending": 0, "held": 0, "effects": []]
+        let dupSnap: LabelReviewProgress = try decode(["personal": d1, "helpers": [d1, d2, d3, d4], "plan_editor": editor])
+        let model = LabelProgressModel(owner: true, read: { dupSnap })
+        await model.refresh()
+
+        func ocrHosted<V: View>(_ view: V, height: CGFloat) throws -> String {
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: height)
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let win = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            win.frame = bounds
+            win.overrideUserInterfaceStyle = .light
+            let hc = UIHostingController(
+                rootView: view
+                    .environment(\.colorScheme, .light)
+                    .environment(\.scenePhase, .active)
+                    .frame(width: 390, height: height)
+            )
+            hc.view.frame = bounds
+            win.rootViewController = hc
+            win.makeKeyAndVisible()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+            hc.view.layoutIfNeeded()
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 2.0
+            let img = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
+                hc.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
+            }
+            win.isHidden = true
+            win.rootViewController = nil
+            let cg = try XCTUnwrap(img.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.recognitionLanguages = ["en-US"]
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " | ")
+        }
+
+        let dupOCR = try ocrHosted(LabelProgressDetails(owner: true, local: false, model: model), height: 1400)
+        XCTAssertTrue(dupOCR.contains("Maya Lin (1)"), "Missing Maya Lin (1): \(dupOCR)")
+        XCTAssertTrue(dupOCR.contains("Maya Lin (2)"), "Missing Maya Lin (2): \(dupOCR)")
+        XCTAssertTrue(dupOCR.contains("Helper 1"), "Missing Helper 1: \(dupOCR)")
+        XCTAssertTrue(dupOCR.contains("Helper 2"), "Missing Helper 2: \(dupOCR)")
+        for leaked in ["1428", "1903", "5555", "6666"] {
+            XCTAssertFalse(dupOCR.contains(leaked), "Raw numeric user ID \(leaked) leaked: \(dupOCR)")
+        }
+
+        // 2. Collapsed form with a pending valid edit keeps Save and Discard visible.
+        let validPlan = LabelPlan(
+            rates: ["triage": "0.05", "compare": "0.05"],
+            dailyCap: "25.00",
+            catchBonus: "0.25",
+            minimumChecks: "10",
+            recentChecks: "20",
+            zeroPercent: "50",
+            fullPercent: "85",
+            startDay: "2027-01-01"
+        )
+        let kinds = [
+            LabelPlanOffer.Kind(key: "triage", label: "Discover review"),
+            LabelPlanOffer.Kind(key: "compare", label: "Compare pair"),
+        ]
+        let collapsedOCR = try ocrHosted(
+            NavigationStack {
+                Form {
+                    Section("Shared settings") {
+                        LabelPlanForm(
+                            values: .constant(validPlan),
+                            kinds: kinds,
+                            configured: false,
+                            changed: true,
+                            initiallyExpanded: false,
+                            discard: {},
+                            save: {}
+                        )
+                    }
+                }
+            },
+            height: 420
+        )
+        XCTAssertTrue(collapsedOCR.contains("Unsaved changes"), "Missing Unsaved changes subtitle: \(collapsedOCR)")
+        XCTAssertTrue(collapsedOCR.contains("Save"), "Collapsed pending edit must keep Save visible: \(collapsedOCR)")
+        XCTAssertTrue(collapsedOCR.contains("Discard"), "Collapsed pending edit must keep Discard visible: \(collapsedOCR)")
     }
 
     func testOwnerProgressSingleBannerNoNumericIdsAndRatesFormPolish() async throws {
