@@ -200,6 +200,9 @@ struct DailyGameBotsCard15273: View {
             )
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dailyGame15273.botsCard")
+            .onChange(of: pack.id) { _, _ in
+                openBotKey = nil
+            }
         }
     }
 }

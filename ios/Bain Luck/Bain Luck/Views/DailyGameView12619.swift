@@ -43,6 +43,7 @@ struct DailyGameView12619: View {
     private let preloadedCrowd15273: Bool
     private let preloadedBots15273: Bool
     private let preloadedLivePulse15273: Bool
+    private let preloadedDay15273: String?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.followManager295A) private var followManager
@@ -90,6 +91,9 @@ struct DailyGameView12619: View {
     @State private var crowd15273: DailyGameCrowd15273?
     @State private var bots15273: [DailyGameBotGame15273]
     @State private var livePulse15273: DailyGameLivePulseResponse15273?
+    @State private var crowdDay15273: String?
+    @State private var botsDay15273: String?
+    @State private var livePulseDay15273: String?
     @State private var isLoadingStatsSlot15642 = false
     @State private var sendNameAsked15642: Bool
     @State private var sendNameAskOrigin15642: SendNameAskOrigin15642?
@@ -223,12 +227,17 @@ struct DailyGameView12619: View {
         self.onConsumeFriendCardLink15273 = onConsumeFriendCardLink15273
         self.rivalsService15273 = rivalsService15273
         self.crowdSender15273 = crowdSender15273 ?? DailyGameCrowdSender15273()
+        let initialRivalsDay = vm.pack?.id ?? vm.edition?.day
         self.preloadedCrowd15273 = initialCrowd15273 != nil
         self.preloadedBots15273 = initialBots15273 != nil
         self.preloadedLivePulse15273 = initialLivePulse15273 != nil
+        self.preloadedDay15273 = initialRivalsDay
         self._crowd15273 = State(initialValue: initialCrowd15273)
         self._bots15273 = State(initialValue: initialBots15273 ?? [])
         self._livePulse15273 = State(initialValue: initialLivePulse15273)
+        self._crowdDay15273 = State(initialValue: initialCrowd15273 != nil ? initialRivalsDay : nil)
+        self._botsDay15273 = State(initialValue: initialBots15273 != nil ? initialRivalsDay : nil)
+        self._livePulseDay15273 = State(initialValue: initialLivePulse15273 != nil ? (initialLivePulse15273?.day ?? initialRivalsDay) : nil)
         self._notificationsAuthorizedState = State(initialValue: initialNotificationsAuthorized ?? false)
         self._morningReminderEnabledState = State(initialValue: initialMorningReminderEnabled ?? morningReminder.isEnabled)
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
@@ -325,6 +334,18 @@ struct DailyGameView12619: View {
                             }
                             cardRevealSection(card: card, pack: pack, reveal: reveal)
                         }
+                    }
+                    .task(id: "\(pack.id)|crowdSend10|\(reveal.cardIndex)|\(vm.isPracticeReplay)") {
+                        guard !vm.isPracticeReplay,
+                              reveal.cardIndex == DailyGameCrowd15273.cardCount - 1,
+                              let rightFirstTen = DailyGameCrowd15273.rightOfFirstTen(pack: pack, answers: vm.answers) else {
+                            return
+                        }
+                        await crowdSender15273.sendIfNeeded(
+                            day: pack.id,
+                            right: rightFirstTen,
+                            service: rivalsService15273
+                        )
                     }
                 }
 
@@ -489,6 +510,12 @@ struct DailyGameView12619: View {
                     await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: streak)
                 }
             }
+        }
+        .onChange(of: vm.pack?.id) { _, newDay in
+            resetRivalsIfDayChanged15273(to: newDay)
+        }
+        .onChange(of: vm.edition?.day) { _, _ in
+            resetRivalsIfDayChanged15273(to: vm.pack?.id ?? vm.edition?.day)
         }
         .onChange(of: vm.currentIndex) { _, _ in
             displayedFriendCardLink15273 = nil
@@ -1924,31 +1951,44 @@ struct DailyGameView12619: View {
             if stepIndex == 1,
                completedCards == DailyGameCrowd15273.cardCount,
                let rightFirstTen = DailyGameCrowd15273.rightOfFirstTen(pack: pack, answers: vm.answers) {
-                Group {
-                    if let crowd = crowd15273 {
-                        DailyGameCrowdCard15273(
-                            right: rightFirstTen,
-                            totalCards: pack.cards.count,
-                            crowd: crowd,
-                            bots: bots15273
-                        )
-                    }
+                let activeCrowd = (crowdDay15273 == pack.id) ? crowd15273 : nil
+                let activeBots = (botsDay15273 == pack.id) ? bots15273 : []
+                if let crowd = activeCrowd {
+                    DailyGameCrowdCard15273(
+                        right: rightFirstTen,
+                        totalCards: pack.cards.count,
+                        crowd: crowd,
+                        bots: activeBots
+                    )
                 }
-                .task(id: "\(pack.id)|crowd15273|\(rightFirstTen)") {
+                Color.clear
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+                    .task(id: "\(pack.id)|crowd15273|\(rightFirstTen)") {
+                    let requestedDay = pack.id
+                    resetRivalsIfDayChanged15273(to: requestedDay)
                     if !vm.isPracticeReplay {
                         await crowdSender15273.sendIfNeeded(
-                            day: pack.id,
+                            day: requestedDay,
                             right: rightFirstTen,
                             service: rivalsService15273
                         )
                     }
-                    if !preloadedCrowd15273 {
-                        let loadedCrowd = await rivalsService15273.fetchCrowd(day: pack.id)
-                        if !Task.isCancelled { crowd15273 = loadedCrowd }
+                    let skipPreloadedCrowd = preloadedCrowd15273 && preloadedDay15273 == requestedDay
+                    if !skipPreloadedCrowd {
+                        let loadedCrowd = await rivalsService15273.fetchCrowd(day: requestedDay)
+                        if !Task.isCancelled, vm.pack?.id == requestedDay {
+                            crowd15273 = loadedCrowd
+                            crowdDay15273 = requestedDay
+                        }
                     }
-                    if !preloadedBots15273 && bots15273.isEmpty {
+                    let skipPreloadedBots = preloadedBots15273 && preloadedDay15273 == requestedDay
+                    if !skipPreloadedBots && (botsDay15273 != requestedDay || bots15273.isEmpty) {
                         let loadedBots = await rivalsService15273.fetchBots(pack: pack)
-                        if !Task.isCancelled { bots15273 = loadedBots }
+                        if !Task.isCancelled, vm.pack?.id == requestedDay {
+                            bots15273 = loadedBots
+                            botsDay15273 = requestedDay
+                        }
                     }
                 }
             }
@@ -2497,12 +2537,14 @@ struct DailyGameView12619: View {
                 winnerCrownOfferCard640A
             }
 
-            if !bots15273.isEmpty {
+            let activeFinishedBots = (botsDay15273 == pack.id) ? bots15273 : []
+            if !activeFinishedBots.isEmpty {
                 DailyGameBotsCard15273(
                     pack: pack,
                     mine: vm.totalPoints,
-                    bots: bots15273
+                    bots: activeFinishedBots
                 )
+                .id(pack.id)
             }
 
             // 4. Your 15 cards (`#15642` Slice 2: 3 visible + Show all 15 + thumbs + market tap-through).
@@ -2512,7 +2554,10 @@ struct DailyGameView12619: View {
             statsSlotSlot15642(pack: pack)
 
             // 4c. Watch your live calls tomorrow (Beat 4 live-pulse, #15273).
-            if let pulse = livePulse15273, !pulse.displayItems.isEmpty {
+            if let pulse = livePulse15273,
+               livePulseDay15273 == pack.id,
+               pulse.day == pack.id,
+               !pulse.displayItems.isEmpty {
                 DailyGameLiveCallsPulseCard15273(pulse: pulse) { destination in
                     switch destination {
                     case .market(let marketId):
@@ -2526,14 +2571,29 @@ struct DailyGameView12619: View {
             Color.clear
                 .frame(width: 0, height: 0)
                 .accessibilityHidden(true)
-                .task(id: "\(pack.id)|rivalsAndPulse15273") {
-                    if !preloadedBots15273 {
+                .task(id: "\(pack.id)|bots15273") {
+                    let requestedDay = pack.id
+                    resetRivalsIfDayChanged15273(to: requestedDay)
+                    let skipPreloadedBots = preloadedBots15273 && preloadedDay15273 == requestedDay
+                    if !skipPreloadedBots {
                         let loadedBots = await rivalsService15273.fetchBots(pack: pack)
-                        if !Task.isCancelled { bots15273 = loadedBots }
+                        if !Task.isCancelled, vm.pack?.id == requestedDay {
+                            bots15273 = loadedBots
+                            botsDay15273 = requestedDay
+                        }
                     }
-                    if !preloadedLivePulse15273 {
-                        let loadedPulse = await rivalsService15273.fetchLivePulse(dayPt: pack.id)
-                        if !Task.isCancelled { livePulse15273 = loadedPulse }
+                }
+                .task(id: "\(pack.id)|pulse15273") {
+                    let requestedDay = pack.id
+                    resetRivalsIfDayChanged15273(to: requestedDay)
+                    let skipPreloadedPulse = preloadedLivePulse15273 && preloadedDay15273 == requestedDay
+                    if !skipPreloadedPulse {
+                        let loadedPulse = await rivalsService15273.fetchLivePulse(dayPt: requestedDay)
+                        if !Task.isCancelled, vm.pack?.id == requestedDay {
+                            let validPulse = loadedPulse?.day == requestedDay ? loadedPulse : nil
+                            livePulse15273 = validPulse
+                            livePulseDay15273 = requestedDay
+                        }
                     }
                 }
 
@@ -4837,6 +4897,21 @@ struct DailyGameView12619: View {
             return reminderPermissionNote
         }
         return nil
+    }
+
+    private func resetRivalsIfDayChanged15273(to newDay: String?) {
+        if let crowdDay15273, crowdDay15273 != newDay {
+            crowd15273 = nil
+            self.crowdDay15273 = nil
+        }
+        if let botsDay15273, botsDay15273 != newDay {
+            bots15273 = []
+            self.botsDay15273 = nil
+        }
+        if let livePulseDay15273, livePulseDay15273 != newDay {
+            livePulse15273 = nil
+            self.livePulseDay15273 = nil
+        }
     }
 
     private func triggerComeBackReminderOptIn15642() {
