@@ -47,6 +47,7 @@ import { tintFor } from "./CardFace";
 import { buildChartData, GameChartsPair } from "./DailyBoard";
 import { BotsResult } from "./BotsResult";
 import { EditionNotices, Header } from "./DailyHeader";
+import LiveCallsPulseCard from "./LiveCallsPulseCard";
 import { AskAFriend, questionShareUrl } from "./OneQuestion";
 import { PANEL, PRIMARY, QUIET } from "./playStyles";
 import { PublicBoardPanel } from "./PublicBoardPanel";
@@ -1327,7 +1328,7 @@ export function dailyResults(daily: Daily) {
           );
         })()}
 
-        {/* Beat 4 integration slot: reserved for #17015 LiveCallsPulseCard follow-up once #16988 merges. */}
+        {!isLegacyPack && <LiveCallsPulseCard key={pack.id} dayPt={pack.id} />}
         {!isLegacyPack && SHOW_WEBSITE_GET_APP_ROW && (
           <ComeBackAskCard
             done={
