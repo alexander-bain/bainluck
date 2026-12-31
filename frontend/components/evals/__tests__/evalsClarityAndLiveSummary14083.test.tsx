@@ -94,6 +94,20 @@ describe("/evals clarity, study separation, cadence softening, and live-summary 
       expect(chip.getAttribute("data-evals-study")).toBe("true");
       expect(chip.querySelector('[data-age-amber="true"]')).toBeNull();
     }
+
+    // Completed market-understanding study is labeled honestly as repeatability.
+    const cuStudyCard = studiesGroup?.querySelector('[data-evals-study-card="cu-repeatability"]');
+    expect(cuStudyCard).not.toBeNull();
+    expect(cuStudyCard?.textContent).toContain("Market understanding repeatability");
+    expect(cuStudyCard?.textContent).not.toContain("Market understanding exam");
+
+    // Weekly coverage keeps its recurring age / amber overdue warning, while repeatability stays a study.
+    const repChip = page.querySelector('[data-testid="evals-cu-repeatability"] [data-truth-chip]');
+    expect(repChip?.getAttribute("data-evals-study")).toBe("true");
+    const covChip = page.querySelector('[data-testid="evals-cu-coverage"] [data-truth-chip]');
+    expect(covChip).not.toBeNull();
+    expect(covChip?.hasAttribute("data-evals-study")).toBe(false);
+    expect(covChip?.querySelector('[data-age-amber="true"]')).not.toBeNull();
   });
 
   it("uses plain reader English for game and market coverage", async () => {

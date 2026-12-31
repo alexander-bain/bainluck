@@ -133,7 +133,7 @@ export const PROGRAM_TOP_COPY = {
   studiesGroupHeading: "Versioned benchmark studies",
   studiesGroupLead:
     "Completed evaluations shown at their recorded version date. They measure a frozen test set rather than a live alarm.",
-  studyCuTitle: "Market understanding exam",
+  studyCuTitle: "Market understanding repeatability",
   studyMatchingTitle: "Matching and duplicate study",
   studyCardLinesTitle: "Card-lines and pairing studies",
   studyVersionedNote: "Recorded version",

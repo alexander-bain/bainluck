@@ -30,12 +30,14 @@ function CuMeasuredNoteCard({
   heading,
   truth,
   linkLabel,
+  study = false,
   children,
 }: {
   testId: string;
   heading: string;
   truth: MeasuredTruth;
   linkLabel: string;
+  study?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -46,7 +48,7 @@ function CuMeasuredNoteCard({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-caption-strong text-text-primary">{heading}</h3>
-        <TruthChip truth={truth} study />
+        <TruthChip truth={truth} study={study} />
       </div>
       <p className="text-body text-text-primary">{children}</p>
       <a
@@ -70,6 +72,7 @@ function RepeatabilityCard({ repeatability }: { repeatability: CuRepeatabilityRe
       heading={COPY.repeatabilityHeading}
       truth={truth}
       linkLabel={COPY.repeatabilityLink}
+      study
     >
       {COPY.repeatabilityBefore}{" "}
       <Figure truth={truth} value={String(repeatability.changedMarkets)}>

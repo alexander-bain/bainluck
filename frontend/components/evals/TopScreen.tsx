@@ -36,7 +36,7 @@ import {
   wholePercent,
   type CaseMark,
 } from "@/lib/evals/topScreen";
-import { issueRef, pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
+import { asOfCalendarDate, issueRef, pacificClockLabel, pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
 import { examTruth, type TwinExam } from "@/lib/evals/twinExam";
 import {
   isWatcherVerdictStale,
@@ -466,6 +466,25 @@ function formatLongOutcomes(outcomes: number): string {
   return compactOutcomeCount(outcomes) ?? String(outcomes);
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function formatPacificWindowStamp(iso: string): string {
+  const day = pacificDayLabel(iso);
+  const clock = pacificClockLabel(iso);
+  if (day && clock) return `${day}, ${clock}`;
+  return day ?? iso;
+}
+
+function isValidCardQualitySlice(
+  slice: unknown,
+): slice is { thumbs_up_pct: number; thumbs_up: number; ratings: number } {
+  if (!slice || typeof slice !== "object") return false;
+  const s = slice as Record<string, unknown>;
+  return isFiniteNumber(s.thumbs_up_pct) && isFiniteNumber(s.thumbs_up) && isFiniteNumber(s.ratings);
+}
+
 function ProgramTopSection({
   forward,
   board,
@@ -486,84 +505,133 @@ function ProgramTopSection({
   const ready = forward.status === "ready" ? forward : null;
   const proof = ready?.view.proof ?? null;
   const biteMeta = board ? biteTruth(board) : null;
+  const liveTruth = (asOf: string): FigureTruth => ({
+    kind: "live",
+    asOf,
+    source: LIVE_SUMMARY_SOURCE,
+  });
+
   const liveCoverage = liveSummary?.coverage ?? null;
-  const coverage = liveCoverage
+  const coverageValid =
+    liveCoverage !== null &&
+    isFiniteNumber(liveCoverage.shown) &&
+    isFiniteNumber(liveCoverage.listed) &&
+    isFiniteNumber(liveCoverage.held) &&
+    isFiniteNumber(liveCoverage.games);
+  const coverage = coverageValid
     ? {
         shown: liveCoverage.shown,
         listed: liveCoverage.listed,
         held: liveCoverage.held,
         games: liveCoverage.games,
-        truth: {
-          kind: "live" as const,
-          asOf: liveCoverage.as_of ?? liveSummary!.as_of,
-          source: LIVE_SUMMARY_SOURCE,
-        },
+        truth: liveTruth(liveCoverage.as_of ?? liveSummary!.as_of),
       }
     : KALSHI_NBA_COVERAGE;
+
   const liveSpeed = liveSummary?.speed ?? null;
-  const speed = liveSpeed
-    ? {
-        sevenDay: liveSpeed.seven_day
-          ? {
-              sharePct: liveSpeed.seven_day.share_pct,
-              overTwoSec: liveSpeed.seven_day.over_two_sec,
-              reads: liveSpeed.seven_day.reads,
-              maxDaySharePct: liveSpeed.seven_day.max_day_share_pct,
-              windowStart: liveSpeed.seven_day.window_start,
-              windowEnd: liveSpeed.seven_day.window_end,
-            }
-          : SPEED_LOG_SAMPLE.sevenDay,
-        discover: liveSpeed.discover
-          ? { sharePct: liveSpeed.discover.share_pct }
-          : SPEED_LOG_SAMPLE.discover,
-        search: liveSpeed.search
-          ? { sharePct: liveSpeed.search.share_pct }
-          : SPEED_LOG_SAMPLE.search,
-        relatedMarkets: liveSpeed.related_markets
-          ? { sharePct: liveSpeed.related_markets.share_pct }
-          : SPEED_LOG_SAMPLE.relatedMarkets,
-        truth: {
-          kind: "live" as const,
-          asOf: liveSummary!.as_of,
-          source: LIVE_SUMMARY_SOURCE,
-        },
-      }
-    : SPEED_LOG_SAMPLE;
+  const liveSevenDay = liveSpeed?.seven_day ?? null;
+  const sevenDayIsLive =
+    liveSevenDay !== null &&
+    isFiniteNumber(liveSevenDay.share_pct) &&
+    isFiniteNumber(liveSevenDay.over_two_sec) &&
+    isFiniteNumber(liveSevenDay.reads) &&
+    isFiniteNumber(liveSevenDay.max_day_share_pct) &&
+    typeof liveSevenDay.window_start === "string" &&
+    asOfCalendarDate(liveSevenDay.window_start) !== null &&
+    typeof liveSevenDay.window_end === "string" &&
+    asOfCalendarDate(liveSevenDay.window_end) !== null;
+  const discoverIsLive = isFiniteNumber(liveSpeed?.discover?.share_pct);
+  const searchIsLive = isFiniteNumber(liveSpeed?.search?.share_pct);
+  const relatedIsLive = isFiniteNumber(liveSpeed?.related_markets?.share_pct);
+
+  const liveSpeedTruth: FigureTruth | null = liveSummary ? liveTruth(liveSummary.as_of) : null;
+  const sevenDayTruth: FigureTruth =
+    sevenDayIsLive && liveSpeedTruth ? liveSpeedTruth : SPEED_LOG_SAMPLE.truth;
+  const discoverTruth: FigureTruth =
+    discoverIsLive && liveSpeedTruth ? liveSpeedTruth : SPEED_LOG_SAMPLE.truth;
+  const searchTruth: FigureTruth =
+    searchIsLive && liveSpeedTruth ? liveSpeedTruth : SPEED_LOG_SAMPLE.truth;
+  const relatedMarketsTruth: FigureTruth =
+    relatedIsLive && liveSpeedTruth ? liveSpeedTruth : SPEED_LOG_SAMPLE.truth;
+
+  const allSpeedLive = sevenDayIsLive && discoverIsLive && searchIsLive && relatedIsLive;
+  const anySpeedLive = sevenDayIsLive || discoverIsLive || searchIsLive || relatedIsLive;
+  const allSpeed24hSameTruth =
+    discoverIsLive === searchIsLive && searchIsLive === relatedIsLive;
+
+  const speed = {
+    sevenDay: sevenDayIsLive
+      ? {
+          sharePct: liveSevenDay.share_pct,
+          overTwoSec: liveSevenDay.over_two_sec,
+          reads: liveSevenDay.reads,
+          maxDaySharePct: liveSevenDay.max_day_share_pct,
+          windowStart: liveSevenDay.window_start,
+          windowEnd: liveSevenDay.window_end,
+        }
+      : SPEED_LOG_SAMPLE.sevenDay,
+    discover: discoverIsLive
+      ? { sharePct: liveSpeed!.discover!.share_pct }
+      : SPEED_LOG_SAMPLE.discover,
+    search: searchIsLive
+      ? { sharePct: liveSpeed!.search!.share_pct }
+      : SPEED_LOG_SAMPLE.search,
+    relatedMarkets: relatedIsLive
+      ? { sharePct: liveSpeed!.related_markets!.share_pct }
+      : SPEED_LOG_SAMPLE.relatedMarkets,
+  };
+
   const liveCardQuality = liveSummary?.card_quality ?? null;
-  const cardQuality = liveCardQuality
-    ? {
-        writer: {
-          thumbsUpPct: liveCardQuality.writer.thumbs_up_pct,
-          thumbsUp: liveCardQuality.writer.thumbs_up,
-          ratings: liveCardQuality.writer.ratings,
-        },
-        scheduled: {
-          thumbsUpPct: liveCardQuality.scheduled.thumbs_up_pct,
-          thumbsUp: liveCardQuality.scheduled.thumbs_up,
-          ratings: liveCardQuality.scheduled.ratings,
-        },
-        truth: {
-          kind: "live" as const,
-          asOf: liveCardQuality.as_of ?? liveSummary!.as_of,
-          source: LIVE_SUMMARY_SOURCE,
-        },
-      }
-    : CARD_QUALITY_14_NIGHTS;
+  const writerIsLive = isValidCardQualitySlice(liveCardQuality?.writer);
+  const scheduledIsLive = isValidCardQualitySlice(liveCardQuality?.scheduled);
+  const liveCardTruth: FigureTruth | null =
+    liveSummary && (writerIsLive || scheduledIsLive)
+      ? liveTruth(liveCardQuality?.as_of ?? liveSummary.as_of)
+      : null;
+  const writerCardTruth: FigureTruth =
+    writerIsLive && liveCardTruth ? liveCardTruth : CARD_QUALITY_14_NIGHTS.truth;
+  const scheduledCardTruth: FigureTruth =
+    scheduledIsLive && liveCardTruth ? liveCardTruth : CARD_QUALITY_14_NIGHTS.truth;
+  const allCardQualityLive = writerIsLive && scheduledIsLive;
+  const anyCardQualityLive = writerIsLive || scheduledIsLive;
+  const cardQuality = {
+    writer: writerIsLive
+      ? {
+          thumbsUpPct: liveCardQuality!.writer.thumbs_up_pct,
+          thumbsUp: liveCardQuality!.writer.thumbs_up,
+          ratings: liveCardQuality!.writer.ratings,
+        }
+      : CARD_QUALITY_14_NIGHTS.writer,
+    scheduled: scheduledIsLive
+      ? {
+          thumbsUpPct: liveCardQuality!.scheduled.thumbs_up_pct,
+          thumbsUp: liveCardQuality!.scheduled.thumbs_up,
+          ratings: liveCardQuality!.scheduled.ratings,
+        }
+      : CARD_QUALITY_14_NIGHTS.scheduled,
+  };
+
   const liveWatchers = liveSummary?.watchers ?? null;
-  const watchMeta: FigureTruth | null = liveWatchers
-    ? { kind: "live", asOf: liveSummary!.as_of, source: LIVE_SUMMARY_SOURCE }
+  const watchersValid =
+    liveWatchers !== null &&
+    isFiniteNumber(liveWatchers.total) &&
+    liveWatchers.total > 0 &&
+    isFiniteNumber(liveWatchers.working) &&
+    isFiniteNumber(liveWatchers.overdue);
+  const watchMeta: FigureTruth | null = watchersValid
+    ? liveTruth(liveSummary!.as_of)
     : watchers
       ? { kind: "reviewed", asOf: watchers.reviewedAt, source: watchers.scheduleSource }
       : null;
   const now = useNow();
   const baseWatchHealth = watchers ? watcherHealth(watchers, now) : null;
-  const watchHealth = liveWatchers
+  const watchHealth = watchersValid
     ? {
         total: liveWatchers.total,
         working: liveWatchers.working,
         overdue: liveWatchers.overdue,
-        stopped: liveWatchers.stopped ?? 0,
-        unknown: liveWatchers.unknown ?? 0,
+        stopped: isFiniteNumber(liveWatchers.stopped) ? liveWatchers.stopped : 0,
+        unknown: isFiniteNumber(liveWatchers.unknown) ? liveWatchers.unknown : 0,
         foundProblems: baseWatchHealth?.foundProblems ?? 0,
         foundFixed: baseWatchHealth?.foundFixed ?? 0,
       }
@@ -573,7 +641,7 @@ function ProgramTopSection({
     ...(cuScorecard?.repeatability
       ? [
           {
-            id: "cu-exam",
+            id: "cu-repeatability",
             title: PROGRAM_TOP_COPY.studyCuTitle,
             truth: cuRepeatabilityTruth(cuScorecard.repeatability),
           },
@@ -748,49 +816,108 @@ function ProgramTopSection({
         {/* 4. Speed — 7-day + 24-hour production HTTP log (#14074 / #15603) */}
         <li
           data-evals-program-row="pages-open-fast"
-          data-truth-scope={speed.truth.kind}
+          data-truth-scope={
+            allSpeedLive ? "live" : !anySpeedLive ? SPEED_LOG_SAMPLE.truth.kind : undefined
+          }
           className="rounded-xl border border-surface-border bg-surface-deep/50 px-3.5 py-3 space-y-1.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-body-strong text-text-primary">{PROGRAM_TOP_COPY.speedTitle}</span>
-            <TruthChip truth={speed.truth} />
+            {allSpeedLive && liveSpeedTruth ? (
+              <TruthChip truth={liveSpeedTruth} />
+            ) : !anySpeedLive ? (
+              <TruthChip truth={SPEED_LOG_SAMPLE.truth} />
+            ) : null}
           </div>
-          <p className="text-caption text-text-secondary">
+          <p
+            data-truth-scope={anySpeedLive && !allSpeedLive ? sevenDayTruth.kind : undefined}
+            className="text-caption text-text-secondary"
+          >
             {PROGRAM_TOP_COPY.speedSevenDayBefore}{" "}
-            <Figure truth={speed.truth} value={String(speed.sevenDay.sharePct)} className="font-semibold text-text-primary">
+            <Figure truth={sevenDayTruth} value={String(speed.sevenDay.sharePct)} className="font-semibold text-text-primary">
               {`${speed.sevenDay.sharePct.toFixed(1)}%`}
             </Figure>{" "}
             (
-            <Figure truth={speed.truth} value={String(speed.sevenDay.overTwoSec)} className="font-semibold text-text-primary">
+            <Figure truth={sevenDayTruth} value={String(speed.sevenDay.overTwoSec)} className="font-semibold text-text-primary">
               {speed.sevenDay.overTwoSec.toLocaleString("en-US")}
             </Figure>{" "}
             {PROGRAM_TOP_COPY.codeOf}{" "}
-            <Figure truth={speed.truth} value={String(speed.sevenDay.reads)} className="font-semibold text-text-primary">
+            <Figure truth={sevenDayTruth} value={String(speed.sevenDay.reads)} className="font-semibold text-text-primary">
               {speed.sevenDay.reads.toLocaleString("en-US")}
             </Figure>
             , {PROGRAM_TOP_COPY.speedHighestDayLabel}{" "}
-            <Figure truth={speed.truth} value={String(speed.sevenDay.maxDaySharePct)} className="font-semibold text-text-primary">
+            <Figure truth={sevenDayTruth} value={String(speed.sevenDay.maxDaySharePct)} className="font-semibold text-text-primary">
               {`${speed.sevenDay.maxDaySharePct.toFixed(1)}%`}
             </Figure>
-            ) · {PROGRAM_TOP_COPY.speedClearedFirstStep}.{" "}
-            <time dateTime={speed.sevenDay.windowStart}>Dec 16, 5:48 AM PT</time> to{" "}
-            <time dateTime={speed.sevenDay.windowEnd}>Dec 23, 5:48 AM PT</time>.
+            ) ·{" "}
+            {speed.sevenDay.sharePct <= SPEED_LOG_SAMPLE.sevenDay.firstStepBarPct
+              ? PROGRAM_TOP_COPY.speedClearedFirstStep
+              : PROGRAM_TOP_COPY.speedRelatedMissesNote}
+            .{" "}
+            <time dateTime={speed.sevenDay.windowStart}>
+              {formatPacificWindowStamp(speed.sevenDay.windowStart)}
+            </time>{" "}
+            to{" "}
+            <time dateTime={speed.sevenDay.windowEnd}>
+              {formatPacificWindowStamp(speed.sevenDay.windowEnd)}
+            </time>
+            .
+            {anySpeedLive && !allSpeedLive && (
+              <>
+                {" "}
+                <TruthChip truth={sevenDayTruth} />
+              </>
+            )}
           </p>
-          <p className="text-caption text-text-secondary">
+          <p
+            data-truth-scope={
+              anySpeedLive && !allSpeedLive && allSpeed24hSameTruth
+                ? discoverTruth.kind
+                : undefined
+            }
+            className="text-caption text-text-secondary"
+          >
             {PROGRAM_TOP_COPY.speedMeasuredBefore}{" "}
             {PROGRAM_TOP_COPY.speedDiscoverLabel}{" "}
-            <Figure truth={speed.truth} value={String(speed.discover.sharePct)} className="font-semibold text-text-primary">
+            <Figure truth={discoverTruth} value={String(speed.discover.sharePct)} className="font-semibold text-text-primary">
               {`${speed.discover.sharePct.toFixed(1)}%`}
             </Figure>
+            {anySpeedLive && !allSpeedLive && !allSpeed24hSameTruth && (
+              <>
+                {" "}
+                <TruthChip truth={discoverTruth} />
+              </>
+            )}
             , {PROGRAM_TOP_COPY.speedSearchLabel}{" "}
-            <Figure truth={speed.truth} value={String(speed.search.sharePct)} className="font-semibold text-text-primary">
+            <Figure truth={searchTruth} value={String(speed.search.sharePct)} className="font-semibold text-text-primary">
               {`${speed.search.sharePct.toFixed(1)}%`}
             </Figure>
+            {anySpeedLive && !allSpeedLive && !allSpeed24hSameTruth && (
+              <>
+                {" "}
+                <TruthChip truth={searchTruth} />
+              </>
+            )}
             , {PROGRAM_TOP_COPY.speedRelatedLabel}{" "}
-            <Figure truth={speed.truth} value={String(speed.relatedMarkets.sharePct)} className="font-semibold text-text-primary">
+            <Figure truth={relatedMarketsTruth} value={String(speed.relatedMarkets.sharePct)} className="font-semibold text-text-primary">
               {`${speed.relatedMarkets.sharePct.toFixed(1)}%`}
-            </Figure>{" "}
-            ({PROGRAM_TOP_COPY.speedRelatedMissesNote}).
+            </Figure>
+            {speed.relatedMarkets.sharePct > SPEED_LOG_SAMPLE.sevenDay.firstStepBarPct
+              ? ` (${PROGRAM_TOP_COPY.speedRelatedMissesNote})`
+              : ""}
+            {anySpeedLive && !allSpeedLive && !allSpeed24hSameTruth && (
+              <>
+                {" "}
+                <TruthChip truth={relatedMarketsTruth} />
+              </>
+            )}
+            .
+            {anySpeedLive && !allSpeedLive && allSpeed24hSameTruth && (
+              <>
+                {" "}
+                <TruthChip truth={discoverTruth} />
+              </>
+            )}
           </p>
           <p className="text-micro text-text-secondary">{PROGRAM_TOP_COPY.speedCoverageNote}</p>
         </li>
@@ -798,39 +925,63 @@ function ProgramTopSection({
         {/* 5. 14-night player card ratings (#12619 / #15598) */}
         <li
           data-evals-program-row="card-quality"
-          data-truth-scope={cardQuality.truth.kind}
+          data-truth-scope={
+            allCardQualityLive
+              ? "live"
+              : !anyCardQualityLive
+                ? CARD_QUALITY_14_NIGHTS.truth.kind
+                : undefined
+          }
           className="rounded-xl border border-surface-border bg-surface-deep/50 px-3.5 py-3 space-y-1"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-body-strong text-text-primary">{PROGRAM_TOP_COPY.cardQualityTitle}</span>
-            <TruthChip truth={cardQuality.truth} />
+            {allCardQualityLive && liveCardTruth ? (
+              <TruthChip truth={liveCardTruth} />
+            ) : !anyCardQualityLive ? (
+              <TruthChip truth={CARD_QUALITY_14_NIGHTS.truth} />
+            ) : null}
           </div>
           <p className="text-caption text-text-secondary">
             {PROGRAM_TOP_COPY.cardQualityLead}{" "}
-            <Figure truth={cardQuality.truth} value={String(cardQuality.writer.thumbsUpPct)} className="font-semibold text-text-primary">
+            <Figure truth={writerCardTruth} value={String(cardQuality.writer.thumbsUpPct)} className="font-semibold text-text-primary">
               {`${cardQuality.writer.thumbsUpPct.toFixed(1)}%`}
             </Figure>{" "}
             {PROGRAM_TOP_COPY.cardQualityWriterLabel} (
-            <Figure truth={cardQuality.truth} value={String(cardQuality.writer.thumbsUp)}>
+            <Figure truth={writerCardTruth} value={String(cardQuality.writer.thumbsUp)}>
               {String(cardQuality.writer.thumbsUp)}
             </Figure>{" "}
             {PROGRAM_TOP_COPY.codeOf}{" "}
-            <Figure truth={cardQuality.truth} value={String(cardQuality.writer.ratings)}>
+            <Figure truth={writerCardTruth} value={String(cardQuality.writer.ratings)}>
               {String(cardQuality.writer.ratings)}
             </Figure>
-            ),{" "}
-            <Figure truth={cardQuality.truth} value={String(cardQuality.scheduled.thumbsUpPct)} className="font-semibold text-text-primary">
+            )
+            {anyCardQualityLive && !allCardQualityLive && (
+              <>
+                {" "}
+                <TruthChip truth={writerCardTruth} />
+              </>
+            )}
+            ,{" "}
+            <Figure truth={scheduledCardTruth} value={String(cardQuality.scheduled.thumbsUpPct)} className="font-semibold text-text-primary">
               {`${cardQuality.scheduled.thumbsUpPct.toFixed(1)}%`}
             </Figure>{" "}
             {PROGRAM_TOP_COPY.cardQualityScheduledLabel} (
-            <Figure truth={cardQuality.truth} value={String(cardQuality.scheduled.thumbsUp)}>
+            <Figure truth={scheduledCardTruth} value={String(cardQuality.scheduled.thumbsUp)}>
               {String(cardQuality.scheduled.thumbsUp)}
             </Figure>{" "}
             {PROGRAM_TOP_COPY.codeOf}{" "}
-            <Figure truth={cardQuality.truth} value={String(cardQuality.scheduled.ratings)}>
+            <Figure truth={scheduledCardTruth} value={String(cardQuality.scheduled.ratings)}>
               {String(cardQuality.scheduled.ratings)}
             </Figure>
-            ).
+            )
+            {anyCardQualityLive && !allCardQualityLive && (
+              <>
+                {" "}
+                <TruthChip truth={scheduledCardTruth} />
+              </>
+            )}
+            .
           </p>
         </li>
       </ol>
