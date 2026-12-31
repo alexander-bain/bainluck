@@ -24,8 +24,10 @@ export type CardOneVersion = (typeof CARD_ONE_VERSIONS)[number];
 
 /**
  * Card 1's words. a: the full question. b: the card's short name for it, eight words at most, large,
- * with the full question small under it. Drawn apart from the four looks above, so every visit counts
- * in both tests. Only a card whose short names fit is in it (`hasShortQuestion`).
+ * with the full question small under it, on a card whose short names fit (`hasShortQuestion`).
+ *
+ * Ended December 31: about as many answered with either, so everyone keeps the full question. No visit
+ * draws it any more. `&words=b` still shows b, for the next idea about card 1's words.
  */
 export const CARD_ONE_WORDS_TEST = "card_one_2";
 export const CARD_ONE_WORDS_VERSIONS = ["a", "b"] as const;
@@ -34,7 +36,7 @@ export type CardOneWordsVersion = (typeof CARD_ONE_WORDS_VERSIONS)[number];
 /**
  * A visitor's first card, the ad's own question included, after some seconds with no tap
  * (`useCardOneNudge.ts`). a: as it was. b: the two answers move gently and "Tap your guess" shows.
- * Drawn apart from the two tests above, so a visit counts in each on its own.
+ * Drawn apart from the looks above, so a visit counts in each on its own.
  */
 export const CARD_ONE_NUDGE_TEST = "card_one_3";
 export const CARD_ONE_NUDGE_VERSIONS = ["a", "b"] as const;
