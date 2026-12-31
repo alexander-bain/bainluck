@@ -601,6 +601,7 @@ export function buildGuessShareMetadata(input: {
           }),
           input.pack,
         );
+  let friendScore: number | null = null;
   if (input.pack && asked) {
     shareTitle = questionInWords(input.pack.cards[asked.index]);
     shareDescription = ONE_QUESTION_DESCRIPTION;
@@ -608,11 +609,13 @@ export function buildGuessShareMetadata(input: {
     shareTitle = questionInWords(input.openerCard);
     shareDescription = ONE_QUESTION_DESCRIPTION;
   } else if (input.pack && !firstParam(input.rawGroup)) {
-    const friendScore = friendScoreFrom(
+    const rawAsk = firstParam(input.rawAsk);
+    friendScore = friendScoreFrom(
       new URLSearchParams({
         c: firstParam(input.rawC) ?? "",
         day: firstParam(input.rawDay) ?? "",
         five: firstParam(input.rawFive) ?? "",
+        ...(typeof rawAsk === "string" ? { ask: rawAsk } : {}),
       }),
       input.pack,
     );
@@ -643,7 +646,22 @@ export function buildGuessShareMetadata(input: {
   });
   // #16275: Safari's banner opens the app on this same game and group. Only a
   // group and day that pass their checks go in, never `n`: it is a name someone typed.
-  const appPath = buildGuessSharePageUrl({ rawGroup: input.rawGroup, rawDay: input.rawDay });
+  // What a friend sent goes in too, once it has passed its own checks: the card and their pick, or
+  // their five-card score.
+  const fromFriend = asked !== null || Boolean(input.openerCard) || friendScore !== null;
+  const appPath = buildGuessSharePageUrl({
+    rawGroup: input.rawGroup,
+    rawDay: input.rawDay,
+    ...(fromFriend
+      ? {
+          rawC: input.rawC,
+          rawAsk: input.rawAsk,
+          rawCard: input.rawCard,
+          rawOpener: input.rawOpener,
+          rawFive: friendScore !== null ? input.rawFive : null,
+        }
+      : {}),
+  });
 
   return {
     description: shareDescription,
