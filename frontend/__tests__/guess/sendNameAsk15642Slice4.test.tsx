@@ -227,6 +227,8 @@ describe("#15642 Slice 4 + Call 312 item 2 — Name asked once at Send", () => {
     await flushUi(8);
 
     expect(host.querySelector('[data-testid="send-name-ask"]')).toBeNull();
+    const all15Btn = host.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement | null;
+    if (all15Btn) await act(async () => { all15Btn.click(); });
     const shareBtn = host.querySelector('[data-testid="share-panel-share"]') as HTMLButtonElement;
     await act(async () => {
       shareBtn.click();
@@ -310,6 +312,8 @@ describe("#15642 Slice 4 + Call 312 item 2 — Name asked once at Send", () => {
     expect(loadLastPlayerName()).toBe("");
     expect(patchBodies).toEqual([]);
 
+    const all15Btn = host.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement | null;
+    if (all15Btn) await act(async () => { all15Btn.click(); });
     await act(async () => {
       (host.querySelector('[data-testid="share-panel-share"]') as HTMLButtonElement).click();
     });
@@ -377,6 +381,8 @@ describe("#15642 Slice 4 + Call 312 item 2 — Name asked once at Send", () => {
     });
     await flushUi(8);
 
+    const all15Btn = host.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement | null;
+    if (all15Btn) await act(async () => { all15Btn.click(); });
     await act(async () => {
       (host.querySelector('[data-testid="share-panel-share"]') as HTMLButtonElement).click();
     });
@@ -449,6 +455,8 @@ describe("#15642 Slice 4 + Call 312 item 2 — Name asked once at Send", () => {
     });
     await flushUi(8);
 
+    const all15Btn = host.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement | null;
+    if (all15Btn) await act(async () => { all15Btn.click(); });
     await act(async () => {
       (host.querySelector('[data-testid="share-panel-share"]') as HTMLButtonElement).click();
     });
