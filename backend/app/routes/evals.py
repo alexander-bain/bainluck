@@ -8,7 +8,7 @@ import logging
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -58,6 +58,12 @@ _REDIS_KEY = "evals:search_summary:v1"
 _GROUPINGS_REDIS_KEY = "evals:groupings_summary:v1"
 _cache: dict[str, Any] = {"data": None, "timestamp": 0.0}
 _groupings_cache: dict[str, Any] = {"data": None, "timestamp": 0.0}
+_live_summary_cache: dict[str, Any] = {"data": None, "timestamp": 0.0}
+
+
+def _clear_evals_live_summary_cache() -> None:
+    _live_summary_cache["data"] = None
+    _live_summary_cache["timestamp"] = 0.0
 
 
 def _utc_sort_key(dt: datetime | None, row_id: int | None) -> tuple[datetime, int]:
@@ -294,5 +300,66 @@ async def get_public_evals_groupings(
             )
     except Exception:
         logger.debug("evals groupings redis write skipped", exc_info=True)
+
+    return payload
+
+
+@router.get("/evals/live-summary")
+async def get_public_evals_live_summary(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Cached, read-only public live summary feeding /evals and /admin.
+
+    Zero secrets, zero private URLs, zero user data. Each section fails closed
+    with ``status: "unavailable"`` instead of fabricating zeros when its backing
+    source is missing or unreadable.
+    """
+    from app.services.evals_live_summary import (
+        LIVE_SUMMARY_CACHE_TTL_S,
+        LIVE_SUMMARY_REDIS_KEY,
+        build_evals_live_summary,
+    )
+
+    response.headers["Cache-Control"] = "public, max-age=60"
+    now_mono = time.monotonic()
+    if (
+        _live_summary_cache["data"] is not None
+        and (now_mono - float(_live_summary_cache["timestamp"] or 0.0)) < LIVE_SUMMARY_CACHE_TTL_S
+    ):
+        return _live_summary_cache["data"]
+
+    try:
+        redis = await _rc.get_shared_async_redis()
+        if redis is not None:
+            cached_raw = await _rc.bounded_redis_call(lambda: redis.get(LIVE_SUMMARY_REDIS_KEY))
+            if cached_raw:
+                payload = json.loads(cached_raw)
+                _live_summary_cache["data"] = payload
+                _live_summary_cache["timestamp"] = now_mono
+                return payload
+    except Exception:
+        logger.debug("evals live-summary redis read skipped", exc_info=True)
+
+    payload = await build_evals_live_summary(db)
+    any_available = any(
+        isinstance(payload.get(sec), dict) and payload[sec].get("status") != "unavailable"
+        for sec in ("watchers", "latency", "source_coverage", "daily_card_ratings")
+    )
+    if any_available:
+        _live_summary_cache["data"] = payload
+        _live_summary_cache["timestamp"] = now_mono
+        try:
+            redis = await _rc.get_shared_async_redis()
+            if redis is not None:
+                await _rc.bounded_redis_call(
+                    lambda: redis.set(
+                        LIVE_SUMMARY_REDIS_KEY,
+                        json.dumps(payload),
+                        ex=int(LIVE_SUMMARY_CACHE_TTL_S),
+                    )
+                )
+        except Exception:
+            logger.debug("evals live-summary redis write skipped", exc_info=True)
 
     return payload
