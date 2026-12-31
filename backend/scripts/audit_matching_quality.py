@@ -90,9 +90,16 @@ class AuditReport:
     unchecked: dict = field(default_factory=dict)
     #: Findings the judge was asked about and would not decide.
     undecided: list = field(default_factory=list)
+    #: The finding each item past the judge's limit would have been. Nobody looked at them.
+    unasked: list = field(default_factory=list)
 
     def add(self, finding: AuditFinding):
         self.findings.append(finding)
+
+    @property
+    def without_decision(self) -> set[str]:
+        """Items this run holds no decision on, by the fingerprint a finding would have."""
+        return {_fingerprint(f) for f in (*self.undecided, *self.unasked)}
 
     def unverified(self, baseline: dict) -> tuple[set[str], set[str]]:
         """Fingerprints this run and the last cannot settle between them: ``(gone, first)``.
@@ -114,12 +121,16 @@ class AuditReport:
             for f in baseline.get("findings", [])
         }
         curr = {_fingerprint(f): {f.check, f.category} for f in self.findings}
-        undecided = {_fingerprint(f) for f in self.undecided}
+        open_now = self.without_decision
+        open_before = {*baseline.get("undecided", []), *baseline.get("unasked", [])}
         gone = {
             fp for fp, names in prev.items()
-            if names & elsewhere or (fp not in curr and (names & now or fp in undecided))
+            if names & elsewhere or (fp not in curr and (names & now or fp in open_now))
         }
-        first = {fp for fp, names in curr.items() if names & elsewhere or (fp not in prev and names & before)}
+        first = {
+            fp for fp, names in curr.items()
+            if names & elsewhere or (fp not in prev and (names & before or fp in open_before))
+        }
         return gone, first
 
     def same_subject(self, baseline: dict) -> bool:
@@ -163,8 +174,9 @@ class AuditReport:
         # Health score with delta
         score = self.health_score
         score_line = f"Health Score: {score}/100"
-        if self.unchecked or self.undecided:
+        if self.unchecked or self.undecided or self.unasked:
             gaps = sorted(self.unchecked) + [f"{len(self.undecided)} undecided"] * bool(self.undecided)
+            gaps += [f"{len(self.unasked)} past the limit"] * bool(self.unasked)
             score_line += f"  (partial: {', '.join(gaps)} not fully checked)"
         if baseline and self.same_subject(baseline) and not any(self.unverified(baseline)):
             prev_score = baseline.get("health_score", 100)
@@ -182,7 +194,7 @@ class AuditReport:
 
         # Diff against baseline
         if baseline:
-            prev_fps = set(baseline.get("fingerprints", []))
+            prev_fps = {_fingerprint_from_dict(f) for f in baseline.get("findings", [])}
             curr_fps = self.finding_fingerprints
             fixed = prev_fps - curr_fps
             new = curr_fps - prev_fps
@@ -250,6 +262,7 @@ class AuditReport:
             "health_score": self.health_score,
             "unchecked": dict(sorted(self.unchecked.items())),
             "undecided": sorted({_fingerprint(f) for f in self.undecided}),
+            "unasked": sorted({_fingerprint(f) for f in self.unasked}),
             "summary": {
                 "total": len(self.findings),
                 "critical": self.critical_count,
@@ -276,7 +289,7 @@ def _fingerprint(finding: AuditFinding) -> str:
     key_parts = [finding.check, finding.category]
     # Add stable identifying details
     d = finding.details
-    for k in ("team", "column", "label", "merge_group", "source", "market", "side"):
+    for k in ("team", "column", "label", "merge_group", "source", "market", "outcome", "side"):
         if k in d:
             key_parts.append(f"{k}={d[k]}")
     raw = "|".join(str(p) for p in key_parts)
@@ -287,7 +300,7 @@ def _fingerprint_from_dict(finding_dict: dict) -> str:
     """Fingerprint from a serialized finding dict (for baseline comparison)."""
     key_parts = [finding_dict.get("check", ""), finding_dict.get("category", "")]
     d = finding_dict.get("details", {})
-    for k in ("team", "column", "label", "merge_group", "source", "market", "side"):
+    for k in ("team", "column", "label", "merge_group", "source", "market", "outcome", "side"):
         if k in d:
             key_parts.append(f"{k}={d[k]}")
     raw = "|".join(str(p) for p in key_parts)
@@ -770,8 +783,23 @@ def check_team_matching_llm(futures: list, home_team: str, away_team: str,
     if not items_to_check:
         return
 
+    def item_finding(f: dict, issue=None, reason: str = "") -> AuditFinding:
+        desc = f"{f.get('_team', '?')}: '{f.get('market_name', '?')}' = {f.get('outcome_name', '?')} ({f.get('source', '?')})"
+        return AuditFinding(
+            check="team_matching",
+            severity=SEVERITY_CRITICAL,
+            category="related_futures",
+            description=f"{desc} — {reason}",
+            details={"issue": issue, "team": f.get("_team"), "market": f.get("market_name"), "outcome": f.get("outcome_name")},
+        )
+
+    # The items past the limit are not fine. They are not looked at (#11042).
+    limit = 50
+    report.unasked.extend(item_finding(f) for f in items_to_check[limit:])
+    items_to_check = items_to_check[:limit]
+
     batch_size = 5
-    for i in range(0, min(len(items_to_check), 50), batch_size):
+    for i in range(0, len(items_to_check), batch_size):
         batch = items_to_check[i:i + batch_size]
 
         items_text = []
@@ -827,19 +855,11 @@ Return JSON with key "judgments" — array of objects:
                 f = batch[item_num - 1]
                 verdict = j["verdict"]
                 if verdict in ("incorrect", "uncertain"):
-                    issue = j.get("issue", "unknown")
-                    desc = f"{f.get('_team', '?')}: '{f.get('market_name', '?')}' = {f.get('outcome_name', '?')} ({f.get('source', '?')})"
-                    finding = AuditFinding(
-                        check="team_matching",
-                        severity=SEVERITY_CRITICAL,
-                        category="related_futures",
-                        description=f"{desc} — {j.get('reason', '')}",
-                        details={"issue": issue, "team": f.get("_team"), "market": f.get("market_name"), "outcome": f.get("outcome_name")},
-                    )
+                    finding = item_finding(f, j.get("issue", "unknown"), j.get("reason", ""))
                     # "Uncertain" raises no fault and clears none.
                     (report.undecided.append if verdict == "uncertain" else report.add)(finding)
                     if verbose and verdict == "incorrect":
-                        print(f"    ✗ {desc}: {j.get('reason', '')}")
+                        print(f"    ✗ {finding.description}")
 
         time.sleep(0.5)
 
@@ -1542,7 +1562,6 @@ Examples:
 
     # --- Save baseline ---
     last = load_baseline() if args.save else None
-    undecided = {_fingerprint(f) for f in report.undecided}
     if args.save and "incomplete" in report.unchecked.values():
         print("Baseline NOT saved: a check did not finish, so the last baseline is kept")
     elif last and last.get("event_id") == report.event_id and any(
@@ -1550,8 +1569,10 @@ Examples:
     ):
         # An event leaves the feed on an ordinary day. Only a finding that rested on it holds the baseline.
         print("Baseline NOT saved: an earlier finding had nothing to compare, so the last baseline is kept")
-    elif last and undecided & set(last.get("fingerprints", [])):
-        print("Baseline NOT saved: an earlier finding was left undecided, so the last baseline is kept")
+    elif last and last.get("event_id") == report.event_id and report.without_decision & {
+        _fingerprint_from_dict(f) for f in last.get("findings", [])
+    }:
+        print("Baseline NOT saved: an earlier finding was left undecided or was not asked about, so the last baseline is kept")
     elif args.save:
         path = save_baseline(report)
         print(f"Baseline saved: {path}")

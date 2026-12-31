@@ -707,6 +707,78 @@ def test_an_empty_grid_clears_nothing(monkeypatch, empty):
     assert "FIXED" not in said and "NOT RECHECKED: 1" in said and "incomplete" in now.unchecked.values()
 
 
+def _team_run(monkeypatch, tmp_path, capsys):
+    """Offline ``--compare --save`` runs over listed team items and one verdict for each."""
+    script = _audit_script()
+    monkeypatch.setattr(script, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(script, "find_audit_event", lambda _id: {"id": 321})
+    monkeypatch.setattr(script.time, "sleep", lambda _s: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    monkeypatch.setattr(sys, "argv", ["audit", "--skip-grid", "--compare", "--save"])
+
+    def run(items, verdict_of):
+        def judge(prompt):
+            asked = [line.split("Outcome: ")[1] for line in prompt.splitlines() if "Outcome: " in line]
+            return {"judgments": [{"item_number": n, "verdict": verdict_of(name), "issue": None, "reason": "r"}
+                                  for n, name in enumerate(asked, 1)]}
+
+        rows = [{"_team": "Marlow Owls", "_side": "home", "market_name": "River Cup", "outcome_name": name, "source": "s"}
+                for name in items]
+        monkeypatch.setattr(script, "ask_llm_judge", judge)
+        monkeypatch.setattr(script, "audit_event_detail", lambda _e, report, verbose, _s: script.check_team_matching_llm(
+            rows, "Marlow Owls", "Tarn Foxes", "pell", report, verbose))
+        script.main()
+        return capsys.readouterr().out, json.loads((tmp_path / "latest.json").read_text())
+
+    return run
+
+
+def test_a_first_decision_is_not_a_new_fault(monkeypatch, tmp_path, capsys):
+    """The Checker's case: uncertain, then incorrect, read as a new finding and a drop."""
+    run = _team_run(monkeypatch, tmp_path, capsys)
+    _, saved = run(["Ada"], lambda _n: "uncertain")
+    assert len(saved["undecided"]) == 1 and saved["health_score"] == 100
+    said, saved = run(["Ada"], lambda _n: "incorrect")
+    assert "NEW findings" not in said and "Not comparable: 1" in said and "from last run" not in said
+    assert saved["health_score"] == 90
+
+    said, kept = run(["Ada"], lambda _n: "uncertain")
+    assert kept == saved and "NOT RECHECKED: 1" in said and "FIXED" not in said
+    said, _ = run(["Ada"], lambda _n: "incorrect")
+    assert "Persistent: 1" in said
+    said, _ = run(["Ada"], lambda _n: "correct")
+    assert "FIXED since last run: 1" in said
+    said, _ = run(["Ada"], lambda _n: "incorrect")
+    assert "NEW findings: 1" in said  # decided both times, so this one is new
+
+
+def test_an_item_past_the_limit_was_not_looked_at(monkeypatch, tmp_path, capsys):
+    """The Checker's case: the flagged item moved to place 51 and read as fixed, then as new."""
+    run = _team_run(monkeypatch, tmp_path, capsys)
+    names = [f"Player {n:02d}" for n in range(1, 52)]
+    swapped = [*names[:49], names[50], names[49]]
+
+    def only_the_fiftieth(name):
+        return "incorrect" if name == "Player 50" else "correct"
+
+    said, first = run(names, only_the_fiftieth)
+    assert first["health_score"] == 90 and len(first["unasked"]) == 1 and "1 past the limit" in said
+    said, kept = run(swapped, only_the_fiftieth)
+    assert kept == first and "FIXED" not in said and "NOT RECHECKED: 1" in said and "from last run" not in said
+    said, _ = run(names, only_the_fiftieth)
+    assert "NEW findings" not in said and "Persistent: 1" in said
+    # The other way round: an item first reached now is not a new fault either.
+    said, _ = run(swapped[:50], lambda name: "incorrect" if name == "Player 51" else "correct")
+    assert "NEW findings" not in said and "Not comparable: 1" in said
+
+
+def test_two_outcomes_of_one_market_are_two_items(monkeypatch, tmp_path, capsys):
+    run = _team_run(monkeypatch, tmp_path, capsys)
+    run(["Ada", "Bo"], lambda name: "incorrect" if name == "Ada" else "correct")
+    said, _ = run(["Ada", "Bo"], lambda name: "incorrect" if name == "Bo" else "correct")
+    assert "FIXED since last run: 1" in said and "NEW findings: 1" in said and "Persistent" not in said
+
+
 def test_two_clean_events_have_no_score_change_between_them(monkeypatch, tmp_path, capsys):
     run = _feed_run(monkeypatch, tmp_path, capsys)
     run(321, [_in_feed(321, 0.50)])
