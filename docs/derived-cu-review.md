@@ -42,6 +42,7 @@ A served percentage says nothing about how good its price is. Outside `--synthet
 | `unpriced_options` | market | Listed options with no price. Any of these refuses the market. Count an option the export dropped. |
 | `unpriced_catchall` | market, optional | The venue keeps an unpriced "Other" slot. It is counted, not refused. |
 | `bid`, `ask` | option | The book, before scaling. `null` means nobody is bidding. |
+| `kalshi_no_bid` | option, where the source records it | Keep the key, even when it is `false`. It is how the site tells a one-cent price from the one-cent floor. |
 | `quote_age_hours` | option | Hours since the price moved or was confirmed. Refused above 24. |
 
 The receipt on the terminal counts each refusal reason: `range_field`, `placeholder_option`, `catchall_option`, `unread_title`, `off_limits_subject`, `unsafe_title`, `unsafe_outcome`, `missing_bid`, `wide_quote`, `price_outside_quote`, `old_quote`, `thin_field`, `overround_field`, `unpriced_option`, `missing_evidence` and the older reasons.

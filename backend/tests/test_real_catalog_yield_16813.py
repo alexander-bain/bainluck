@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import random
 
@@ -9,6 +10,7 @@ import pytest
 
 from app.utils import derived_cu_review as review
 from app.utils.derived_cu_field import option_field_fault, read_contest, series_key, served_percents
+from app.utils.graded_card import rendered_percent
 from app.utils.outcome_display import normalize_display_probs
 from scripts import stage_derived_cu_candidates as staging
 
@@ -94,8 +96,16 @@ def refusal(catalog, one):
 # --- the percentages ---------------------------------------------------------------
 
 
-def served(probs, names="abcdefghij"):
-    rows = [{"id": i + 1, "name": names[i], "probability": p} for i, p in enumerate(probs)]
+def printed(rows):
+    """What a reader sees. A field the API did not scale is rounded a row at a time."""
+    return [r.get("rendered_percent", rendered_percent(r["probability"])) for r in rows]
+
+
+def served(probs, names="abcdefghij", *, books=False):
+    rows = [
+        {"id": i + 1, "name": names[i], "probability": p, **({"kalshi_no_bid": False} if books else {})}
+        for i, p in enumerate(probs)
+    ]
     normalize_display_probs(rows, question="Cup")
     return json.loads(json.dumps(rows))
 
@@ -117,34 +127,29 @@ def test_the_apis_own_percentages_are_reproduced_in_every_row_order(probs, print
     rng = random.Random(1)
     for _ in range(12):
         rng.shuffle(rows)
-        assert served_percents(rows, [r["rendered_percent"] for r in rows]) == [
-            r["rendered_percent"] for r in rows
-        ]
+        assert served_percents(rows) == [r["rendered_percent"] for r in rows]
 
 
-def test_random_fields_match_the_api_and_a_moved_point_does_not():
+@pytest.mark.parametrize("books", [False, True])
+def test_random_fields_have_the_apis_answer_and_no_other(books):
+    """Cent and tenth-of-a-cent books, with none, one or several legs at the floor."""
     rng = random.Random(5)
-    matched = moved = 0
-    for _ in range(3000):
+    matched = floored = 0
+    for n in range(4000):
         size = rng.randint(2, 8)
+        cents = rng.randint(0, 3) if n % 2 else 0
         shares = [rng.randint(2, 90) for _ in range(size)]
         mass = rng.uniform(0.96, 1.5)
-        raws = [round(s / sum(shares) * mass, 4) for s in shares]
-        rows = served(raws)
-        if any("rendered_percent" not in r for r in rows):
+        raws = [round(s / sum(shares) * mass, rng.choice((2, 3, 4))) for s in shares] + [0.01] * cents
+        rng.shuffle(raws)
+        rows = served(raws, "abcdefghijk", books=books)
+        if len(rows) != len(raws):
             continue
-        shown = [r["rendered_percent"] for r in rows]
-        raw = sum(raws)
+        shown = printed(rows)
         matched += 1
-        assert served_percents(rows, shown, raw_mass=round(raw, 6)) == shown
-        a, b = rng.sample(range(size), 2)
-        if shown[b] > 0:
-            wrong = list(shown)
-            wrong[a] += 1
-            wrong[b] -= 1
-            moved += 1
-            assert served_percents(rows, wrong, raw_mass=round(raw, 6)) != wrong
-    assert matched > 2500 and moved > 2000
+        floored += bool(0.01 in raws)
+        assert served_percents(rows, raw_mass=round(sum(raws), 6)) == shown, raws
+    assert matched > 3000 and floored > 1000
 
 
 def test_a_misplaced_point_is_a_stale_quote_and_a_partial_field_is_checked_whole(catalog):
@@ -167,11 +172,96 @@ def test_a_floor_priced_option_prints_zero_and_the_rest_still_make_a_hundred():
     rows = served((0.01, 0.50, 0.51))
     shown = [r["rendered_percent"] for r in rows]
     assert shown[0] == 0 and sum(shown) == 100
-    assert served_percents(rows, shown, raw_mass=1.02) == shown
-    assert served_percents(rows, [0, 51, 49], raw_mass=1.02) != [0, 51, 49]
+    assert served_percents(rows, raw_mass=1.02) == shown
     # The served number alone does not say it was the floor, and another total denies it.
-    assert served_percents(rows, shown) != shown
-    assert served_percents(rows, shown, raw_mass=1.05) != shown
+    assert served_percents(rows) != shown
+    assert served_percents(rows, raw_mass=1.05) != shown
+
+
+@pytest.mark.parametrize(
+    "raws",
+    [
+        (0.334, 0.333, 0.323, 0.01),  # comes to one only with the cent: not scaled
+        (0.104, 0.172, 0.15, 0.574, 0.01),  # 0.9999999999999999 before the cent: not scaled either
+        (0.5, 0.3, 0.2, 0.01),  # exactly one before the cent: scaled by one
+        (0.336, 0.336, 0.328, 0.01),
+        # a blended price that is served at the floor's own value
+        (0.0101, 0.249975, 0.249975, 0.249975, 0.249975),
+        (0.345, 0.335, 0.31, 0.01, 0.01),
+        (0.125, 0.125, 0.745, 0.01),
+    ],
+)
+@pytest.mark.parametrize("books", [False, True])
+def test_a_field_that_comes_to_one_is_read_as_the_api_reads_it(raws, books):
+    rows = served(raws, books=books)
+    for turned in (rows, rows[::-1]):
+        assert served_percents(turned, raw_mass=round(sum(raws), 6)) == printed(turned)
+
+
+def booked(probs, *, books, shown=True):
+    """One field from raw cent prices through the display code, as the exporter would send it."""
+    names = ["Ash Crows", "Marlow Owls", "Pell Badgers", "Tarn Foxes"]
+    rows = served(probs, names, books=books)
+    one = market(name="Harbour Cup", rows=[(r["name"], r["probability"]) for r in rows], raw_mass=round(sum(probs), 6))
+    for row, raw, source in zip(one["outcomes"], probs, rows, strict=True):
+        row.update(bid=round(raw - 0.005, 6), ask=round(raw + 0.005, 6))
+        if books:
+            row["kalshi_no_bid"] = False
+        if shown:
+            row["rendered_percent"] = printed([source])[0]
+    return one, printed(rows)
+
+
+@pytest.mark.parametrize("books", [True, False])
+@pytest.mark.parametrize(
+    "probs, booked_answer, bare_answer",
+    [
+        ((0.40, 0.30, 0.29, 0.01), [40, 30, 29, 1], [40, 30, 29, 1]),
+        ((0.334, 0.333, 0.333, 0.01), [33, 33, 33, 1], [34, 33, 33, 0]),
+    ],
+)
+def test_one_book_has_one_answer_in_every_order(catalog, probs, booked_answer, bare_answer, books):
+    """The Checker's case: the cent was read as a price or as the floor, whichever was asked for."""
+    one, shown = booked(probs, books=books)
+    bare, _ = booked(probs, books=books, shown=False)
+    assert shown == (booked_answer if books else bare_answer)
+    cards = run(catalog, one)["cards"]
+    assert cards
+    for order in itertools.permutations(range(4)):
+        for given in (one, bare):
+            turned = {**given, "outcomes": [given["outcomes"][i] for i in order]}
+            field, _ = staging._field(turned, catalog)
+            assert [r["rendered_percent"] for r in field["outcomes"]] == shown
+            assert run(catalog, turned)["cards"] == cards
+        for i, j in itertools.permutations(range(4), 2):
+            wrong = json.loads(json.dumps({**one, "outcomes": [one["outcomes"][k] for k in order]}))
+            by_id = {r["id"]: r for r in wrong["outcomes"]}
+            by_id[one["outcomes"][i]["id"]]["rendered_percent"] += 1
+            by_id[one["outcomes"][j]["id"]]["rendered_percent"] -= 1
+            assert refusal(catalog, wrong) == "stale_quote"
+
+
+def test_a_ten_cent_spread_is_wide_at_every_price(catalog):
+    """The Checker's case: 0.35 - 0.25 is a hair under 0.10 as floats, so half of them passed."""
+    for spread, wide in ((9, False), (10, True), (11, True)):
+        for bid in range(5, 85):
+            price = (bid + spread / 2) / 100
+            rest = 1 - price
+            one = market(name="Harbour Cup", rows=[("Tarn Foxes", price), ("Marlow Owls", rest * 0.6), ("Pell Badgers", rest * 0.4)])
+            one["outcomes"][0].update(bid=bid / 100, ask=(bid + spread) / 100)
+            reasons = run(catalog, one)["rejected_markets"]
+            assert ("wide_quote" in reasons) is wide, (bid, spread, reasons)
+
+
+@pytest.mark.parametrize("off, kept", [(0.01, True), (0.011, False)])
+def test_a_price_a_cent_outside_its_book_is_judged_the_same_everywhere(catalog, off, kept):
+    for cents in range(20, 70):
+        price = cents / 100
+        rest = 1 - price
+        for book in ((price + off, price + off + 0.02), (price - off - 0.02, price - off)):
+            one = market(name="Harbour Cup", rows=[("Tarn Foxes", price), ("Marlow Owls", rest * 0.6), ("Pell Badgers", rest * 0.4)])
+            one["outcomes"][0].update(bid=round(book[0], 6), ask=round(book[1], 6))
+            assert ("price_outside_quote" not in run(catalog, one)["rejected_markets"]) is kept, (cents, book)
 
 
 # --- the title ---------------------------------------------------------------------

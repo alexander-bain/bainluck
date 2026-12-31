@@ -701,6 +701,29 @@ def _club_atoms(db, rows, *, reverse=False, prices=(0.32, 0.40, 0.48)):
         return {a for (a,) in conn.execute("SELECT alias_subject_id FROM market_atoms")}
 
 
+def _assign_real_stories(db):
+    """Group the rows into stories as the atomizer does, not one story a row."""
+    from datetime import UTC, datetime
+
+    from tools.research_loop import atomize
+
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        atoms = [dict(r) for r in conn.execute("SELECT * FROM market_atoms ORDER BY atom_id")]
+        for n, a in enumerate(atoms):
+            a["market_id"] = n
+            a["twin_equivalence_id"] = atomize._make_twin_equivalence_id(a["raw_title"])
+            a["entailment_group_id"] = atomize._make_entailment_group_id(a["raw_title"], None)
+        atomize._assign_stories(atoms, list(range(len(atoms))), atomize._UnionFind(len(atoms)), None, datetime.now(UTC))
+        for a in atoms:
+            conn.execute(
+                "UPDATE market_atoms SET twin_equivalence_id=?,entailment_group_id=?,story_cluster_id=?,"
+                "cv_fold=1,is_sealed_eval=0 WHERE atom_id=?",
+                (a["twin_equivalence_id"], a["entailment_group_id"], a["story_cluster_id"], a["atom_id"]),
+            )
+    return [a["story_cluster_id"] for a in atoms]
+
+
 def _pairs(db, generator):
     # No require_semantics: Tier 1 must be picked up from the published frames.
     return [
@@ -720,6 +743,73 @@ def test_league_alias_neither_drops_nor_joins_two_clubs(db, league, reverse, pri
     ]
     assert _club_atoms(db, rows, reverse=reverse, prices=prices) == {league.lower()}
     assert _pairs(db, "G1_parallel_family") == [{"0", "1"}]
+    # The atomizer puts one league in one story. Two clubs are still two stories on a card.
+    first, second = _assign_real_stories(db)
+    assert first == second
+    assert _pairs(db, "G1_parallel_family") == [{"0", "1"}]
+
+
+def test_the_dense_and_sorted_searches_use_the_same_story_rule():
+    from tools.research_loop.combo_engine import _conflict_runs, _dense_neighbors
+
+    def row(n, primary, alias="nba"):
+        return {"atom_id": str(n), "story_cluster_id": "c", "primary_entity": primary, "alias_subject_id": alias,
+                "predicate_family": str(n), "p_market": 0.3 + n / 100, "raw_title": f"t{n}",
+                "canonical_proposition": f"t{n}", "_vector": [1.0, n / 10], "_norm": (1 + n * n / 100) ** 0.5}
+
+    rows = [row(0, "Pell Owls"), row(1, "Tarn Foxes"), row(2, "Pell Owls"), row(3, "Ash Crows", "river_cup")]
+    near = {(a["atom_id"], b["atom_id"]) for a, b in _dense_neighbors(rows)}
+    assert ("0", "1") in near and ("0", "2") not in near and ("1", "3") in near
+    stories, stops = _conflict_runs("G1_parallel_family", rows[:2] + rows[3:])[0]
+    assert len(set(stories)) == 3 and stops == [1, 2, 3]
+
+
+def test_one_club_in_a_league_story_is_still_one_story(db):
+    from tools.research_loop.combo_engine import _story, forbidden_pair
+
+    rows = [(f"Will the {_CLUBS[0]} reach the NBA playoffs?", _CLUBS[0], _PLAYOFFS),
+            (f"Will the {_CLUBS[0]} change NBA coaches?", _CLUBS[0], _COACH)]
+    _club_atoms(db, rows)
+    first, second = _assign_real_stories(db)
+    assert first == second and not _pairs(db, "G2_persona_crossroads")
+
+    def row(primary, alias="nba", cluster="c", **extra):
+        return {"atom_id": primary, "primary_entity": primary, "alias_subject_id": alias, "story_cluster_id": cluster, **extra}
+
+    assert forbidden_pair(row("Pell Owls"), row("Pell  owls", atom_id="x")) == (True, "same_story_cluster")
+    for one, two in [("Pell Owls", "Unknown"), ("Pell Owls", "NBA"), ("other", "none")]:
+        assert _story(row(two)) == "c" and one
+    # An opponent, a city or a person as the shared alias still means one story.
+    assert forbidden_pair(row("Pell Owls", "buffalo_bills"), row("Tarn Foxes", "buffalo_bills"))[0]
+    # The other grounds are untouched.
+    for key in ("twin_equivalence_id", "entailment_group_id", "parent_group_id"):
+        assert forbidden_pair(row("Pell Owls", **{key: "t"}), row("Tarn Foxes", **{key: "t"}))[0]
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("nickname", ["Comets", "Lanterns", "Otters"])
+def test_one_nickname_in_two_leagues_is_two_clubs(db, nickname, reverse, prices):
+    rows = [
+        (f"Will the {nickname} reach the NBA playoffs?", nickname, _PLAYOFFS),
+        (f"Will the {nickname} change NHL coaches?", nickname, _COACH),
+    ]
+    assert _club_atoms(db, rows, reverse=reverse, prices=prices) == {"nba", "nhl"}
+    assert not _pairs(db, "G2_persona_crossroads")
+
+
+def test_a_nickname_links_inside_one_league_and_never_without_one(db):
+    from tools.research_loop.combo_engine import _link_keys
+
+    def keys(alias, kind="team"):
+        return _link_keys({"primary_entity": "Comets", "alias_subject_id": alias, "primary_entity_type": kind})
+
+    assert keys("nba") & keys("nba")
+    assert not keys("nba") & keys("nhl") and not keys("nba") & keys(None) and not keys(None)
+    assert not keys("ent_river_cup") & keys("ent_cedar_cup")
+    # A company's alias is often its topic. One word is its whole name.
+    assert keys(None, "company") & keys("artificial_intelligence", "company")
+    assert keys("nba", None) and not keys("nba", None) & keys("nhl", None)
 
 
 @pytest.mark.parametrize("prices", _PRICES)

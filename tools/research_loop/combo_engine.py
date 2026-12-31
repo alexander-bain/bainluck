@@ -270,6 +270,10 @@ _SHARED_NICKNAMES = frozenset({
 })
 
 
+# A title that names a league gets the league as its alias, whichever club it is about.
+_LEAGUE_ALIASES = frozenset({"nfl", "nba", "mlb", "nhl"})
+
+
 def _is_ambiguous(name, alias):
     primary = _subject_name(name)
     return primary in _AMBIGUOUS_SPELLINGS or (primary != alias and len(_name_words(name)) < 2)
@@ -319,9 +323,38 @@ def _link_keys(member):
         return {primary + signs}
     if len(primary) < 2:
         return set()
+    alias = _subject_name(member.get("alias_subject_id"))
     if _alias_role(member) == "same":
-        return {primary, _subject_name(member.get("alias_subject_id"))}
+        return {primary, alias}
+    if len(_name_words(name)) == 1 and _may_be_a_club(member, alias):
+        # "Comets" in a basketball title and in a hockey title are two clubs. A nickname
+        # links only beside the same alias, and with no alias at all not even then.
+        return set() if alias in ("", "unknown") else {f"{primary}@{alias}"}
     return {primary}
+
+
+def _may_be_a_club(member, alias):
+    return alias in _LEAGUE_ALIASES or _norm_entity(member.get("primary_entity_type")) == "team"
+
+
+def _story(member):
+    """The story a member may not share with another member of its card.
+
+    The stored cluster is also the split between development and sealed rows, so it
+    joins on any shared alias and every market that names one league is one cluster.
+    That keeps the split safe and is left alone. Inside such a cluster two clubs are
+    two stories; one club, however its markets are worded, is still one.
+    """
+    cluster = member.get("story_cluster_id")
+    primary = _subject_name(member.get("primary_entity"))
+    if (
+        cluster
+        and _subject_name(member.get("alias_subject_id")) in _LEAGUE_ALIASES
+        and primary not in _NO_SUBJECT
+        and primary not in _LEAGUE_ALIASES
+    ):
+        return f"{cluster}|{primary}"
+    return cluster
 
 
 def subject_tokens(member: dict[str, Any]) -> frozenset[str]:
@@ -609,8 +642,7 @@ def forbidden_pair(
     if ent_a and ent_b and ent_a == ent_b:
         return True, "same_entailment_ladder"
 
-    sc_a = a.get("story_cluster_id")
-    sc_b = b.get("story_cluster_id")
+    sc_a, sc_b = _story(a), _story(b)
     if sc_a and sc_b and sc_a == sc_b:
         return True, "same_story_cluster"
 
@@ -1670,7 +1702,7 @@ def _dense_neighbors(atoms, *, contrast=False, stable=True, lexical=True):
                 for j, b in enumerate(ordered)
                 if j not in blocked
                 and b["predicate_family"] != a["predicate_family"]
-                and b["story_cluster_id"] != a["story_cluster_id"]
+                and _story(b) != _story(a)
                 and (not words or _set_jaccard(anchor_words, words[j]) <= _LEXICAL_LIMIT)
                 and (
                     not contrast
@@ -1690,7 +1722,7 @@ def _dense_neighbors(atoms, *, contrast=False, stable=True, lexical=True):
     mat = np.asarray([a["_vector"] for a in ordered], dtype=np.float32)
     mat /= np.linalg.norm(mat, axis=1, keepdims=True)
     predicates = np.unique([a["predicate_family"] for a in ordered], return_inverse=True)[1]
-    stories = np.unique([a["story_cluster_id"] for a in ordered], return_inverse=True)[1]
+    stories = np.unique([_story(a) for a in ordered], return_inverse=True)[1]
     if contrast:
         price = np.array([round(_atom_prob(a), 4) for a in ordered])
         stakes = np.array([_atom_stakes(a) for a in ordered])
@@ -1868,7 +1900,9 @@ def _conflict_runs(generator, bucket, *, skip_linked=False):
     if generator == "G3_civic_collision" or generator.startswith("G5"):
         fields.append("life_domain")
     n = len(bucket)
-    columns = [[row.get(field) for row in bucket] for field in fields]
+    columns = [
+        [_story(row) if field == "story_cluster_id" else row.get(field) for row in bucket] for field in fields
+    ]
     if skip_linked and generator.startswith("G5"):
         # G5 cannot reuse a G3 place or a G4 numerical relation. Match
         # the admission keys exactly, including their missing-value rules.

@@ -332,6 +332,11 @@ def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def _gap(high, low):
+    """The distance between two quotes. 0.35 - 0.25 is a hair under 0.10 as floats."""
+    return round(high - low, 9)
+
+
 def _check_market_evidence(market):
     """Refuse on what the snapshot says about the field before it was scaled to 100."""
     if "raw_mass" not in market or "unpriced_options" not in market or any(
@@ -373,15 +378,16 @@ def _check_quotes(market, rows):
         if any(v is not None and (not _number(v) or not 0 <= v <= 1) for v in (bid, ask)):
             raise ValueError("invalid_evidence")
         # A cent offered under an ask five cents away is nobody's price either.
-        if bid is None or bid < _MIN_BID or (bid < 0.01 and ask is not None and ask - bid > 0.05):
+        if bid is None or bid < _MIN_BID or (bid < 0.01 and ask is not None and _gap(ask, bid) > 0.05):
             no_bid.add(row["id"])
             continue
-        if ask is None or ask <= bid or ask - bid >= _MAX_SPREAD:
+        if ask is None or ask <= bid or _gap(ask, bid) >= _MAX_SPREAD:
             raise ValueError("wide_quote")
         # The price must be one this book could have given.
-        if not bid - 0.01 <= row["probability"] * market["raw_mass"] <= ask + 0.01:
+        price = row["probability"] * market["raw_mass"]
+        if _gap(bid, price) > 0.01 or _gap(price, ask) > 0.01:
             raise ValueError("price_outside_quote")
-    if math.fsum(r["probability"] for r in rows if r["id"] in no_bid) > _MAX_NO_BID_MASS:
+    if _gap(math.fsum(r["probability"] for r in rows if r["id"] in no_bid), 0) > _MAX_NO_BID_MASS:
         raise ValueError("missing_bid")
     return no_bid
 
@@ -480,13 +486,7 @@ def _field(market, catalog, *, practice=False):
         names.add(key)
         meta[row["id"]] = entity
         rows.append(dict(row))
-    declared = [row["rendered_percent"] for row in rows if "rendered_percent" in row]
-    # A field that prints some of its percentages is checked as one that prints them all.
-    percents = served_percents(
-        rows,
-        declared if len(declared) == len(rows) else None,
-        raw_mass=market["raw_mass"] if contest else None,
-    )
+    percents = served_percents(rows, raw_mass=market["raw_mass"] if contest else None)
     for row, percent in zip(rows, percents, strict=True):
         if type(row.setdefault("rendered_percent", percent)) is not int or (
             row["rendered_percent"] != percent

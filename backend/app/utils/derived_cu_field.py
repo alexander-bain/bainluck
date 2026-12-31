@@ -15,11 +15,10 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Any, Iterable, Sequence
+from typing import Any, Collection, Iterable, Sequence
 
 from app.utils.graded_card import rendered_percent
 from app.utils.outcome_display import (
-    _FIELD_SUM_MAX,
     _VENUE_FLOOR_PRICE,
     _allocate_whole_percents,
 )
@@ -28,6 +27,8 @@ from app.utils.outcome_display import (
 _SERVED_STEP = 5e-9
 #: ``raw_mass`` arrives rounded, so the floor's served value is matched this closely.
 _FLOOR_MATCH = 2e-7
+#: How closely the mass before scaling has to add up again from the served values.
+_MASS_MATCH = 5e-6
 #: What it serves for a leg at the one-cent venue floor: "at most 1%", outside the 100.
 _SERVED_FLOOR = math.nextafter(_VENUE_FLOOR_PRICE, 0.0)
 
@@ -37,23 +38,50 @@ def served_mass_tolerance(size: int) -> float:
     return size * _SERVED_STEP + 1e-12
 
 
-def _allocate(rows: Sequence[dict[str, Any]], floor: float | None) -> list[int] | None:
+def _allocate(rows: Sequence[dict[str, Any]], floors: Collection[int]) -> list[int] | None:
     """Largest-remainder points for a field that comes to one, else ``None``."""
     probs = [float(row["probability"]) for row in rows]
-    floors = [p == floor for p in probs]
-    # A leg at the exact one-cent floor may sit inside the scaled total or beside it.
-    masses = (math.fsum(probs), math.fsum(p for p, at in zip(probs, floors) if not at))
+    # A leg at the one-cent floor may sit inside the scaled total or beside it.
+    masses = (math.fsum(probs), math.fsum(p for i, p in enumerate(probs) if i not in floors))
     if len(rows) < 2 or min(abs(m - 1) for m in masses) > served_mass_tolerance(len(rows)):
         return None
-    exact = [0.0 if at else p * 100 for p, at in zip(probs, floors)]
-    return _allocate_whole_percents(list(rows), exact, floors, 100)
+    at_floor = [i in floors for i in range(len(rows))]
+    exact = [0.0 if at else p * 100 for p, at in zip(probs, at_floor)]
+    return _allocate_whole_percents(list(rows), exact, at_floor, 100)
+
+
+def _floor_legs(rows: Sequence[dict[str, Any]], raw_mass: float) -> tuple[frozenset[int], bool]:
+    """The rows priced at the one-cent floor before scaling, and whether the field was scaled.
+
+    This is the display's own rule (``_divisor_from_values``). A field with recorded books
+    (any ``kalshi_no_bid`` key) has no floor legs: a cent there is a price. Otherwise every
+    leg at exactly one cent is one, the divisor leaves them out, and a field whose other
+    legs come to less than one is not scaled at all. The mass before scaling has to add up
+    again, so a price that only looks like the floor's served value is not taken for it.
+    """
+    if any("kalshi_no_bid" in row for row in rows):
+        return frozenset(), True
+    probs = [float(row["probability"]) for row in rows]
+    for value in sorted(set(probs)):
+        legs = frozenset(i for i, p in enumerate(probs) if abs(p - value) <= _FLOOR_MATCH)
+        cents = len(legs) * _VENUE_FLOOR_PRICE
+        rest = math.fsum(p for i, p in enumerate(probs) if i not in legs)
+        divisor = raw_mass - cents
+        # At exactly one the served value says which: scaling caps the leg just under a cent.
+        scaled = divisor > 1 + _MASS_MATCH or (
+            abs(divisor - 1) <= _MASS_MATCH and value < _VENUE_FLOOR_PRICE
+        )
+        expected = min(_VENUE_FLOOR_PRICE / divisor, _SERVED_FLOOR) if scaled else _VENUE_FLOOR_PRICE
+        if (
+            abs(value - expected) <= _FLOOR_MATCH
+            and abs(rest * (divisor if scaled else 1) + cents - raw_mass) <= _MASS_MATCH
+        ):
+            return legs, scaled
+    return frozenset(), True
 
 
 def served_percents(
-    rows: Sequence[dict[str, Any]],
-    supplied: Sequence[Any] | None = None,
-    *,
-    raw_mass: float | None = None,
+    rows: Sequence[dict[str, Any]], *, raw_mass: float | None = None
 ) -> list[int]:
     """The whole percentages the API prints for these served probabilities.
 
@@ -65,28 +93,15 @@ def served_percents(
     became 18/33/49). Rounding keeps order, so served remainders rank as the real ones
     did, and a true tie still falls to the name and id, as the API breaks it.
 
-    A leg stored at the venue's one-cent floor means "at most 1%" and prints 0. All of
-    them are served at one shared value, 0.01 over the field's mass before scaling, so
-    they are told from an ordinary half-percent price only when ``raw_mass`` says what
-    that value is. Without it a printed 0 is held to the ordinary reading.
+    A leg stored at the venue's one-cent floor means "at most 1%" and prints 0. One
+    field has one answer: whether a leg is at the floor is worked out from ``raw_mass``
+    and the recorded books, never from the percentages somebody supplied.
 
     A field that does not come to one was served unscaled, one row at a time.
     """
-    plain = _allocate(rows, None)
-    if supplied is not None and list(supplied) != plain and raw_mass:
-        for floor in {float(row["probability"]) for row, rp in zip(rows, supplied) if rp == 0}:
-            floors = sum(float(row["probability"]) == floor for row in rows) * _VENUE_FLOOR_PRICE
-            # The divisor may or may not have counted the floor legs themselves.
-            served = (
-                min(_VENUE_FLOOR_PRICE / mass, _SERVED_FLOOR)
-                for mass in (raw_mass, raw_mass - floors)
-                if 0 < mass <= _FIELD_SUM_MAX
-            )
-            if any(abs(floor - value) <= _FLOOR_MATCH for value in served):
-                floored = _allocate(rows, floor)
-                if floored == list(supplied):
-                    return floored
-    return plain or [rendered_percent(row["probability"]) for row in rows]
+    floors, scaled = _floor_legs(rows, raw_mass) if raw_mass else (frozenset(), True)
+    whole = _allocate(rows, floors) if scaled else None
+    return whole or [rendered_percent(row["probability"]) for row in rows]
 
 
 # --- names -------------------------------------------------------------------------
