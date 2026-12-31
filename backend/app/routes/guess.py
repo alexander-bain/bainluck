@@ -66,6 +66,8 @@ from app.routes.admin_utils import (
 )
 from app.routes.guess_sync import attach_board_entry_to_existing_daily_game
 from app.services.database import get_db, get_db_rw
+from app.services.durable_snapshots import read_snapshots
+from app.utils import guess_bots
 from app.utils.guess_bet_check import get_cached_bet_check_yes_pct
 from app.utils.guess_daily import (
     GROUP_LOCK_NS,
@@ -1038,6 +1040,30 @@ async def _load_all_topic_totals(
     return totals
 
 
+async def _load_bots_record(
+    db: AsyncSession,
+    games: list[GuessUserGame],
+    editions_by_day: dict[date, dict],
+) -> Optional[dict[str, int]]:
+    """The player's days against the AI bots (#15273), or None when there are none or they can't be read."""
+    by_identity = {
+        guess_bots.snapshot_identity(row.day_pt.isoformat()): row
+        for row in games
+        if row.day_pt in editions_by_day
+    }
+    reads = await read_snapshots(
+        db, by_identity, expected_version=guess_bots.SCHEMA_VERSION, max_age_s=float("inf")
+    )
+    if any(not read.ok and not read.missing for read in reads.values()):
+        # Part of a record would be a wrong one.
+        return None
+    return guess_bots.record_against(
+        (int(row.score or 0), reads[identity].envelope.payload, editions_by_day[row.day_pt])
+        for identity, row in by_identity.items()
+        if reads[identity].envelope is not None
+    )
+
+
 @router.get("/me/stats", status_code=200)
 async def get_my_guess_stats(
     current_user: User = Depends(get_current_user),
@@ -1085,6 +1111,7 @@ async def get_my_guess_stats(
     editions_by_day: dict[date, dict] = {}
     all_topic_totals: dict[str, dict[str, int]] = {}
     friend_entries: list[dict] = []
+    bots_record: Optional[dict[str, int]] = None
 
     if daily_games:
         global_topic_totals = await _load_all_topic_totals(db, today=today)
@@ -1196,6 +1223,8 @@ async def get_my_guess_stats(
                         }
                     )
 
+        bots_record = await _load_bots_record(db, recent_games, editions_by_day)
+
     return {
         "available": True,
         "error": None,
@@ -1208,6 +1237,7 @@ async def get_my_guess_stats(
             friend_entries=friend_entries,
             five_card_days=five_card_days,
         ),
+        "bots_record": bots_record,
     }
 
 

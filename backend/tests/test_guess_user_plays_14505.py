@@ -6,6 +6,7 @@ import contextlib
 from datetime import date, datetime, timezone
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -32,6 +33,8 @@ from app.models.models import (
 from app.routes import guess as guess_routes
 from app.routes import guess_sync as guess_sync_routes
 from app.services.database import get_db, get_db_rw
+from app.utils import guess_bots
+from app.utils.durable_state import EnvelopeRead
 from app.utils.guess_daily import full_guess, score_answers
 
 SCHEDULE_PATH = Path(__file__).resolve().parents[1] / "data" / "guess" / "daily_schedule.json"
@@ -1063,6 +1066,42 @@ async def test_me_stats_returns_slice5_comparisons_pure_luck_bias_and_friend_rec
                 "wins": 2,
                 "games": 3,
             }
+            # This database has no store of bot games: no record, and everything above still came.
+            assert body["bots_record"] is None
+
+            # The bots played badly on the first day, not at all on the second and perfectly on the third.
+            def _bots(pack, answers):
+                return SimpleNamespace(
+                    payload={
+                        "cards": guess_bots.cards_fingerprint(pack["cards"]),
+                        "games": {"fable": {"answers": answers, "reasons": [""] * 15}},
+                    }
+                )
+
+            stored = {
+                guess_bots.snapshot_identity(days[0].isoformat()): _bots(packs[days[0]], [0] * 15),
+                guess_bots.snapshot_identity(days[2].isoformat()): _bots(
+                    packs[days[2]], [full_guess(c) for c in packs[days[2]]["cards"]]
+                ),
+            }
+            second_day = "missing"
+
+            async def _read(_db, identities, **_kwargs):
+                return {
+                    one: EnvelopeRead(status="ok", tier="durable", envelope=stored[one])
+                    if one in stored
+                    else EnvelopeRead(status=second_day, tier="durable")
+                    for one in identities
+                }
+
+            monkeypatch.setattr(guess_routes, "read_snapshots", _read)
+            resp = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-maya-s5"})
+            assert resp.json()["bots_record"] == {"beat_days": 1, "total_days": 2}
+
+            # A day that can't be read would make the record a wrong one.
+            second_day = "unavailable"
+            resp = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-maya-s5"})
+            assert resp.json()["bots_record"] is None
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
@@ -1497,6 +1536,7 @@ async def test_me_stats_bounds_pure_luck_lead_and_friend_record_to_90_days(monke
             assert body["best_score"] is not None
             assert body["pure_luck_lead"] is None
             assert body["friend_record"] is None
+            assert body["bots_record"] is None
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
