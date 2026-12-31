@@ -261,7 +261,7 @@ def test_every_prompt_sent_in_json_mode_says_json():
         assert EXPECTED[task][2]
     assert "json" in cu_prompt().lower()
     audit = (BACKEND / "app/tasks/matching_audit.py").read_text(encoding="utf-8")
-    assert audit.count("llm.audit_match(prompt)") == audit.count("Answer JSON: {") == 6
+    assert audit.count("llm.audit_match(prompt, decides=") == audit.count("Answer JSON: {") == 6
     script = (BACKEND / "scripts/audit_matching_quality.py").read_text(encoding="utf-8")
     assert script.count("ask_llm_judge(prompt)") == 2
     assert script.count('Return a JSON object with key "judgments"') + script.count('Return JSON with key "judgments"') == 2
@@ -543,7 +543,7 @@ def _audit_run(monkeypatch, tmp_path, capsys, label, team, *flags):
 def test_an_audit_check_that_did_not_finish_fixes_nothing(monkeypatch, tmp_path, capsys, label, team, lost):
     """The Checker's case: a cut-short check read as fixed and became the next baseline."""
     _, first = _audit_run(monkeypatch, tmp_path, capsys, LABEL_ANSWER, TEAM_ANSWER)
-    assert first["health_score"] == 87 and first["summary"]["total"] == 2 and first["unchecked"] == {}
+    assert first["health_score"] == 87 and first["summary"]["total"] == 2 and first["unchecked"] == {"grid": "skipped"}
 
     said, kept = _audit_run(monkeypatch, tmp_path, capsys, label, team)
     assert kept == first and "Baseline NOT saved" in said
@@ -563,9 +563,102 @@ def test_a_finished_clean_audit_still_says_fixed(monkeypatch, tmp_path, capsys):
 def test_a_run_that_skips_the_judge_says_so(monkeypatch, tmp_path, capsys):
     _audit_run(monkeypatch, tmp_path, capsys, LABEL_ANSWER, TEAM_ANSWER)
     said, saved = _audit_run(monkeypatch, tmp_path, capsys, None, None, "--skip-llm")
-    assert "FIXED" not in said and "NOT RECHECKED: 2" in said and set(saved["unchecked"].values()) == {"skipped"}
+    assert "FIXED" not in said and "NOT RECHECKED: 2" in said and saved["unchecked"] == {"grid": "skipped", "label_clarity": "skipped", "team_matching": "skipped"}
     said, _ = _audit_run(monkeypatch, tmp_path, capsys, LABEL_ANSWER, TEAM_ANSWER)
     assert "NEW findings" not in said and "Not comparable: 2" in said
+
+
+def test_a_failed_read_clears_nothing(monkeypatch, tmp_path, capsys):
+    """The Checker's case: the related-futures read timed out and both findings read as fixed."""
+    script = _audit_script()
+    event = {"id": 321, "home_team": "Marlow Owls", "away_team": "Tarn Foxes", "sport": "pell", "status": "scheduled",
+             "home_team_logo": "x", "away_team_logo": "x"}
+    future = {"clean_label": "Cup", "market_name": "River Cup", "outcome_name": "Marlow Owls", "source": "s", "display_category": "Title"}
+    state = {"down": False, "team": TEAM_ANSWER}
+
+    def read(path, params=None):
+        if path.endswith("/related-futures"):
+            if state["down"]:
+                raise TimeoutError("offline")
+            return {"home_team_futures": [dict(future)], "away_team_futures": []}
+        return event if path == "/api/events/321" else {"items": []}
+
+    monkeypatch.setattr(script, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(script, "api_get", read)
+    for quiet in ("check_hero_probability_sanity", "check_missing_team_data"):
+        monkeypatch.setattr(script, quiet, lambda *_a: None)
+    monkeypatch.setattr(script, "ask_llm_judge", lambda prompt: LABEL_ANSWER if "label clarity" in prompt else state["team"])
+    monkeypatch.setattr(script.time, "sleep", lambda _s: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    monkeypatch.setattr(sys, "argv", ["audit", "--event-id", "321", "--skip-grid", "--compare", "--save"])
+
+    def run():
+        script.main()
+        return capsys.readouterr().out, json.loads((tmp_path / "latest.json").read_text())
+
+    _, first = run()
+    assert first["health_score"] == 87
+    state["down"] = True
+    said, kept = run()
+    assert kept == first and "FIXED" not in said and "NOT RECHECKED: 2" in said and "partial:" in said
+    state["down"] = False
+    said, _ = run()
+    assert "NEW findings" not in said and "Persistent: 2" in said
+
+    # "Uncertain" is an answer the prompt offers. It clears nothing.
+    before = json.loads((tmp_path / "latest.json").read_text())
+    state["team"] = {"judgments": [{"item_number": 1, "verdict": "uncertain"}]}
+    said, kept = run()
+    assert kept == before and "FIXED" not in said and "NOT RECHECKED: 1" in said and "1 undecided" in said
+    state["team"] = {"judgments": [{"item_number": 1, "verdict": "correct"}]}
+    said, _ = run()
+    assert "FIXED since last run: 1" in said
+
+
+def test_another_event_is_not_the_last_one_repaired():
+    script = _audit_script()
+    old = script.AuditReport(event_id=1, grid_league="pell")
+    found = script.AuditFinding("team_matching", "critical", "related_futures", "x", {"team": "Marlow Owls"})
+    grid = script.AuditFinding("grid_fill_rate", "critical", "grid", "y", {"column": "Cup"})
+    old.add(found)
+    old.add(grid)
+    said = script.AuditReport(event_id=2, grid_league="pell").summary(baseline=old.to_json())
+    assert "FIXED since last run: 1" in said and "NOT RECHECKED: 1" in said
+
+
+AUDIT_DECISIONS = [
+    ("same_market",), ("matches_key", "confidence"), ("correct_link",),
+    ("is_game_level", "confidence"), ("home_coverage_ok", "away_coverage_ok"), ("team_name", "confidence"),
+]
+
+
+@pytest.mark.parametrize("decides", AUDIT_DECISIONS)
+def test_a_reply_without_the_decision_is_no_verdict(monkeypatch, decides):
+    whole = {"same_market": True, "matches_key": None, "correct_link": True, "is_game_level": False,
+             "home_coverage_ok": True, "away_coverage_ok": True, "team_name": None, "confidence": 0.3}
+    use(monkeypatch, "audit_match", REPLACEMENT_MODEL)
+    client_answering(monkeypatch, reply(json.dumps(whole)))
+    assert llm.audit_match(AUDIT_PROMPT, decides=decides) == whole  # an offered null is a decision
+    for missing in decides:
+        client_answering(monkeypatch, reply(json.dumps({k: v for k, v in whole.items() if k != missing} | {"reason": "unsure"})))
+        assert llm.audit_match(AUDIT_PROMPT, decides=decides) is None, missing
+    client_answering(monkeypatch, reply('{"reason": "insufficient information", "confidence": 0.3}'))
+    assert llm.audit_match(AUDIT_PROMPT, decides=decides) is None
+
+
+def test_every_audit_phase_names_the_decision_its_prompt_asks_for():
+    import re
+
+    source = (BACKEND / "app/tasks/matching_audit.py").read_text(encoding="utf-8")
+    phases = source.split("Answer JSON: ")[1:]
+    assert len(phases) == len(AUDIT_DECISIONS)
+    for phase, decides in zip(phases, AUDIT_DECISIONS, strict=True):
+        asked, after = phase.split("llm.audit_match(prompt, decides=", 1)
+        assert after.startswith("(" + ", ".join(f'"{k}"' for k in decides) + ("," if len(decides) == 1 else "") + ")")
+        assert all(f'\\"{key}\\"' in asked for key in decides)
+        # Everything the finding compares is one of them.
+        condition = re.search(r"\n +if .*result\.get.*:|\n +\w+ = result\.get.*\n +if .*:", after)[0]
+        assert set(re.findall(r'result\.get\("(\w+)"', condition)) <= set(decides)
 
 
 def test_a_server_audit_counts_what_was_answered():
@@ -574,7 +667,7 @@ def test_a_server_audit_counts_what_was_answered():
     assert matching_audit._audit_status(2, 0) == "no_verdicts"
     assert matching_audit._audit_status(2, 1) == matching_audit._audit_status(0, 0) == "success"
     source = inspect.getsource(matching_audit)
-    assert source.count("asked += 1") == source.count("answered += 1") == source.count("llm.audit_match(prompt)") == 6
+    assert source.count("asked += 1") == source.count("answered += 1") == source.count("llm.audit_match(prompt, decides=") == 6
     assert source.count('"status": _audit_status(asked, answered)') == 3
 
 

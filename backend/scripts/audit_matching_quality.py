@@ -84,12 +84,42 @@ class AuditReport:
     event_name: str = ""
     grid_league: str = ""
     findings: list = field(default_factory=list)
-    #: Checks that ran no verdict, or not all of them: ``skipped`` was asked for,
-    #: ``incomplete`` was not. A finding of theirs that is absent is unknown, not fixed.
+    #: Checks, or whole categories, with no verdict or not all of them: ``skipped`` was
+    #: asked for, ``incomplete`` was not. A finding of theirs that is absent is unknown,
+    #: not fixed.
     unchecked: dict = field(default_factory=dict)
+    #: Findings the judge was asked about and would not decide.
+    undecided: list = field(default_factory=list)
 
     def add(self, finding: AuditFinding):
         self.findings.append(finding)
+
+    def unverified(self, baseline: dict) -> tuple[set[str], set[str]]:
+        """Fingerprints this run and the last cannot settle between them: ``(gone, first)``.
+
+        ``gone`` was found last time and is absent now with nobody having cleared it.
+        ``first`` is found now where the last run did not look. Neither is a fix or a
+        new fault (#11042).
+        """
+        now, before = set(self.unchecked), set(baseline.get("unchecked", {}))
+        # Another event or league is another subject, not the same one repaired.
+        elsewhere = set()
+        if baseline.get("event_id") != self.event_id:
+            elsewhere |= {"event_detail", "related_futures"}
+        if baseline.get("grid_league") != self.grid_league:
+            elsewhere.add("grid")
+        prev = {
+            _fingerprint_from_dict(f): {f.get("check"), f.get("category")}
+            for f in baseline.get("findings", [])
+        }
+        curr = {_fingerprint(f): {f.check, f.category} for f in self.findings}
+        undecided = {_fingerprint(f) for f in self.undecided}
+        gone = {
+            fp for fp, names in prev.items()
+            if fp not in curr and (names & (now | elsewhere) or fp in undecided)
+        }
+        first = {fp for fp, names in curr.items() if fp not in prev and names & (before | elsewhere)}
+        return gone, first
 
     @property
     def critical_count(self):
@@ -129,9 +159,10 @@ class AuditReport:
         # Health score with delta
         score = self.health_score
         score_line = f"Health Score: {score}/100"
-        if self.unchecked:
-            score_line += f"  (partial: {', '.join(sorted(self.unchecked))} not fully checked)"
-        if baseline and set(self.unchecked) == set(baseline.get("unchecked", {})):
+        if self.unchecked or self.undecided:
+            gaps = sorted(self.unchecked) + [f"{len(self.undecided)} undecided"] * bool(self.undecided)
+            score_line += f"  (partial: {', '.join(gaps)} not fully checked)"
+        if baseline and not any(self.unverified(baseline)):
             prev_score = baseline.get("health_score", 100)
             delta = score - prev_score
             arrow = "↑" if delta > 0 else "↓" if delta < 0 else "→"
@@ -155,17 +186,14 @@ class AuditReport:
 
             # A check that did not finish cannot say a finding is gone, and one the
             # last run did not finish cannot say a finding is new (#11042).
-            checks = {_fingerprint_from_dict(pf): pf.get("check") for pf in baseline.get("findings", [])}
-            unknown = {fp for fp in fixed if checks.get(fp) in self.unchecked}
+            unknown, first = self.unverified(baseline)
             fixed -= unknown
-            was_unchecked = set(baseline.get("unchecked", {}))
-            first = {_fingerprint(f) for f in self.findings if f.check in was_unchecked} & new
             new -= first
             if unknown:
-                lines.append(f"❔ NOT RECHECKED: {len(unknown)} (their check did not finish this run)")
+                lines.append(f"❔ NOT RECHECKED: {len(unknown)} (this run could not confirm them either way)")
                 lines.append("")
             if first:
-                lines.append(f"❔ Not comparable: {len(first)} (the last run did not finish this check)")
+                lines.append(f"❔ Not comparable: {len(first)} (the last run did not look at them)")
                 lines.append("")
 
             if fixed:
@@ -216,6 +244,7 @@ class AuditReport:
             "grid_league": self.grid_league,
             "health_score": self.health_score,
             "unchecked": dict(sorted(self.unchecked.items())),
+            "undecided": sorted({_fingerprint(f) for f in self.undecided}),
             "summary": {
                 "total": len(self.findings),
                 "critical": self.critical_count,
@@ -413,7 +442,9 @@ def check_feed_vs_detail_consistency(event_data: dict, report: AuditReport):
     # Get this event from the feed
     try:
         feed = api_get("/api/feed", {"limit": "100"})
-    except Exception:
+    except Exception as e:
+        print(f"  Could not fetch the feed: {e}")
+        report.unchecked["feed_detail_mismatch"] = "incomplete"
         return
 
     feed_event = None
@@ -782,18 +813,20 @@ Return JSON with key "judgments" — array of objects:
             item_num = j["item_number"]
             if 1 <= item_num <= len(batch):
                 f = batch[item_num - 1]
-                verdict = j.get("verdict", "uncertain")
-                if verdict == "incorrect":
+                verdict = j["verdict"]
+                if verdict in ("incorrect", "uncertain"):
                     issue = j.get("issue", "unknown")
                     desc = f"{f.get('_team', '?')}: '{f.get('market_name', '?')}' = {f.get('outcome_name', '?')} ({f.get('source', '?')})"
-                    report.add(AuditFinding(
+                    finding = AuditFinding(
                         check="team_matching",
                         severity=SEVERITY_CRITICAL,
                         category="related_futures",
                         description=f"{desc} — {j.get('reason', '')}",
                         details={"issue": issue, "team": f.get("_team"), "market": f.get("market_name"), "outcome": f.get("outcome_name")},
-                    ))
-                    if verbose:
+                    )
+                    # "Uncertain" raises no fault and clears none.
+                    (report.undecided.append if verdict == "uncertain" else report.add)(finding)
+                    if verbose and verdict == "incorrect":
                         print(f"    ✗ {desc}: {j.get('reason', '')}")
 
         time.sleep(0.5)
@@ -1142,6 +1175,8 @@ def check_game_state_coverage(event_data: dict, report: AuditReport):
             description=f"Could not fetch history for {away} @ {home} (ID: {event_id})",
             details={"event_id": event_id},
         ))
+        report.unchecked["game_state_missing"] = "incomplete"
+        report.unchecked["game_state_weak_source"] = "incomplete"
         return
 
     # Check all period data sources
@@ -1341,6 +1376,7 @@ def audit_event_detail(event_data: dict, report: AuditReport, verbose: bool, ski
         rf_data = api_get(f"/api/events/{event_id}/related-futures")
     except Exception as e:
         print(f"  Could not fetch related futures: {e}")
+        report.unchecked["related_futures"] = "incomplete"
         return
 
     home_futures = rf_data.get("home_team_futures", [])
@@ -1384,6 +1420,7 @@ def audit_championship_grid(league: str, report: AuditReport, verbose: bool):
         grid_data = api_get(f"/api/playoffs/{league}")
     except Exception as e:
         print(f"  Could not fetch grid for {league}: {e}")
+        report.unchecked["grid"] = "incomplete"
         return
 
     teams = grid_data.get("teams", [])
@@ -1456,8 +1493,12 @@ Examples:
         sys.exit(1)
 
     report = AuditReport(grid_league=args.grid)
-    if args.skip_llm or args.skip_event:
-        report.unchecked = {"label_clarity": "skipped", "team_matching": "skipped"}
+    if args.skip_llm:
+        report.unchecked.update({"label_clarity": "skipped", "team_matching": "skipped"})
+    if args.skip_event:
+        report.unchecked.update({"event_detail": "skipped", "related_futures": "skipped"})
+    if args.skip_grid:
+        report.unchecked["grid"] = "skipped"
 
     # --- Event audit ---
     if not args.skip_event:
@@ -1484,8 +1525,12 @@ Examples:
         print(report.summary(baseline=baseline))
 
     # --- Save baseline ---
+    last = load_baseline() if args.save else None
+    undecided = {_fingerprint(f) for f in report.undecided}
     if args.save and "incomplete" in report.unchecked.values():
         print("Baseline NOT saved: a check did not finish, so the last baseline is kept")
+    elif last and undecided & set(last.get("fingerprints", [])):
+        print("Baseline NOT saved: an earlier finding was left undecided, so the last baseline is kept")
     elif args.save:
         path = save_baseline(report)
         print(f"Baseline saved: {path}")

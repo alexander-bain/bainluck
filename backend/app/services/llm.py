@@ -1605,7 +1605,7 @@ Summary:"""
 # Audit matching — structured JSON responses for quality audits
 # =========================================================================
 
-def audit_match(prompt: str) -> Optional[dict]:
+def audit_match(prompt: str, *, decides: tuple[str, ...] = ()) -> Optional[dict]:
     """
     Send an audit prompt to the task's registered model and parse a structured JSON response.
 
@@ -1634,7 +1634,7 @@ def audit_match(prompt: str) -> Optional[dict]:
             raise ValueError(f"the model gave no finished verdict (stopped: {stop_reason(response) or 'no text'})")
 
         import json
-        return _typed_audit_verdict(json.loads(raw.strip()))
+        return _typed_audit_verdict(json.loads(raw.strip()), decides=decides)
 
     except Exception as e:
         logger.error(f"Audit match LLM error: {e}")
@@ -1656,7 +1656,7 @@ _AUDIT_VERDICT_TEXT = (
 )
 
 
-def _typed_audit_verdict(verdict: Any) -> dict:
+def _typed_audit_verdict(verdict: Any, *, decides: tuple[str, ...] = ()) -> dict:
     """An audit verdict with the types its readers compare against, or a raise (#11042).
 
     JSON mode promises a JSON object, not the types inside it. The audit compares
@@ -1665,11 +1665,17 @@ def _typed_audit_verdict(verdict: Any) -> dict:
     yes, and a list where a category was asked for failed the report that counts
     categories. The exact strings ``"true"``, ``"false"`` and a numeric string are taken
     for what they say. Anything else is not a verdict: the caller logs it and gets
-    ``None``, the same as an answer that did not parse.
+    ``None``, the same as an answer that did not parse. ``decides`` names the fields the
+    caller's finding rests on. Every read of a missing one had a default that meant
+    "fine", so a reply that only gave a reason counted as a clean check.
     """
     if not isinstance(verdict, dict):
         raise ValueError("the audit verdict is not a JSON object")
     typed = dict(verdict)
+    for key in decides:
+        # An absent key is no decision. ``null`` is one where the prompt offers it.
+        if key not in typed:
+            raise ValueError(f"the audit verdict does not say {key}")
     for key in _AUDIT_VERDICT_BOOLEANS:
         if key not in typed or isinstance(typed[key], bool):
             continue

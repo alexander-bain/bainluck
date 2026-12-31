@@ -118,7 +118,7 @@ async def _audit_canonical_keys_impl(limit: int = 50) -> dict:
             )
 
             asked += 1
-            result = llm.audit_match(prompt)
+            result = llm.audit_match(prompt, decides=("same_market",))
             if not result:
                 continue
             answered += 1
@@ -207,7 +207,7 @@ async def _audit_canonical_keys_impl(limit: int = 50) -> dict:
             )
 
             asked += 1
-            result = llm.audit_match(prompt)
+            result = llm.audit_match(prompt, decides=("matches_key", "confidence"))
             if not result:
                 continue
             answered += 1
@@ -294,7 +294,7 @@ async def _audit_prediction_market_links_impl(limit: int = 50) -> dict:
             )
 
             asked += 1
-            result = llm.audit_match(prompt)
+            result = llm.audit_match(prompt, decides=("correct_link",))
             if not result:
                 continue
             answered += 1
@@ -349,7 +349,7 @@ async def _audit_prediction_market_links_impl(limit: int = 50) -> dict:
             )
 
             asked += 1
-            result = llm.audit_match(prompt)
+            result = llm.audit_match(prompt, decides=("is_game_level", "confidence"))
             if not result:
                 continue
             answered += 1
@@ -492,7 +492,7 @@ async def _audit_related_futures_impl(limit: int = 30) -> dict:
                 )
 
                 asked += 1
-                result = llm.audit_match(prompt)
+                result = llm.audit_match(prompt, decides=("home_coverage_ok", "away_coverage_ok"))
                 if not result:
                     continue
                 answered += 1
@@ -548,7 +548,7 @@ async def _audit_related_futures_impl(limit: int = 30) -> dict:
             )
 
             asked += 1
-            result = llm.audit_match(prompt)
+            result = llm.audit_match(prompt, decides=("team_name", "confidence"))
             if not result:
                 continue
             answered += 1
