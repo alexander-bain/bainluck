@@ -1,0 +1,707 @@
+"""Real-listing eligibility for derived cards (#16813). Every contest and entrant is invented."""
+
+from __future__ import annotations
+
+import json
+import random
+
+import pytest
+
+from app.utils import derived_cu_review as review
+from app.utils.derived_cu_field import option_field_fault, read_contest, series_key, served_percents
+from app.utils.outcome_display import normalize_display_probs
+from scripts import stage_derived_cu_candidates as staging
+
+# --- fixtures ----------------------------------------------------------------------
+
+
+def entity(sid, name, domain, kind="team", **facts):
+    prop = {"home_state": "venue_address_state", "country": "country", "handedness": "playing_hand"}
+    return {
+        "seed_id": sid,
+        "name": name,
+        "domain": domain,
+        "kind": kind,
+        "verified_facts": {
+            key: {
+                "value": value,
+                "source": "espn" if key == "home_state" else "official_roster",
+                "source_id": str(sid),
+                "source_url": "https://github.com/fixture/teams",
+                "property_id": prop[key],
+                "verified_at": "2000-01-01",
+            }
+            for key, value in facts.items()
+        },
+    }
+
+
+@pytest.fixture
+def catalog(tmp_path):
+    rows = [
+        entity(1, "Tarn Foxes", "football", home_state="Utah"),
+        entity(2, "Marlow Owls", "football", home_state="Utah"),
+        entity(3, "Pell Badgers", "football", home_state="Ohio"),
+        entity(4, "Elm Herons", "basketball", home_state="Utah"),
+        entity(5, "Dover Larks", "basketball", home_state="Ohio"),
+        entity(6, "Rowan Vale", "basketball", "person", country="Eastland"),
+    ]
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps({"schema_version": 1, "entities": rows}))
+    return staging.load_catalog(path)
+
+
+FOOTBALL = [("Tarn Foxes", 0.40), ("Marlow Owls", 0.25), ("Pell Badgers", 0.20), ("Ash Crows", 0.15)]
+HOOPS = [("Elm Herons", 0.30), ("Dover Larks", 0.28), ("Kite Hares", 0.22), ("Oak Wrens", 0.20)]
+
+
+def market(mid=1, name="Pro Football: 2031 Champion", rows=FOOTBALL, domain="football", **extra):
+    """A field as the venues list it, with a healthy book on every option."""
+    return {
+        "id": mid,
+        "name": name,
+        "domain": domain,
+        "status": "open",
+        "mutually_exclusive": True,
+        "raw_mass": round(sum(p for _, p in rows), 6),
+        "unpriced_options": 0,
+        "outcomes": [
+            {
+                "id": mid * 100 + i,
+                "name": label,
+                "probability": p,
+                "bid": round(p - 0.01, 6),
+                "ask": round(p + 0.01, 6),
+                "quote_age_hours": 1,
+            }
+            for i, (label, p) in enumerate(rows)
+        ],
+        **extra,
+    }
+
+
+def run(catalog, *markets):
+    return staging.stage(list(markets), catalog, include_rodeo=True)
+
+
+def refusal(catalog, one):
+    result = run(catalog, one)
+    assert result["cards"] == []
+    (reason,) = result["rejected_markets"]
+    return reason
+
+
+# --- the percentages ---------------------------------------------------------------
+
+
+def served(probs, names="abcdefghij"):
+    rows = [{"id": i + 1, "name": names[i], "probability": p} for i, p in enumerate(probs)]
+    normalize_display_probs(rows, question="Cup")
+    return json.loads(json.dumps(rows))
+
+
+@pytest.mark.parametrize(
+    "probs, printed",
+    [
+        ((0.334, 0.333, 0.333), [34, 33, 33]),
+        # Three equal remainders: dividing the rounded output again breaks the tie the other way.
+        ((0.22, 0.40, 0.58), [19, 33, 48]),
+        # Rounding leaves this one a hair over one.
+        ((0.15, 0.39, 0.49), [14, 38, 48]),
+        ((0.30, 0.30, 0.30), [34, 33, 33]),
+    ],
+)
+def test_the_apis_own_percentages_are_reproduced_in_every_row_order(probs, printed):
+    rows = served(probs)
+    assert [r["rendered_percent"] for r in rows] == printed
+    rng = random.Random(1)
+    for _ in range(12):
+        rng.shuffle(rows)
+        assert served_percents(rows, [r["rendered_percent"] for r in rows]) == [
+            r["rendered_percent"] for r in rows
+        ]
+
+
+def test_random_fields_match_the_api_and_a_moved_point_does_not():
+    rng = random.Random(5)
+    matched = moved = 0
+    for _ in range(3000):
+        size = rng.randint(2, 8)
+        shares = [rng.randint(2, 90) for _ in range(size)]
+        mass = rng.uniform(0.96, 1.5)
+        raws = [round(s / sum(shares) * mass, 4) for s in shares]
+        rows = served(raws)
+        if any("rendered_percent" not in r for r in rows):
+            continue
+        shown = [r["rendered_percent"] for r in rows]
+        raw = sum(raws)
+        matched += 1
+        assert served_percents(rows, shown, raw_mass=round(raw, 6)) == shown
+        a, b = rng.sample(range(size), 2)
+        if shown[b] > 0:
+            wrong = list(shown)
+            wrong[a] += 1
+            wrong[b] -= 1
+            moved += 1
+            assert served_percents(rows, wrong, raw_mass=round(raw, 6)) != wrong
+    assert matched > 2500 and moved > 2000
+
+
+def test_a_misplaced_point_is_a_stale_quote_and_a_partial_field_is_checked_whole(catalog):
+    rows = [("Tarn Foxes", 0.334), ("Marlow Owls", 0.333), ("Pell Badgers", 0.333)]
+    good = market(rows=rows)
+    for row, percent in zip(good["outcomes"], (33, 33, 34), strict=True):
+        row["rendered_percent"] = percent
+    # Equal remainders go by name: Marlow, then Pell. Tarn has the largest.
+    assert refusal(catalog, good) == "stale_quote"
+    for row, percent in zip(good["outcomes"], (34, 33, 33), strict=True):
+        row["rendered_percent"] = percent
+    assert run(catalog, good)["cards"]
+    del good["outcomes"][1]["rendered_percent"]
+    assert run(catalog, good)["cards"]
+    good["outcomes"][0]["rendered_percent"] = 33
+    assert refusal(catalog, good) == "stale_quote"
+
+
+def test_a_floor_priced_option_prints_zero_and_the_rest_still_make_a_hundred():
+    rows = served((0.01, 0.50, 0.51))
+    shown = [r["rendered_percent"] for r in rows]
+    assert shown[0] == 0 and sum(shown) == 100
+    assert served_percents(rows, shown, raw_mass=1.02) == shown
+    assert served_percents(rows, [0, 51, 49], raw_mass=1.02) != [0, 51, 49]
+    # The served number alone does not say it was the floor, and another total denies it.
+    assert served_percents(rows, shown) != shown
+    assert served_percents(rows, shown, raw_mass=1.05) != shown
+
+
+# --- the title ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "title, phrase",
+    [
+        ("Pro Football: 2031 Champion", "the 2031 Pro Football title"),
+        ("NCAA Football: 2031 National Champion", "the 2031 NCAA Football national title"),
+        ("NBA: 2031 Western Conference Champion", "the 2031 NBA Western Conference title"),
+        ("NBA: 2031-32 MVP", "the 2031-32 NBA MVP"),
+        ("Pro Football: 2031-32 AP Coach of the Year Winner", "the 2031-32 Pro Football AP Coach of the Year"),
+        ("Oscars 2031: Best Picture Winner", "Best Picture at the 2031 Oscars"),
+        ("Latvia: Supernova 2031 Winner", "Latvia's Supernova 2031"),
+        ("Netherlands: Eurovision 2031 Winner", "Netherlands' Eurovision 2031"),
+        ("Eurovision Winner 2031", "Eurovision 2031"),
+        ("The Harbour Cup 2031 Winner", "the 2031 Harbour Cup"),
+        ("2031 Women\u2019s Harbour Open Winner", "the 2031 Women's Harbour Open"),
+        ("Harbour Masters Winner 2031", "the 2031 Harbour Masters"),
+        ("Who will win the 2031 Laurel Prize?", "the 2031 Laurel Prize"),
+        ("Cedar Cup", "the Cedar Cup"),
+        ("The Cedar Cup", "the Cedar Cup"),
+    ],
+)
+def test_a_listed_title_keeps_its_own_words_and_year(title, phrase):
+    contest = read_contest(title)
+    assert contest is not None and contest.phrase == phrase
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        # another event than winning the whole thing
+        "Pro Football: 2031 Runner-Up", "NBA: 2031 #1 Seed", "Harbour Open 2031 First Round Winner",
+        "2031 Harbour Open Final Winner", "Starfall 2031 Semi-Final Winner", "Harbour Cup Group Stage 2031 Winner",
+        "Starfall Split 1 2031 Winner", "LaLiga: Most Assists 2031-32", "Pro Football: 2031-32 Rushing Yards Leader",
+        "Fantasy Football: 2031-32 QB Points Leader", "Best Picture Nominee 2031 Winner",
+        "Oscars 2031: Best Picture Nominees Winner", "Oscars 2031: Most Awards Winner",
+        "Oscars 2031: Best Film or Series Winner", "Pro Football: Ash Marrow Next Team",
+        # a holder on a date, a ranking, a chart, a count, a match
+        "Who will be Harbour champion at the end of 2031?", "Best Widget Lab end of March 2031",
+        "Second-best Widget Lab end of March 2031", "#1 Song this week?", "How many cups in 2031?",
+        "Pell FC vs. Tarn FC", "Pell FC v Tarn FC Cup", "Highest grossing film in 2031",
+        # votes
+        "2031 Pell Senate Election Winner", "Pell Mayoral 2031 Winner", "Pell Leadership 2031 Winner",
+        "Pell Republican Primary 2031 Winner",
+        # an edition that is missing, impossible or supplied by nobody
+        "Pro Football: Pell East Champion", "NBA: MVP", "NBA: 2031-33 MVP", "Oscars: Best Picture Winner",
+        # a prefix nobody listed
+        "Night Bus: Part Two 2031 Winner", "Sandlot League: 2031 Champion", "Pell: 2031 Champion",
+        # not a contest noun, and nothing that says it was won
+        "2031 Pell Weather", "Pell Awards Dinner", "Pell decisions (Oct-Jan)", "Next Pell Chair",
+        # a thing about a contest, not the contest
+        "Host of the 2031 Harbour Cup", "Loser of the 2031 Harbour Cup", "Sponsor of the Harbour Cup",
+        "Attendance at the 2031 Harbour Cup", "Winner of the 2031 Harbour Cup", "Coach fired before the Harbour Cup",
+        "Teams missing the Harbour Cup", "Coldest City during the Harbour Cup",
+        # a seat, a district, a round, or a name nobody listed
+        "Starfall 2031 Winner", "Pell District 5 2031 Winner", "Israel: Knesset 2031 Winner", "Pell Council 2031 Winner",
+        "Pell Attorney General 2031 Winner", "Harbour Cup Game 3 2031 Winner", "Harbour Pool A Cup 2031 Winner",
+        "Harbour Cup Match 7 2031 Winner",
+        "Attendance At Harbour Cup", "Coach Fired Before Harbour Cup", "2031 Pell Sheriff Contest Winner",
+        "Oscars 2031: Best Dressed Winner", "Oscars 2031: Longest Speech Winner",
+        "Oscars 2031: Best Picture and Best Director Winner",
+        # letters that are not what they look like
+        "H\u0430rbour Cup", "\uff28arbour Cup", "Harbour\u034f Cup", "\u041a\u0443\u0431\u043e\u043a Cup",
+    ],
+)
+def test_a_title_outside_the_list_has_no_reading(title):
+    assert read_contest(title) is None
+
+
+def test_the_edition_is_never_changed():
+    for title in ("NBA: 2031-32 MVP", "Oscars 2031: Best Picture Winner", "Eurovision 2031 Winner"):
+        shifted = title.replace("2031-32", "2032-33").replace("2031", "2032")
+        assert "2031" in read_contest(title).phrase
+        assert "2031" not in read_contest(shifted).phrase and "2032" in read_contest(shifted).phrase
+
+
+# --- the options -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "names, fault",
+    [
+        (["3 or fewer", "4", "5 or more"], "range_field"),
+        (["$1m-$2m", "$2m\u2013$3m", "<$1m"], "range_field"),
+        (["-2\u00b0C or below", "-1\u00b0C", "0\u00b0C or higher"], "range_field"),
+        (["January", "February", "March"], "range_field"),
+        (["Before March", "Before June", "Other"], "range_field"),
+        (["By March 2031", "By June 2031", "Not by June 2031"], "range_field"),
+        (["Before March", "Before June", "Before July"], "range_field"),
+        (["Up", "No Change", "Down"], "range_field"),
+        (["25 bps increase", "No change", "25 bps decrease"], "range_field"),
+        (["Pause-Hike", "Hike-Hike", "Other"], "range_field"),
+        (["19th or higher", "20th-21st", "22nd or lower"], "range_field"),
+        (["Top 1", "Top 3", "Top 5"], "range_field"),
+        (["Within 30 days", "Within 60 days", "Later"], "range_field"),
+        (["Yes", "No"], "range_field"),
+        (["April", "June", "Norvik"], None),
+        (["1917", "Norvik", "Harl"], None),
+        (["49ers", "76ers", "Norvik"], None),
+        (["No Quiet Harbour", "Never Again Yesterday", "Harl"], None),
+    ],
+)
+def test_ranges_are_named_and_names_are_not_ranges(names, fault):
+    assert option_field_fault(names) == fault
+    assert option_field_fault(names[::-1]) == fault
+
+
+@pytest.mark.parametrize(
+    "row",
+    ["Other", "The Field", "Someone else", "Anyone else", "None of the above", "No winner", "No award",
+     "Cancelled", "Tie", "Draw", "Not awarded", "Other / Unlisted", "Vacant", "Any other club", "Nobody",
+     "Not listed", "Unlisted", "Rest of field", "Someone not listed", "Multiple winners", "Co-champions",
+     "Season cancelled", "TBC", "To be determined", "Otro", "Autre", "Andere", "Niemand", "[Other]", "All remaining",
+     "Undetermined", "Wild card", "First-time winner", "Any Pell player", "European team", "Cualquier otro",
+     "None listed", "Yes", "The others", "Anyone but Tarn Foxes",
+     "It is a tie", "Contest not held", "Award withheld", "N.A.", "\u1ecc" + "ther", "Tarn (withdrawn)", "Tarn Foxes or Pell Badgers",
+     "Marlow Owls / Pell Badgers", '"Other"'],
+)
+def test_a_row_for_nobody_in_particular_refuses_the_field(catalog, row):
+    rows = [("Tarn Foxes", 0.40), ("Marlow Owls", 0.35), ("Pell Badgers", 0.24), (row, 0.01)]
+    assert refusal(catalog, market(rows=rows)) == "catchall_option"
+
+
+@pytest.mark.parametrize("row", ["Film A", "Team C", "Person 28", "Placeholder b - TBD Artist", "xxxxx", "Actress E", ".", "\u2014"])
+def test_an_unfilled_slot_refuses_the_field(catalog, row):
+    rows = [("Tarn Foxes", 0.50), ("Marlow Owls", 0.49), (row, 0.01)]
+    assert refusal(catalog, market(rows=rows)) == "placeholder_option"
+
+
+# --- the sentences -----------------------------------------------------------------
+
+
+def test_each_sentence_settles_as_its_market_does(catalog):
+    cards = {c["card_kind"]: c for c in run(catalog, market())["cards"]}
+    assert cards["everyone_but_favorite"]["prompt"] == "Tarn Foxes will not win the 2031 Pro Football title"
+    assert cards["one_of_two"]["prompt"] == (
+        "If Tarn Foxes or Marlow Owls wins the 2031 Pro Football title, it is Tarn Foxes"
+    )
+    assert cards["sum_of_named_outcomes"]["prompt"] == (
+        "Marlow Owls, Pell Badgers, or Ash Crows will win the 2031 Pro Football title"
+    )
+    for card in cards.values():
+        assert "Someone other than" not in card["prompt"] and "finishes ahead" not in card["prompt"]
+        assert not any(ch in card["prompt"] + card["sub"] for ch in "%?$")
+
+
+def test_a_tie_for_the_place_names_nobody(catalog):
+    tied_top = market(rows=[("Tarn Foxes", 0.35), ("Marlow Owls", 0.35), ("Pell Badgers", 0.20), ("Ash Crows", 0.10)])
+    assert {c["card_kind"] for c in run(catalog, tied_top)["cards"]} <= {"sum_of_named_outcomes", "group_by_fact"}
+    tied_second = market(rows=[("Tarn Foxes", 0.40), ("Marlow Owls", 0.25), ("Pell Badgers", 0.25), ("Ash Crows", 0.10)])
+    assert "one_of_two" not in {c["card_kind"] for c in run(catalog, tied_second)["cards"]}
+
+
+@pytest.mark.parametrize("name", ["Storm: Part Two", "Ada J. Quill", "Quill vs. Stone", "Kite Season 2", "Cedar 05", "A.J. Marrow", "1. FC Pell"])
+def test_a_contenders_own_punctuation_is_not_a_fault_of_the_card(catalog, name):
+    rows = [(name, 0.40), ("Marlow Owls", 0.30), ("Pell Badgers", 0.20), ("Ash Crows", 0.10)]
+    prompts = [c["prompt"] for c in run(catalog, market(rows=rows))["cards"]]
+    assert f"{name} will not win the 2031 Pro Football title" in prompts
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Marrow wins. Vale loses", "Harbour War", "Murder at Pell Hall", "The Killer Whale Affair killing", "Likely Story",
+     "The Bookie", "Odds On Harry", "What Now?", "A Safe Bet", "Up 40%", "The Underdogs", "Best Bets", "Punters",
+     "Pell (-110)", "Pell +150", "5 to 1 Pell", "Pell 7/2", "William Hill", "Betfred Pell", "Genocide", "Fentanyl",
+     "Manslaughter", "Pell -3", "$5 Pell", "Sharp Money", "Crime Lord", "Betclic", "Stake", "Execution", "K\u0251" + "lshi", "\u1e30" + "alshi", "Pell \u066a", "What Now\u061f", "\uff2b\uff41\uff4c\uff53\uff48\uff49", "W\u0430r Pell", "What Now\uff1f"],
+)
+def test_a_name_that_leans_or_leaves_the_brand_refuses_the_field(catalog, name):
+    rows = [("Tarn Foxes", 0.40), ("Marlow Owls", 0.30), (name, 0.30)]
+    assert refusal(catalog, market(rows=rows)) == "unsafe_outcome"
+
+
+def test_a_number_in_a_name_cannot_be_a_percentage_on_the_card(catalog):
+    rows = [("Kite Season 30", 0.40), ("Marlow Owls", 0.30), ("Pell Badgers", 0.20), ("Ash Crows", 0.10)]
+    assert not [c for c in run(catalog, market(rows=rows))["cards"] if "Kite Season 30" in c["prompt"]]
+
+
+def test_a_name_with_or_or_a_comma_is_not_put_in_a_list(catalog):
+    rows = [("Tarn Foxes", 0.40), ("Reed or Pell", 0.30), ("Ash, Crow & Co", 0.20), ("Elm Moths", 0.10)]
+    assert [c["card_kind"] for c in run(catalog, market(rows=rows))["cards"]] == ["everyone_but_favorite"]
+
+
+# --- the evidence ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "patch, reason",
+    [
+        ({"unpriced_options": 1}, "unpriced_option"),
+        ({"unpriced_options": -1}, "invalid_evidence"),
+        ({"unpriced_options": True}, "invalid_evidence"),
+        ({"unpriced_catchall": "no"}, "invalid_evidence"),
+        ({"raw_mass": 0.90}, "thin_field"),
+        ({"raw_mass": 1.30}, "overround_field"),
+        ({"raw_mass": None}, "invalid_evidence"),
+        ({"raw_mass": float("nan")}, "invalid_evidence"),
+        ({"mutually_exclusive": None}, "not_mutually_exclusive"),
+        ({"status": "closed"}, "unsafe_market"),
+        ({"outcome_prices_are_independent": True}, "unsafe_market"),
+        ({"note": "trust me"}, "unsafe_market"),
+        ({"name": "Pell Presidential Election 2031"}, "off_limits_subject"),
+    ],
+)
+def test_what_the_market_says_about_itself_can_only_refuse(catalog, patch, reason):
+    assert refusal(catalog, market(**patch)) == reason
+
+
+@pytest.mark.parametrize(
+    "patch, reason",
+    [
+        ({"bid": None}, "missing_bid"),
+        ({"bid": 0}, "missing_bid"),
+        ({"bid": 0.30, "ask": 0.45}, "wide_quote"),
+        ({"bid": 0.45, "ask": 0.41}, "wide_quote"),
+        ({"ask": None}, "wide_quote"),
+        ({"bid": 0.60, "ask": 0.62}, "price_outside_quote"),
+        ({"quote_age_hours": 25}, "old_quote"),
+        ({"quote_age_hours": None}, "invalid_evidence"),
+        ({"quote_age_hours": -1}, "invalid_evidence"),
+        ({"bid": "0.39"}, "invalid_evidence"),
+        ({"bid": True}, "invalid_evidence"),
+        ({"kalshi_no_bid": True}, "unsafe_outcome"),
+        ({"withheld": True}, "unsafe_outcome"),
+        ({"is_winner": True}, "unsafe_outcome"),
+    ],
+)
+def test_one_bad_quote_refuses_the_whole_field(catalog, patch, reason):
+    one = market()
+    one["outcomes"][0].update(patch)
+    assert refusal(catalog, one) == reason
+
+
+@pytest.mark.parametrize("lost", ["raw_mass", "unpriced_options", "bid", "ask", "quote_age_hours"])
+def test_a_field_that_cannot_say_how_good_its_prices_are_is_refused(catalog, lost):
+    """One silent row among healthy books hides a missing bid as well as a silent field does."""
+    one = market(name="Cedar Cup")
+    one.pop(lost, None)
+    one["outcomes"][1].pop(lost, None)
+    assert refusal(catalog, one) == "missing_evidence"
+    assert staging.stage([one], catalog, include_rodeo=True, practice=True)["rejected_markets"] == {}
+
+
+def test_a_token_bid_is_no_bid(catalog):
+    one = market(rows=[("Tarn Foxes", 0.50), ("Marlow Owls", 0.47), ("Pell Badgers", 0.03)])
+    one["outcomes"][2].update(bid=1e-9, ask=0.04)
+    assert refusal(catalog, one) == "missing_bid"
+
+
+@pytest.mark.parametrize("name", ["2031 Betclic Cup Winner", "2031 Harbour Poker Championship Winner", "2031 Fraud Award"])
+def test_a_betting_or_crime_title_is_named_as_such(catalog, name):
+    assert refusal(catalog, market(name=name)) == "off_limits_subject"
+
+
+def test_a_cent_under_a_far_ask_is_no_bid(catalog):
+    one = market(rows=[("Tarn Foxes", 0.50), ("Marlow Owls", 0.45), ("Pell Badgers", 0.05)])
+    one["outcomes"][2].update(bid=0.001, ask=0.099)
+    assert refusal(catalog, one) == "missing_bid"
+
+
+@pytest.mark.parametrize("total, raw, kept", [(1.0, 1.05, True), (1.0, 1.0, True), (0.97, 0.97, True),
+                                              (1.4, 1.0, False), (0.9, 1.0, False)])
+def test_the_served_prices_have_to_come_from_the_mass_the_snapshot_states(catalog, total, raw, kept):
+    one = market(rows=[(n, round(p * total, 6)) for n, p in FOOTBALL], raw_mass=raw)
+    for row in one["outcomes"]:
+        price = min(row["probability"] * raw, 0.98)
+        row.update(bid=price - 0.01, ask=price + 0.01)
+    result = run(catalog, one)
+    assert bool(result["cards"]) is kept
+    if total == 1.4:
+        assert result["rejected_markets"] == {"invalid_evidence": 1}
+
+
+def test_a_no_bid_contender_is_not_a_match_in_a_fact_group(catalog):
+    rows = [("Tarn Foxes", 0.50), ("Pell Badgers", 0.491), ("Marlow Owls", 0.009)]
+    groups = lambda m: [c for c in run(catalog, m)["cards"] if c["card_kind"] == "group_by_fact"]  # noqa: E731
+    one = market(rows=rows)
+    one["outcomes"][2].update(bid=0.005, ask=0.013)
+    assert groups(one)
+    one["outcomes"][2]["bid"] = None
+    assert run(catalog, one)["cards"] and not groups(one)
+
+
+@pytest.mark.parametrize("label", ["politics", "US Elections", "geopolitics"])
+def test_a_vote_is_refused_by_its_label_whatever_its_title(catalog, label):
+    assert refusal(catalog, market(name="Cedar Cup", domain=label)) == "off_limits_subject"
+
+
+def test_a_no_bid_tail_is_budgeted_and_never_named(catalog):
+    rows = [("Tarn Foxes", 0.50), ("Marlow Owls", 0.49), ("Pell Badgers", 0.006), ("Ash Crows", 0.004)]
+    one = market(rows=rows)
+    for row in one["outcomes"][2:]:
+        row["bid"] = None
+    cards = run(catalog, one)["cards"]
+    assert cards and not any("Badgers" in c["prompt"] or "Crows" in c["prompt"] for c in cards)
+    one["outcomes"][2]["probability"], one["outcomes"][1]["probability"] = 0.007, 0.489
+    assert refusal(catalog, one) == "missing_bid"
+
+
+def test_scaling_to_a_hundred_cannot_hide_missing_mass_from_a_fact_group(catalog):
+    rows = [("Tarn Foxes", 0.45), ("Marlow Owls", 0.30), ("Pell Badgers", 0.25)]
+    groups = lambda m: [c for c in run(catalog, m)["cards"] if c["card_kind"] == "group_by_fact"]  # noqa: E731
+    whole = market(rows=rows)
+    assert [c["prompt"] for c in groups(whole)] == ["A contender from Utah wins the 2031 Pro Football title"]
+    assert groups(market(rows=rows, raw_mass=0.992))
+    assert not groups(market(rows=rows, raw_mass=0.976))
+
+
+def test_rounding_dust_over_one_does_not_lose_a_group(catalog):
+    rows = served((0.15, 0.39, 0.49), ["Tarn Foxes", "Marlow Owls", "Pell Badgers"])
+    assert sum(r["probability"] for r in rows) > 1
+    one = market(rows=[(r["name"], r["probability"]) for r in rows], raw_mass=1.03)
+    for row in one["outcomes"]:
+        raw = row["probability"] * 1.03
+        row.update(bid=raw - 0.01, ask=raw + 0.01)
+    kinds = [c["card_kind"] for c in run(catalog, one)["cards"]]
+    assert "group_by_fact" in kinds
+    one["outcomes"][0]["probability"] += 0.02
+    assert "group_by_fact" not in [c["card_kind"] for c in run(catalog, one)["cards"]]
+
+
+# --- the joins ---------------------------------------------------------------------
+
+
+def duels(catalog, *markets):
+    return [c for c in run(catalog, *markets)["cards"] if c["card_kind"] == review.DUEL]
+
+
+def hoops(**kw):
+    return market(**{"mid": 2, "name": "NBA: 2031 Champion", "rows": HOOPS, "domain": "basketball"} | kw)
+
+
+def test_two_teams_of_one_state_meet_across_leagues(catalog):
+    found = duels(catalog, market(), hoops())
+    assert found
+    for card in found:
+        assert card["hook"] in ("Both from Utah.", "Both from Ohio.")
+        assert card["side_a"]["citation"]["value"] == card["side_b"]["citation"]["value"]
+        assert 3 <= card["gap_rp"] <= 25
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"name": "NCAA Football: 2031 National Champion"},  # a college side sharing a full name
+        {"name": "WNBA: 2031 Champion"},
+        {"name": "Harbour Cup"},  # no league named, so no team is looked up
+        {"name": "NBA: 2031 Champion"},  # the label says another sport
+        {"domain": "ncaaf"},
+        {"domain": "awards"},
+    ],
+)
+def test_a_teams_facts_stay_in_its_own_league(catalog, patch):
+    cards = run(catalog, market(**patch), hoops())["cards"]
+    assert not [c for c in cards if c["card_kind"] in (review.DUEL, "group_by_fact")]
+
+
+@pytest.mark.parametrize("name", ["Foxes", "Tarn", "Tarn Foxes FC", "Foxes Tarn", "T\u00e4rn Foxes", "Tarn Foxes Jr."])
+def test_a_near_name_joins_nothing(catalog, name):
+    rows = [(name, 0.40), *FOOTBALL[1:]]
+    prompts = [c for c in duels(catalog, market(rows=rows), hoops())]
+    assert not any(name in side["prompt"] for c in prompts for side in (c["side_a"], c["side_b"]))
+    assert not [c for c in run(catalog, market(rows=rows))["cards"] if c["card_kind"] == "group_by_fact"]
+
+
+def test_spelling_marks_are_one_name_and_two_rows_for_it_are_refused(tmp_path):
+    rows = [entity(1, "\u00c1ri O\u2019Vale", "tennis", "person", country="Eastland")]
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"schema_version": 1, "entities": rows}))
+    catalog = staging.load_catalog(path)
+    composed = "A\u0301ri  O'Vale"
+    assert staging._key("tennis", composed) in catalog
+    assert staging._key("tennis", "Ari O'Vale") not in catalog
+    plain = "\u00c1ri O'Vale"
+    for second in (composed.replace("  ", " "), plain.upper()):
+        twice = market(rows=[(plain, 0.55), (second, 0.45)], domain="tennis", name="Australian Open 2031 Winner")
+        assert refusal(catalog, twice) == "ambiguous_entity"
+    hidden = market(rows=[(plain, 0.55), (plain + "\ufe0f", 0.45)], domain="tennis", name="Australian Open 2031 Winner")
+    assert refusal(catalog, hidden) == "unsafe_outcome"
+
+
+@pytest.mark.parametrize("twin", ["The Tarn Foxes", "Tarn-Foxes", "TARN FOXES", '"Tarn Foxes"', "T\u00e4rn Foxes"])
+def test_one_contender_listed_twice_refuses_the_field(catalog, twin):
+    rows = [("Tarn Foxes", 0.40), (twin, 0.35), ("Pell Badgers", 0.25)]
+    assert refusal(catalog, market(rows=rows)) == "ambiguous_entity"
+
+
+def test_a_sharp_s_is_not_two_letters(tmp_path):
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"schema_version": 1, "entities": [entity(1, "Ada Wessel", "tennis", "person", country="Eastland")]}))
+    catalog = staging.load_catalog(path)
+    contest = read_contest("Australian Open 2031 Winner")
+    assert staging._look_up(catalog, "tennis", contest, "ADA Wessel")[1]
+    assert staging._look_up(catalog, "tennis", contest, "Ada We\u00dfel")[1] is None
+
+
+@pytest.mark.parametrize(
+    "title, label, domain, kind, joins",
+    [
+        ("NBA: 2031-32 MVP", "nba", "basketball", "person", True),
+        ("NBA: 2031-32 MVP", "awards", "basketball", "person", False),
+        ("NBA: 2031-32 MVP", "nba", "basketball", "team", False),
+        ("NBA: 2031 Champion", "nba", "basketball", "person", False),
+        ("NBA: 2031-32 Rookie of the Year", "nba", "basketball", "person", False),
+        ("NBA: 2031-32 Coach of the Year", "nba", "basketball", "person", False),
+        ("2031 Harbour Open Winner", "atp", "tennis", "person", False),
+        ("2031 Boys' Australian Open Winner", "tennis", "tennis", "person", False),
+        ("2031 Mixed Australian Open Winner", "tennis", "tennis", "person", False),
+        ("2031 Women's US Open Winner", "golf", "golf", "person", False),
+        ("2031 US Open Winner", "golf", "golf", "person", True),
+        ("2031 Disc Golf Harbour Championship Winner", "golf", "golf", "person", False),
+        ("NBA: 2031 Champion", "nba", "football", "team", False),
+        ("WNBA: 2031-32 MVP", "nba", "basketball", "person", False),
+        ("2031 WNBA MVP Award Winner", "nba", "basketball", "person", False),
+        ("2031 G League Trophy Winner", "nba", "basketball", "person", False),
+        ("2031 Pell Trophy Winner", "basketball", "basketball", "person", False),
+        ("Heisman Trophy Winner 2031", "football", "football", "person", False),
+        ("2031 Australian Open Winner", "atp", "tennis", "person", True),
+        ("2031 Women's Australian Open Winner", "wta", "tennis", "person", True),
+        ("2031 Junior Australian Open Winner", "tennis", "tennis", "person", False),
+        ("2031 Australian Open Winner", "lpga", "golf", "person", False),
+        ("2031 Australian Open Winner", "golf", "tennis", "person", False),
+        ("Oscars 2031: Best Actor Winner", "oscars", "awards", "person", True),
+        ("Grammys 2031: Best New Artist Winner", "grammys", "awards", "person", True),
+        ("Grammys 2031: Album of the Year Winner", "grammys", "awards", "person", False),
+        ("Oscars 2031: Best Documentary Feature Film Winner", "oscars", "awards", "person", False),
+        ("Oscars 2031: Best Actor Winner", "nba", "awards", "person", False),
+        ("Cedar Cup", "awards", "awards", "person", False),
+    ],
+)
+def test_a_name_is_looked_up_only_where_the_title_puts_it(title, label, domain, kind, joins):
+    assert read_contest(title).looks_up(label, domain, kind) is joins
+
+
+def test_one_person_under_two_worlds_is_refused_at_load(tmp_path):
+    rows = [entity(i, "Ada Marrow", d, "person", country="Eastland") for i, d in ((1, "awards"), (2, "tennis"))]
+    for row in rows:
+        row["verified_facts"]["country"].update(
+            source="wikidata", source_id="Q5", property_id="P27", source_url="https://www.wikidata.org/wiki/Q5#P27")
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"schema_version": 1, "entities": rows}))
+    with pytest.raises(ValueError, match="duplicate_source_identity"):
+        staging.load_catalog(path)
+
+
+# --- the budget --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        ("Pro Football: 2031 Champion", "Pro Football: 2031-32 AP Coach of the Year Winner"),
+        ("Pro Football: 2031 NFC Champion", "2031 Super Bowl Trophy"),
+        ("Oscars 2031: Best Picture Winner", "Oscars 2032: Best Director Winner"),
+        ("2031 Men's Harbour Open Winner", "2032 Women\u2019s Harbour Open Winner"),
+        ("EPL: 2031 Champion", "English Premier League: 2031 Champion"),
+        ("EPL: 2031 Champion", "Premier League Trophy"),
+        ("NBA: 2031 Champion", "2031 Western Conference Championship Winner"),
+        ("NCAA Football: 2031 National Champion", "2031 Rose Bowl Winner"),
+        ("SAG Awards 2031: Best Actor Winner", "Actor Awards 2031: Best Actress Winner"),
+        ("Grammys 2031: Best New Artist Winner", "Grammy Awards 2031: Best Rap Song Winner"),
+        ("LaLiga: 2031 Champion", "La Liga: 2032 Champion"),
+        ("BAFTAs 2031: Best Film Winner", "BAFTA Film Awards 2031: Best Director Winner"),
+        ("Latvia: Supernova 2031 Winner", "Eurovision Winner 2031"),
+        ("2031 US Open Winner", "2031 U.S. Open Winner"),
+    ],
+)
+def test_side_contests_share_a_series(a, b):
+    assert series_key(a) == series_key(b)
+
+
+def test_no_series_fills_more_than_its_share_of_a_batch(catalog):
+    football = [market(mid=i, name=f"Pro Football: 20{30 + i} Champion") for i in range(1, 21)]
+    others = [market(mid=50 + i, name=f"{town} Cup", domain="cups") for i, town in enumerate(
+        ("Alder", "Birch", "Cedar", "Dell", "Elm", "Fern", "Grove", "Hazel", "Ivy", "Juniper"))]
+    markets = football + others
+    cards = run(catalog, *markets)["cards"]
+    series = {m["id"]: series_key(m["name"]) for m in markets}
+    batch = review.review_batch(cards, max_derived_per_run=30, synthetic=False, series_by_market=series)
+    prompts = [d["card"]["prompt_text"] for d in batch["drafts"]]
+    nfl = sum("Pro Football" in p for p in prompts)
+    assert nfl <= max(1, int(len(prompts) * review.MAX_SERIES_SHARE)) and len(prompts) >= len(others)
+    assert review.review_batch(cards, max_derived_per_run=30, synthetic=False)["drafts"] != batch["drafts"]
+
+
+def test_both_sides_of_a_duel_spend_the_budget(catalog):
+    markets = [market(mid=1), hoops(mid=2), market(mid=3, name="Pro Football: 2032 Champion")]
+    cards = run(catalog, *markets)["cards"]
+    pair = next(c for c in cards if c["card_kind"] == review.DUEL and c["side_a"]["market_id"] == 1)
+    alone = next(c for c in cards if c.get("market_id") == 3)
+    series = {1: "nfl", 2: "nba", 3: "nfl"}
+    batch = review.review_batch([alone, pair], max_derived_per_run=2, synthetic=False, series_by_market=series)
+    assert len(batch["drafts"]) == 1
+    with pytest.raises(ValueError, match="missing_series"):
+        review.review_batch([alone], max_derived_per_run=2, synthetic=False, series_by_market={1: "nfl"})
+
+
+# --- the command -------------------------------------------------------------------
+
+
+def test_the_command_enforces_the_budget_and_counts_what_it_was_not_told(tmp_path, monkeypatch, catalog, capsys):
+    monkeypatch.setattr(staging, "load_catalog", lambda: catalog)
+    whole = market(mid=11, name="Cedar Cup", unpriced_catchall=True)
+    bare = market(mid=9, name="Dell Cup")
+    del bare["raw_mass"], bare["unpriced_options"]
+    for row in bare["outcomes"]:
+        del row["bid"], row["ask"], row["quote_age_hours"]
+    markets = [market(mid=i, name=f"Pro Football: 20{30 + i} Champion") for i in range(1, 6)] + [
+        whole, bare, {"id": 12, "name": None}, market(mid=10, name="Pell range", rows=[("1-2", 0.5), ("3+", 0.5)])]
+    source, target = tmp_path / "in.json", tmp_path / "out.json"
+    source.write_text(json.dumps({"markets": markets}))
+    staging.main([str(source), "--review-batch", "--output", str(target)])
+    out = capsys.readouterr()
+    assert json.loads(out.out) == {"Rodeo": 2}
+    receipt = json.loads(out.err)
+    assert receipt["refused"] == {"missing_evidence": 1, "range_field": 1, "unsafe_market": 1}
+    assert receipt["evidence"] == {
+        "markets": 9, "no_book": 2, "no_quote_age": 2, "no_raw_mass": 2, "no_unpriced_count": 2, "unpriced_catchall": 1}
+    assert "Tarn" not in out.err and "Football" not in out.err
+    drafts = json.loads(target.read_text())["drafts"]
+    assert sum("Pro Football" in d["card"]["prompt_text"] for d in drafts) == 1
+    assert all(set(d["card"]) == {"category", "source", "prompt_text", "sub_text"} for d in drafts)
+
+
+def test_the_cited_home_states_load_and_stay_in_two_leagues():
+    teams = [e for e in staging.load_catalog().values() if e["kind"] == "team"]
+    assert {e["domain"] for e in teams} == {"football", "basketball"}
+    assert len({(e["domain"], e["name"]) for e in teams}) == len(teams) >= 51
+    for team in teams:
+        fact = team["verified_facts"]["home_state"]
+        assert fact["source"] == "espn" and fact["source_id"].isdigit()

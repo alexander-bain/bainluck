@@ -20,6 +20,7 @@ import random
 import re
 import sqlite3
 import sys
+import unicodedata
 from array import array
 from collections import Counter, defaultdict
 from contextlib import closing
@@ -27,6 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .atomize import _ALIAS_PATTERNS
 from .gemini_adapter import has_number_literal
 from .schema import ComboCandidate, sha256_text
 from .split_guard import excluded_stories, subject_key, subject_keys
@@ -220,32 +222,172 @@ def _subject_name(value):
     return subject_key(str(value or ""))
 
 
+def _name_words(text):
+    return frozenset(re.findall(r"[^\W_]+", text.casefold()))
+
+
+def _spelling_key(text):
+    return _subject_name(re.sub(r"^\s*the\s+", "", text, flags=re.IGNORECASE))
+
+
+def _known_aliases():
+    """Every spelling the atomizer folds into each canonical alias."""
+    known = {}
+    for pattern, canon in _ALIAS_PATTERNS:
+        body = pattern.pattern.removeprefix(r"\b(?:").removesuffix(r")\b")
+        names = [canon.replace("_", " "), *body.replace("\\", "").split("|")]
+        known[_subject_name(canon)] = (
+            {_spelling_key(n) for n in names}, [_name_words(n) for n in names]
+        )
+    return known
+
+
+_KNOWN_ALIASES = _known_aliases()
+_NO_SUBJECT = frozenset({
+    "", "unknown", "none", "other", "na", "null", "nan", "nil", "various", "multiple", "unspecified", "notspecified",
+    "tbd", "tba", "notapplicable", "nobody", "noone", "field", "thefield", "general", "misc",
+    # a kind of subject, not one of them
+    "someone", "anyone", "person", "people", "president", "primeminister", "ceo", "governor", "senator",
+    "mayor", "king", "pope", "company", "thecompany", "team", "player", "club", "country", "government",
+    "court", "party", "candidate", "winner", "film", "movie", "album", "song", "artist", "actor", "actress",
+})
+# Many unrelated subjects carry these words in their own full names.
+_SHARED_ALIASES = frozenset({
+    "unitedstates", "unitedkingdom", "newyorkcity", "sanfrancisco", "washingtondc",
+    "artificialintelligence",
+})
+# Spellings in the alias table that are also the full name of something else. So is any
+# one-word short form ("Chiefs", "SWIFT", "Eagles"): a rugby club, a bank network and a
+# band. Alone they cannot say which one the member is, so they never link.
+_AMBIGUOUS_SPELLINGS = frozenset({"oklahomacity"})
+# Two or more clubs carry each of these, so two equal names may be two clubs.
+_SHARED_NICKNAMES = frozenset({
+    "bears", "bills", "blues", "broncos", "bulldogs", "cardinals", "chiefs", "cowboys", "devils", "dolphins",
+    "eagles", "giants", "hawks", "heat", "hornets", "hurricanes", "jaguars", "jazz", "jets", "kings", "lions",
+    "magic", "panthers", "pirates", "raiders", "rangers", "rockets", "royals", "saints", "sharks", "spartans",
+    "stars", "storm", "suns", "thunder", "tigers", "titans", "trojans", "united", "warriors", "wild",
+    "wildcats",
+})
+
+
+def _is_ambiguous(name, alias):
+    primary = _subject_name(name)
+    return primary in _AMBIGUOUS_SPELLINGS or (primary != alias and len(_name_words(name)) < 2)
+
+
+def _alias_role(member):
+    """Resolve identity, not the raw alias: "same", "clue" or None.
+
+    The atomizer aliases the first name it recognizes in a title, which may
+    be a league, opponent, city or topic. "same" names the primary itself.
+    "clue" is a possible name for it: exclude on it, never link on it. None
+    names something else. Generated ent_ phrases are always clues, since a
+    nickname and a venue look alike there.
+    """
+    alias = _subject_name(member.get("alias_subject_id"))
+    if alias in ("", "unknown"):
+        return None
+    name = str(member.get("primary_entity") or "")
+    primary = _subject_name(name)
+    if primary in _NO_SUBJECT:
+        return "clue"
+    if alias == primary:
+        return "same"
+    if alias not in _KNOWN_ALIASES:
+        return "clue"
+    spellings, names = _KNOWN_ALIASES[alias]
+    if _spelling_key(name) in spellings:
+        return "clue" if _is_ambiguous(name, alias) else "same"
+    # "Lakers" and "Donald J. Trump" may be the canonical subject. A shared
+    # one-word nickname ("Valley Eagles") is not evidence of that.
+    words, canon = _name_words(name), names[0]
+    shortened = words and any(words <= n for n in names)
+    extended = len(canon) > 1 and canon <= words and alias not in _SHARED_ALIASES
+    return "clue" if shortened or extended else None
+
+
+def _link_keys(member):
+    """The only keys that may claim two members share a subject."""
+    name = str(member.get("primary_entity") or "")
+    primary = _subject_name(name)
+    # One letter names nothing by itself: C, C++ and C# are three languages.
+    if not primary or primary in _NO_SUBJECT or primary in _SHARED_NICKNAMES:
+        return set()
+    # The key drops every sign and folds "ß". One that is part of a name ("Tarn+", a
+    # "$" token) has to stay, or it links to the name without it.
+    if signs := "".join(re.findall(r"[+#$!@*\u00df\u1e9e]", name)):
+        return {primary + signs}
+    if len(primary) < 2:
+        return set()
+    if _alias_role(member) == "same":
+        return {primary, _subject_name(member.get("alias_subject_id"))}
+    return {primary}
+
+
 def subject_tokens(member: dict[str, Any]) -> frozenset[str]:
     """Bind both the warehouse alias and normalized display spelling.
 
     A punctuation variant cannot create another contender or get another
     exposure. The display name remains useful when either alias is missing.
+    For exclusion only: a shared token is never a factual link (_link_keys).
     """
     cluster = member.get("_screen_cluster")
     extra = frozenset({"entity_cluster:" + cluster}) if cluster else frozenset()
     return extra | frozenset(
         token
         for key in ("alias_subject_id", "primary_entity")
+        if key == "primary_entity" or _alias_role(member)
         for token in subject_keys(member.get(key)) if token != "unknown"
     )
 
 
 def _subject(member):
-    return _subject_name(member.get("alias_subject_id")) or _subject_name(member.get("primary_entity"))
+    return _subject_name(member.get("alias_subject_id" if _alias_role(member) else "primary_entity"))
+
+
+# Nicknames whose letters do not begin the full name. For keeping two names apart only.
+_OTHER_FORMS = {
+    "sixers": "76ers", "niners": "49ers", "wolves": "timberwolves", "canes": "hurricanes", "habs": "canadiens",
+    "dubs": "warriors", "philly": "philadelphia", "barca": "barcelona",
+}
+
+
+def _bare_words(member):
+    name = unicodedata.normalize("NFKD", str(member.get("primary_entity") or ""))
+    if _subject_name(member.get("primary_entity")) in _NO_SUBJECT:
+        return Counter()
+    bare = "".join(ch for ch in name if not unicodedata.combining(ch))
+    return Counter(_OTHER_FORMS.get(w, w) for w in re.findall(r"[^\W_]+", bare.casefold()))
+
+
+def _may_shorten(words, other):
+    """Every word begins a different word of the other name: "Mavs", "Steph Tarn"."""
+    left = list(other.elements())
+    for word in words.elements():
+        stem = word.removesuffix("s") if len(word) > 3 else word
+        match = next((w for w in left if w == word or (len(stem) >= 3 and w.startswith(stem))), None)
+        if match is None:
+            return False
+        left.remove(match)
+    return True
 
 
 def _distinct_subjects(members):
-    seen = set()
+    """No shared token, and no name that may be the short form of another's.
+
+    "Mavericks" and "Dallas Mavericks", or one name with and without its accents, may be
+    one subject. That is enough to keep them apart from each other. It links nothing.
+    """
+    seen, names = set(), []
     for m in members:
-        tokens = subject_tokens(m)
-        if seen & tokens:
+        tokens, words = subject_tokens(m), _bare_words(m)
+        if seen & tokens or any(
+            _may_shorten(words, other) or _may_shorten(other, words) for other in names if words
+        ):
             return False
         seen.update(tokens)
+        if words:
+            names.append(words)
     return True
 
 
@@ -1610,9 +1752,7 @@ def _civic_key(value):
 def _indices_for(a):
     # Extra name variants are conservative exclusions. A possible alias
     # alone cannot supply the positive link for a shared-person question.
-    entities = sorted({
-        _subject_name(a.get(field)) for field in ("alias_subject_id", "primary_entity")
-    } - {"", "unknown"})
+    entities = sorted(_link_keys(a))
     pred, horizon = a["predicate_family"], a["horizon_bucket"]
     if pred not in _PREDICATE_G1_BLOCKLIST:
         yield "G1_parallel_family", (pred, a["life_domain"], horizon, a["polarity"])
@@ -2414,8 +2554,7 @@ def _legacy_candidates(rep_atoms, atom_map, single_scores, g6_proposals):
         pred = (a.get("predicate_family") or "").strip()
         if pred:
             idx_predicate[pred].append(a)
-        ent = _subject_name(a.get("primary_entity"))
-        if ent:
+        for ent in sorted(_link_keys(a)):
             idx_entity[ent].append(a)
         ga = a.get("geo_anchor")
         gs = a.get("geo_state")

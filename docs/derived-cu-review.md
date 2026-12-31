@@ -32,4 +32,20 @@ Replace `--synthetic` with a private snapshot path to use the offline input form
 
 The review cap defaults to 30 and accepts 1–500. The selection rotates through the eligible kinds, skips repeat copy and reserves both markets in each duel. A short set stays short. The bank's separate generation limit remains zero by default.
 
+## What a real snapshot must carry
+
+A served percentage says nothing about how good its price is. Outside `--synthetic`, every market needs the fields below, or it is refused as `missing_evidence`.
+
+| Field | On | Meaning |
+|---|---|---|
+| `raw_mass` | market | Sum of the prices before scaling to 100. Missing share is charged to a fact group's 1-point budget. |
+| `unpriced_options` | market | Listed options with no price. Any of these refuses the market. Count an option the export dropped. |
+| `unpriced_catchall` | market, optional | The venue keeps an unpriced "Other" slot. It is counted, not refused. |
+| `bid`, `ask` | option | The book, before scaling. `null` means nobody is bidding. |
+| `quote_age_hours` | option | Hours since the price moved or was confirmed. Refused above 24. |
+
+The receipt on the terminal counts each refusal reason: `range_field`, `placeholder_option`, `catchall_option`, `unread_title`, `off_limits_subject`, `unsafe_title`, `unsafe_outcome`, `missing_bid`, `wide_quote`, `price_outside_quote`, `old_quote`, `thin_field`, `overround_field`, `unpriced_option`, `missing_evidence` and the older reasons.
+
+No event series fills more than 15% of a delivered batch, though each may have one card. A conference title, a player award and the championship are one series. A duel counts for both of its series.
+
 Staging leaves the public bank untouched. Practice IDs are separate from real IDs. A private grade grants no release. Public Rodeo requires both `RODEO_DERIVED_CU_LIVE_ENABLED` (off by default) and an exact entry in the empty `OWNER_RELEASED_DERIVED_IDS` set. Any future release requires explicit owner clearance for the exact card. Duels stay in review only.

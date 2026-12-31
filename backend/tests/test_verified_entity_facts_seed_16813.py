@@ -88,8 +88,19 @@ def markets():
     ]
 
 
+def _with_evidence(markets):
+    """What a real snapshot has to say about its prices. Practice fields skip it."""
+    for market in markets:
+        market["raw_mass"] = round(sum(r["probability"] for r in market["outcomes"]), 6)
+        market["unpriced_options"] = 0
+        for row in market["outcomes"]:
+            row.update(bid=max(row["probability"] - 0.005, 0.001), ask=row["probability"] + 0.005)
+            row["quote_age_hours"] = 1
+    return markets
+
+
 def _cards(markets, catalog, kind="group_by_fact"):
-    return [c for c in staging.stage(markets, catalog)["cards"] if c["card_kind"] == kind]
+    return [c for c in staging.stage(markets, catalog, practice=True)["cards"] if c["card_kind"] == kind]
 
 
 def test_reviewed_seed_has_both_tiers_and_real_cross_world_bridges():
@@ -256,7 +267,7 @@ def test_duels_require_separate_worlds_and_same_verified_value(markets, catalog)
 )
 def test_invalid_market_or_spoiler_supplies_neither_group_nor_duel(markets, catalog, patch):
     markets[0].update(patch)
-    assert staging.stage(markets, catalog)["cards"] == _cards(markets[1:], catalog)
+    assert staging.stage(markets, catalog, practice=True)["cards"] == _cards(markets[1:], catalog)
 
 
 @pytest.mark.parametrize(
@@ -280,7 +291,7 @@ def test_invalid_market_or_spoiler_supplies_neither_group_nor_duel(markets, cata
 )
 def test_invalid_outcome_quarantines_whole_field(markets, catalog, patch):
     markets[0]["outcomes"][0].update(patch)
-    assert staging.stage(markets, catalog)["cards"] == _cards(markets[1:], catalog)
+    assert staging.stage(markets, catalog, practice=True)["cards"] == _cards(markets[1:], catalog)
 
 
 def test_faults_checked_after_composition(tmp_path, markets, entities):
@@ -298,6 +309,9 @@ def test_cli_replay_is_deterministic_private_and_exclusive(
     source = tmp_path / "markets.json"
     target = tmp_path / "private.json"
     monkeypatch.setattr(staging, "load_catalog", lambda: catalog)
+    markets[0]["name"] = "Oscars 2031: Best Director Winner"
+    markets[1]["name"] = "2031 Masters Tournament Winner"
+    _with_evidence(markets)
     source.write_text(json.dumps({"markets": markets}))
     args = [str(source), "--output", str(target)]
     staging.main(args)
@@ -317,17 +331,20 @@ def test_standalone_replay_with_real_catalog_and_synthetic_prices(tmp_path):
     # Select by IDs and shared keys at runtime, keeping fixture text out of the seed.
     catalog = staging.load_catalog()
     markets = []
-    for mid, domain, p in [(1, "tennis", 0.32), (2, "table_tennis", 0.42)]:
+    for mid, domain, title, p in [
+        (1, "tennis", "2031 Australian Open Winner", 0.32),
+        (2, "table_tennis", "2031 World Table Tennis Championships Winner", 0.42),
+    ]:
         item = next(
             e
             for e in catalog.values()
             if e["domain"] == domain and e["verified_facts"]["handedness"]["value"] == "left"
         )
-        market = _market(mid, domain, "Cedar Cup", [(item["name"], p), ("Unlisted", 1 - p)])
+        market = _market(mid, domain, title, [(item["name"], p), ("Ash Marrow", 1 - p)])
         market["outcomes"][0]["seed_id"] = item["seed_id"]
         markets.append(market)
     source, target = tmp_path / "input.json", tmp_path / "out.json"
-    source.write_text(json.dumps({"markets": markets}))
+    source.write_text(json.dumps({"markets": _with_evidence(markets)}))
     run = subprocess.run(
         [sys.executable, staging.__file__, str(source), "--output", str(target)],
         cwd=tmp_path,
@@ -352,13 +369,13 @@ def test_matching_full_name_and_optional_id_must_agree(markets, catalog):
     entry.update(name="ARI  Vale", seed_id=1)
     assert len(_cards(markets[:1], catalog)) == 1
     entry["name"] = "Ari"
-    assert staging.stage(markets[:1], catalog)["cards"] == []
+    assert staging.stage(markets[:1], catalog, practice=True)["cards"] == []
 
 
 def test_duplicate_market_id_is_refused_before_pairing(markets, catalog):
     markets[1]["id"] = markets[0]["id"]
     with pytest.raises(ValueError, match="duplicate_market"):
-        staging.stage(markets, catalog)
+        staging.stage(markets, catalog, practice=True)
 
 
 def test_cli_rejects_duplicate_json_keys_without_creating_an_artifact(tmp_path, capsys):

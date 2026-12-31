@@ -647,3 +647,323 @@ def test_ordinary_bonus_changes_only_final_rank_score(db):
     full = {f"extra-{i}": 0.60 for i in range(150)}
     assert score({**full, left: 0.59, right: 0.59}).ordinary_ingredients == 1
     assert score({**full, left: 0.60, right: 0.59}).ordinary_ingredients == 0
+
+
+_CLUBS = ("Maple Harbor Falcons", "Valley Owls")
+_PRICES = ((0.32, 0.40), (0.40, 0.32), (0.60, 0.68), (0.68, 0.60))
+_WINS = ("championship_winner", 1)
+_PLAYOFFS = ("playoff_qualification", 1)
+_COACH = ("ceo_or_coach_exit", -1)
+
+
+def _club_atoms(db, rows, *, reverse=False, prices=(0.32, 0.40, 0.48)):
+    """Rows are (title, primary, (predicate, polarity)), read as Tier 1 reads them."""
+    from tools.research_loop.atomize import _make_alias_subject_id
+    from tools.research_loop.gemini_adapter import _ground_frame
+
+    priced = list(zip(rows, prices))
+    for (title, primary, (pred, polarity)), p in priced[::-1] if reverse else priced:
+        frame = _ground_frame(
+            title,
+            {
+                "index": 0,
+                "primary_entity": primary,
+                "primary_entity_type": "team",
+                "secondary_entity": None,
+                "geo_anchor": None,
+                "geo_state": None,
+                "life_domain": "sports",
+                "predicate_family": pred,
+                "polarity": polarity,
+                "salient_number": None,
+                "salient_unit": None,
+            },
+        )
+        assert frame["primary_entity"] == primary
+        key = atom(
+            db,
+            title,
+            primary,
+            pred=frame["predicate_family"],
+            domain=frame["life_domain"],
+            p=p,
+        )
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute(
+                "UPDATE market_atoms SET alias_subject_id=? WHERE atom_id=?",
+                (_make_alias_subject_id(title), key),
+            )
+            conn.execute(
+                "UPDATE atom_semantics SET primary_entity_type=?, polarity=? WHERE atom_id=?",
+                (frame["primary_entity_type"], frame["polarity"], key),
+            )
+    with closing(sqlite3.connect(db)) as conn:
+        return {a for (a,) in conn.execute("SELECT alias_subject_id FROM market_atoms")}
+
+
+def _pairs(db, generator):
+    # No require_semantics: Tier 1 must be picked up from the published frames.
+    return [
+        set(c.atom_ids)
+        for c in generate_and_rank_combinations(db)
+        if c.generator == generator
+    ]
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL"])
+def test_league_alias_neither_drops_nor_joins_two_clubs(db, league, reverse, prices):
+    rows = [
+        (f"Will the {club} win the {league} {side} division?", club, _WINS)
+        for club, side in zip(_CLUBS, ("East", "West"))
+    ]
+    assert _club_atoms(db, rows, reverse=reverse, prices=prices) == {league.lower()}
+    assert _pairs(db, "G1_parallel_family") == [{"0", "1"}]
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL"])
+def test_league_alias_is_not_a_shared_subject(db, league, reverse, prices):
+    rows = [
+        (f"Will the {_CLUBS[0]} reach the {league} playoffs?", _CLUBS[0], _PLAYOFFS),
+        (f"Will the {_CLUBS[1]} change {league} coaches?", _CLUBS[1], _COACH),
+    ]
+    assert _club_atoms(db, rows, reverse=reverse, prices=prices) == {league.lower()}
+    assert not _pairs(db, "G2_persona_crossroads")
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL", "league"])
+def test_one_club_still_faces_two_outcomes(db, league, reverse, prices):
+    club = _CLUBS[0]
+    rows = [
+        (f"Will the {club} reach the {league} playoffs this season?", club, _PLAYOFFS),
+        (f"Will the {club} change {league} head coaches early?", club, _COACH),
+    ]
+    _club_atoms(db, rows, reverse=reverse, prices=prices)
+    assert _pairs(db, "G2_persona_crossroads") == [{"0", "1"}]
+
+
+@pytest.mark.parametrize(
+    ("alias", "clubs", "ending"),
+    [
+        ("buffalo_bills", _CLUBS, "{} the cup by beating the Buffalo Bills"),
+        ("philadelphia", ("Philadelphia Lanterns", "Philadelphia Otters"), "{} the cup"),
+        ("philadelphia", _CLUBS, "{} the cup in Philadelphia"),
+        ("united_states", _CLUBS, "{} the cup in the United States"),
+        ("united_states", ("United States Rowers", "United States Divers"), "{} the cup"),
+        ("artificial_intelligence", _CLUBS, "{} the cup using AI"),
+        # One-word nicknames are shared by unrelated clubs.
+        ("philadelphia_eagles", ("Maple Harbor Eagles", "Valley Eagles"), "{} the cup"),
+        ("oklahoma_city_thunder", ("Oklahoma City Otters", "Oklahoma City Foxes"), "{} the cup"),
+    ],
+    ids=["opponent", "city", "venue", "country", "national", "topic", "nickname", "long-city"],
+)
+def test_alias_naming_something_else_is_no_identity(db, alias, clubs, ending):
+    wins = [(f"Will the {c} {ending.format('win')}?", c, _WINS) for c in clubs]
+    assert _club_atoms(db, wins) == {alias}
+    assert _pairs(db, "G1_parallel_family") == [{"0", "1"}]
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "UPDATE atom_semantics SET predicate_family='ceo_or_coach_exit',polarity=-1 "
+            "WHERE atom_id='1'"
+        )
+    assert not _pairs(db, "G2_persona_crossroads")
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "linked"),
+    [
+        (("Man Utd", "manchester_united"), ("Manchester United", None), True),
+        (("Paris Saint-Germain", "paris_saint_germain"), ("PSG", "paris_saint_germain"), False),
+        (("U.S.", "united_states"), ("United States", "united_states"), True),
+        (("Fed", "federal_reserve"), ("Federal Reserve", "federal_reserve"), False),
+        # Shortened or extended names keep excluding but never prove a link.
+        (("Lakers", "los_angeles_lakers"), ("Los Angeles Lakers", None), False),
+        (("Donald J. Trump", "donald_trump"), ("Donald Trump", None), False),
+        (("Real Madrid CF", "real_madrid"), ("Real Madrid", None), False),
+        (("North", "ent_will_north_port"), ("North Port", None), False),
+        (("LC", "opaque"), ("Lark Company", "opaque"), False),
+    ],
+)
+def test_own_nickname_is_still_the_same_subject(left, right, linked):
+    from tools.research_loop.combo_engine import (
+        _distinct_subjects,
+        _link_keys,
+        _subject,
+        subject_tokens,
+    )
+
+    a, b = ({"primary_entity": p, "alias_subject_id": x} for p, x in (left, right))
+    assert not _distinct_subjects([a, b])
+    assert bool(_link_keys(a) & _link_keys(b)) == linked
+    # Price runs and the offline pool compare this single key.
+    assert all(_subject(m) in subject_tokens(m) for m in (a, b))
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        (("SWIFT", "taylor_swift"), ("Taylor Swift", "taylor_swift")),
+        (("Chiefs", "kansas_city_chiefs"), ("Kansas City Chiefs", "kansas_city_chiefs")),
+        (("Oklahoma City", "oklahoma_city_thunder"), ("Oklahoma City Thunder", "oklahoma_city_thunder")),
+        (("N/A", None), ("N/A", None)),
+        (("null", "nfl"), ("null", "nfl")),
+        (("various", None), ("Various", None)),
+        (("Giants", None), ("Giants", None)),
+        (("C++", None), ("C#", None)),
+        (("$TARN", None), ("Tarn", None)),
+        (("Wei\u00df", None), ("Weiss", None)),
+        (("company", None), ("Company", None)),
+        (("President", None), ("president", None)),
+        (("Chiefs", "kansas_city_chiefs"), ("Chiefs", "kansas_city_chiefs")),
+        (("C", None), ("C", None)),
+        (("Tarn+", None), ("Tarn", None)),
+    ],
+)
+def test_a_name_two_subjects_carry_never_links_them(left, right):
+    from tools.research_loop.combo_engine import _link_keys
+
+    a, b = ({"primary_entity": p, "alias_subject_id": x} for p, x in (left, right))
+    assert not _link_keys(a) & _link_keys(b)
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "distinct"),
+    [
+        ("Mavericks", "Dallas Mavericks", False),
+        ("Pell Oilers", "Oilers", False),
+        ("Tarn", "Ada Tarn", False),
+        ("Mavs", "Dallas Mavericks", False),
+        ("Sixers", "Philadelphia 76ers", False),
+        ("Steph Tarn", "Stephen Tarn", False),
+        ("José Tarn", "Jose Tarn", False),
+        ("Maple Harbor Falcons", "Valley Owls", True),
+        ("Maple Harbor Falcons", "Maple Harbor Owls", True),
+        ("Studio 7 Block 7", "Studio 7 Block 0", True),
+        ("Unknown", "Dallas Mavericks", True),
+    ],
+)
+@pytest.mark.parametrize("league", ["nfl", "nba", None])
+def test_a_short_form_is_not_a_second_contender(left, right, distinct, league):
+    from tools.research_loop.combo_engine import _distinct_subjects
+
+    rows = [{"primary_entity": name, "alias_subject_id": league} for name in (left, right)]
+    if left == "Unknown" and league:
+        distinct = True
+    assert _distinct_subjects(rows) is distinct
+    assert _distinct_subjects(rows[::-1]) is distinct
+
+
+def test_fallback_phrase_excludes_but_never_links(db):
+    """A capitalized city or cup may be a nickname: lose the card, never claim a link."""
+    clubs = ("Dynamo Maple Harbor", "Sporting Maple Harbor")
+    rows = [
+        (f"Playing in Maple Harbor, will {club} {end}?", club, slot)
+        for club, end, slot in zip(
+            clubs, ("reach the playoffs", "change coaches"), (_PLAYOFFS, _COACH)
+        )
+    ]
+    assert _club_atoms(db, rows) == {"ent_maple_harbor"}
+    assert not _pairs(db, "G2_persona_crossroads")
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE atom_semantics SET predicate_family='launch',polarity=1")
+    assert not _pairs(db, "G1_parallel_family")
+
+
+@pytest.mark.parametrize("primary", [None, "", "unknown", "Unknown", "other", "none"])
+@pytest.mark.parametrize("alias", ["nfl", "artificial_intelligence", "buffalo_bills"])
+def test_missing_primary_excludes_but_never_links(db, primary, alias):
+    from tools.research_loop.combo_engine import (
+        _distinct_subjects,
+        _frame_match,
+        _legacy_candidates,
+    )
+
+    atom(db, "Falcons win an Oscar", "x", pred="award_win", secondary="Lark")
+    atom(db, "Owls win a Golden Globe", "y", pred="award_win", secondary="Dawn", p=0.4)
+    atom(db, "Owls change coaches", "z", pred="exit", domain="sports", p=0.45)
+    with closing(init_warehouse(db)) as conn:
+        members = _load_valid_atoms(conn, require_semantics=True)
+    for m in members:
+        m.update(primary_entity=primary, alias_subject_id=alias)
+    assert not _distinct_subjects(members[:2])
+    assert not _frame_match("G1b_multi_honor", members[:2])
+    assert not _frame_match("G2_persona_crossroads", members[1:])
+    for m in members:
+        m["model_version"] = "legacy"
+    cards = _legacy_candidates(members, {m["atom_id"]: m for m in members}, None, None)
+    assert not [c for c in cards if c.generator in ("G1b_multi_honor", "G2_persona_crossroads")]
+
+
+@pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL"])
+def test_legacy_generators_use_the_same_identity(db, league):
+    clubs = (*_CLUBS, "River Foxes")
+    rows = [(f"Will the {c} win the {league} cup?", c, _WINS) for c in clubs]
+    assert _club_atoms(db, rows) == {league.lower()}
+
+    def legacy(generator):
+        cards = generate_and_rank_combinations(db, require_semantics=False)
+        return [set(c.atom_ids) for c in cards if c.generator == generator]
+
+    assert legacy("G1_parallel_family") == [{"0", "1", "2"}]
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "UPDATE atom_semantics SET predicate_family='ceo_or_coach_exit',polarity=-1 "
+            "WHERE atom_id='1'"
+        )
+    assert not legacy("G2_persona_crossroads")
+    # Two spellings of one club are one subject on this path too.
+    with closing(sqlite3.connect(db)) as conn, conn:
+        for key, title, name in (
+            ("0", "Man Utd wins the cup", "Man Utd"),
+            ("1", "Manchester United changes coaches", "Manchester United"),
+        ):
+            conn.execute(
+                "UPDATE market_atoms SET raw_title=?,canonical_proposition=?,"
+                "alias_subject_id='manchester_united' WHERE atom_id=?",
+                (title, title, key),
+            )
+            conn.execute(
+                "UPDATE atom_semantics SET primary_entity=? WHERE atom_id=?", (name, key)
+            )
+    assert legacy("G2_persona_crossroads") == [{"0", "1"}]
+
+
+def test_exposure_cap_counts_clubs_not_their_league():
+    from tools.research_loop.combo_engine import _dense_conflicts, _retain_parallel
+
+    names = ("Falcons", "Owls", "Foxes", "Otters")
+    a, b, c, d = ({"primary_entity": n, "alias_subject_id": "nfl"} for n in names)
+    pool = {("a", "b"): (3, 1, [a, b]), ("b", "a"): (2, 1, [b, a]), ("c", "d"): (1, 1, [c, d])}
+    assert list(_retain_parallel(pool, 2)) == [("a", "b"), ("c", "d")]
+    assert not set(_dense_conflicts(a)) & set(_dense_conflicts(b))
+
+
+def test_every_atomizer_spelling_names_its_own_alias():
+    """Guards the plain-alternatives reading of the atomizer's alias table."""
+    import re
+
+    from tools.research_loop.atomize import _ALIAS_PATTERNS
+    from tools.research_loop.combo_engine import (
+        _alias_role,
+        _is_ambiguous,
+        _link_keys,
+        _subject_name,
+    )
+
+    for pattern, canon in _ALIAS_PATTERNS:
+        body = re.fullmatch(r"\\b\(\?:([a-z0-9 |-]+)\)\\b", pattern.pattern.replace("\\.", ""))
+        assert body, f"{canon} is no longer a plain list of spellings"
+        for name in (canon.replace("_", " "), *body[1].split("|")):
+            member = {"primary_entity": name, "alias_subject_id": canon}
+            # A bare city or a nickname two leagues use excludes. It never links.
+            shared = _is_ambiguous(name, _subject_name(canon))
+            assert _alias_role(member) == ("clue" if shared else "same")
+            assert (_subject_name(canon) in _link_keys(member)) is not (
+                shared and _subject_name(name) != _subject_name(canon)
+            )
+        assert _alias_role({"primary_entity": "Valley Owls", "alias_subject_id": canon}) is None
