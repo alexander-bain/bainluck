@@ -341,6 +341,16 @@ describe("#15273: tapping a side of an ad that asks its own question", () => {
     expect(steps().slice(-2)).toEqual(["landing:two_sides_in_ad", "card_2:two_sides_in_ad"]);
   });
 
+  it("answers card 1 with the side tapped on a day when that question is card 1", async () => {
+    opener = async () => reply(200, { name: "celtics", card: { ...LEAD, id: "ad_bearsmars" } });
+    await open(`/guess?${AD}&opener=bearsmars&${MARS}`);
+    expect(find("ad-opener-answered")).toBeNull();
+    expect(find("picked-in-ad")?.textContent).toContain("Mars before the train");
+    expect(steps()).toEqual(["landing:two_sides_in_ad"]);
+    await tap("next-button");
+    expect(find("card")?.textContent).toContain(pack.cards[1].prompt);
+  });
+
   it("asks that question as usual when the side isn't one of its two", async () => {
     await open(`/guess?${AD}&opener=celtics&${MARS}`);
     expect(find("ad-opener")).not.toBeNull();

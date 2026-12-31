@@ -25,7 +25,14 @@ import {
 } from "@/lib/guess/storage";
 import type { GamePack, PackCard, VersusCard } from "@/lib/guess/types";
 import { isPaidAdLink } from "@/lib/guess/adLink";
-import { adOpenerAnswer, adOpenerFrom, askedOpenerFrom, fetchAdOpener, keepAdOpenerAnswered } from "@/lib/guess/adOpener";
+import {
+  adOpenerAnswer,
+  adOpenerFrom,
+  askedOpenerFrom,
+  fetchAdOpener,
+  isCardOneToo,
+  keepAdOpenerAnswered,
+} from "@/lib/guess/adOpener";
 import { adPickFor, adPickMarked, hasAdPick, inAdSearch, markAdPick } from "@/lib/guess/adPick";
 import { hasTwoAnswers } from "@/lib/guess/engine";
 import { loadFriendAnswers } from "@/lib/guess/friendAnswers";
@@ -192,8 +199,11 @@ export default function GuessPage({
       const newAdGame =
         fromPaidAd && isToday && asked === null && !loadGame(resp.pack) && !loadPendingGroup(resp.pack.id);
       const sideTapped = newAdGame && hasAdPick(params);
+      // Some days the ad's question is card 1 itself. That visitor starts on card 1, and isn't asked twice.
+      const firstCard = (read: VersusCard | null) =>
+        newAdGame && read && isCardOneToo(read, resp.pack.cards[0]) ? null : read;
       // The side they tapped is an answer only to the very card they would see first.
-      let openerCard = sideTapped && openerRequest ? await openerRequest : null;
+      let openerCard = sideTapped && openerRequest ? firstCard(await openerRequest) : null;
       if (activeRequest.current !== request) return;
       const picked = sideTapped ? adPickFor(params, openerCard ?? resp.pack.cards[0]) : null;
       if (picked !== null) {
@@ -223,7 +233,7 @@ export default function GuessPage({
         captureDailyFunnelAttribution(search);
         recordDailyFunnelStep("landing", { roundKey: resp.pack.id, search });
       }
-      if (((newAdGame && !sideTapped) || (askedOpener && isToday)) && openerRequest) openerCard = await openerRequest;
+      if (((newAdGame && !sideTapped) || (askedOpener && isToday)) && openerRequest) openerCard = firstCard(await openerRequest);
       if (activeRequest.current !== request) return;
       if (validGroup) {
         savePendingGroup(resp.pack.id, validGroup);

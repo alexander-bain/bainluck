@@ -778,7 +778,8 @@ celery_app.conf.task_queues = [
     Queue(DISCOVER_BASE_QUEUE, routing_key=DISCOVER_BASE_QUEUE),
     # #13102: Nightly Fun Scout priority lane, served after `discover_base`
     # and before the general `background` FIFO backlog so 1:00 AM PT runs are
-    # never starved for hours by overnight maintenance jobs.
+    # never starved for hours by overnight maintenance jobs. The Daily's AI
+    # bots (#15273) ride it for the same reason.
     Queue(SCOUT_NIGHTLY_QUEUE, routing_key=SCOUT_NIGHTLY_QUEUE),
     # Short-cadence user-facing Search & Related-Markets freshness warmers,
     # served after `discover_base` and `scout_nightly` and before `background`.
@@ -792,6 +793,9 @@ celery_app.conf.task_routes = {
     "app.tasks.precompute_discover_candidate_base": {"queue": DISCOVER_BASE_QUEUE},
     # #13102: Nightly Fun Scout runs on its dedicated priority lane.
     "app.tasks.discover_fun_scout": {"queue": SCOUT_NIGHTLY_QUEUE},
+    # #15273: the AI bots play on it too. On `background` their first night's run
+    # waited hours behind the backlog, with players already on the day's cards.
+    "app.tasks.play_guess_bots": {"queue": SCOUT_NIGHTLY_QUEUE},
     # Short-cadence Search & Related-Markets freshness warmers run ahead of
     # general `background` backfills on `worker-background`.
     "app.tasks.warm_typeahead": {"queue": FRESHNESS_WARMERS_QUEUE},
@@ -975,8 +979,6 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     "app.tasks.materialize_finished_event_charts",
     # #12619 / 443: A: daily /guess 30-day retention sweep + PT pack freeze.
     "app.tasks.guess_daily_maintenance",
-    # #15273: the AI bots play the day's cards once they are set.
-    "app.tasks.play_guess_bots",
     # #14564 / 606: A, 609: A: nightly /guess return forecast + morning grading.
     "app.tasks.compute_guess_return_forecast",
     "app.tasks.grade_guess_return_forecast",
@@ -11812,12 +11814,13 @@ celery_app.conf.beat_schedule = {
         "options": {"queue": "background"},
     },
     # #15273 — the AI bots play today's PT /guess cards after the 08:05 freeze. The two later runs
-    # ask only a bot that is still missing, and cost nothing when all three have played. On `background`
-    # because the providers' keys are set on that app.
+    # ask only a bot that is still missing, and cost nothing when all three have played. On
+    # `scout_nightly`, which `worker-background` serves before `background`: the providers' keys are
+    # set on that app, and the games are wanted before the day's players come.
     "play-guess-bots": {
         "task": "app.tasks.play_guess_bots",
         "schedule": crontab(minute=12, hour="8,10,13"),
-        "options": {"queue": "background"},
+        "options": {"queue": SCOUT_NIGHTLY_QUEUE},
     },
     # #12031 — daily 90-day search_query_logs retention (dry-run log until SEARCH_LOG_RETENTION_ENABLED=1).
     "enforce-search-log-retention-daily": {
