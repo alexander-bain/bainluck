@@ -97,7 +97,7 @@ function Tap({
 /** Beside the answers, not under them, where a short phone's privacy notice would cover it. */
 function TapYourGuess() {
   return (
-    <span className="relative z-10 rounded-full bg-text-primary px-4 py-1 text-sm font-black normal-case leading-5 tracking-normal text-white" data-testid="tap-your-guess">
+    <span className="relative z-10 rounded-full bg-text-primary px-4 py-1 text-sm font-black normal-case leading-5 tracking-normal text-white" data-testid="nudge-words">
       Tap your guess
     </span>
   );
