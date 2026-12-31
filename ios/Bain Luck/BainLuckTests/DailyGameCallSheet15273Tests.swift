@@ -856,6 +856,219 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
         }
     }
 
+    private struct CoordinatedDailyHost15273: View {
+        @ObservedObject var vm: DailyGameViewModel12619
+        @ObservedObject var coordinator: NavigationCoordinator
+        let groupStore: DailyGameGroupStore12619
+
+        var body: some View {
+            NavigationStack {
+                DailyGameView12619(
+                    vm: vm,
+                    isSignedIn: false,
+                    groupStore: groupStore,
+                    friendCardLink15273: coordinator.pendingDailyFriendCardLink15273,
+                    onConsumeFriendCardLink15273: { coordinator.consumeDailyFriendCardLink15273($0) }
+                )
+            }
+        }
+    }
+
+    func testSuccessiveIncomingLinksRetargetOnOneSurvivingViewModelInstance() async throws {
+        let edition = try makeFifteenCardEditionWithLaterTap()
+        let card7URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=7&ask=3"))
+        let card13URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=13&ask=90"))
+        let ordinaryURL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess"))
+
+        // 1. card=7 (tap) -> card=13 (slider) before answering on ONE surviving VM instance.
+        do {
+            let coordinator = NavigationCoordinator()
+            coordinator.dailyGameEnabledForTabRouting = true
+            XCTAssertTrue(coordinator.handleURL(card7URL))
+
+            let (defaults, suite) = makeDefaults("Retarget7to13")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let vm = DailyGameViewModel12619(
+                loader: { edition },
+                tracker: tracker,
+                runClockLoop: false,
+                todayDayPT: edition.day
+            )
+            let hosted = mount(
+                CoordinatedDailyHost15273(
+                    vm: vm,
+                    coordinator: coordinator,
+                    groupStore: DailyGameGroupStore12619(defaults: defaults)
+                ),
+                size: .large,
+                height: 1100
+            )
+            defer { hosted.tearDown() }
+
+            await vm.load(restoreSavedCompletion: true, expectedDayPT: edition.day)
+            let onCard7 = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == 6
+                    && rectsById(in: hosted.host.view)["dailyGame12619.friendCardHeader"] != nil
+            }
+            XCTAssertTrue(onCard7, "First link must land on card 7")
+
+            // Open second valid link (card=13 slider, ask=90) BEFORE answering card 7.
+            XCTAssertTrue(coordinator.handleURL(card13URL))
+            let onCard13 = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == 12
+                    && rectsById(in: hosted.host.view)["dailyGame12619.chanceSlider"] != nil
+            }
+            XCTAssertTrue(onCard13, "Second link must retarget surviving VM straight to card 13 slider")
+            XCTAssertEqual(vm.activeFriendCardTargetIndex15273, 12)
+            XCTAssertEqual(vm.draftGuess, 50, "Slider draft must reset to default 50 on retarget")
+
+            vm.updateSliderGuess(30)
+            vm.lockInCurrentAnswer()
+            let revealed13 = await pumpUntil(hosted) {
+                rectsById(in: hosted.host.view)["dailyGame12619.friendCardComparison"] != nil
+                    && coordinator.pendingDailyFriendCardLink15273 == nil
+            }
+            XCTAssertTrue(revealed13, "Card 13 reveal must show comparison and consume pending link")
+            let text13 = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hosted.host).joined(separator: " | ")
+            XCTAssertTrue(text13.contains("Friend said 90%. You were closer."), "Got: \(text13)")
+            XCTAssertTrue(vm.answers.isEmpty)
+            XCTAssertFalse(vm.isPlayedToday)
+
+            // Advancing returns cleanly to card 1 start with no leftover target.
+            vm.advanceAfterReveal()
+            XCTAssertNil(vm.activeFriendCardTargetIndex15273)
+            XCTAssertEqual(vm.currentIndex, 0)
+            XCTAssertEqual(vm.phase, .betCheckGate)
+        }
+
+        // 2. card=13 (slider) -> card=7 (tap) -> card=13 (slider) -> card=7 (tap) before answering.
+        do {
+            let coordinator = NavigationCoordinator()
+            coordinator.dailyGameEnabledForTabRouting = true
+            XCTAssertTrue(coordinator.handleURL(card13URL))
+
+            let (defaults, suite) = makeDefaults("Retarget13to7")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let vm = DailyGameViewModel12619(
+                loader: { edition },
+                tracker: tracker,
+                runClockLoop: false,
+                todayDayPT: edition.day
+            )
+            let hosted = mount(
+                CoordinatedDailyHost15273(
+                    vm: vm,
+                    coordinator: coordinator,
+                    groupStore: DailyGameGroupStore12619(defaults: defaults)
+                ),
+                size: .large,
+                height: 1100
+            )
+            defer { hosted.tearDown() }
+
+            await vm.load(restoreSavedCompletion: true, expectedDayPT: edition.day)
+            let onCard13 = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == 12
+            }
+            XCTAssertTrue(onCard13, "First link must land on card 13")
+
+            XCTAssertTrue(coordinator.handleURL(card7URL))
+            let onCard7 = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == 6
+                    && rectsById(in: hosted.host.view)["dailyGame12619.chanceSlider"] == nil
+            }
+            XCTAssertTrue(onCard7, "Second link must retarget surviving VM from card 13 to card 7 tap")
+            XCTAssertNil(vm.draftGuess, "Tap draft must reset to nil on retarget")
+
+            // Reopen card 13 again before answering, then switch back to card 7 and answer it.
+            XCTAssertTrue(coordinator.handleURL(card13URL))
+            let backToCard13 = await pumpUntil(hosted) { vm.phase == .playingCard && vm.currentIndex == 12 }
+            XCTAssertTrue(backToCard13)
+            XCTAssertTrue(coordinator.handleURL(card7URL))
+            let backToCard7 = await pumpUntil(hosted) { vm.phase == .playingCard && vm.currentIndex == 6 }
+            XCTAssertTrue(backToCard7)
+
+            vm.selectTapOption(2)
+            vm.lockInCurrentAnswer()
+            let revealed7 = await pumpUntil(hosted) {
+                rectsById(in: hosted.host.view)["dailyGame12619.friendCardComparison"] != nil
+                    && coordinator.pendingDailyFriendCardLink15273 == nil
+            }
+            XCTAssertTrue(revealed7, "Card 7 reveal must show comparison and consume pending link")
+            let text7 = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hosted.host).joined(separator: " | ")
+            XCTAssertTrue(text7.contains("Friend said 85%. You got it. Your friend didn't."), "Got: \(text7)")
+            XCTAssertTrue(vm.answers.isEmpty)
+            XCTAssertFalse(vm.isPlayedToday)
+        }
+
+        // 3. Unanswered standalone card=7 -> ordinary Daily link returns cleanly to normal card-1 start.
+        do {
+            let coordinator = NavigationCoordinator()
+            coordinator.dailyGameEnabledForTabRouting = true
+            XCTAssertTrue(coordinator.handleURL(card7URL))
+
+            let (defaults, suite) = makeDefaults("Retarget7toOrdinary")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let vm = DailyGameViewModel12619(
+                loader: { edition },
+                tracker: tracker,
+                runClockLoop: false,
+                todayDayPT: edition.day
+            )
+            let hosted = mount(
+                CoordinatedDailyHost15273(
+                    vm: vm,
+                    coordinator: coordinator,
+                    groupStore: DailyGameGroupStore12619(defaults: defaults)
+                ),
+                size: .large,
+                height: 1100
+            )
+            defer { hosted.tearDown() }
+
+            await vm.load(restoreSavedCompletion: true, expectedDayPT: edition.day)
+            let initiallyOnCard7 = await pumpUntil(hosted) { vm.phase == .playingCard && vm.currentIndex == 6 }
+            XCTAssertTrue(initiallyOnCard7)
+
+            XCTAssertTrue(coordinator.handleURL(ordinaryURL))
+            XCTAssertNil(coordinator.pendingDailyFriendCardLink15273)
+            let backToStart = await pumpUntil(hosted) {
+                vm.activeFriendCardTargetIndex15273 == nil
+                    && vm.currentIndex == 0
+                    && vm.phase == .betCheckGate
+            }
+            XCTAssertTrue(backToStart, "Ordinary link before answering standalone card 7 must return to normal start")
+            XCTAssertNotNil(rectsById(in: hosted.host.view)["dailyGame12619.betCheckCard"])
+        }
+
+        // 4. Saved in-progress and finished runs remain protected from successive friend or ordinary links.
+        do {
+            let link7 = DailyFriendCardLink15273(day: edition.day, cardNumber: 7, cardIndex: 6, ask: 3)
+            let link13 = DailyFriendCardLink15273(day: edition.day, cardNumber: 13, cardIndex: 12, ask: 90)
+            let (defaults, suite) = makeDefaults("RetargetSavedProtection")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+
+            let vmInProgress = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            vmInProgress.seedForTesting(edition, startAtIndex: 2, answers: [1, 0], phase: .playingCard, betCheckCompletedOnDevice: true)
+            XCTAssertFalse(vmInProgress.routeToFriendCardIfEligible15273(link7))
+            XCTAssertFalse(vmInProgress.routeToFriendCardIfEligible15273(link13))
+            XCTAssertFalse(vmInProgress.routeToFriendCardIfEligible15273(nil))
+            XCTAssertEqual(vmInProgress.currentIndex, 2)
+            XCTAssertEqual(vmInProgress.answers, [1, 0])
+
+            let vmFinished = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            vmFinished.seedForTesting(edition, startAtIndex: 14, answers: Array(repeating: 0, count: 15), phase: .finished, betCheckCompletedOnDevice: true)
+            XCTAssertFalse(vmFinished.routeToFriendCardIfEligible15273(link7))
+            XCTAssertFalse(vmFinished.routeToFriendCardIfEligible15273(link13))
+            XCTAssertFalse(vmFinished.routeToFriendCardIfEligible15273(nil))
+            XCTAssertEqual(vmFinished.phase, .finished)
+        }
+    }
+
     // MARK: - Simulator UI tests (390pt default + AX5)
 
     func testHeroRankPillHoldsStillAndCallSheetDualShareKeepsSoloLeaderboardExpanded() async throws {

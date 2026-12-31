@@ -87,6 +87,7 @@ final class DailyGameViewModel12619: ObservableObject {
     @Published private(set) var isPracticeReplay: Bool = false
     @Published private(set) var playedPackVersion: String? = nil
     @Published private(set) var activeFriendCardTargetIndex15273: Int? = nil
+    private var activeFriendCardLink15273: DailyFriendCardLink15273? = nil
     private var handledFriendCardLinks15273: Set<DailyFriendCardLink15273> = []
 
     private(set) var restoredAccountGame: DailyGameAccountRead15290.Game?
@@ -681,6 +682,7 @@ final class DailyGameViewModel12619: ObservableObject {
         isPracticeReplay = false
         restoredAccountGame = nil
         activeFriendCardTargetIndex15273 = nil
+        activeFriendCardLink15273 = nil
         do {
             let loaded = try await loader()
             guard loadID == request else { return }
@@ -765,6 +767,7 @@ final class DailyGameViewModel12619: ObservableObject {
         stopClock()
         playedPackVersion = saved.packVersion
         activeFriendCardTargetIndex15273 = nil
+        activeFriendCardLink15273 = nil
         answers = saved.answers
         cardElapsedSeconds = 0
         let count = max(1, pack.steps.count)
@@ -837,6 +840,7 @@ final class DailyGameViewModel12619: ObservableObject {
         postResultAsk = overridePostResultAsk
         isPracticeReplay = overrideIsPracticeReplay
         activeFriendCardTargetIndex15273 = nil
+        activeFriendCardLink15273 = nil
         handledFriendCardLinks15273 = []
         let seededElapsed = overrideElapsed
             ?? overrideSeconds.map { max(0, DailyGameScoring12619.cardTimeLimitSeconds - $0) }
@@ -891,25 +895,60 @@ final class DailyGameViewModel12619: ObservableObject {
     /// Ruling 914: route a fresh recipient opening a valid single-card friend link straight to
     /// that target card without the intro banner or betting prompt, while preserving ordinary links
     /// and any saved or in-progress play.
+    ///
+    /// Also allows an **unanswered** standalone friend-card session (no real saved answers yet) to
+    /// retarget cleanly to a new incoming valid friend-card link — or return to normal card-1 start
+    /// when an ordinary Daily link (`nil`) arrives — on the same surviving view-model instance.
     @discardableResult
     func routeToFriendCardIfEligible15273(_ link: DailyFriendCardLink15273?) -> Bool {
-        guard activeFriendCardTargetIndex15273 == nil,
-              let link,
-              !handledFriendCardLinks15273.contains(link),
-              let pack,
+        guard let pack,
               answers.isEmpty,
               !isPracticeReplay,
-              restoredAccountGame == nil,
-              link.day == (edition?.day ?? pack.id),
-              pack.cards.indices.contains(link.cardIndex) else {
+              restoredAccountGame == nil else {
             return false
         }
-        switch phase {
-        case .betCheckGate:
-            break
-        case .playingCard where currentIndex == 0:
-            break
-        default:
+
+        let isAtFreshStart: Bool = {
+            switch phase {
+            case .betCheckGate:
+                return true
+            case .playingCard where currentIndex == 0:
+                return true
+            default:
+                return false
+            }
+        }()
+        let isOnUnansweredStandalone: Bool = {
+            guard phase == .playingCard, let activeTarget = activeFriendCardTargetIndex15273 else {
+                return false
+            }
+            return currentIndex == activeTarget
+        }()
+
+        // Ordinary link (`nil`) arriving while an unanswered standalone friend card is active
+        // returns the fresh recipient to normal Daily start (never affecting reveals or saved play).
+        guard let link else {
+            guard isOnUnansweredStandalone else { return false }
+            activeFriendCardTargetIndex15273 = nil
+            activeFriendCardLink15273 = nil
+            currentIndex = 0
+            betCheckChoice = nil
+            betCheckBannerChoice = nil
+            betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
+            if !betCheckCompletedOnDevice {
+                phase = .betCheckGate
+            } else {
+                prepareCurrentCard()
+            }
+            return true
+        }
+
+        // Ignore redundant re-delivery of the already-active link or already-answered links.
+        guard activeFriendCardLink15273 != link,
+              !handledFriendCardLinks15273.contains(link),
+              isAtFreshStart || isOnUnansweredStandalone,
+              link.day == (edition?.day ?? pack.id),
+              pack.cards.indices.contains(link.cardIndex) else {
             return false
         }
         let targetCard = pack.cards[link.cardIndex]
@@ -917,7 +956,7 @@ final class DailyGameViewModel12619: ObservableObject {
               DailyGameScoring12619.isValidGuess(targetCard, guess: link.ask) else {
             return false
         }
-        handledFriendCardLinks15273.insert(link)
+        activeFriendCardLink15273 = link
         activeFriendCardTargetIndex15273 = link.cardIndex
         betCheckChoice = nil
         betCheckBannerChoice = nil
@@ -932,6 +971,10 @@ final class DailyGameViewModel12619: ObservableObject {
         betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
         let justFinishedIndex = currentIndex
         if let target = activeFriendCardTargetIndex15273 {
+            if let activeLink = activeFriendCardLink15273 {
+                handledFriendCardLinks15273.insert(activeLink)
+            }
+            activeFriendCardLink15273 = nil
             activeFriendCardTargetIndex15273 = nil
             if target > 0 {
                 currentIndex = 0
@@ -1124,6 +1167,7 @@ final class DailyGameViewModel12619: ObservableObject {
         stopClock()
         isPracticeReplay = true
         activeFriendCardTargetIndex15273 = nil
+        activeFriendCardLink15273 = nil
         isPlayedToday = restoredAccountGame != nil || tracker.isPlayedToday(dayPT: pack.id)
         betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
         betCheckChoice = nil
@@ -1155,6 +1199,9 @@ final class DailyGameViewModel12619: ObservableObject {
         if let target = activeFriendCardTargetIndex15273, target > 0, currentIndex == target {
             // Standalone friend question (cards 2...15): do not pad `answers` with leading nils,
             // do not mark the 5-card Easy milestone played, and do not persist a skipped in-progress run.
+            if let activeLink = activeFriendCardLink15273 {
+                handledFriendCardLinks15273.insert(activeLink)
+            }
             if !isPracticeReplay && tracker.loadLocalCompletion(for: pack.id) == nil {
                 funnel.recordFirstCardAnswered()
             }
