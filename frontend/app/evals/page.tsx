@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import CombinationsSection from "@/components/evals/CombinationsSection";
 import ContentUnderstandingSection from "@/components/evals/ContentUnderstandingSection";
 import EvalsSection from "@/components/evals/EvalsSection";
@@ -22,6 +23,7 @@ import Watchers from "@/components/evals/Watchers";
 import { useForwardRecord } from "@/components/evals/useForwardRecord";
 import { useEvalsGroupings } from "@/components/evals/useEvalsGroupings";
 import { useEvalsLadderGrades } from "@/components/evals/useEvalsLadderGrades";
+import { mergeWatchersWithLiveSummary, useEvalsLiveSummary } from "@/components/evals/useEvalsLiveSummary";
 import { useEvalsSearch } from "@/components/evals/useEvalsSearch";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import {
@@ -89,6 +91,8 @@ const WATCHERS = loadWatchers();
 const REVIEWER_RESULTS = loadReviewerResults(REVIEWER_STUDY);
 const CU_SCORECARD = loadCuScorecard();
 
+const PUBLIC_GAPS = GAPS.filter((gap) => Boolean(gap.target));
+
 const SECTIONS_ON_PAGE: readonly EvalsSectionId[] = [
   "fun-picks",
   "forward-record",
@@ -123,6 +127,9 @@ export default function EvalsPage() {
   useScrollDepth({ pageType: "evals" });
   useEngagementTime({ pageType: "evals" });
   const forward = useForwardRecord();
+  const liveSummaryState = useEvalsLiveSummary();
+  const liveSummary = liveSummaryState.status === "live" ? liveSummaryState.data : null;
+  const activeWatchers = mergeWatchersWithLiveSummary(WATCHERS, liveSummary);
   const ladderGradesState = useEvalsLadderGrades();
   const searchEvalState = useEvalsSearch();
   const groupingsState = useEvalsGroupings();
@@ -141,7 +148,17 @@ export default function EvalsPage() {
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-6 sm:space-y-8 pb-12 overflow-x-hidden" data-testid="evals-page">
-      <TopScreen forward={forward} study={REVIEWER_STUDY} results={REVIEWER_RESULTS} watchers={WATCHERS} board={SCOREBOARD} />
+      <TopScreen
+        forward={forward}
+        study={REVIEWER_STUDY}
+        results={REVIEWER_RESULTS}
+        watchers={activeWatchers}
+        board={SCOREBOARD}
+        liveSummary={liveSummary}
+        cuScorecard={CU_SCORECARD}
+        exam={EXAM}
+        combinationsStudy={COMBINATIONS_STUDY}
+      />
 
       <nav
         aria-label={STORY_COPY.jumpLabel}
@@ -179,6 +196,32 @@ export default function EvalsPage() {
 
       <Chapter id="combining" {...STORY_COPY.combining}>
         <SourcesAccuracyPicture state={forward} />
+        <div
+          data-evals-why-combined=""
+          className="rounded-xl border border-surface-border bg-surface-elevated px-4 py-3 space-y-2 max-w-3xl"
+        >
+          <h3 className="text-caption-strong text-text-primary">
+            {STORY_COPY.combining.whyMoreAccurateHeading}
+          </h3>
+          <p className="text-caption text-text-secondary leading-relaxed">
+            {STORY_COPY.combining.whyMoreAccurateBody}
+          </p>
+          <details data-evals-methodology-fold="" className="group pt-0.5">
+            <summary className="cursor-pointer list-none text-caption font-medium text-accent-brand hover:underline [&::-webkit-details-marker]:hidden inline-flex items-center gap-1">
+              <span aria-hidden="true" className="inline-block transition-transform group-open:rotate-90">
+                ›
+              </span>
+              {STORY_COPY.combining.methodologySummary}
+            </summary>
+            <p className="mt-1.5 text-caption text-text-secondary leading-relaxed">
+              {STORY_COPY.combining.methodologyBody}{" "}
+              <Link href="/calibration" className="font-medium text-accent-brand hover:underline">
+                {STORY_COPY.combining.methodologyLink}
+              </Link>
+              .
+            </p>
+          </details>
+        </div>
       </Chapter>
 
       <Chapter id="curating" {...STORY_COPY.curating}>
@@ -195,18 +238,20 @@ export default function EvalsPage() {
       </Chapter>
 
       <Chapter id="live-checks" {...STORY_COPY.liveChecks}>
-        {WATCHERS && <ChecksPicture list={WATCHERS} />}
+        {activeWatchers && <ChecksPicture list={activeWatchers} />}
       </Chapter>
 
-      <EvalsSection
-        id="gaps"
-        title={GAPS_COPY.title}
-        lead={GAPS_COPY.lead}
-        detail={GAPS_COPY.detail}
-        truth={{ kind: "reviewed", asOf: GAPS_REVIEWED_AT }}
-      >
-        <GapList gaps={GAPS} />
-      </EvalsSection>
+      {PUBLIC_GAPS.length > 0 && (
+        <EvalsSection
+          id="gaps"
+          title={GAPS_COPY.title}
+          lead={GAPS_COPY.lead}
+          detail={GAPS_COPY.detail}
+          truth={{ kind: "reviewed", asOf: GAPS_REVIEWED_AT }}
+        >
+          <GapList gaps={PUBLIC_GAPS} />
+        </EvalsSection>
+      )}
 
       <section data-evals-record="" aria-label={STORY_COPY.recordSummary} className="space-y-3">
         <p className="text-caption text-text-secondary">{STORY_COPY.recordLead}</p>
@@ -251,7 +296,7 @@ export default function EvalsPage() {
                 <BiteMeter board={SCOREBOARD} />
               </TestLibrary>
             )}
-            {WATCHERS && <Watchers list={WATCHERS} />}
+            {activeWatchers && <Watchers list={activeWatchers} />}
             <EvalsSection
               id="how-to-read"
               title={READING_COPY.title}

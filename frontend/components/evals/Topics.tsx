@@ -29,7 +29,12 @@ import {
 } from "@/lib/evals/contentUnderstanding";
 import { FORWARD_COPY, STORY_COPY, TOPIC_COPY, TOP_COPY } from "@/lib/evals/copy";
 import { EXAMPLE_AMERICAN_ODDS, EXAMPLE_CONTRACT_CENTS, americanOddsText, americanToPercent } from "@/lib/evals/example";
-import { UNGRADED_OUTCOMES_ISSUE, barPointsText } from "@/lib/evals/forwardRecord";
+import {
+  NORMAL_CADENCE_LINE,
+  UNGRADED_OUTCOMES_ISSUE,
+  barPointsText,
+  isNormalCalibrationCadence,
+} from "@/lib/evals/forwardRecord";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
 import type { ReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { biteTruth, type Scoreboard } from "@/lib/evals/scoreboard";
@@ -234,25 +239,38 @@ export function SourcesAccuracyPicture({ state }: { state: ForwardRecordState })
         />
       )}
       {staleness && (
-        <p
-          role="status"
-          data-sources-accuracy-staleness=""
-          data-staleness-kind={staleness.kind}
-          className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-caption text-text-secondary"
-        >
-          <strong className="text-text-primary">{stalenessHeadline(staleness)}</strong>{" "}
-          {staleness.kind === "frozen-inputs" && staged && (
-            <>
-              {FORWARD_COPY.stagedBefore} <time dateTime={staleness.stagedAt ?? undefined}>{staged}</time>.
-            </>
-          )}
-          {staleness.kind === "last-good" && built && (
-            <>
-              {FORWARD_COPY.builtBefore} <time dateTime={staleness.generatedAt ?? undefined}>{built}</time>.
-            </>
-          )}
-          {staleness.kind === "undisclosed" && stalenessInputSentence(staleness)}
-        </p>
+        isNormalCalibrationCadence(staleness) ? (
+          <p
+            role="status"
+            data-sources-accuracy-staleness=""
+            data-staleness-kind={staleness.kind}
+            data-staleness-tone="normal"
+            className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-caption text-text-secondary"
+          >
+            {NORMAL_CADENCE_LINE}
+          </p>
+        ) : (
+          <p
+            role="status"
+            data-sources-accuracy-staleness=""
+            data-staleness-kind={staleness.kind}
+            data-staleness-tone="stale"
+            className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-caption text-text-secondary"
+          >
+            <strong className="text-text-primary">{stalenessHeadline(staleness)}</strong>{" "}
+            {staleness.kind === "frozen-inputs" && staged && (
+              <>
+                {FORWARD_COPY.stagedBefore} <time dateTime={staleness.stagedAt ?? undefined}>{staged}</time>.
+              </>
+            )}
+            {staleness.kind === "last-good" && built && (
+              <>
+                {FORWARD_COPY.builtBefore} <time dateTime={staleness.generatedAt ?? undefined}>{built}</time>.
+              </>
+            )}
+            {staleness.kind === "undisclosed" && stalenessInputSentence(staleness)}
+          </p>
+        )
       )}
       <Exhibit truth={truth} label={C.chartLabel}>
         <div className="space-y-2">

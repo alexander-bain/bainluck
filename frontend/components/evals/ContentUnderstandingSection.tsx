@@ -46,7 +46,7 @@ function CuMeasuredNoteCard({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-caption-strong text-text-primary">{heading}</h3>
-        <TruthChip truth={truth} />
+        <TruthChip truth={truth} study />
       </div>
       <p className="text-body text-text-primary">{children}</p>
       <a
@@ -130,7 +130,7 @@ function FaultLibraryCard({ library }: { library: CuFaultLibrarySummary }) {
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-caption-strong text-text-primary">{COPY.faultLibraryHeading}</h3>
-        <TruthChip truth={truth} />
+        <TruthChip truth={truth} study />
       </div>
       <p className="text-body text-text-primary">
         {COPY.faultLibraryBeforeCases}{" "}
@@ -239,6 +239,7 @@ export default function ContentUnderstandingSection({ scorecard }: { scorecard: 
   return (
     <EvalsSection
       id="market-understanding"
+      study
       title={COPY.title}
       lead={COPY.lead}
       detail={COPY.detail}

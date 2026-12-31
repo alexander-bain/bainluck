@@ -161,6 +161,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
   return (
     <EvalsSection
       id="combinations-study"
+      study
       title={COPY.title}
       lead={COPY.lead}
       detail={COPY.detail}

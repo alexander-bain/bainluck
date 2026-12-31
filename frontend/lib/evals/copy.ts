@@ -126,8 +126,17 @@ export const PROGRAM_TOP_COPY = {
   calibrationOffBefore: "Off by",
   calibrationOffMiddle: "points on average, across",
   calibrationOffAfter: "finished outcomes.",
-  coverageTitle: "Everything our sources list",
-  coveragePlan: "Every non-crypto game and market a source lists appears before the start",
+  coverageTitle: "Full game and market coverage",
+  coveragePlan:
+    "We track every non-crypto game and market listed by our sources before it starts, so nothing gets dropped quietly",
+  liveGroupHeading: "Live operating metrics",
+  studiesGroupHeading: "Versioned benchmark studies",
+  studiesGroupLead:
+    "Completed evaluations shown at their recorded version date. They measure a frozen test set rather than a live alarm.",
+  studyCuTitle: "Market understanding exam",
+  studyMatchingTitle: "Matching and duplicate study",
+  studyCardLinesTitle: "Card-lines and pairing studies",
+  studyVersionedNote: "Recorded version",
   codeTitle: "Code is checked before it reaches you",
   codeCaughtBefore: "Caught",
   codeOf: "of",
@@ -416,6 +425,13 @@ export const STORY_COPY = {
       "When several sources cover the same outcome, we merge them into one probability. Before a game, odds sites count most, then ESPN, then our statistical model, then the prediction markets and MLB's forecast; during a game, fast prediction markets match odds sites and fresher reads count more.",
       "When three or more sources agree on covering an outcome, no single one can take over. We check every source's accuracy side by side on the live record below (alongside all measured outcomes pooled together), while scoring the merged multi-source number head-to-head on the exact same games is queued next.",
     ],
+    whyMoreAccurateHeading: "Why is our combined forecast more accurate?",
+    whyMoreAccurateBody:
+      "Prediction markets react fastest when news breaks, while deep-liquidity odds sites and specialist models anchor baseline probabilities on thinner markets. Combining them by track record cancels single-venue blind spots and noise.",
+    methodologySummary: "Methodology note",
+    methodologyBody:
+      "Before a game starts, odds sites and specialist models carry the heaviest weight; once play begins, fast prediction markets carry equal weight alongside fresher reads. Track-record weighting keeps any single venue from dominating noisy or thin markets.",
+    methodologyLink: "See the calibration scorecard",
   },
   curating: {
     step: "Step five",

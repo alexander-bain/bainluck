@@ -252,7 +252,7 @@ export default function SiblingFamilyExamSection({
             at published rates.
           </p>
         </div>
-        <TruthChip truth={truth} />
+        <TruthChip truth={truth} study />
       </div>
 
       <div

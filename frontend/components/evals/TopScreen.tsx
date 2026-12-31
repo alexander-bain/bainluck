@@ -10,11 +10,15 @@ import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
 import type { ForwardRecordState } from "@/components/evals/useForwardRecord";
 import { useNow } from "@/components/evals/useNow";
+import { LIVE_SUMMARY_SOURCE } from "@/components/evals/useEvalsLiveSummary";
+import type { EvalsLiveSummaryResponse } from "@/lib/api";
 import { compactOutcomeCount } from "@/lib/calibrationProofFigures";
 import { stalenessHeadline } from "@/lib/calibrationStaleness";
 import { CARD_QUALITY_14_NIGHTS } from "@/lib/evals/cardQuality";
+import { combinationsStudyTruth, type CombinationsStudy } from "@/lib/evals/combinationsStudy";
+import { cuRepeatabilityTruth, type CuScorecard } from "@/lib/evals/contentUnderstanding";
 import { EVALS_PAGE_TITLE, PROGRAM_TOP_COPY, TOP_COPY as COPY } from "@/lib/evals/copy";
-import { CHART_THIN_FLOOR } from "@/lib/evals/forwardRecord";
+import { CHART_THIN_FLOOR, NORMAL_CADENCE_LINE, isNormalCalibrationCadence } from "@/lib/evals/forwardRecord";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
 import type { ReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { biteTruth, type Scoreboard } from "@/lib/evals/scoreboard";
@@ -33,6 +37,7 @@ import {
   type CaseMark,
 } from "@/lib/evals/topScreen";
 import { issueRef, pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
+import { examTruth, type TwinExam } from "@/lib/evals/twinExam";
 import {
   isWatcherVerdictStale,
   watcherHealth,
@@ -229,11 +234,25 @@ function TruthCard({ state }: { state: ForwardRecordState }) {
         )}
       </p>
       {view.staleness && (
-        // LIVE is the curve's label; when its inputs are older, the first
-        // screen says so in the accuracy page's own words (Fable on #12124).
-        <p className="text-micro text-yellow-700" data-testid="evals-top-forward-staleness">
-          {stalenessHeadline(view.staleness)}
-        </p>
+        isNormalCalibrationCadence(view.staleness) ? (
+          <p
+            className="text-micro text-text-secondary"
+            data-testid="evals-top-forward-staleness"
+            data-staleness-tone="normal"
+          >
+            {NORMAL_CADENCE_LINE}
+          </p>
+        ) : (
+          // LIVE is the curve's label; when its inputs are genuinely drifted/stale,
+          // the first screen says so in the accuracy page's own words (Fable on #12124).
+          <p
+            className="text-micro text-yellow-700"
+            data-testid="evals-top-forward-staleness"
+            data-staleness-tone="stale"
+          >
+            {stalenessHeadline(view.staleness)}
+          </p>
+        )
       )}
     </Card>
   );
@@ -451,34 +470,152 @@ function ProgramTopSection({
   forward,
   board,
   watchers,
+  liveSummary = null,
+  cuScorecard = null,
+  exam = null,
+  combinationsStudy = null,
 }: {
   forward: ForwardRecordState;
   board?: Scoreboard | null;
   watchers: WatcherList | null;
+  liveSummary?: EvalsLiveSummaryResponse | null;
+  cuScorecard?: CuScorecard | null;
+  exam?: TwinExam | null;
+  combinationsStudy?: CombinationsStudy | null;
 }) {
   const ready = forward.status === "ready" ? forward : null;
   const proof = ready?.view.proof ?? null;
   const biteMeta = board ? biteTruth(board) : null;
-  const coverage = KALSHI_NBA_COVERAGE;
-  const speed = SPEED_LOG_SAMPLE;
-  const cardQuality = CARD_QUALITY_14_NIGHTS;
-  const watchMeta: FigureTruth | null = watchers
-    ? { kind: "reviewed", asOf: watchers.reviewedAt, source: watchers.scheduleSource }
-    : null;
+  const liveCoverage = liveSummary?.coverage ?? null;
+  const coverage = liveCoverage
+    ? {
+        shown: liveCoverage.shown,
+        listed: liveCoverage.listed,
+        held: liveCoverage.held,
+        games: liveCoverage.games,
+        truth: {
+          kind: "live" as const,
+          asOf: liveCoverage.as_of ?? liveSummary!.as_of,
+          source: LIVE_SUMMARY_SOURCE,
+        },
+      }
+    : KALSHI_NBA_COVERAGE;
+  const liveSpeed = liveSummary?.speed ?? null;
+  const speed = liveSpeed
+    ? {
+        sevenDay: liveSpeed.seven_day
+          ? {
+              sharePct: liveSpeed.seven_day.share_pct,
+              overTwoSec: liveSpeed.seven_day.over_two_sec,
+              reads: liveSpeed.seven_day.reads,
+              maxDaySharePct: liveSpeed.seven_day.max_day_share_pct,
+              windowStart: liveSpeed.seven_day.window_start,
+              windowEnd: liveSpeed.seven_day.window_end,
+            }
+          : SPEED_LOG_SAMPLE.sevenDay,
+        discover: liveSpeed.discover
+          ? { sharePct: liveSpeed.discover.share_pct }
+          : SPEED_LOG_SAMPLE.discover,
+        search: liveSpeed.search
+          ? { sharePct: liveSpeed.search.share_pct }
+          : SPEED_LOG_SAMPLE.search,
+        relatedMarkets: liveSpeed.related_markets
+          ? { sharePct: liveSpeed.related_markets.share_pct }
+          : SPEED_LOG_SAMPLE.relatedMarkets,
+        truth: {
+          kind: "live" as const,
+          asOf: liveSummary!.as_of,
+          source: LIVE_SUMMARY_SOURCE,
+        },
+      }
+    : SPEED_LOG_SAMPLE;
+  const liveCardQuality = liveSummary?.card_quality ?? null;
+  const cardQuality = liveCardQuality
+    ? {
+        writer: {
+          thumbsUpPct: liveCardQuality.writer.thumbs_up_pct,
+          thumbsUp: liveCardQuality.writer.thumbs_up,
+          ratings: liveCardQuality.writer.ratings,
+        },
+        scheduled: {
+          thumbsUpPct: liveCardQuality.scheduled.thumbs_up_pct,
+          thumbsUp: liveCardQuality.scheduled.thumbs_up,
+          ratings: liveCardQuality.scheduled.ratings,
+        },
+        truth: {
+          kind: "live" as const,
+          asOf: liveCardQuality.as_of ?? liveSummary!.as_of,
+          source: LIVE_SUMMARY_SOURCE,
+        },
+      }
+    : CARD_QUALITY_14_NIGHTS;
+  const liveWatchers = liveSummary?.watchers ?? null;
+  const watchMeta: FigureTruth | null = liveWatchers
+    ? { kind: "live", asOf: liveSummary!.as_of, source: LIVE_SUMMARY_SOURCE }
+    : watchers
+      ? { kind: "reviewed", asOf: watchers.reviewedAt, source: watchers.scheduleSource }
+      : null;
   const now = useNow();
-  const watchHealth = watchers ? watcherHealth(watchers, now) : null;
+  const baseWatchHealth = watchers ? watcherHealth(watchers, now) : null;
+  const watchHealth = liveWatchers
+    ? {
+        total: liveWatchers.total,
+        working: liveWatchers.working,
+        overdue: liveWatchers.overdue,
+        stopped: liveWatchers.stopped ?? 0,
+        unknown: liveWatchers.unknown ?? 0,
+        foundProblems: baseWatchHealth?.foundProblems ?? 0,
+        foundFixed: baseWatchHealth?.foundFixed ?? 0,
+      }
+    : baseWatchHealth;
+
+  const studyItems: { id: string; title: string; truth: FigureTruth }[] = [
+    ...(cuScorecard?.repeatability
+      ? [
+          {
+            id: "cu-exam",
+            title: PROGRAM_TOP_COPY.studyCuTitle,
+            truth: cuRepeatabilityTruth(cuScorecard.repeatability),
+          },
+        ]
+      : []),
+    ...(exam
+      ? [
+          {
+            id: "matching-study",
+            title: PROGRAM_TOP_COPY.studyMatchingTitle,
+            truth: examTruth(exam),
+          },
+        ]
+      : []),
+    ...(combinationsStudy
+      ? [
+          {
+            id: "card-lines-study",
+            title: PROGRAM_TOP_COPY.studyCardLinesTitle,
+            truth: combinationsStudyTruth(combinationsStudy),
+          },
+        ]
+      : []),
+  ];
 
   return (
     <section
       data-evals-program-top=""
       aria-labelledby="evals-program-top-heading"
-      className="rounded-2xl border border-surface-border bg-surface-card p-4 sm:p-5 space-y-3"
+      className="rounded-2xl border border-surface-border bg-surface-card p-4 sm:p-5 space-y-4"
     >
-      <h2 id="evals-program-top-heading" className="text-body-strong text-text-primary">
-        {PROGRAM_TOP_COPY.heading}
-      </h2>
+      <div className="space-y-2.5" data-evals-metric-group="live">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="evals-program-top-heading" className="text-body-strong text-text-primary">
+            {PROGRAM_TOP_COPY.heading}
+          </h2>
+          <span className="text-micro font-semibold uppercase tracking-wide text-text-secondary">
+            {PROGRAM_TOP_COPY.liveGroupHeading}
+          </span>
+        </div>
 
-      <ol className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+        <ol className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
         {/* 1. Calibration leads the list (510: A). */}
         <li
           data-evals-program-row="comes-true"
@@ -697,6 +834,36 @@ function ProgramTopSection({
           </p>
         </li>
       </ol>
+      </div>
+
+      {studyItems.length > 0 && (
+        <div
+          data-evals-metric-group="studies"
+          className="border-t border-surface-border pt-3.5 space-y-2"
+        >
+          <div className="space-y-0.5">
+            <h3 className="text-caption-strong text-text-primary">
+              {PROGRAM_TOP_COPY.studiesGroupHeading}
+            </h3>
+            <p className="text-micro text-text-secondary">
+              {PROGRAM_TOP_COPY.studiesGroupLead}
+            </p>
+          </div>
+          <ul className="grid grid-cols-1 md:grid-cols-3 gap-2">
+            {studyItems.map((studyItem) => (
+              <li
+                key={studyItem.id}
+                data-evals-study-card={studyItem.id}
+                data-truth-scope={studyItem.truth.kind}
+                className="rounded-xl border border-surface-border bg-surface-elevated/60 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
+              >
+                <span className="text-caption font-medium text-text-primary">{studyItem.title}</span>
+                <TruthChip truth={studyItem.truth} study />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="pt-0.5">
         <a
@@ -840,12 +1007,20 @@ export default function TopScreen({
   results,
   watchers,
   board = null,
+  liveSummary = null,
+  cuScorecard = null,
+  exam = null,
+  combinationsStudy = null,
 }: {
   forward: ForwardRecordState;
   study: ReviewerStudy | null;
   results: ReviewerResults | null;
   watchers: WatcherList | null;
   board?: Scoreboard | null;
+  liveSummary?: EvalsLiveSummaryResponse | null;
+  cuScorecard?: CuScorecard | null;
+  exam?: TwinExam | null;
+  combinationsStudy?: CombinationsStudy | null;
 }) {
   return (
     <header data-evals-top="" className="space-y-4 md:space-y-5 pt-2 sm:pt-4">
@@ -862,7 +1037,15 @@ export default function TopScreen({
         {watchers && <WatchersCard list={watchers} />}
       </div>
       <RigorStrip />
-      <ProgramTopSection forward={forward} board={board} watchers={watchers} />
+      <ProgramTopSection
+        forward={forward}
+        board={board}
+        watchers={watchers}
+        liveSummary={liveSummary}
+        cuScorecard={cuScorecard}
+        exam={exam}
+        combinationsStudy={combinationsStudy}
+      />
     </header>
   );
 }
