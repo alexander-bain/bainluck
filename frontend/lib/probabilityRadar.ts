@@ -204,9 +204,14 @@ export function takeawayOf(edition: RadarEdition): RadarTakeaway {
 
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 const list = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.filter(isObject) : []);
-const isPercent = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const isCount = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const isPercent = (value: unknown): value is number => isCount(value) && value >= 0 && value <= 100;
 
-const isBar = (bar: unknown): boolean =>
+/** The first of each: a server that sends one twice has not found two. */
+const firstOfEach = <T>(items: T[], name: (item: T) => string): T[] =>
+  items.filter((item, at) => items.findIndex((other) => name(other) === name(item)) === at);
+
+const isBar = (bar: RadarBar): boolean =>
   isObject(bar) && text(bar.label) !== "" && typeof bar.word === "string" && (bar.percent === null || isPercent(bar.percent));
 
 /**
@@ -214,24 +219,26 @@ const isBar = (bar: unknown): boolean =>
  * A lead that does not say what it rests on is not shown.
  */
 export function leadOf(edition: RadarEdition): RadarTakeaway {
-  const sent: unknown = edition.lead;
+  const sent = edition.lead;
   const whole = isObject(sent) && text(sent.title) && text(sent.basis) && Array.isArray(sent.bars) && sent.bars.every(isBar);
-  return whole ? edition.lead! : takeawayOf(edition);
+  if (!sent || !whole) return takeawayOf(edition);
+  return { ...sent, bars: sent.bars.map((bar) => ({ ...bar, percent: bar.percent === null ? null : Math.round(bar.percent) })) };
 }
 
 /** Fewer guesses than this say nothing about anybody. The server holds the same line. */
 const FEWEST_PICKS = 5;
 
-const edgesIn = (sent: unknown, most: number): RadarEdge[] =>
-  list(sent)
+const edgesIn = (sent: unknown, most: number): RadarEdge[] => {
+  const edges = list(sent)
     .map((edge) => ({
       key: text(edge.key) || text(edge.label),
       label: text(edge.label),
       line: text(edge.line),
-      picks: isPercent(edge.picks) ? edge.picks : 0,
+      picks: isCount(edge.picks) ? edge.picks : 0,
     }))
-    .filter((edge) => edge.label && edge.line && edge.picks >= FEWEST_PICKS)
-    .slice(0, most);
+    .filter((edge) => edge.label && edge.line && edge.picks >= FEWEST_PICKS);
+  return firstOfEach(edges, (edge) => edge.key).slice(0, most);
+};
 
 /** What this person is good at and what they keep missing. Never one without its count. */
 export function edgesOf(edition: RadarEdition): { strengths: RadarEdge[]; blindSpots: RadarEdge[] } {
@@ -253,20 +260,23 @@ const MARKET_PAGE = /^\/futures\/\d+$/;
 
 /** The open markets picked for this person, in the server's order. */
 export function picksOf(radar: ProbabilityRadar): RadarPick[] {
-  return list(radar.wheelhouse)
-    .flatMap((market) => {
-      const [title, href] = [text(market.title), text(market.href)];
-      if (!title || !MARKET_PAGE.test(href) || !isPercent(market.percent)) return [];
-      return [{ title, answer: text(market.answer) || null, percent: market.percent, why: text(market.why) || null, href }];
-    })
-    .slice(0, 3);
+  const picks = list(radar.wheelhouse).flatMap((market) => {
+    const [title, href, answer] = [text(market.title), text(market.href), text(market.answer) || null];
+    if (!title || !MARKET_PAGE.test(href) || !isPercent(market.percent)) return [];
+    // Null means a Yes-or-No market. An answer that cannot be read does not: its number
+    // would be shown as the chance of yes, and it is the chance of something else.
+    if (answer === null && market.answer !== null) return [];
+    return [{ title, answer, percent: market.percent, why: text(market.why) || null, href }];
+  });
+  return firstOfEach(picks, (pick) => pick.href).slice(0, 3);
 }
 
 /** An open market's chance. Nothing still open is certain, so it never reads 0% or 100%. */
 export function openChance(percent: number): string {
-  if (percent >= 100) return ABOVE_NINETY_NINE_PERCENT;
-  if (percent <= 0) return BELOW_ONE_PERCENT;
-  return `${percent}%`;
+  const whole = Math.round(percent);
+  if (whole >= 100) return ABOVE_NINETY_NINE_PERCENT;
+  if (whole <= 0) return BELOW_ONE_PERCENT;
+  return `${whole}%`;
 }
 
 /**

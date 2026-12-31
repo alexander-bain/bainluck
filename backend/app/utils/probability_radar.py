@@ -550,6 +550,12 @@ def _bar(label: str, percent: int | None, word: str) -> dict[str, Any]:
     return {"label": label, "percent": percent, "word": word}
 
 
+def ahead_on_a_topic(summary: Mapping[str, Any]) -> bool:
+    """Whether this person beats a coin flip on a topic, so the takeaway names it."""
+    proven = [row for row in summary["accuracy"]["topics"] if row["enough"]]
+    return bool(proven) and proven[0]["vs_luck"] >= AHEAD_POINTS
+
+
 def takeaway(summary: Mapping[str, Any]) -> dict[str, Any]:
     """The first thing an edition says: one short sentence, and the bars that show it.
 
@@ -561,7 +567,7 @@ def takeaway(summary: Mapping[str, Any]) -> dict[str, Any]:
     overall = accuracy["overall"]
     coin = _bar("A coin flip", LUCK_PERCENT, "right")
     proven = [row for row in accuracy["topics"] if row["enough"]]
-    if proven and proven[0]["vs_luck"] >= AHEAD_POINTS:
+    if ahead_on_a_topic(summary):
         best = proven[0]
         how = "best" if len(proven) > 1 and best["percent"] > proven[1]["percent"] else "good"
         return {

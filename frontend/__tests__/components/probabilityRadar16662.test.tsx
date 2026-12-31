@@ -238,7 +238,7 @@ describe("the specific things: the lead, the strengths, the blind spots", () => 
   test("the lead comes first, with its bars and what it rests on, and the takeaway is not said too", () => {
     draw(<ProbabilityRadarCardView state={ready(EDITION_RICH)} />);
     expect(words(get("radar-takeaway"))).toBe(
-      "You're strong on awards shows. You guess long shots too high.You88% rightA coin flip50% rightRight on 7 of 8. Long shots: 14 points too high over 9 guesses.",
+      "You're strong on awards shows. You guess long shots too high.You88% rightA coin flip50% rightRight on 7 of 8. Long shots: 14 points too high on average, over 9 guesses.",
     );
     expect(words(get("probability-radar-card"))).not.toContain("You're best at movies, TV and music.");
   });
@@ -253,12 +253,31 @@ describe("the specific things: the lead, the strengths, the blind spots", () => 
     ["no bars", { ...LEAD, bars: undefined }],
     ["a bar that is not one", { ...LEAD, bars: [{ label: "You", percent: "88", word: "right" }] }],
     ["a bar that is nothing", { ...LEAD, bars: [null] }],
+    ["a bar longer than all of it", { ...LEAD, bars: [{ label: "You", percent: 880, word: "right" }] }],
+    ["a bar below nothing", { ...LEAD, bars: [{ label: "You", percent: -1, word: "right" }] }],
   ])("a lead that is not whole (%s) falls back to the takeaway", (_name, lead) => {
     const radar = copyOf(EDITION_RICH);
     radar.edition!.lead = lead as never;
     expect(leadOf(radar.edition!)).toEqual(EDITION_2.edition!.takeaway);
     draw(<ProbabilityRadarCardView state={ready(radar)} />);
     expect(words(get("radar-takeaway-title"))).toBe("You're best at movies, TV and music.");
+  });
+
+  test("a perfect score stays on one line", () => {
+    const radar = copyOf(EDITION_RICH);
+    radar.edition!.lead!.bars[0].percent = 100;
+    draw(<ProbabilityRadarCardView state={ready(radar)} />);
+    const said = all("radar-bar").map((bar) => bar.querySelector("dd")!.lastElementChild!);
+    expect(words(said[0])).toBe("100% right");
+    expect(said.every((number) => number.classList.contains("whitespace-nowrap"))).toBe(true);
+  });
+
+  test("a bar's number is a whole one, and a bar with none yet keeps none", () => {
+    const radar = copyOf(EDITION_RICH);
+    radar.edition!.lead!.bars = [{ label: "You", percent: 87.5, word: "right" }, { label: "A coin flip", percent: null, word: "right" }];
+    expect(leadOf(radar.edition!).bars.map((bar) => bar.percent)).toEqual([88, null]);
+    draw(<ProbabilityRadarCardView state={ready(radar)} />);
+    expect(words(get("radar-takeaway"))).not.toContain("87.5");
   });
 
   test("with no lead and no takeaway, the report leads as before", () => {
@@ -277,7 +296,7 @@ describe("the specific things: the lead, the strengths, the blind spots", () => 
     ]);
     expect(said("radar-blind-spots")).toEqual([
       "Blind spots",
-      "Long shots14 points too high · 9 guesses",
+      "Long shots14 points too high on average · 9 guesses",
       "BasketballRight on 3 of 11",
     ]);
   });
@@ -309,6 +328,13 @@ describe("the specific things: the lead, the strengths, the blind spots", () => 
     expect(blindSpots).toEqual([]);
     draw(<ProbabilityRadarCardView state={ready(radar)} />);
     expect(words(get("radar-edges"))).toBe("StrengthsKeptRight on 7 of 8");
+  });
+
+  test("a claim sent twice is made once, and does not push another out", () => {
+    const radar = copyOf(EDITION_RICH);
+    const more = ["b", "c", "d"].map((key) => ({ ...GOOD, key, label: key }));
+    radar.edition!.specific_edges = [GOOD, GOOD, ...more];
+    expect(edgesOf(radar.edition!).strengths.map((edge) => edge.key)).toEqual([GOOD.key, "b", "c"]);
   });
 
   test.each([[undefined], [null], ["x"], [7], [{}], [{ 0: GOOD, length: 1 }], [[]], [[[GOOD]]]])(
@@ -392,7 +418,21 @@ describe("on your radar: the open markets", () => {
     expect(words(host)).not.toContain("Best Picture");
   });
 
-  test.each([[{ title: "" }], [{ title: null }], [{ percent: "41" }], [{ percent: null }], [{ percent: undefined }]])(
+  test.each([
+    [{ title: "" }],
+    [{ title: null }],
+    [{ percent: "41" }],
+    [{ percent: null }],
+    [{ percent: undefined }],
+    [{ percent: Infinity }],
+    [{ percent: 410 }],
+    [{ percent: -4 }],
+    // The number is this answer's. With the answer unreadable it must not turn into "yes".
+    [{ answer: "" }],
+    [{ answer: 7 }],
+    [{ answer: ["Paper Kingdom"] }],
+    [{ answer: undefined }],
+  ])(
     "a market that is missing a part (%j) is left out",
     (change) => {
       expect(picksOf(withPicks(change)).map((pick) => pick.href)).toEqual(["/futures/9102", "/futures/9103"]);
@@ -405,8 +445,16 @@ describe("on your radar: the open markets", () => {
     expect(picksOf(radar)).toHaveLength(3);
   });
 
+  test("a market sent twice is drawn once, and does not push another out", () => {
+    const radar = copyOf(EDITION_RICH);
+    const [first, ...others] = radar.wheelhouse;
+    radar.wheelhouse = [first, { ...first }, { ...first }, ...others];
+    expect(picksOf(radar).map((pick) => pick.href)).toEqual(["/futures/9101", "/futures/9102", "/futures/9103"]);
+  });
+
   test("an open market never reads 100% or 0%", () => {
     expect([101, 100, 99, 50, 1, 0, -1].map(openChance)).toEqual([">99%", ">99%", "99%", "50%", "1%", "<1%", "<1%"]);
+    expect([99.6, 99.4, 41.4, 0.6, 0.4].map(openChance)).toEqual([">99%", "99%", "41%", "1%", "<1%"]);
     draw(<ProbabilityRadarCardView state={ready(withPicks({ percent: 100 }, { percent: 0 }))} />);
     const said = words(get("radar-picks"));
     expect(said).toContain("Paper Kingdom>99%");

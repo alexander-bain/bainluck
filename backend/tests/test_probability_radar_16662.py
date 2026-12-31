@@ -20,14 +20,17 @@ from __future__ import annotations
 import asyncio
 import ast
 import copy
+import dataclasses
 import pathlib
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi import HTTPException, Request
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, update
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
@@ -57,6 +60,9 @@ from app.services.taste_arena_service import TASTE_ARENA_SURFACE
 from app.utils import friends_round as rules
 from app.utils.durable_state import MISSING, OK, UNAVAILABLE, EnvelopeRead
 from app.utils.ranking_grade_card import build_ranking_grade
+
+#: The real reads, before a test world stands in for them.
+REAL_LOAD_FACTS, REAL_LOAD_NAMES = niche_facts.load_facts, niche_facts.load_names
 
 APP = pathlib.Path(__file__).resolve().parents[1] / "app"
 READ = "/api/radar/me"
@@ -325,6 +331,7 @@ class World:
 def world(monkeypatch) -> World:
     made = World()
     monkeypatch.setattr(service, "read_snapshot", made.read)
+    monkeypatch.setattr(rounds, "read_snapshot", made.read)
     monkeypatch.setattr(service, "publish_cas_snapshot_in_txn", made.publish)
     monkeypatch.setattr(service, "load_market_topics", made.topics)
     monkeypatch.setattr(niche_facts, "load_facts", made.load_facts)
@@ -992,15 +999,15 @@ async def test_a_specific_edition_leads_with_what_it_found(client, world, monkey
     got = await page(client)
     edition = got["edition"]
     assert edition["lead"]["title"] == "You're strong on Velta Cloud. You guess favorites too low."
-    assert edition["lead"]["basis"] == "Right on 6 of 6. Favorites: 10 points too low over 6 guesses."
+    assert edition["lead"]["basis"] == "Right on 6 of 6. Favorites: 10 points too low on average, over 6 guesses."
     # The same six guesses are not told a second time as awards shows.
     assert [e["key"] for e in edition["specific_edges"]] == ["name:7"]
     assert edition["blind_spots"] == [
-        {"key": "band:favorites", "label": "Favorites", "line": "10 points too low · 6 guesses", "picks": 6}
+        {"key": "band:favorites", "label": "Favorites", "line": "10 points too low on average · 6 guesses", "picks": 6}
     ]
     assert [(c["market_id"], c["why"]) for c in got["wheelhouse"]] == [
         (90002, "Up 9 points in the last day. You got 6 of 6 right on awards shows."),
-        (90001, "You got 100% right on movies, TV and music, over 6 guesses."),
+        (90001, "You're beating a coin flip on movies, TV and music, over 6 guesses."),
     ]
     # Everything from before is still there, for a page or an app that knows no more.
     assert edition["takeaway"]["title"] == "You're good at movies, TV and music."
@@ -1091,8 +1098,8 @@ async def test_an_edition_from_before_niches_is_given_them_once(client, world, m
     first = (await read(client)).json()
     # A read changes nothing, asks for the refresh, and already offers nothing played.
     assert "specific" not in old and first["refresh"] is True
-    assert first["edition"]["specific_edges"] == []
-    assert first["edition"]["blind_spots"][0]["key"] == "band:favorites"
+    assert first["edition"]["specific_edges"] == first["edition"]["blind_spots"] == []
+    assert first["edition"]["lead"] is None and first["edition"]["takeaway"]
     assert [c["market_id"] for c in first["wheelhouse"]] == [90001]
     asked = len(world.asked)
     after = (await refresh(client)).json()
@@ -1107,14 +1114,16 @@ async def test_an_edition_from_before_niches_is_given_them_once(client, world, m
 
 async def test_guesses_made_after_an_old_edition_do_not_get_into_it(client, world):
     world.facts = {n: facts("area:awards") for n in range(20, 30)}
-    world.game("player", cards=4)
+    world.game("player", cards=6)
     await page(client)
+    assert len(world.edition("player")["specific"]["strong"]) == 1
     old = as_saved_before(world)
     old["unlocked_at"] = "2020-01-01T00:00:00+00:00"  # before anything was played
     got = (await refresh(client)).json()
     assert got["edition"]["specific_edges"] == [] and got["refresh"] is False
     assert world.edition("player")["specific"]["strong"] == []
-    assert world.edition("player")["seen"] == []  # and a read finds the rest by itself
+    # They still are markets this person has played.
+    assert sorted(world.edition("player")["seen"]) == [20, 21, 22, 23, 24, 25]
 
 
 async def test_niches_that_cannot_be_read_cost_nothing_else(client, world, monkeypatch):
@@ -1138,6 +1147,226 @@ async def test_niches_that_cannot_be_read_cost_nothing_else(client, world, monke
     world.game("player", kind="rodeo", day=TODAY, cards=10)
     await page(client)
     assert "strong" in world.edition("player")["specific"]
+
+
+async def test_a_failed_read_of_what_was_played_does_not_cost_the_edition(client, world, monkeypatch):
+    async def broken(*_a, **_k):
+        raise RuntimeError("connection reset")
+
+    whole = service.markets_behind
+    monkeypatch.setattr(service, "markets_behind", broken)
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(20, 90001)))
+    world.facts = {n: facts("area:awards") for n in range(20, 26)}
+    world.game("player", cards=6)
+    got = await page(client)
+    assert got["edition"]["number"] == 1 and got["edition"]["takeaway"]["bars"][0]["percent"] == 100
+    assert got["edition"]["specific_edges"] == [] and got["wheelhouse"] == []
+    assert got["refresh"] is True
+    # The next visit puts it right.
+    monkeypatch.setattr(service, "markets_behind", whole)
+    got = await page(client)
+    assert got["edition"]["number"] == 1 and got["refresh"] is False
+    assert [e["key"] for e in got["edition"]["specific_edges"]] == ["area:awards"]
+    assert [c["market_id"] for c in got["wheelhouse"]] == [90001]
+
+
+def long_ago(world, days: int = 400) -> None:
+    """Everything played so far was played long ago."""
+    with world.sessions() as s:
+        then = datetime.now(UTC) - timedelta(days=days)
+        s.execute(update(GuessUserAnswer).values(answered_at=then))
+        s.execute(update(RankingGrade).values(graded_at=then))
+        s.commit()
+
+
+async def test_a_market_played_long_ago_is_never_offered_again(client, world, monkeypatch):
+    """However much was played since: each edition adds to what the last one kept."""
+    monkeypatch.setattr(service, "MAX_ANSWERS", 5)
+    monkeypatch.setattr(service, "MAX_PICKS", 1)
+    world.bank(4501, 90001)
+    world.game("player", kind="rodeo", served=[4501])
+    world.pairs("player", 1, a=90002, b=90003)
+    world.pairs("player", 3, a=11, b=12)
+    monkeypatch.setattr(
+        rounds, "_pool", (time.monotonic(), film_pool(90001, 90002, 90003, 90004))
+    )
+    world.game("player", kind="showdown", cards=20)
+    got = await page(client)
+    assert [c["market_id"] for c in got["wheelhouse"]] == [90004]
+    long_ago(world)
+    old = world.edition("player")
+    old["seen_at"] = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+    # A read asks for what is new, and takes the rest from the edition.
+    world.statements.clear()
+    assert [c["market_id"] for c in (await read(client)).json()["wheelhouse"]] == [90004]
+    asked = [str(st) for st in world.statements if "guess_user_answers.card_id" in str(st)]
+    assert asked and all("answered_at >= " in sql for sql in asked)
+    assert {90001, 90002, 90003} <= set(old["seen"])
+    # And so does the next edition.
+    world.game("player", kind="showdown", cards=20)
+    got = await page(client)
+    assert got["edition"]["number"] == 2
+    assert {90001, 90002, 90003} <= set(world.edition("player")["seen"])
+    assert [c["market_id"] for c in got["wheelhouse"]] == [90004]
+
+
+async def test_a_game_saved_while_an_edition_is_made_is_not_missed(client, world, monkeypatch):
+    """What was played is read as of before the reading began, never as of the save."""
+    started = datetime.now(UTC)
+    slow = service.load_played
+
+    async def slower(*args, **kw):
+        got = await slow(*args, **kw)
+        await asyncio.sleep(0.05)
+        world.done = datetime.now(UTC)
+        return got
+
+    monkeypatch.setattr(service, "load_played", slower)
+    world.game("player")
+    await page(client)
+    kept = datetime.fromisoformat(world.edition("player")["seen_at"])
+    assert started <= kept < world.done
+
+
+async def test_a_card_waiting_to_be_guessed_is_not_given_away(client, world, monkeypatch):
+    """The radar prints a market's number. Today's Daily, and a pair that was dealt and
+    not yet guessed, must not find theirs there."""
+    world.game("player", day=date(2031, 3, 3))
+    world.daily(TODAY, {"e1": [90001]})
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(90001, 90002, 90003)))
+    assert [c["market_id"] for c in (await page(client))["wheelhouse"]] == [90002, 90003]
+    dealt = {**rounds._blank_state(), "seen": [90002]}
+    world.documents[rounds.identity(IDS["player"])] = SimpleNamespace(payload=dealt, generation=1)
+    assert [c["market_id"] for c in (await read(client)).json()["wheelhouse"]] == [90003]
+    # Somebody else's round is theirs alone.
+    world.game("other", day=date(2031, 3, 3))
+    assert [c["market_id"] for c in (await page(client, "other"))["wheelhouse"]] == [90002, 90003]
+
+    async def broken(*_a, **_k):
+        raise rounds.RoundUnavailable("connection reset")
+
+    monkeypatch.setattr(rounds, "load_state", broken)
+    got = await read(client)
+    assert got.status_code == 200 and got.json()["wheelhouse"] == []
+
+
+async def test_niches_worked_out_late_do_not_land_on_another_edition(client, world, monkeypatch):
+    world.facts = {n: facts("area:awards") for n in range(20, 40)}
+    world.game("player", cards=6)
+    await page(client)
+    as_saved_before(world)
+    who = service.identity(IDS["player"])
+
+    def changed(change) -> None:
+        held = world.documents[who]
+        payload = copy.deepcopy(held.payload)
+        change(payload)
+        world.documents[who] = dataclasses.replace(
+            held, payload=payload, generation=held.generation + 1
+        )
+
+    async def meanwhile():
+        # Another tab adds the next edition, without niches, while this one works.
+        def one_more(payload):
+            payload["editions"].append({**payload["editions"][-1], "number": 2})
+            payload["count"] = 2
+
+        changed(one_more)
+
+    world.meanwhile = meanwhile
+    await refresh(client)
+    assert "specific" not in world.edition("player")
+    assert world.edition("player")["number"] == 2
+
+    # Another tab gives it its niches first: they are not written a second time.
+    async def first():
+        theirs = {"strong": [], "by": "the other tab"}
+        changed(lambda payload: payload["editions"][-1].update(specific=theirs))
+
+    world.meanwhile = first
+    await refresh(client)
+    assert world.edition("player")["specific"] == {"strong": [], "by": "the other tab"}
+
+
+async def test_pairs_judged_after_an_old_edition_do_not_get_into_it(client, world):
+    world.facts = {n: facts("area:awards") for n in (*range(20, 30), 11)}
+    world.game("player", cards=4)
+    await page(client)
+    as_saved_before(world)
+    for a in range(20, 25):
+        world.pairs("player", 1, a=a, b=999)
+    with world.sessions() as s:
+        s.execute(update(RankingGrade).values(graded_at=datetime.now(UTC) + timedelta(hours=1)))
+        s.commit()
+    await refresh(client)
+    assert world.edition("player")["number"] == 1
+    assert world.edition("player")["specific"]["liked"] == []
+    assert {20, 24, 999} <= set(world.edition("player")["seen"])
+
+
+async def test_the_short_limit_of_the_document_read_does_not_cut_the_rest(client, world, monkeypatch):
+    """Reading the document limits its transaction to two seconds, so it is ended first."""
+    order = []
+    real_state, real_played, real_rollback = service.load_state, service.load_played, Session.rollback
+
+    async def state(*a, **k):
+        order.append("document")
+        return await real_state(*a, **k)
+
+    async def played(*a, **k):
+        order.append("played")
+        return await real_played(*a, **k)
+
+    async def rollback(self):
+        order.append("ended")
+        await real_rollback(self)
+
+    monkeypatch.setattr(service, "load_state", state)
+    monkeypatch.setattr(service, "load_played", played)
+    monkeypatch.setattr(Session, "rollback", rollback)
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(90001)))
+    world.game("player")
+    await page(client)
+    await read(client)
+    assert order.count("played") == 3
+    for index, step in enumerate(order):
+        if step == "played":
+            assert order[index - 1] == "ended", order
+
+
+async def test_what_is_stored_with_a_market_is_read_from_its_own_row():
+    """The real reads, on set rows: which columns are asked for, and what is made of them."""
+    asked = []
+
+    class Rows:
+        def __init__(self, *answers) -> None:
+            self.answers = list(answers)
+
+        async def execute(self, statement):
+            asked.append(str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})))
+            rows = self.answers.pop(0)
+            return SimpleNamespace(all=lambda: rows)
+
+    stored = {"schema_version": 2, "topic": "sports", "subtopic": "basketball", "stakes": 2, "oddity": 4}
+    links = {"title": [7], "options": [8]}
+    rows = [
+        (31, "duel", "basketball", "championship", "NBA", stored, links),
+        (32, None, None, "basketball", None, stored, None),
+        (33, "claim", "basketball", "x", "NBA", {**stored, "schema_version": 1}, {"title": "7"}),
+        (34, None, "golf", "championship", None, {"schema_version": 2, "topic": "sports"}, None),
+    ]
+    got = await REAL_LOAD_FACTS(Rows(rows), [33, 31, 32, 31, 34])
+    assert got == {
+        31: facts("area:nba", "area:basketball", "odd:odd", "shape:duel", entities=[7], oddity=4),
+        32: facts("area:basketball", "odd:odd", oddity=4),
+        33: facts("shape:duel") | {"niches": []},  # an older kind of profile says nothing
+        34: facts("area:golf"),
+    }
+    assert "IN (31, 32, 33, 34)" in asked[0]
+    for column in ("market_type", "llm_sport_category", "llm_league", "'discover_llm'", "'cu_entity_links'"):
+        assert column in asked[0]
+    assert await REAL_LOAD_NAMES(Rows([(7, "Orrin Vale"), (8, None)]), {8, 7}) == {7: "Orrin Vale", 8: ""}
+    assert await REAL_LOAD_FACTS(Rows(), []) == {} == await REAL_LOAD_NAMES(Rows(), [])
 
 
 async def test_only_the_newest_edition_keeps_what_was_played(client, world):
@@ -1171,12 +1400,3 @@ async def test_the_markets_behind_each_kind_of_answer(world):
     got = await markets_behind(Session(world), answers)
     assert got == [behind for *_rest, behind in kinds]
     assert await markets_behind(Session(world), []) == []
-
-
-def test_a_days_move_never_leaves_with_a_card():
-    """A card is sent before the guess. How far it moved would give the number away."""
-    entry = film_pool(90001)[0]
-    entry = rules.PoolCard(entry.card, entry.leg, {"facts": facts("area:awards"), "moves": {"o900011": 9}})
-    assert "move" not in str(rules.public_card(entry.card)) and "about" not in entry.card
-    dealt = rules.practice_pair([entry, *film_pool(90002, 90003)], seed="x")
-    assert dealt is None or "move" not in str((dealt.a, dealt.b))

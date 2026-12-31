@@ -115,7 +115,7 @@ def profile(**given) -> dict:
             {"category": "football", "league": "NFL"},
             ["area:sports_awards", "area:nfl", "area:football"],
         ),
-        # Half the made-up world: big, odd, a race with a deadline, over a year.
+        # Odd, a race with a deadline, over a year.
         (
             profile(
                 stakes=5,
@@ -126,7 +126,6 @@ def profile(**given) -> dict:
             {"shape": "field"},
             [
                 "area:awards",
-                "weight:big",
                 "odd:odd",
                 "shape:field",
                 "shape:deadline",
@@ -139,6 +138,13 @@ def profile(**given) -> dict:
             ["area:awards"],
         ),
         (None, {"category": "basketball", "league": "NBA"}, []),
+        # The stakes of a TV final are high, and it is still no world news.
+        (profile(stakes=5), {}, ["area:awards"]),
+        (
+            profile(topic="economics", subtopic="recession", stakes=5),
+            {},
+            ["area:economy", "area:economics", "weight:big"],
+        ),
     ],
 )
 def test_a_market_is_filed_by_what_is_stored_with_it(stored, extra, keys):
@@ -226,10 +232,9 @@ def niche_run(good: int, bad: int, key: str = AWARDS):
 def test_a_claim_needs_five_guesses_and_a_clear_lead(good, bad, strong, weak):
     rows, facts = niche_run(good, bad)
     got = build(rows, facts)
-    summary = summary_of([a for a, _m in rows])
     assert bool(got["strong"]) is strong and bool(got["weak"]) is weak
-    edges = niches.strengths(got, summary)
-    blind = [b for b in niches.blind_spots(got, summary) if b["key"] == AWARDS]
+    edges = niches.strengths(got)
+    blind = [b for b in niches.blind_spots(got) if b["key"] == AWARDS]
     assert [e["key"] for e in edges if e["key"] == AWARDS] == [AWARDS] * strong
     for claim in edges + blind:
         assert claim["picks"] >= radar.MIN_TOPIC_PICKS
@@ -280,7 +285,7 @@ def test_the_same_guesses_are_not_told_twice():
     rows = [(right(), n) for n in range(8)]
     got = build(rows, {n: about(AWARDS, "shape:duel", "span:year") for n in range(8)})
     summary = summary_of([tap(True)] * 8)
-    assert [e["key"] for e in niches.strengths(got, summary)] == [AWARDS]
+    assert [e["key"] for e in niches.strengths(got)] == [AWARDS]
     # The other name still finds markets, with its own true count.
     pick = niches.choose_picks(
         [live(50, topic="odd", facts=about("shape:duel"))], got, summary
@@ -292,7 +297,7 @@ def test_the_same_guesses_are_not_told_twice():
         for n in range(14)
     }
     got = build([(right(), n) for n in range(14)], facts)
-    assert {e["key"] for e in niches.strengths(got, summary)} == {AWARDS, "shape:duel"}
+    assert {e["key"] for e in niches.strengths(got)} == {AWARDS, "shape:duel"}
 
 
 def test_more_guesses_come_before_a_short_perfect_run():
@@ -309,18 +314,24 @@ def test_more_guesses_come_before_a_short_perfect_run():
 def test_between_equals_the_narrower_name_is_told():
     rows = [(tap(True), n) for n in range(6)]
     got = build(rows, {n: about("area:basketball", "area:nba") for n in range(6)})
-    assert [e["label"] for e in niches.strengths(got, summary_of([tap(True)] * 6))] == [
-        "NBA"
-    ]
+    assert [e["label"] for e in niches.strengths(got)] == ["NBA"]
     # A verified name comes before both.
     got = build(
         rows,
         {n: about("area:nba", entities=[7]) for n in range(6)},
         names={7: "Orrin Vale"},
     )
-    assert (
-        niches.strengths(got, summary_of([tap(True)] * 6))[0]["label"] == "Orrin Vale"
-    )
+    assert niches.strengths(got)[0]["label"] == "Orrin Vale"
+
+
+def test_a_saved_name_is_checked_again_before_it_is_printed():
+    kept = {
+        "strong": [{"key": "name:7", "name": "Velta Sportsbook", "right": 6, "of": 6}],
+        "known": [{"id": 7, "name": "Velta Sportsbook", "of": 6}],
+    }
+    assert niches.strengths(kept) == []
+    card = live(50, topic="odd", facts=about(entities=[7]))
+    assert niches.choose_picks([card], kept, summary_of([right()])) == []
 
 
 def test_a_niche_no_longer_listed_is_left_out_of_an_old_edition():
@@ -332,28 +343,30 @@ def test_a_niche_no_longer_listed_is_left_out_of_an_old_edition():
         "weak": [{"key": "name:4", "right": 0, "of": 6}],  # a name that was not kept
     }
     summary = summary_of([tap(True)] * 7)
-    assert [e["key"] for e in niches.strengths(kept, summary)] == [AWARDS]
-    assert niches.blind_spots(kept, summary) == []
+    assert [e["key"] for e in niches.strengths(kept)] == [AWARDS]
+    assert niches.blind_spots(kept) == []
     assert niches.lead(kept, summary)["title"] == "You're strong on awards shows."
 
 
 # ── Bands of chances ────────────────────────────────────────────────────────
 
 
+def each(answers) -> dict:
+    """These answers, each on a market of its own."""
+    return build([(a, n) for n, a in enumerate(answers)], {})
+
+
 def test_a_blind_spot_by_chances_carries_its_points_and_its_guesses():
-    answers = [slider(34, 20)] * 9 + [slider(80, 80)] * 6
-    summary = summary_of(answers)
-    got = niches.blind_spots(None, summary)  # also for an edition from before niches
-    assert got == [
+    kept = each([slider(34, 20)] * 9 + [slider(80, 80)] * 6)
+    assert niches.blind_spots(kept) == [
         {
             "key": "band:long_shots",
             "label": "Long shots",
-            "line": "14 points too high · 9 guesses",
+            "line": "14 points too high on average · 9 guesses",
             "picks": 9,
         }
     ]
-    kept = build([(a, n) for n, a in enumerate(answers)], {})
-    assert niches.strengths(kept, summary) == [
+    assert niches.strengths(kept) == [
         {
             "key": "band:favorites",
             "label": "Favorites",
@@ -361,23 +374,81 @@ def test_a_blind_spot_by_chances_carries_its_points_and_its_guesses():
             "picks": 6,
         }
     ]
+    assert niches.strengths(None) == niches.blind_spots(None) == []
 
 
 def test_near_on_average_by_missing_both_ways_is_not_a_strength():
-    answers = [slider(60, 80), slider(100, 80)] * 4
-    summary = summary_of(answers)
-    assert summary["bias"][0]["points"] == 0
-    kept = build([(a, n) for n, a in enumerate(answers)], {})
-    assert kept["bands"] == [{"key": "favorites", "of": 8, "miss": 20}]
-    assert niches.strengths(kept, summary) == []
+    kept = each([slider(60, 80), slider(100, 80)] * 4)
+    assert kept["bands"] == [
+        {"key": "favorites", "of": 8, "points": 0, "miss": 20, "same": 0}
+    ]
+    assert niches.strengths(kept) == [] and niches.blind_spots(kept) == []
 
 
 @pytest.mark.parametrize(
-    "count, gap, told", [(4, 30, False), (5, 4, False), (5, 5, True), (5, -5, True)]
+    "gaps, told",
+    [
+        ([19] * 4, False),  # four guesses
+        ([5] * 5, False),
+        ([6] * 5, True),
+        ([-6] * 5, True),
+        ([0, 0, 0, 0, 19, 19, 19], False),  # 8 on average, by fewer than half of them
+        ([0, 0, 0, 0, -75], False),  # one bad miss is not a habit
+        ([19, 19, 19, 0, 0], True),  # three of five
+        ([19, 19, 19, 19, -3], True),
+    ],
 )
-def test_a_band_needs_five_guesses_and_five_points(count, gap, told):
-    summary = summary_of([slider(80 + gap, 80)] * count)
-    assert bool(niches.blind_spots(None, summary)) is told
+def test_a_blind_spot_is_a_habit(gaps, told):
+    kept = each([slider(80 + gap, 80) for gap in gaps])
+    got = niches.blind_spots(kept)
+    assert bool(got) is told
+    if told:
+        points = radar.bucket_bias([slider(80 + gap, 80) for gap in gaps])[0]["points"]
+        way = "high" if points > 0 else "low"
+        assert (
+            got[0]["line"]
+            == f"{abs(points)} points too {way} on average · {len(gaps)} guesses"
+        )
+
+
+@pytest.mark.parametrize(
+    "gaps, told",
+    [
+        ([1] * 4, None),
+        ([5, -5, 5, -5, 5], "5 points off on average · 5 guesses"),
+        ([6, -6, 6, -6, 6], None),
+        ([1, 0, 0, 1, 1], "1 point off on average · 5 guesses"),  # 0.6 of a point
+        ([3] * 5, None),  # close, and always a little high: the chart says so
+    ],
+)
+def test_a_steady_hand_is_a_strength(gaps, told):
+    kept = each([slider(60 + gap, 60) for gap in gaps])
+    assert [e["line"] for e in niches.strengths(kept) if e["key"] == "band:likely"] == (
+        [told] if told else []
+    )
+
+
+def test_a_band_counts_a_market_once_too():
+    kept = build([(slider(20, 20), 1)] * 6, {})
+    assert kept["bands"][0]["of"] == 1 and niches.strengths(kept) == []
+    # The first guess is the one that counts, and it was a bad one.
+    kept = build([(slider(20, 20), 1)] * 4 + [(slider(70, 20), 1)], {})
+    assert kept["bands"] == [
+        {"key": "long_shots", "of": 1, "points": 50, "miss": 50, "same": 1}
+    ]
+
+
+def test_a_card_without_a_market_is_still_one_card():
+    """A bank card about a game names no market. Guessed five times, it is one guess."""
+    day = {"game_kind": "daily", "day_pt": "2031-03-04"}
+    again = {**slider(34, 20), "card_id": "srv-9", "game_kind": "rodeo"}
+    showdown = {**again, "card_id": " SRV-9", "game_kind": "showdown"}
+    first = {**slider(34, 20), "card_id": "e1", **day}
+    next_day = {**first, "day_pt": "2031-03-05"}
+    kept = build(
+        [(a, ()) for a in (again, showdown, again, first, first, next_day)], {}
+    )
+    assert kept["bands"][0]["of"] == 3
 
 
 # ── The first sentence ──────────────────────────────────────────────────────
@@ -393,7 +464,7 @@ def test_the_lead_is_the_best_niche_and_the_worst_band():
             {"label": "You", "percent": 88, "word": "right"},
             {"label": "A coin flip", "percent": 50, "word": "right"},
         ],
-        "basis": "Right on 7 of 8. Long shots: 14 points too high over 9 guesses.",
+        "basis": "Right on 7 of 8. Long shots: 14 points too high on average, over 9 guesses.",
     }
 
 
@@ -404,14 +475,67 @@ def test_without_a_strength_the_takeaway_leads_and_the_blind_spot_follows():
     kept = build(rows, {n: about(DEADLINE) for n in range(6)})
     summary = summary_of([a for a, _m in rows])
     base, got = radar.takeaway(summary), niches.lead(kept, summary)
-    assert got["title"].startswith(base["title"]) and got["bars"] == base["bars"]
-    assert got["basis"].startswith(base["basis"])
-    # The band is the bigger miss here. A niche is named when there is no such band.
-    summary["bias"] = []
-    assert niches.lead(kept, summary)["title"].endswith(
-        " Your blind spot is deadlines."
+    assert base["title"] == "A coin flip is ahead, for now."
+    assert got["title"] == f"{base['title']} You guess favorites too low."
+    assert got["bars"] == base["bars"]
+    assert got["basis"] == (
+        f"{base['basis']} Favorites: 30 points too low on average, over 10 guesses."
     )
-    assert niches.lead(kept, summary)["basis"].endswith(" Deadlines: right on 0 of 6.")
+    # A niche is named when there is no such band.
+    kept["bands"] = []
+    got = niches.lead(kept, summary)
+    assert got["title"] == f"{base['title']} Your blind spot is deadlines."
+    assert got["basis"] == f"{base['basis']} Deadlines: right on 0 of 6."
+
+
+def test_too_few_guesses_in_all_lead_with_nothing_specific():
+    assert niches.lead(STRONG_AWARDS, summary_of(PLAYED_SCREEN)) is not None
+    assert niches.lead(STRONG_AWARDS, summary_of([right()] * 4)) is None
+    assert niches.lead(STRONG_AWARDS, summary_of([])) is None
+
+
+def test_nobody_is_told_they_are_good_and_bad_at_the_same_guesses():
+    """Five elections right, ten other politics markets wrong."""
+    rows = [(tap(True), n) for n in range(5)] + [
+        (tap(False), 10 + n) for n in range(10)
+    ]
+    facts = {
+        **{n: about("area:elections", "area:politics") for n in range(5)},
+        **{10 + n: about("area:politics") for n in range(10)},
+    }
+    kept = build(rows, facts)
+    assert [e["key"] for e in niches.strengths(kept)] == ["area:elections"]
+    assert niches.blind_spots(kept) == []
+    assert (
+        "blind spot"
+        not in niches.lead(kept, summary_of([a for a, _m in rows]))["title"]
+    )
+
+
+def test_a_topic_they_are_good_at_is_not_followed_by_a_part_of_it():
+    """Nine world markets right, five big ones wrong: no "good at world news" and
+    "blind spot: big world news" in one breath. The pill still tells it."""
+    rows = [(tap(True, "World and money"), n) for n in range(9)]
+    rows += [(tap(False, "World and money"), 20 + n) for n in range(5)]
+    kept = build(rows, {20 + n: about(WORLD) for n in range(5)})
+    summary = summary_of([a for a, _m in rows])
+    assert radar.takeaway(summary)["title"] == "You're good at world news and money."
+    assert niches.lead(kept, summary) is None
+    assert [e["key"] for e in niches.blind_spots(kept)] == [WORLD]
+
+
+def test_a_name_that_ends_in_a_full_stop_gets_no_second_one():
+    rows = [(tap(True), n) for n in range(5)]
+    for name, title in (
+        ("Orrin Vale Jr.", "Orrin Vale Jr."),
+        ("Velta!", "Velta!"),
+        ("Velta", "Velta."),
+    ):
+        kept = build(rows, {n: about(entities=[7]) for n in range(5)}, names={7: name})
+        summary = summary_of([a for a, _m in rows])
+        assert niches.lead(kept, summary)["title"] == f"You're strong on {title}"
+        got = niches.choose_picks([live(50, facts=about(entities=[7]))], kept, summary)
+        assert got[0]["why"] == f"You got 5 of 5 right on {title}"
 
 
 @pytest.mark.parametrize(
@@ -423,20 +547,12 @@ def test_somebody_new_has_no_lead(answers):
     )
     summary = summary_of(answers)
     assert niches.lead(kept, summary) is None and niches.lead(None, summary) is None
-    assert (
-        niches.strengths(kept, summary) == []
-        and niches.blind_spots(kept, summary) == []
-    )
+    assert niches.strengths(kept) == [] and niches.blind_spots(kept) == []
 
 
 def test_nothing_specific_to_say_is_no_lead():
     answers = [slider(82, 80), slider(18, 20)] * 6
-    assert (
-        niches.lead(
-            build([(a, n) for n, a in enumerate(answers)], {}), summary_of(answers)
-        )
-        is None
-    )
+    assert niches.lead(each(answers), summary_of(answers)) is None
 
 
 # ── Three live markets, and why ─────────────────────────────────────────────
@@ -541,17 +657,69 @@ def test_a_mover_outside_the_wheelhouse_is_not_offered():
     )
 
 
-def test_an_odd_market_in_the_band_they_misjudge():
-    summary = summary_of([slider(34, 20, "Stars")] * 9)
+def test_an_odd_or_quiet_market_in_the_band_they_misjudge():
+    answers = [slider(34, 20, "Stars")] * 9
+    summary, kept = summary_of(answers), each(answers)
     odd = live(1, topic="odd", percent=12, facts=about(oddity=4), volume=10)
-    got = niches.choose_picks(crowd(live(2, topic="sports"), odd), None, summary)
+    got = niches.choose_picks(crowd(live(2, topic="sports"), odd), kept, summary)
+    assert got[0]["market_id"] == 1
     assert (
         got[0]["why"]
         == "You guess long shots 14 points too high on average. This is one."
     )
-    assert got[0]["market_id"] == 1
+    quiet = {**odd, "facts": about()}
+    assert niches.choose_picks(crowd(quiet), kept, summary)[0]["market_id"] == 1
+    # One that everybody is on, and that is not odd, is no find.
+    assert niches.choose_picks(crowd({**quiet, "volume": 1011}), kept, summary) == []
     # The same odd market in a band they judge well has no reason to be here.
-    assert niches.choose_picks([{**odd, "percent": 60}], None, summary) == []
+    assert niches.choose_picks([{**odd, "percent": 60}], kept, summary) == []
+    # A race led at 12% has a front-runner, not a long shot.
+    assert niches.choose_picks([{**odd, "answer": "Orrin Vale"}], kept, summary) == []
+
+
+def test_between_two_like_markets_the_open_and_the_unusual_one_comes_first():
+    kept, summary = STRONG_AWARDS, summary_of(PLAYED_SCREEN)
+    settled = live(1, facts=about(AWARDS), percent=75)
+    open_ = live(2, facts=about(AWARDS), percent=74)
+    got = niches.choose_picks([settled, open_], kept, summary)
+    assert [p["market_id"] for p in got] == [2, 1]
+    plain, find = live(1, facts=about(AWARDS)), live(
+        2, facts=about(AWARDS, oddity=4), volume=5
+    )
+    got = niches.choose_picks(crowd(plain, find), kept, summary)
+    assert [p["market_id"] for p in got][:2] == [2, 1]
+
+
+@pytest.mark.parametrize(
+    "answers, picks, why",
+    [
+        # Four right out of four is not beating anything yet.
+        ([right()] * 4, 0, "You've guessed on movies, TV and music before."),
+        (
+            [right()] * 5,
+            0,
+            "You're beating a coin flip on movies, TV and music, over 5 guesses.",
+        ),
+        (
+            [tap(n < 26) for n in range(50)],
+            0,
+            "You've guessed on movies, TV and music before.",
+        ),
+        ([], 3, "You've graded cards on movies, TV and music before."),
+        ([], 4, "You called 4 of 4 cards on movies, TV and music fun."),
+    ],
+)
+def test_the_broad_reason_claims_no_more_than_there_is(answers, picks, why):
+    pairs = [{"verdict": "a_better", "topic_a": "screen", "topic_b": None}] * picks
+    got = niches.choose_picks([live(50)], None, summary_of(answers, pairs))
+    assert [p["why"] for p in got] == [why]
+
+
+def test_no_share_right_is_told_that_half_counts_a_guess_of_50():
+    """Nine guesses of exactly 50 and three right would be "63% right"."""
+    answers = [slider(50, 80, "Stars")] * 9 + [right()] * 3
+    got = niches.choose_picks([live(50)], None, summary_of(answers))
+    assert "%" not in got[0]["why"]
 
 
 def test_three_markets_are_not_three_times_the_same_reason():
@@ -642,7 +810,7 @@ def test_what_they_call_fun_is_a_reason():
     got = niches.choose_picks([live(50, facts=about(AWARDS))], kept, summary)
     assert got[0]["why"] == "You called 5 of 5 cards on awards shows fun."
     # Grading is not guessing: nobody is called strong for it.
-    assert niches.lead(kept, summary) is None and niches.strengths(kept, summary) == []
+    assert niches.lead(kept, summary) is None and niches.strengths(kept) == []
 
 
 def test_the_latest_word_on_a_card_stands():
@@ -651,6 +819,28 @@ def test_the_latest_word_on_a_card_stands():
     ]
     kept = build([], {n: about(AWARDS) for n in range(1, 6)}, picks=picks)
     assert kept["liked"] == [{"key": AWARDS, "fun": 4, "of": 5}]
+    # Four cards say nothing yet, however much they were liked.
+    kept = build([], {n: about(AWARDS) for n in range(1, 5)}, picks=picks[1:])
+    assert kept["liked"] == []
+
+
+def test_one_card_about_four_markets_is_not_four_guesses_about_a_name():
+    facts = {n: about(entities=[7]) for n in range(6)}
+    names = {7: "Orrin Vale"}
+    assert build([(tap(True), (0, 1, 2, 3))], facts, names=names)["known"] == []
+    kept = build([(tap(True), (0, 1, 2, 3)), (right(), 5)], facts, names=names)
+    assert kept["known"] == [{"id": 7, "name": "Orrin Vale", "of": 1}]
+
+
+def test_the_names_kept_are_the_ones_guessed_about_most():
+    rows, facts, names = [], {}, {}
+    for entity in range(1, niches.MAX_KNOWN + 11):
+        names[entity] = f"Made-up {entity}"
+        for _ in range(2 if entity > 10 else 1):
+            facts[len(rows)] = about(entities=[entity])
+            rows.append((right(), len(rows)))
+    kept = build(rows, facts, names=names)["known"]
+    assert len(kept) == niches.MAX_KNOWN and min(row["id"] for row in kept) == 11
 
 
 @pytest.mark.parametrize(
@@ -665,6 +855,17 @@ def test_the_latest_word_on_a_card_stands():
         ("<b>Velta</b>", None),
         ("Velta \u2014 Cloud", None),
         ("V" * 41, None),
+        ("t.co/abc", None),
+        ("bit.ly/x", None),
+        ("&lt;b&gt;", None),
+        ("...", None),
+        ("Velta\u202eCloud", None),  # turns the rest of the line around
+        ("Velta\u200b Cloud", None),  # a space nobody sees
+        ("Edge", None),
+        ("Sharp Velta", None),
+        ("AC/DC", "AC/DC"),
+        ("U.S. Senate", "U.S. Senate"),
+        ("Zo\u00eb O'Vale & Co.", "Zo\u00eb O'Vale & Co."),
         ("", None),
         (None, None),
     ],
@@ -710,7 +911,9 @@ def made_up_person(seed: int):
         )
         rows.append(
             (
-                slider(guess, actual, rng.choice(("Sports", "Stars", "World & money"))),
+                slider(
+                    guess, actual, rng.choice(("Sports", "Stars", "World and money"))
+                ),
                 rng.choice(markets),
             )
         )
@@ -756,6 +959,19 @@ def recount(rows, facts, member) -> tuple[int, int]:
     return sum(counted), len(counted)
 
 
+def recount_band(rows, low: int, high: int) -> tuple[int, float, float]:
+    """First guesses in a band, their average gap, and their average miss. By hand."""
+    first: dict[int, dict] = {}
+    for answer, market in rows:
+        first[market] = answer
+    gaps = [
+        a["guess_value"] - a["answer_value"]
+        for a in first.values()
+        if low <= a["answer_value"] <= high
+    ]
+    return len(gaps), sum(gaps) / len(gaps), sum(map(abs, gaps)) / len(gaps)
+
+
 def test_every_number_said_is_one_that_can_be_counted_again():
     told = 0
     for seed in range(120):
@@ -786,17 +1002,21 @@ def test_every_number_said_is_one_that_can_be_counted_again():
                 assert 100 * row["right"] / row["of"] >= least - 0.5
                 assert part == "strong" or 100 * row["right"] / row["of"] <= 35.5
                 told += 1
+        span = {key: (low, high) for key, _l, _r, low, high in radar.BUCKETS}
+        for band in kept["bands"]:
+            of, points, miss = recount_band(rows, *span[band["key"]])
+            assert band["of"] == of
+            assert (
+                abs(band["points"] - points) <= 0.5 and abs(band["miss"] - miss) <= 0.5
+            )
         played = {m for _a, m in rows} | {
             p[s] for p in picks for s in ("market_a", "market_b")
         }
         chosen = niches.choose_picks(cards, kept, summary, seen=played)
         assert not {p["market_id"] for p in chosen} & played
         assert len({p["market_id"] for p in chosen}) == len(chosen) <= 3
-        claims = niches.strengths(kept, summary) + niches.blind_spots(kept, summary)
-        assert (
-            len(niches.strengths(kept, summary)) <= 3
-            and len(niches.blind_spots(kept, summary)) <= 2
-        )
+        claims = niches.strengths(kept) + niches.blind_spots(kept)
+        assert len(niches.strengths(kept)) <= 3 and len(niches.blind_spots(kept)) <= 2
         assert all(c["picks"] >= 5 and str(c["picks"]) in c["line"] for c in claims)
         lead = niches.lead(kept, summary)
         words = [p["why"] for p in chosen] + [
@@ -814,7 +1034,7 @@ def test_every_number_said_is_one_that_can_be_counted_again():
                 for r in kept[part]
                 for n in (r.get("right"), r.get("fun"), r["of"])
             }
-            counts |= {str(abs(b["points"])) for b in summary["bias"]} | {"7", "11"}
+            counts |= {str(abs(b["points"])) for b in kept["bands"]} | {"7", "11"}
             counts |= {
                 str(r[k])
                 for r in summary["accuracy"]["topics"]

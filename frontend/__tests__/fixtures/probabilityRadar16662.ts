@@ -121,7 +121,7 @@ export const EDITION_RICH: ProbabilityRadar = {
     lead: {
       title: "You're strong on awards shows. You guess long shots too high.",
       bars: againstACoin(88),
-      basis: "Right on 7 of 8. Long shots: 14 points too high over 9 guesses.",
+      basis: "Right on 7 of 8. Long shots: 14 points too high on average, over 9 guesses.",
     },
     specific_edges: [
       { key: "area:awards", label: "Awards shows", line: "Right on 7 of 8", picks: 8 },
@@ -129,7 +129,7 @@ export const EDITION_RICH: ProbabilityRadar = {
       { key: "band:favorites", label: "Favorites", line: "6 points off on average · 9 guesses", picks: 9 },
     ],
     blind_spots: [
-      { key: "band:long_shots", label: "Long shots", line: "14 points too high · 9 guesses", picks: 9 },
+      { key: "band:long_shots", label: "Long shots", line: "14 points too high on average · 9 guesses", picks: 9 },
       { key: "area:basketball", label: "Basketball", line: "Right on 3 of 11", picks: 11 },
     ],
   },
