@@ -60,10 +60,64 @@ def _read(table: str) -> dict[str, str]:
 CLUB_CODES = {"nba": _read(_NBA), "nfl": _read(_NFL), "mlb": _read(_MLB), "nhl": _read(_NHL)}
 
 
+# Nicknames of two words. Every other club's is its last word.
+_TWO_WORDS = ("Trail Blazers", "Red Sox", "White Sox", "Blue Jays", "Maple Leafs", "Red Wings", "Golden Knights", "Blue Jackets")
+
+
+def _halves(club: str) -> tuple[str, str]:
+    cut = -2 if club.endswith(_TWO_WORDS) else -1
+    return " ".join(club.split()[:cut]), " ".join(club.split()[cut:])
+
+
+def _place_of(code: str, club: str) -> str:
+    """The place a code can stand for: LA and CHI can be any club there, LAD and CHC only one.
+
+    A code that ends on an initial of the nickname names the club.
+    """
+    place, nickname = _halves(club)
+    names_club = code[-1] in {w[0].upper() for w in nickname.split()}
+    return "" if names_club else place
+
+
+def _key(name: str) -> str:
+    return "".join(ch for ch in name.casefold() if ch.isalnum())
+
+
+#: Every name the list accounts for: clubs, their places, their nicknames and their codes.
+_LISTED = {
+    _key(name)
+    for table in CLUB_CODES.values() for code, club in table.items() for name in (code, club, *_halves(club)) if name
+}
+
+
+NICKNAMES = frozenset(_halves(club)[1].casefold() for table in CLUB_CODES.values() for club in table.values())
+CLUBS = frozenset(club.casefold() for table in CLUB_CODES.values() for club in table.values())
+
+
+def plays_in(nickname: str, place: str) -> bool:
+    return f"{place} {nickname}".casefold() in CLUBS
+
+
+def is_listed(name: str) -> bool:
+    return _key(name) in _LISTED
+
+
 def clubs_for(name: str, league: str = "") -> list[str]:
-    """The clubs a name that is only a code can stand for: one when the league is known."""
+    """What a name that is only a code can stand for: clubs first, then a bare place.
+
+    With no league the place is there because a club of any league may play in it. Inside
+    a league it is there only when two of its clubs share the place, as with LA.
+    """
     code = name.replace(".", "").strip()
     if not code.isupper():
         return []
-    tables = [CLUB_CODES[league]] if league in CLUB_CODES else CLUB_CODES.values()
-    return [table[code] for table in tables if code in table]
+    if code == "DC":
+        return ["Washington"]
+    known = league in CLUB_CODES
+    tables = [CLUB_CODES[league]] if known else CLUB_CODES.values()
+    clubs = [table[code] for table in tables if code in table]
+    places = {_place_of(code, club) for club in clubs} - {""}
+    if known:
+        homes = [_halves(club)[0] for club in set(CLUB_CODES[league].values())]
+        places = {place for place in places if homes.count(place) > 1}
+    return clubs + sorted(places)

@@ -656,23 +656,23 @@ _PLAYOFFS = ("playoff_qualification", 1)
 _COACH = ("ceo_or_coach_exit", -1)
 
 
-def _club_atoms(db, rows, *, reverse=False, prices=(0.32, 0.40, 0.48)):
+def _club_atoms(db, rows, *, reverse=False, prices=(0.32, 0.40, 0.48), kind="team", domains=("sports",) * 3):
     """Rows are (title, primary, (predicate, polarity)), read as Tier 1 reads them."""
     from tools.research_loop.atomize import _make_alias_subject_id
     from tools.research_loop.gemini_adapter import _ground_frame
 
-    priced = list(zip(rows, prices))
-    for (title, primary, (pred, polarity)), p in priced[::-1] if reverse else priced:
+    priced = list(zip(rows, prices, domains))
+    for (title, primary, (pred, polarity)), p, domain in priced[::-1] if reverse else priced:
         frame = _ground_frame(
             title,
             {
                 "index": 0,
                 "primary_entity": primary,
-                "primary_entity_type": "team",
+                "primary_entity_type": kind,
                 "secondary_entity": None,
                 "geo_anchor": None,
                 "geo_state": None,
-                "life_domain": "sports",
+                "life_domain": domain,
                 "predicate_family": pred,
                 "polarity": polarity,
                 "salient_number": None,
@@ -854,6 +854,33 @@ def test_one_club_spelled_two_ways_is_not_two_contenders(db, league, reverse, pr
         ("PHI", "Pittsburgh Steelers", ("team", "team"), True),
         ("WAS", "Boston Celtics", ("team", "team"), True),
         ("PHI", "the Flyers", ("team", "team"), False),
+        ("LA", "Los Angeles Dodgers", ("team", "team"), False),  # on two lists, neither of them baseball's
+        ("LA", "the Dodgers", ("team", "team"), False),
+        ("LA", "LAD", ("team", "team"), False),
+        ("LAR", "Los Angeles Dodgers", ("team", "team"), True),
+        ("SD", "Los Angeles Dodgers", ("team", "team"), True),
+        ("CHI", "Chicago Cubs", ("team", "team"), False),
+        ("DC", "Washington Wizards", ("team", "team"), False),
+        ("DC", "Boston Celtics", ("team", "team"), True),
+        ("NY Foxes", "New York", ("team", "team"), False),
+        ("NY Foxes", "New Pell", ("team", "team"), True),
+        ("Cincy", "Cincinnati Reds", ("team", "team"), False),
+        ("SAC", "Athletics", ("team", "team"), False),
+        ("POR", "Portugal", ("team", "team"), False),  # the letters still count beside a name on no list
+        ("PHX", "Phoebe Tarn", ("team", None), True),
+        ("AZ", "AZ Systems", ("company", "company"), False),  # a company is not two baseball clubs
+        ("AZ", "AZ Systems", ("company", "organization"), False),
+        ("AZ", "AZ Systems", ("organization", "company"), False),
+        ("AZ", "AZ Systems", (None, None), False),
+        ("AZ", "Tarn Systems", ("company", "company"), True),
+        ("AZ", "Arizona Foods", ("company", "company"), True),
+        ("LAL", "LA Clippers", ("team", "team"), True),
+        ("LAC", "LA Clippers", ("team", "team"), False),
+        ("CHI", "White Sox", ("team", "team"), False),
+        ("BOS", "White Sox", ("team", "team"), True),
+        ("PHX", "Philadelphia", ("team", "team"), True),
+        ("CHI", "Chicago Eagles", ("team", "team"), False),  # no such club on the list, but the place is the same
+        ("MIN", "Min Tarn", ("person", "person"), False),
         ("CHI", "Hawks", ("team", "team"), False),  # the hockey club, not only the first with that code
         ("NPF", "NPX", ("team", "team"), False),  # on no list, so either may be the other's club
         ("POW", "Napa Owls", ("team", "team"), True),  # its letters are there, but not from the first
@@ -970,11 +997,10 @@ def test_every_club_faces_every_other_and_never_its_own_code(league, both_name_i
     for one in clubs:
         for two in clubs:
             assert allowed(one, two) is (one != two), (one, two)
+        # LA is the Rams' code and also the Chargers' city, so it faces neither.
+        either = {"LA": {"Los Angeles Rams", "Los Angeles Chargers"}} if league == "nfl" else {}
         for code, club in codes.items():
-            if both_name_it:
-                assert allowed(one, code) is (one != club), (one, code)
-            elif one == club:
-                assert not allowed(one, code), (one, code)
+            assert allowed(one, code) is (one not in either.get(code, {club})), (one, code)
 
 
 def test_the_code_list_agrees_with_the_shirts():
@@ -984,7 +1010,53 @@ def test_the_code_list_agrees_with_the_shirts():
     listed = {(name, code) for table in CLUB_CODES.values() for code, name in table.items()}
     assert {(n, c) for n, c in _SHORT_CODES.items()} <= listed
     assert clubs_for("PHX", "nba") == ["Phoenix Suns"] and clubs_for("phx") == [] and clubs_for("NPF") == []
-    assert len(clubs_for("PHI")) == 4
+    assert len(clubs_for("PHI")) == 5 and clubs_for("PHI")[-1] == "Philadelphia"
+    assert clubs_for("LA", "nfl") == ["Los Angeles Rams", "Los Angeles"] and clubs_for("LAR") == ["Los Angeles Rams"]
+    assert clubs_for("CHC") == ["Chicago Cubs"] and clubs_for("ANA", "mlb") == ["Los Angeles Angels"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("which", range(4))
+@pytest.mark.parametrize("kind,domains,frame,rows,distinct", [
+    ("team", ("sports", "sports"), "G1_parallel_family",
+     [("Will the Los Angeles Dodgers win their division?", "Los Angeles Dodgers", _WINS), ("Will LA win the NL West?", "LA", _WINS)], False),
+    ("team", ("sports", "sports"), "G1_parallel_family",
+     [("Will the Los Angeles Dodgers win their division?", "Los Angeles Dodgers", _WINS), ("Will SD win the NL West?", "SD", _WINS)], True),
+    ("company", ("tech_ai", "tech_ai"), "G1_parallel_family",
+     [("Will software company AZ go public?", "AZ", ("ipo_listing", 1)), ("Will AZ Systems complete an IPO?", "AZ Systems", ("ipo_listing", 1))], False),
+    ("company", ("tech_ai", "tech_ai"), "G1_parallel_family",
+     [("Will software company AZ go public?", "AZ", ("ipo_listing", 1)), ("Will Tarn Systems complete an IPO?", "Tarn Systems", ("ipo_listing", 1))], True),
+    ("company", ("tech_ai", "economy"), "G5a_contested_yardstick",
+     [("Will software company AZ go public?", "AZ", ("ipo_listing", 1)), ("Will AZ Systems buy a smaller company?", "AZ Systems", ("company_acquisition", 1))], False),
+    ("company", ("tech_ai", "economy"), "G5a_contested_yardstick",
+     [("Will software company AZ go public?", "AZ", ("ipo_listing", 1)), ("Will Tarn Systems buy a smaller company?", "Tarn Systems", ("company_acquisition", 1))], True),
+])
+def test_a_code_may_be_the_place_and_is_never_a_companys_club(db, kind, domains, frame, rows, distinct, which, reverse):
+    """The Checker's two cases, each beside a control that differs only in who the other side is."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    near = ((0.32, 0.34), (0.34, 0.32), (0.62, 0.64), (0.64, 0.62))
+    prices = (near if frame.startswith("G5a") else _PRICES)[which]
+    _club_atoms(db, rows, reverse=reverse, prices=prices, kind=kind, domains=domains)
+    assert bool(_pairs(db, frame)) is distinct
+    assert bool(semantic_shortlist(db)) is distinct
+
+
+def test_a_place_code_with_no_league_faces_no_club_of_that_place():
+    """Whichever league's list has the code: CHI is on three lists and the Cubs are on the fourth."""
+    from tools.research_loop.club_codes import CLUB_CODES, clubs_for
+    from tools.research_loop.combo_engine import _distinct_subjects
+
+    clubs = sorted({club for table in CLUB_CODES.values() for club in table.values()})
+    seen = 0
+    for code in sorted({code for table in CLUB_CODES.values() for code in table}):
+        for place in clubs_for(code):
+            for club in clubs:
+                if place not in clubs and club.startswith(place + " "):
+                    pair = [{"primary_entity": n, "primary_entity_type": "team"} for n in (code, club)]
+                    assert not _distinct_subjects(pair) and not _distinct_subjects(pair[::-1]), (code, club)
+                    seen += 1
+    assert seen > 150
 
 
 @pytest.mark.parametrize("prices", [(0.32, 0.34), (0.34, 0.32), (0.62, 0.64), (0.64, 0.62)])

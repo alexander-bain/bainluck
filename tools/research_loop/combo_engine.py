@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from .atomize import _ALIAS_PATTERNS
-from .club_codes import clubs_for
+from .club_codes import CLUBS, NICKNAMES, clubs_for, is_listed, plays_in
 from .gemini_adapter import has_number_literal
 from .schema import ComboCandidate, sha256_text
 from .split_guard import excluded_stories, subject_key, subject_keys
@@ -274,7 +274,7 @@ _SHARED_NICKNAMES = frozenset({
 # Nicknames whose letters do not begin the full name. For keeping two names apart only.
 _OTHER_FORMS = {
     "sixers": "76ers", "niners": "49ers", "wolves": "timberwolves", "canes": "hurricanes", "habs": "canadiens",
-    "dubs": "warriors", "philly": "philadelphia", "barca": "barcelona", "avs": "avalanche", "isles": "islanders",
+    "dubs": "warriors", "philly": "philadelphia", "cincy": "cincinnati", "barca": "barcelona", "avs": "avalanche", "isles": "islanders",
     "fins": "dolphins", "phins": "dolphins", "boys": "cowboys", "buccos": "pirates", "dbacks": "diamondbacks",
     "backs": "diamondbacks", "halos": "angels", "skins": "redskins", "vikes": "vikings", "bravos": "braves",
     "griz": "grizzlies", "wiz": "wizards", "pack": "packers",
@@ -439,10 +439,26 @@ def _one_nickname(a, b):
     )
 
 
-def _readings(member):
-    """The names a member may go by: a listed code spelled out, or the name as it stands."""
+def _readings(member, other=None):
+    """The names a member may go by beside another: a listed code spelled out, or as it stands.
+
+    A code is a club's only for a subject that can be a club: AZ the company is no club.
+    It may be neither ("POR" beside "Portugal"), so it is also read as it stands, unless
+    the other name is a club or a place on the same list.
+    """
     name = _without_article(str(member.get("primary_entity") or ""))
-    return clubs_for(name, _subject_name(member.get("alias_subject_id"))) or [name]
+    if _NOT_A_CLUB.search(_norm_entity(member.get("primary_entity_type"))):
+        return [name]
+    spelled = clubs_for(name, _subject_name(member.get("alias_subject_id")))
+    if not spelled or other is None:
+        return [*spelled, name]
+    beside = _without_article(str(other.get("primary_entity") or ""))
+    place, nickname = _club_words(beside)
+    same = [n for n in NICKNAMES if nickname and _one_nickname(_club_words(n)[1], nickname)]
+    # Beside "the Lakers", PHX need not be read as Phoenix: no Lakers play there.
+    if same and not place:
+        spelled = [s for s in spelled if s.casefold() in CLUBS or any(plays_in(n, s) for n in same)]
+    return spelled if same or is_listed(beside) else [*spelled, name]
 
 
 def _code_for(code, name):
@@ -470,7 +486,7 @@ def _one_club(a, b):
     if any(_NOT_A_CLUB.search(_norm_entity(m.get("primary_entity_type"))) for m in (a, b)):
         return False
     clubs = [_may_be_a_club(m, _subject_name(m.get("alias_subject_id"))) for m in (a, b)]
-    return any(_one_club_name(x, y, clubs) for x in _readings(a) for y in _readings(b))
+    return any(_one_club_name(x, y, clubs) for x in _readings(a, b) for y in _readings(b, a))
 
 
 def _one_club_name(a, b, clubs):
@@ -486,6 +502,9 @@ def _one_club_name(a, b, clubs):
         return True  # "New Pell" and "the Foxes" share nothing to tell them apart by
     if not any(clubs):
         return False
+    for place, nick, other in ((place_a, nick_a, place_b), (place_b, nick_b, place_a)):
+        if place and not nick and len(other) == 1 and _cut(other[0]) and _code_for(other[0], place):
+            return True  # "New Pell" and "NP Foxes"
     # One of them may be a code and nothing else, for the place or for the whole name.
     whole = [re.findall(r"[^\W_]+", name) for name in (a, b)]
     return any(
@@ -565,17 +584,16 @@ def _distinct_subjects(members):
     members = list(members)
     if any(_one_club(a, b) for i, a in enumerate(members) for b in members[:i]):
         return False
-    seen, names = set(), []
-    for m in members:
-        tokens = subject_tokens(m)
-        # A listed code is compared as the club it is: ORL does not begin New Orleans.
-        spelled = [words for words in map(_bare_words, _readings(m)) if words]
-        if seen & tokens or any(
-            _may_shorten(words, other) or _may_shorten(other, words) for other in names for words in spelled
-        ):
-            return False
-        seen.update(tokens)
-        names.extend(spelled)
+    for i, a in enumerate(members):
+        for b in members[:i]:
+            if subject_tokens(a) & subject_tokens(b):
+                return False
+            # A listed code is compared as the club it is: ORL does not begin New Orleans.
+            ours, theirs = (
+                [words for words in map(_bare_words, _readings(m, o)) if words] for m, o in ((a, b), (b, a))
+            )
+            if any(_may_shorten(x, y) or _may_shorten(y, x) for x in ours for y in theirs):
+                return False
     return True
 
 
