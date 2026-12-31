@@ -29,7 +29,8 @@ import { DOTS } from "./DailyBoard";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { AdVisitorIdentity } from "./FirstScreenHero";
 import { FriendAsk, SendRow } from "./OneQuestion";
-import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
+import { PinnedNext } from "./PinnedNext";
+import { PANEL, PRIMARY } from "./playStyles";
 
 export function AdOpenerCard({
   name,
@@ -140,7 +141,9 @@ export function AdOpenerCard({
             }}
           />
         ) : (
-          <FirstMomentShield className={GAME_STICKY_CTA_CLASS}>{play}</FirstMomentShield>
+          <PinnedNext>
+            <FirstMomentShield>{play}</FirstMomentShield>
+          </PinnedNext>
         )}
       </section>
     </div>

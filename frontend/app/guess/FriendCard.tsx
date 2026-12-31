@@ -26,7 +26,8 @@ import { DOTS } from "./DailyBoard";
 import { withoutMarketWord } from "./DailyCard";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { AskAFriend, FriendAsk, questionShareUrl } from "./OneQuestion";
-import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
+import { PinnedNext } from "./PinnedNext";
+import { PANEL, PRIMARY } from "./playStyles";
 
 export function FriendCard({
   pack,
@@ -116,21 +117,23 @@ export function FriendCard({
         </FirstMomentShield>
         {head}
         <CardReveal card={card} slots={slots} />
-        <FirstMomentShield className={GAME_STICKY_CTA_CLASS}>
-          {isToday ? (
-            <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => onPlay(mine)} data-testid="friend-card-play">
-              Play today&apos;s game
-            </button>
-          ) : (
-            <a
-              className={`${PRIMARY} flex items-center justify-center shadow-lg`}
-              href={todaysGameAfterQuestion()}
-              data-testid="todays-game-link"
-            >
-              Play today&apos;s game
-            </a>
-          )}
-        </FirstMomentShield>
+        <PinnedNext>
+          <FirstMomentShield>
+            {isToday ? (
+              <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => onPlay(mine)} data-testid="friend-card-play">
+                Play today&apos;s game
+              </button>
+            ) : (
+              <a
+                className={`${PRIMARY} flex items-center justify-center shadow-lg`}
+                href={todaysGameAfterQuestion()}
+                data-testid="todays-game-link"
+              >
+                Play today&apos;s game
+              </a>
+            )}
+          </FirstMomentShield>
+        </PinnedNext>
       </section>
     </div>
   );
