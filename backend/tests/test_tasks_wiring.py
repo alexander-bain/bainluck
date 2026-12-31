@@ -408,6 +408,7 @@ class TestBeatScheduleCompleteness:
         "export-engagement-nightly",
         "morning-digest-daily",
         "precompute-calibration-main",
+        "rebuild-futures-calibration-bank",
         # CAL-P084 (#2007) — the beat gauge sampler. :05 and :45, deliberately
         # outside the producer's :15-:35 window.
         "calibration-beat-gauge-sampler",
