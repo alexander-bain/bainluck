@@ -807,7 +807,11 @@ def test_one_nickname_in_two_leagues_is_two_clubs(db, nickname, reverse, prices)
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL"])
 @pytest.mark.parametrize("pair", [("St. Mary Foxes", "Saint Mary Foxes"), ("Mt Pell Owls", "Mount Pell Owls"),
-                                  ("Pell City Foxes", "Pell Foxes"), ("New Pell", "N.P. Foxes"), ("New Pell", "Pell Foxes")])
+                                  ("Pell City Foxes", "Pell Foxes"), ("New Pell", "N.P. Foxes"), ("New Pell", "Pell Foxes"),
+                                  ("New Pell Timberwolves", "NP Wolves"), ("New Pell Mavericks", "NP Mavs"),
+                                  ("New Pell 76ers", "NP Sixers"), ("New Pell Canadiens", "NP Habs"),
+                                  ("New Pell Capitals", "NP Caps"), ("New Pell Jaguars", "NP Jags"),
+                                  ("New Pell Athletics", "NP A's"), ("New Pell Timberwolves", "New Pell Wolves")])
 def test_one_club_spelled_two_ways_is_not_two_contenders(db, league, reverse, prices, pair):
     """The Checker's case: the league's story split on the spelling of the place."""
     from tools.research_loop.combo_engine import semantic_shortlist
@@ -834,6 +838,9 @@ def test_two_clubs_reach_the_shortlist_from_the_real_story(db, league):
     [
         ("Pell Owls", "Tarn Foxes", False),
         ("Pell Red Sox", "Tarn White Sox", False),
+        ("Pell Red Sox", "Tarn Reds", False),
+        ("Pell Sox", "Tarn White Sox", True),  # either club
+        ("Pell Vikings", "Tarn Vikes", True),
         ("Pell Red Sox", "Tarn Red Sox", True),
         ("Pell Foxes", "The Pell Foxes", True),
         ("Pell", "Tarn Foxes", True),  # only a place
@@ -843,6 +850,13 @@ def test_two_clubs_reach_the_shortlist_from_the_real_story(db, league):
         ("New Pell", "Pell Foxes", True),
         ("Cedar Falls", "Tarn Foxes", True),  # a place that ends like a nickname
         ("Pell Heat", "Tarn Magic", False),
+        ("Pell A's", "Tarn Owls", False),
+        ("Pell A\u2019s", "Tarn Athletics", True),
+        ("New Pell Diamondbacks", "Tarn D-backs", True),
+        ("Pell Nets", "Tarn Hornets", False),
+        ("Pell Canucks", "Tarn Nucks", True),
+        ("Pell Bolts", "Tarn Foxes", True),  # slang that names more than one club
+        ("NP Foxes", "Tarn Owls", True),  # initials are not a full name
         ("New Pell", "New Pell Foxes", True),
         ("Tarn Foxes", "foxes", True),
         ("Pell Foxes", "Tarn Fox", True),
@@ -999,6 +1013,12 @@ def test_a_name_two_subjects_carry_never_links_them(left, right):
         ("Pell Oilers", "Oilers", False),
         ("Tarn", "Ada Tarn", False),
         ("Mavs", "Dallas Mavericks", False),
+        ("NP Wolves", "New Pell Timberwolves", False),
+        ("N.P. Mavs", "New Pell Mavericks", False),
+        ("Pell Wolves", "New Pell Timberwolves", False),
+        ("Pell Nucks", "New Pell Canucks", False),
+        ("NP Wolves", "Tarn Valley Timberwolves", True),
+        ("Maple Harbor Eagles", "Valley Eagles", True),
         ("Sixers", "Philadelphia 76ers", False),
         ("Steph Tarn", "Stephen Tarn", False),
         ("St. Mary Foxes", "Saint Mary Foxes", False),

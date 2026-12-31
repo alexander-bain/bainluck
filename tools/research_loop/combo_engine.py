@@ -270,6 +270,21 @@ _SHARED_NICKNAMES = frozenset({
 })
 
 
+# Nicknames whose letters do not begin the full name. For keeping two names apart only.
+_OTHER_FORMS = {
+    "sixers": "76ers", "niners": "49ers", "wolves": "timberwolves", "canes": "hurricanes", "habs": "canadiens",
+    "dubs": "warriors", "philly": "philadelphia", "barca": "barcelona", "avs": "avalanche", "isles": "islanders",
+    "fins": "dolphins", "phins": "dolphins", "boys": "cowboys", "buccos": "pirates", "dbacks": "diamondbacks",
+    "backs": "diamondbacks", "halos": "angels", "skins": "redskins", "vikes": "vikings", "bravos": "braves",
+    # one place spelled two ways
+    "st": "saint", "ste": "sainte", "mt": "mount", "ft": "fort", "n": "north", "s": "south", "e": "east", "w": "west",
+}
+_SHORT_SPELLINGS = tuple(
+    (re.compile(rf"\b{short}$", re.IGNORECASE), full)
+    for short, full in (("A's", "Athletics"), ("O's", "Orioles"), ("M's", "Mariners"), ("D-?backs", "Diamondbacks"))
+)
+# Fans' words that more than one club answers to.
+_SLANG = frozenset({"bolts", "birds", "bombers", "stripes", "guys", "hogs"})
 _SINGULAR_NICKNAMES = frozenset({
     "heat", "magic", "jazz", "thunder", "wild", "avalanche", "lightning", "kraken", "mammoth",
 })
@@ -361,23 +376,60 @@ def _may_be_a_club(member, alias):
     return kind == "team" or (alias in _LEAGUE_ALIASES and kind != "person")
 
 
+def _club_words(name):
+    """A club's place and nickname, spelled out: ("New Pell", "A's") is [New, Pell], athletics."""
+    text = _without_article(name).replace("\u2019", "'")
+    for short, full in _SHORT_SPELLINGS:
+        text = short.sub(full, text)
+    words = re.findall(r"[^\W_]+", text)
+    if len(words) < 2:
+        return words, None
+    place, last = words[:-1], words[-1].casefold()
+    last = _OTHER_FORMS.get(last, last)
+    if last == "sox":
+        colour = place[-1].casefold()
+        # "Chi Sox" could be either club. "sox red" is no short form of "reds".
+        return (place[:-1], f"sox {colour}") if colour in ("red", "white") else (words, None)
+    plural = last.endswith("s") and last not in _PLACES_IN_S and len(last) >= 4
+    if last in _SLANG or not (plural or last in _SINGULAR_NICKNAMES):
+        return words, None
+    return place, last
+
+
 def _club_nickname(name):
     """The nickname that ends a club's full name, or None when the name is not full.
 
     Clubs are plural but for a few. A name that ends any other way is taken for the
-    place alone, which another club or another sport can share.
+    place alone, which another club or another sport can share. A place cut to its
+    initials is not full either.
     """
-    words = [w.casefold() for w in re.findall(r"[^\W_]+", _without_article(name))]
-    if len(words) < 2:
-        return None
-    last = words[-1]
-    if last == "sox":
-        return words[-2] + last
-    if last in _SINGULAR_NICKNAMES:
-        return last
-    if not last.endswith("s") or last in _PLACES_IN_S or len(last) < 4:
-        return None
-    return last
+    place, nickname = _club_words(name)
+    return None if any(w.isupper() and len(w) < 4 for w in place) else nickname
+
+
+def _one_nickname(a, b):
+    """Whether one nickname may be the other cut short: Mavs, Timberwolves and Wolves."""
+    short, long = sorted((a, b), key=len)
+    stem = short.removesuffix("s")
+    return short == long or (len(stem) >= 3 and long.startswith(stem)) or (
+        len(short) >= 5 and long.endswith(short)
+    )
+
+
+def _one_club(a, b):
+    """Two spellings that may be one club: related nicknames, and places that can agree."""
+    (place_a, nick_a), (place_b, nick_b) = (
+        _club_words(str(m.get("primary_entity") or "")) for m in (a, b)
+    )
+    if not nick_a or not nick_b or not _one_nickname(nick_a, nick_b):
+        return False
+
+    def initials(place):
+        return "".join(w if w.isupper() and len(w) < 4 else w[0] for w in place).casefold()
+
+    one, two = ({w.casefold() for w in place} for place in (place_a, place_b))
+    cut = any(w.isupper() and len(w) < 4 for w in (*place_a, *place_b))
+    return one <= two or two <= one or (cut and initials(place_a) == initials(place_b))
 
 
 def _story(member):
@@ -419,15 +471,6 @@ def _subject(member):
     return _subject_name(member.get("alias_subject_id" if _alias_role(member) else "primary_entity"))
 
 
-# Nicknames whose letters do not begin the full name. For keeping two names apart only.
-_OTHER_FORMS = {
-    "sixers": "76ers", "niners": "49ers", "wolves": "timberwolves", "canes": "hurricanes", "habs": "canadiens",
-    "dubs": "warriors", "philly": "philadelphia", "barca": "barcelona",
-    # one place spelled two ways
-    "st": "saint", "ste": "sainte", "mt": "mount", "ft": "fort", "n": "north", "s": "south", "e": "east", "w": "west",
-}
-
-
 def _bare_words(member):
     name = unicodedata.normalize("NFKD", str(member.get("primary_entity") or ""))
     if _subject_name(member.get("primary_entity")) in _NO_SUBJECT:
@@ -454,6 +497,9 @@ def _distinct_subjects(members):
     "Mavericks" and "Dallas Mavericks", or one name with and without its accents, may be
     one subject. That is enough to keep them apart from each other. It links nothing.
     """
+    members = list(members)
+    if any(_one_club(a, b) for i, a in enumerate(members) for b in members[:i]):
+        return False
     seen, names = set(), []
     for m in members:
         tokens, words = subject_tokens(m), _bare_words(m)
@@ -688,9 +734,11 @@ def forbidden_pair(
     sc_a, sc_b = _story(a), _story(b)
     if sc_a and sc_b and sc_a == sc_b:
         return True, "same_story_cluster"
-    # Inside one stored cluster both names have to be full.
+    # Inside one stored cluster both names have to be full, with unrelated nicknames.
     cluster = a.get("story_cluster_id")
-    if cluster and cluster == b.get("story_cluster_id") and cluster in (sc_a, sc_b):
+    if cluster and cluster == b.get("story_cluster_id") and (
+        cluster in (sc_a, sc_b) or _one_nickname(sc_a.split("|")[-1], sc_b.split("|")[-1])
+    ):
         return True, "same_story_cluster"
 
     pg_a = a.get("parent_group_id")
