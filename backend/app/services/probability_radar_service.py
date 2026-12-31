@@ -10,8 +10,11 @@ What it holds to:
   own is ever selected, and nothing about the person is sent to a model: only the
   finished numbers of one edition.
 * An edition is kept as it was when it was earned, in one small document per person.
-  Reading the radar is one document and four counts. A model is asked at most twice
-  per edition, only from ``refresh``, never from a read and never from the feed.
+  Reading the radar is one document, four counts and what was played since. A model is
+  asked at most twice per edition, only from ``refresh``, never from a read and never
+  from the feed.
+* A market this person has played is never offered to them, whichever game it was in.
+  When that cannot be read, no market is offered.
 * The plain report is written before any model is asked, so the card is complete
   whether the model answers, refuses, times out or says something it should not.
 * "Could not be read" is never "has not played yet".
@@ -24,7 +27,7 @@ import logging
 import os
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, TypeVar
 
 from sqlalchemy import and_, func, or_, select
@@ -38,16 +41,19 @@ from app.models.models import (
     RankingGrade,
 )
 from app.services import friends_round_service as rounds
+from app.services import radar_niches_service as niche_facts
 from app.services.durable_snapshots import (
     STATUS_CAS_MISS,
     STATUS_OK,
     publish_cas_snapshot_in_txn,
     read_snapshot,
 )
+from app.services.guess_markets import markets_behind
 from app.services.llm_request import complete_chat
 from app.services.taste_arena_service import TASTE_ARENA_SURFACE
 from app.tasks.enrich_markets import DISCOVER_LLM_METADATA_KEY
 from app.utils import probability_radar as radar
+from app.utils import radar_niches as niches
 from app.utils import guess_skill_profile as skill_profile
 from app.utils.async_llm import run_llm_off_loop
 from app.utils.discover_llm_view import get_cu_v2_profile
@@ -67,8 +73,13 @@ MAX_ANSWERS = 2000
 MAX_PICKS = 800
 #: Editions kept: the newest to show, the one before it to say what moved.
 KEPT_EDITIONS = 3
-#: Markets a person has already played, kept so they are not offered again.
-MAX_SEEN = 400
+#: Markets a person has already played or judged, kept so they are not offered again.
+#: Room for every one an edition is worked out from. Only the newest edition has them.
+MAX_SEEN = MAX_ANSWERS + 2 * MAX_PICKS
+#: Read back this much further than the edition, for a game that was being saved then.
+SEEN_OVERLAP = timedelta(minutes=10)
+#: Times the counts by niche are tried for one edition, however often it is opened.
+MAX_SPECIFIC_TRIES = 3
 #: Times a model is asked for one edition's report, however often the page is opened.
 MAX_SCOUT_ATTEMPTS = 2
 SCOUT_TIMEOUT_S = 6.0
@@ -147,6 +158,8 @@ async def load_answers(
     user_id: int,
     *,
     exclude_day: date | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> list[dict[str, Any]]:
     stmt = select(
         GuessUserAnswer.card_kind,
@@ -157,7 +170,13 @@ async def load_answers(
         GuessUserAnswer.is_correct,
         GuessUserAnswer.market_id,
         GuessUserAnswer.card_id,
+        GuessUserAnswer.game_kind,
+        GuessUserAnswer.day_pt,
     ).where(GuessUserAnswer.user_id == user_id)
+    if since is not None:
+        stmt = stmt.where(GuessUserAnswer.answered_at >= since)
+    if until is not None:
+        stmt = stmt.where(GuessUserAnswer.answered_at <= until)
     if exclude_day is not None:
         # Cut off at the first saved answer of that Daily edition so both the
         # edition itself AND any later Showdown/Rodeo/Daily played afterward are
@@ -201,45 +220,45 @@ async def load_answers(
             "is_correct": right,
             "market_id": market_id,
             "card_id": card_id,
+            "game_kind": game_kind,
+            "day_pt": day_pt,
         }
-        for kind, topic, guess, answer, miss, right, market_id, card_id in rows
+        for (
+            kind,
+            topic,
+            guess,
+            answer,
+            miss,
+            right,
+            market_id,
+            card_id,
+            game_kind,
+            day_pt,
+        ) in rows
     ]
 
 
-async def load_played_markets(
-    db: AsyncSession, answers: Iterable[Mapping[str, Any]]
-) -> list[int]:
-    """The markets this person has already played, newest first.
-
-    A Rodeo or Showdown answer is saved under its card number, so its market is
-    read from the card bank here (see ``radar.played_refs``). One read by key.
-    """
-    refs = radar.played_refs(answers)
-    cards = sorted({number for kind, number in refs if kind == "card"})
-    market_of_card: dict[int, int | None] = {}
-    if cards:
-        rows = (
-            await db.execute(
-                select(GuessRodeoCard.id, GuessRodeoCard.market_id).where(
-                    GuessRodeoCard.id.in_(cards)
-                )
-            )
-        ).all()
-        market_of_card = {int(card): market for card, market in rows}
-    return radar.played_markets(refs, market_of_card)
-
-
-async def load_picks(db: AsyncSession, user_id: int) -> list[dict[str, Any]]:
+async def load_picks(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> list[dict[str, Any]]:
     """This person's saved pairs: which cards, and which of them they called fun."""
+    stmt = select(RankingGrade.served_card_json).where(
+        RankingGrade.surface == TASTE_ARENA_SURFACE,
+        RankingGrade.grader == _grader(user_id),
+    )
+    if since is not None:
+        stmt = stmt.where(RankingGrade.graded_at >= since)
+    if until is not None:
+        stmt = stmt.where(RankingGrade.graded_at <= until)
     rows = (
         await db.execute(
-            select(RankingGrade.served_card_json)
-            .where(
-                RankingGrade.surface == TASTE_ARENA_SURFACE,
-                RankingGrade.grader == _grader(user_id),
+            stmt.order_by(RankingGrade.graded_at.desc(), RankingGrade.id.desc()).limit(
+                MAX_PICKS
             )
-            .order_by(RankingGrade.graded_at.desc(), RankingGrade.id.desc())
-            .limit(MAX_PICKS)
         )
     ).scalars()
     picks = []
@@ -256,6 +275,18 @@ async def load_picks(db: AsyncSession, user_id: int) -> list[dict[str, Any]]:
             }
         )
     return picks
+
+
+def _markets_met(
+    behind: Iterable[Iterable[int]], picks: Iterable[Mapping[str, Any]]
+) -> list[int]:
+    """Every market these guesses and pairs were about, each once."""
+    met = dict.fromkeys(market for found in behind for market in found)
+    for pick in picks:
+        for market in (pick["market_a"], pick["market_b"]):
+            if market is not None:
+                met.setdefault(int(market))
+    return list(met)
 
 
 async def load_market_topics(
@@ -349,8 +380,24 @@ def _latest(state: State) -> dict[str, Any] | None:
 # ── What the page is sent ───────────────────────────────────────────────────
 
 
+def _specific(edition: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The edition's counts by niche, or None when they were never worked out."""
+    kept = edition.get("specific") or {}
+    return kept if "strong" in kept else None
+
+
+def _specific_owed(edition: Mapping[str, Any] | None) -> bool:
+    """Whether an edition from before there were niches, or one whose niches could
+    not be read, should be tried (again)."""
+    if edition is None or _specific(edition) is not None:
+        return False
+    tries = int((edition.get("specific") or {}).get("tries") or 0)
+    return tries < MAX_SPECIFIC_TRIES
+
+
 def _edition_view(edition: Mapping[str, Any]) -> dict[str, Any]:
     summary, number = edition["summary"], int(edition["number"])
+    specific = _specific(edition)
     scout = edition["scout"]
     # Only a model's words are read back as they were saved. The plain ones are written
     # again from the saved numbers, so an old edition reads as well as a new one.
@@ -361,6 +408,11 @@ def _edition_view(edition: Mapping[str, Any]) -> dict[str, Any]:
         "number": number,
         "unlocked_at": edition["unlocked_at"],
         "takeaway": radar.takeaway(summary),
+        # The most specific thing there is to say. None for somebody new: the
+        # takeaway leads then.
+        "lead": niches.lead(specific, summary),
+        "specific_edges": niches.strengths(specific, summary),
+        "blind_spots": niches.blind_spots(specific, summary),
         "scout": {"text": text, "written_by": scout["source"]},
         "accuracy": summary["accuracy"],
         "bias": summary["bias"],
@@ -391,11 +443,30 @@ def _scout_owed(edition: Mapping[str, Any] | None) -> bool:
     return scout["source"] == PLAIN and int(scout["attempts"]) < MAX_SCOUT_ATTEMPTS
 
 
-def _wheelhouse(edition: Mapping[str, Any] | None) -> list[dict[str, Any]]:
-    """Three live markets for this person's topics, from cards already in hand.
+async def _played(
+    db: AsyncSession, user_id: int, edition: Mapping[str, Any]
+) -> set[int]:
+    """Every market this person has played or judged, up to now.
+
+    The edition keeps the ones it was worked out from. What came after is read here,
+    and so is everything for an edition from before Daily cards were counted.
+    """
+    seen_at = edition.get("seen_at")
+    since = datetime.fromisoformat(seen_at) - SEEN_OVERLAP if seen_at else None
+    answers = await load_answers(db, user_id, since=since)
+    picks = await load_picks(db, user_id, since=since)
+    kept = {int(market) for market in edition.get("seen") or ()}
+    return kept.union(_markets_met(await markets_behind(db, answers), picks))
+
+
+async def _wheelhouse(
+    db: AsyncSession, user_id: int, edition: Mapping[str, Any] | None
+) -> list[dict[str, Any]]:
+    """Three live markets for this person, from cards already in hand.
 
     Never waits for the cards: a pool that is not in hand yet is read in the
-    background for the next visit, and this visit goes without.
+    background for the next visit, and this visit goes without. It also goes without
+    when what they have played cannot be read, sooner than offer one of those back.
     """
     if edition is None:
         return []
@@ -403,37 +474,17 @@ def _wheelhouse(edition: Mapping[str, Any] | None) -> list[dict[str, Any]]:
     if pool is None:
         _warm_pool()
         return []
-    cards = []
-    for entry in pool:
-        card = entry.card
-        key = radar.market_topic_key(
-            entry.leg.topic,
-            card.get("llm_sport_category") or card.get("category"),
-            non_sport_categories=NON_SPORT_CATEGORIES,
+    try:
+        played = await _played(db, user_id, edition)
+        return niches.choose_picks(
+            niche_facts.live_cards(pool),
+            _specific(edition),
+            edition["summary"],
+            seen=played,
         )
-        if key is None:
-            continue
-        lead = max(card["options"], key=lambda option: option["percent"])
-        yes_no = card["kind"] == "yes_no"
-        cards.append(
-            {
-                "market_id": card["market_id"],
-                "topic": key,
-                "title": card["title"],
-                # A Yes-or-No card is its title and the chance of Yes.
-                "answer": None if yes_no else lead["label"],
-                "percent": (
-                    next(o["percent"] for o in card["options"] if o["id"] == "yes")
-                    if yes_no
-                    else lead["percent"]
-                ),
-            }
-        )
-    return radar.pick_wheelhouse(
-        cards,
-        radar.wheelhouse_topics(edition["summary"]),
-        seen=edition.get("seen") or (),
-    )
+    except Exception:  # the card goes without its three markets, nothing else
+        logger.exception("probability radar: no live markets for account %d", user_id)
+        return []
 
 
 #: After a try for the cards, no other try for this long, whether it worked or not.
@@ -471,9 +522,18 @@ def _warm_pool() -> None:
     _Warm.task = asyncio.get_running_loop().create_task(read())
 
 
-def _page(
-    state: State, counts: Mapping[str, int], *, can_grade: bool, daily_played: bool
+async def _page(
+    db: AsyncSession,
+    user_id: int,
+    counts: Mapping[str, int],
+    *,
+    can_grade: bool,
+    daily_played: bool,
 ) -> dict[str, Any]:
+    state, _generation = await load_state(db, user_id)
+    # Reading the document put a short time limit on this transaction. End it, so the
+    # reads below get the usual one.
+    await db.rollback()
     latest = _latest(state)
     steps = radar.progress(
         counts,
@@ -486,9 +546,11 @@ def _page(
         "edition": _edition_view(latest) if latest else None,
         "progress": steps,
         # The page asks for a refresh when an edition is earned, or when the newest
-        # one still has no report from a model and one may still be asked for.
-        "refresh": bool(steps["earned"] or _scout_owed(latest)),
-        "wheelhouse": _wheelhouse(latest),
+        # one still lacks its niches or a model's report and may still be given one.
+        "refresh": bool(
+            steps["earned"] or _specific_owed(latest) or _scout_owed(latest)
+        ),
+        "wheelhouse": await _wheelhouse(db, user_id, latest),
     }
 
 
@@ -497,8 +559,9 @@ async def read_radar(
 ) -> dict[str, Any]:
     """The radar as it stands. Changes nothing and asks no model."""
     counts, daily_played = await _counts(db, user_id, today)
-    state, _generation = await load_state(db, user_id)
-    return _page(state, counts, can_grade=can_grade, daily_played=daily_played)
+    return await _page(
+        db, user_id, counts, can_grade=can_grade, daily_played=daily_played
+    )
 
 
 async def _counts(
@@ -515,10 +578,28 @@ async def _counts(
 # ── Earning an edition, and its report ──────────────────────────────────────
 
 
+async def _work_out_specific(
+    db: AsyncSession,
+    user_id: int,
+    answers: list[dict[str, Any]],
+    behind: list[tuple[int, ...]],
+    picks: list[dict[str, Any]],
+    *,
+    tries: int,
+) -> dict[str, Any]:
+    """The counts by niche, or how often they were tried. Never costs the edition."""
+    try:
+        return await niche_facts.work_out(db, answers, behind, picks)
+    except Exception:
+        logger.exception("probability radar: no niches for account %d", user_id)
+        return {"tries": tries}
+
+
 async def _new_edition(
     db: AsyncSession, user_id: int, counts: Mapping[str, int]
 ) -> Callable[[State], Awaitable[None]]:
     """Work an edition out now, and return the edit that adds it if it is still earned."""
+    seen_at = datetime.now(UTC).isoformat()
     answers = await load_answers(db, user_id)
     picks = await load_picks(db, user_id)
     markets = {
@@ -540,7 +621,9 @@ async def _new_edition(
         ],
         counts,
     )
-    seen = await load_played_markets(db, answers) + sorted(markets)
+    behind = await markets_behind(db, answers)
+    # Last, because a read that fails ends the transaction it is in.
+    specific = await _work_out_specific(db, user_id, answers, behind, picks, tries=1)
     # Reading is done. Nothing is held open while the document is changed.
     await db.rollback()
 
@@ -560,13 +643,16 @@ async def _new_edition(
         made["delta"] = radar.edition_delta(latest["summary"] if latest else None, made)
         state["count"] = number
         state["editions"] = [
-            *state["editions"],
+            # Only the newest one is asked what was played.
+            *({k: v for k, v in e.items() if k != "seen"} for e in state["editions"]),
             {
                 "number": number,
                 "unlocked_at": datetime.now(UTC).isoformat(),
                 "counts": radar.clean_counts(counts),
                 "summary": made,
-                "seen": list(dict.fromkeys(seen))[:MAX_SEEN],
+                "specific": specific,
+                "seen": _markets_met(behind, picks)[:MAX_SEEN],
+                "seen_at": seen_at,
                 "scout": {
                     "text": radar.fallback_scout_report(made, number=number),
                     "source": PLAIN,
@@ -576,6 +662,42 @@ async def _new_edition(
         ][-KEPT_EDITIONS:]
 
     return edit
+
+
+async def _add_specific(db: AsyncSession, user_id: int, edition: State) -> None:
+    """Give an edition its counts by niche, from the rows it was worked out from.
+
+    For an edition saved before there were niches, and for one whose niches could not
+    be read the first time. Nothing else on it changes.
+    """
+    number = int(edition["number"])
+    tries = int((edition.get("specific") or {}).get("tries") or 0) + 1
+    earned_at = datetime.fromisoformat(edition["unlocked_at"])
+    found: State = {"specific": {"tries": tries}}
+    try:
+        answers = await load_answers(db, user_id, until=earned_at)
+        picks = await load_picks(db, user_id, until=earned_at)
+        behind = await markets_behind(db, answers)
+        found["seen"] = _markets_met(behind, picks)[:MAX_SEEN]
+        found["seen_at"] = earned_at.isoformat()
+        found["specific"] = await _work_out_specific(
+            db, user_id, answers, behind, picks, tries=tries
+        )
+    except Exception:
+        logger.exception("probability radar: no rows for account %d", user_id)
+    await db.rollback()
+
+    async def add(state: State) -> None:
+        latest = _latest(state)
+        if (
+            latest is None
+            or int(latest["number"]) != number
+            or not _specific_owed(latest)
+        ):
+            raise _Unchanged
+        latest.update(found)
+
+    await _change(db, user_id, add)
 
 
 def _ask_model(messages: list[dict[str, str]]) -> str | None:
@@ -678,6 +800,13 @@ async def refresh_radar(
         await _change(db, user_id, edit)
         state, _generation = await load_state(db, user_id)
         await db.rollback()
+    elif _specific_owed(latest):
+        try:
+            await _add_specific(db, user_id, latest)
+        except RadarUnavailable:
+            # The edition stands as it was. Its niches can come later.
+            logger.warning("probability radar: niches for account %d not saved", user_id)
+            await db.rollback()
     if _scout_owed(_latest(state)):
         try:
             await _scout(db, user_id)
@@ -685,8 +814,9 @@ async def refresh_radar(
             # The edition is saved with its plain report. The model's can come later.
             logger.warning("probability radar: report for account %d not saved", user_id)
             await db.rollback()
-    state, _generation = await load_state(db, user_id)
-    return _page(state, counts, can_grade=can_grade, daily_played=daily_played)
+    return await _page(
+        db, user_id, counts, can_grade=can_grade, daily_played=daily_played
+    )
 
 
 async def read_skill_profile(

@@ -56,7 +56,10 @@ const againstACoin = (percent: number): RadarBar[] => [
 const TWO_MORE_PAIRS: RadarStep = { kind: "grade", left: 2, button: "Grade 2 more pairs", href: "/grade" };
 const TODAYS_DAILY: RadarStep = { kind: "daily", left: 1, button: "Play today's Daily", href: "/guess" };
 
-/** Edition 2, four of six pairs toward Edition 3. The issue's own example. */
+/**
+ * Edition 2, four of six pairs toward Edition 3. The issue's own example, and what a server
+ * from before the lead, the strengths and the blind spots sends.
+ */
 export const EDITION_2: ProbabilityRadar = {
   edition: {
     number: 2,
@@ -107,6 +110,33 @@ export const EDITION_2: ProbabilityRadar = {
     { market_id: 9101, title: "Who wins Best Picture at the Larkmoor Awards?", answer: "Paper Kingdom", percent: 41, topic_label: "Movies, TV and music", href: "/futures/9101" },
     { market_id: 9102, title: "Will Velta Cloud launch its moon lander this year?", answer: null, percent: 38, topic_label: "Space and tech", href: "/futures/9102" },
     { market_id: 9103, title: "Who wins the Larkmoor mayoral race?", answer: "Mara Quill", percent: 57, topic_label: "World and money", href: "/futures/9103" },
+  ],
+};
+
+/** The same account once the server says the specific things: all of the additive parts. */
+export const EDITION_RICH: ProbabilityRadar = {
+  ...EDITION_2,
+  edition: {
+    ...EDITION_2.edition!,
+    lead: {
+      title: "You're strong on awards shows. You guess long shots too high.",
+      bars: againstACoin(88),
+      basis: "Right on 7 of 8. Long shots: 14 points too high over 9 guesses.",
+    },
+    specific_edges: [
+      { key: "area:awards", label: "Awards shows", line: "Right on 7 of 8", picks: 8 },
+      { key: "shape:duel", label: "Head to head", line: "Right on 9 of 12", picks: 12 },
+      { key: "band:favorites", label: "Favorites", line: "6 points off on average · 9 guesses", picks: 9 },
+    ],
+    blind_spots: [
+      { key: "band:long_shots", label: "Long shots", line: "14 points too high · 9 guesses", picks: 9 },
+      { key: "area:basketball", label: "Basketball", line: "Right on 3 of 11", picks: 11 },
+    ],
+  },
+  wheelhouse: [
+    { ...EDITION_2.wheelhouse[0], why: "Up 9 points in the last day. You got 7 of 8 right on awards shows." },
+    { ...EDITION_2.wheelhouse[1], percent: 12, why: "You guess long shots 14 points too high on average. This is one." },
+    { ...EDITION_2.wheelhouse[2], why: "You called 9 of 11 cards on world affairs fun." },
   ],
 };
 

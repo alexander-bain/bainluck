@@ -4,9 +4,13 @@
  * after a round of pairs.
  *
  * What these hold down:
- *  - Closed, the card says three things: one sentence about this person next to a coin
- *    flip, how far the next edition is, and one thing to do next. No words that need
- *    explaining, and never a page that is closed to them.
+ *  - Closed, the card leads with the most specific thing the server says about this person,
+ *    then what they are good at and keep missing, then the open markets picked for them
+ *    and why, then how far the next edition is and one thing to do next. No words that
+ *    need explaining, and never a page that is closed to them.
+ *  - A strength or a blind spot is never shown without its count, a pick only ever leads
+ *    to a market's own page, and an open market never reads 0% or 100%.
+ *  - A part the server did not send, or sent misshapen, is left out. Nothing breaks.
  *  - What is left on the bar and the rule under it are the server's, word for word, on
  *    all three pages.
  *  - Numbers from few guesses say it is too early to say, never a strength.
@@ -18,6 +22,7 @@
  */
 import fs from "fs";
 import path from "path";
+import { TextEncoder as NodeTextEncoder } from "util";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -25,9 +30,19 @@ import ProbabilityRadarCard, { ProbabilityRadarCardView } from "@/components/rad
 import RadarProgressStrip, { RadarProgressStripView } from "@/components/radar/RadarProgressStrip";
 import { useProbabilityRadar, type RadarState } from "@/hooks/useProbabilityRadar";
 import { ALL_COPY_BANS, FUTURE_PROMISE_BANS, findBannedCopy } from "@/lib/copyBans";
-import { coinWords, isRadar, leanWords, takeawayOf, type ProbabilityRadar } from "@/lib/probabilityRadar";
+import {
+  coinWords,
+  edgesOf,
+  isRadar,
+  leadOf,
+  leanWords,
+  openChance,
+  picksOf,
+  takeawayOf,
+  type ProbabilityRadar,
+} from "@/lib/probabilityRadar";
 
-import { EDITION_1_THIN, EDITION_2, LOCKED_FRIEND, LOCKED_READER } from "../fixtures/probabilityRadar16662";
+import { EDITION_1_THIN, EDITION_2, EDITION_RICH, LOCKED_FRIEND, LOCKED_READER } from "../fixtures/probabilityRadar16662";
 
 jest.mock("next/link", () => ({
   __esModule: true,
@@ -54,6 +69,7 @@ let host: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  window.localStorage.clear();
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -81,6 +97,10 @@ const ready = (radar: ProbabilityRadar, unlockedNow: number | null = null): Rada
   radar,
   unlockedNow,
 });
+
+const copyOf = (radar: ProbabilityRadar) => JSON.parse(JSON.stringify(radar)) as ProbabilityRadar;
+const all = (id: string, within: ParentNode = host) =>
+  Array.from(within.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`));
 
 /** What the closed card's bars say, top to bottom: "You 75% right". */
 const bars = () => Array.from(host.querySelectorAll('[data-testid="radar-bar"]')).map(words);
@@ -128,8 +148,8 @@ describe("the card on My Stuff, with an edition", () => {
     expect(words(get("radar-progress"))).toBe("Your next edition2 pairs to goYou get fresh numbers every 6 pairs.");
     expect(bar()?.getAttribute("aria-label")).toBe("Your next edition");
     expect(bigButtons(get("probability-radar-card"))).toEqual(["Grade 2 more pairs"]);
-    // Every other number waits until it is asked for.
-    expect(words(get("probability-radar-card")).match(/\d+%/g)).toEqual(["75%", "50%"]);
+    // Beside the three open markets, every other number waits until it is asked for.
+    expect(words(get("probability-radar-card")).match(/\d+%/g)).toEqual(["75%", "50%", "41%", "38%", "57%"]);
     expect(get("radar-open").getAttribute("aria-expanded")).toBe("false");
     expect(get("radar-details").hidden).toBe(true);
     expect(maybe("radar-accuracy")).toBeNull();
@@ -169,11 +189,9 @@ describe("the card on My Stuff, with an edition", () => {
     expect(words(get("radar-bias-favorites"))).toBe("Favorites12 points too lowChance 75% and up · 7 guesses");
     expect(words(get("radar-bias-underdogs"))).toBe("UnderdogsAbout rightChance 25% to 49% · 11 guesses");
     expect(words(get("radar-taste-world"))).toBe("World and money82%You called 9 of 11 fun");
-    expect(hrefs(get("radar-wheelhouse")).map(([, href]) => href)).toEqual([
-      "/futures/9101",
-      "/futures/9102",
-      "/futures/9103",
-    ]);
+    // The open markets are already on the closed card. They are not said twice.
+    expect(all("radar-picks")).toHaveLength(1);
+    expect(get("radar-details").querySelector("a")).toBeNull();
 
     click(get("radar-open"));
     expect(get("radar-details").hidden).toBe(true);
@@ -196,7 +214,8 @@ describe("the card on My Stuff, with an edition", () => {
     expect(bigButtons(get("probability-radar-card"))).toEqual(["Play the Rodeo"]);
     // Grading is closed to this reader: no taste section and no way in.
     expect(maybe("radar-taste")).toBeNull();
-    expect(maybe("radar-wheelhouse")).toBeNull();
+    expect(maybe("radar-picks")).toBeNull();
+    expect(maybe("radar-edges")).toBeNull();
     expect(maybe("radar-delta")).toBeNull();
     expect(host.querySelector('a[href="/grade"]')).toBeNull();
     expect(words(get("probability-radar-card"))).not.toMatch(/[—–]|NaN|undefined|null/);
@@ -205,10 +224,210 @@ describe("the card on My Stuff, with an edition", () => {
   });
 });
 
+describe("the specific things: the lead, the strengths, the blind spots", () => {
+  test("the card is read in this order: the lead, the pills, the markets, the next edition, the rest", () => {
+    draw(<ProbabilityRadarCardView state={ready(EDITION_RICH)} />);
+    const order = ["radar-takeaway", "radar-edges", "radar-picks", "radar-progress", "radar-steps", "radar-open"];
+    const drawn = Array.from(host.querySelectorAll("[data-testid]"))
+      .map((el) => el.getAttribute("data-testid")!)
+      .filter((id) => order.includes(id));
+    expect(drawn).toEqual(order);
+    expect(bigButtons(get("probability-radar-card"))).toEqual(["Grade 2 more pairs"]);
+  });
+
+  test("the lead comes first, with its bars and what it rests on, and the takeaway is not said too", () => {
+    draw(<ProbabilityRadarCardView state={ready(EDITION_RICH)} />);
+    expect(words(get("radar-takeaway"))).toBe(
+      "You're strong on awards shows. You guess long shots too high.You88% rightA coin flip50% rightRight on 7 of 8. Long shots: 14 points too high over 9 guesses.",
+    );
+    expect(words(get("probability-radar-card"))).not.toContain("You're best at movies, TV and music.");
+  });
+
+  const LEAD = EDITION_RICH.edition!.lead!;
+  test.each([
+    ["none sent", undefined],
+    ["null, for an account with little to go on", null],
+    ["a bare sentence", LEAD.title],
+    ["no title", { ...LEAD, title: " " }],
+    ["nothing it rests on", { ...LEAD, basis: "" }],
+    ["no bars", { ...LEAD, bars: undefined }],
+    ["a bar that is not one", { ...LEAD, bars: [{ label: "You", percent: "88", word: "right" }] }],
+    ["a bar that is nothing", { ...LEAD, bars: [null] }],
+  ])("a lead that is not whole (%s) falls back to the takeaway", (_name, lead) => {
+    const radar = copyOf(EDITION_RICH);
+    radar.edition!.lead = lead as never;
+    expect(leadOf(radar.edition!)).toEqual(EDITION_2.edition!.takeaway);
+    draw(<ProbabilityRadarCardView state={ready(radar)} />);
+    expect(words(get("radar-takeaway-title"))).toBe("You're best at movies, TV and music.");
+  });
+
+  test("with no lead and no takeaway, the report leads as before", () => {
+    const edition = { ...EDITION_RICH.edition!, lead: null, takeaway: undefined };
+    expect(leadOf(edition)).toEqual({ title: edition.scout.text, bars: [], basis: "" });
+  });
+
+  test("every pill has its name and its count, under words that say which kind it is", () => {
+    draw(<ProbabilityRadarCardView state={ready(EDITION_RICH)} />);
+    const said = (id: string) => [words(get(id).querySelector("h3")), ...all("radar-edge", get(id)).map(words)];
+    expect(said("radar-strengths")).toEqual([
+      "Strengths",
+      "Awards showsRight on 7 of 8",
+      "Head to headRight on 9 of 12",
+      "Favorites6 points off on average · 9 guesses",
+    ]);
+    expect(said("radar-blind-spots")).toEqual([
+      "Blind spots",
+      "Long shots14 points too high · 9 guesses",
+      "BasketballRight on 3 of 11",
+    ]);
+  });
+
+  test("only one kind sent: the other's heading is not drawn over nothing", () => {
+    const radar = copyOf(EDITION_RICH);
+    radar.edition!.specific_edges = [];
+    draw(<ProbabilityRadarCardView state={ready(radar)} />);
+    expect(maybe("radar-strengths")).toBeNull();
+    expect(words(get("radar-edges"))).toMatch(/^Blind spots/);
+  });
+
+  const GOOD = { key: "area:awards", label: "Awards shows", line: "Right on 7 of 8", picks: 8 };
+  test.each([
+    ["fewer than five guesses", { ...GOOD, picks: 4 }],
+    ["no count behind it", { ...GOOD, picks: undefined }],
+    ["a count that is not a number", { ...GOOD, picks: "8" }],
+    ["no line", { ...GOOD, line: undefined }],
+    ["an empty line", { ...GOOD, line: "  " }],
+    ["no name", { ...GOOD, label: null }],
+    ["not an edge", "Awards shows"],
+    ["nothing", null],
+  ])("a claim that cannot be backed up (%s) is dropped, and its neighbours stay", (_name, bad) => {
+    const radar = copyOf(EDITION_RICH);
+    radar.edition!.specific_edges = [bad as never, { ...GOOD, key: "area:ok", label: "Kept", picks: 5 }];
+    radar.edition!.blind_spots = [bad as never];
+    const { strengths, blindSpots } = edgesOf(radar.edition!);
+    expect(strengths.map((edge) => edge.label)).toEqual(["Kept"]);
+    expect(blindSpots).toEqual([]);
+    draw(<ProbabilityRadarCardView state={ready(radar)} />);
+    expect(words(get("radar-edges"))).toBe("StrengthsKeptRight on 7 of 8");
+  });
+
+  test.each([[undefined], [null], ["x"], [7], [{}], [{ 0: GOOD, length: 1 }], [[]], [[[GOOD]]]])(
+    "strengths and blind spots that are not lists of them (%j): no pills, and the rest stands",
+    (sent) => {
+      const radar = copyOf(EDITION_RICH);
+      radar.edition!.specific_edges = sent as never;
+      radar.edition!.blind_spots = sent as never;
+      expect(isRadar(radar)).toBe(true);
+      draw(<ProbabilityRadarCardView state={ready(radar)} startOpen />);
+      expect(maybe("radar-edges")).toBeNull();
+      expect(words(get("probability-radar-card"))).not.toMatch(/Strengths|Blind spots|NaN|undefined|null/);
+      expect(words(get("radar-takeaway-title"))).toBe(LEAD.title);
+      expect(all("radar-pick")).toHaveLength(3);
+    },
+  );
+});
+
+describe("on your radar: the open markets", () => {
+  const WHY = "Why it's on your radar";
+  const withPicks = (...changes: Record<string, unknown>[]) => {
+    const radar = copyOf(EDITION_RICH);
+    radar.wheelhouse = radar.wheelhouse.map((market, i) => ({ ...market, ...changes[i] }) as never);
+    return radar;
+  };
+  /** A pick's words without the arrow, which nobody hears. */
+  const pickWords = (el: HTMLElement) => {
+    const copy = el.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll("[aria-hidden]").forEach((arrow) => arrow.remove());
+    return words(copy);
+  };
+
+  test("closed, each has its market, answer, chance and why, in the server's order", () => {
+    draw(<ProbabilityRadarCardView state={ready(EDITION_RICH)} />);
+    expect(get("radar-open").getAttribute("aria-expanded")).toBe("false");
+    expect(words(get("radar-picks").querySelector("h3"))).toBe("On your radar");
+    expect(all("radar-pick").map(pickWords)).toEqual([
+      `Who wins Best Picture at the Larkmoor Awards?Paper Kingdom41%${WHY} Up 9 points in the last day. You got 7 of 8 right on awards shows.`,
+      `Will Velta Cloud launch its moon lander this year?Chance of yes12%${WHY} You guess long shots 14 points too high on average. This is one.`,
+      `Who wins the Larkmoor mayoral race?Mara Quill57%${WHY} You called 9 of 11 cards on world affairs fun.`,
+    ]);
+  });
+
+  test("the whole row is the link, and big enough for a thumb", () => {
+    draw(<ProbabilityRadarCardView state={ready(EDITION_RICH)} />);
+    const rows = all("radar-pick");
+    expect(rows.map((row) => [row.tagName, row.getAttribute("href")])).toEqual([
+      ["A", "/futures/9101"],
+      ["A", "/futures/9102"],
+      ["A", "/futures/9103"],
+    ]);
+    for (const row of rows) expect(row.className.split(" ")).toEqual(expect.arrayContaining(["min-h-[44px]", "w-full"]));
+  });
+
+  test("a server that does not say why: the market is drawn without the note", () => {
+    draw(<ProbabilityRadarCardView state={ready(EDITION_2)} />);
+    expect(all("radar-pick").map(pickWords)).toEqual([
+      "Who wins Best Picture at the Larkmoor Awards?Paper Kingdom41%",
+      "Will Velta Cloud launch its moon lander this year?Chance of yes38%",
+      "Who wins the Larkmoor mayoral race?Mara Quill57%",
+    ]);
+    draw(<ProbabilityRadarCardView state={ready(withPicks({ why: "" }, { why: 7 }))} />);
+    expect(all("radar-pick-why")).toHaveLength(1);
+  });
+
+  test.each([
+    ["https://elsewhere.example.test/futures/9101"],
+    ["//elsewhere.example.test"],
+    ["javascript:alert(1)"],
+    ["/futures/9101/../../admin"],
+    ["/futures/9101?next=x"],
+    ["/futures/"],
+    ["/events/9101"],
+    ["futures/9101"],
+    [""],
+    [null],
+    [9101],
+  ])("an address that is not a market's own page (%j) is never drawn", (href) => {
+    draw(<ProbabilityRadarCardView state={ready(withPicks({ href }))} startOpen />);
+    expect(hrefs(get("radar-picks")).map(([, to]) => to)).toEqual(["/futures/9102", "/futures/9103"]);
+    expect(words(host)).not.toContain("Best Picture");
+  });
+
+  test.each([[{ title: "" }], [{ title: null }], [{ percent: "41" }], [{ percent: null }], [{ percent: undefined }]])(
+    "a market that is missing a part (%j) is left out",
+    (change) => {
+      expect(picksOf(withPicks(change)).map((pick) => pick.href)).toEqual(["/futures/9102", "/futures/9103"]);
+    },
+  );
+
+  test("a list with things in it that are not markets draws the ones that are", () => {
+    const radar = copyOf(EDITION_RICH);
+    radar.wheelhouse = [null, "x", [], ...radar.wheelhouse] as never;
+    expect(picksOf(radar)).toHaveLength(3);
+  });
+
+  test("an open market never reads 100% or 0%", () => {
+    expect([101, 100, 99, 50, 1, 0, -1].map(openChance)).toEqual([">99%", ">99%", "99%", "50%", "1%", "<1%", "<1%"]);
+    draw(<ProbabilityRadarCardView state={ready(withPicks({ percent: 100 }, { percent: 0 }))} />);
+    const said = words(get("radar-picks"));
+    expect(said).toContain("Paper Kingdom>99%");
+    expect(said).toContain("Chance of yes<1%");
+    expect(said).not.toMatch(/100%|(?<!\d)0%/);
+  });
+
+  test("no picks: no heading over nothing, and the pills still stand", () => {
+    const radar = copyOf(EDITION_RICH);
+    radar.wheelhouse = [];
+    draw(<ProbabilityRadarCardView state={ready(radar)} startOpen />);
+    expect(maybe("radar-picks")).toBeNull();
+    expect(words(host)).not.toContain("On your radar");
+    expect(all("radar-edge")).toHaveLength(5);
+  });
+});
+
 describe("a server from before the plain-words card", () => {
   // The website and the server go live minutes apart.
   const older = (radar: ProbabilityRadar): ProbabilityRadar => {
-    const copy = JSON.parse(JSON.stringify(radar)) as ProbabilityRadar;
+    const copy = copyOf(radar);
     delete copy.edition?.takeaway;
     delete copy.progress.count;
     copy.progress.steps.forEach((step) => delete step.button);
@@ -222,6 +441,9 @@ describe("a server from before the plain-words card", () => {
     expect(words(get("radar-takeaway"))).toBe(EDITION_2.edition!.scout.text);
     expect(words(get("radar-progress-count"))).toBe("67%");
     expect(words(get("radar-steps"))).toBe("Grade pairsor play today's Daily");
+    expect(maybe("radar-edges")).toBeNull();
+    expect(all("radar-pick")).toHaveLength(3);
+    expect(maybe("radar-pick-why")).toBeNull();
   });
 
   test.each([[undefined], [null], ["You're best at sports."], [{ title: "You're best at sports." }], [{ bars: [] }]])(
@@ -254,16 +476,72 @@ describe("the card when there is nothing to show, or it could not be read", () =
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
+  const room = () => get("probability-radar-card").className.match(/\S*min-h-\S+/g);
+
   test("loading: a placeholder that takes the same room as the closed card", () => {
-    const room = () => get("probability-radar-card").className.match(/\S*min-h-\S+/g);
     draw(<ProbabilityRadarCardView state={{ status: "loading" }} />);
     expect(host.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe("Loading your Probability Radar");
     expect(bar()).toBeNull();
     const waiting = room();
     expect(waiting).toHaveLength(2);
-    for (const radar of [LOCKED_READER, LOCKED_FRIEND, EDITION_1_THIN, EDITION_2]) {
+    for (const radar of [LOCKED_READER, LOCKED_FRIEND, EDITION_1_THIN]) {
       draw(<ProbabilityRadarCardView state={ready(radar)} />);
       expect(room()).toEqual(waiting);
+    }
+  });
+
+  test("loading again: it takes the room the last radar took in this browser", () => {
+    const wait = () => draw(<ProbabilityRadarCardView key={Math.random()} state={{ status: "loading" }} />);
+    wait();
+    const rooms = [String(room())];
+    for (const radar of [EDITION_2, EDITION_RICH, EDITION_1_THIN]) {
+      draw(<ProbabilityRadarCardView state={ready(radar)} />);
+      const taken = room();
+      wait();
+      expect(room()).toEqual(taken);
+      rooms.push(String(taken));
+    }
+    // Nothing, then picks, then picks and pills: three rooms, and back to the first.
+    expect(new Set(rooms).size).toBe(3);
+    expect(rooms[3]).toBe(rooms[0]);
+    // What it keeps is one word that says nothing about anybody.
+    draw(<ProbabilityRadarCardView state={ready(EDITION_RICH)} />);
+    expect({ ...window.localStorage }).toEqual({ bainluck_radar_room: "full" });
+  });
+
+  test("what this browser remembers is read after the first draw, so both first draws agree", () => {
+    // The server renderer wants an encoder that jsdom does not have.
+    Object.assign(globalThis, { TextEncoder: globalThis.TextEncoder ?? NodeTextEncoder });
+    const { renderToString } = jest.requireActual<typeof import("react-dom/server")>("react-dom/server");
+    const first = () => renderToString(<ProbabilityRadarCardView state={{ status: "loading" }} />);
+    const fresh = first();
+    window.localStorage.setItem("bainluck_radar_room", "full");
+    const noise = jest.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(first()).toBe(fresh);
+    } finally {
+      noise.mockRestore();
+    }
+  });
+
+  test("a browser that keeps nothing, or something odd, still draws the card", () => {
+    window.localStorage.setItem("bainluck_radar_room", "constructor");
+    draw(<ProbabilityRadarCardView state={{ status: "loading" }} />);
+    expect(room()).toHaveLength(2);
+    const off = () => {
+      throw new Error("storage is off");
+    };
+    const spies = [jest.spyOn(Storage.prototype, "getItem"), jest.spyOn(Storage.prototype, "setItem")];
+    spies.forEach((spy) => spy.mockImplementation(off));
+    try {
+      draw(<ProbabilityRadarCardView key="wait" state={{ status: "loading" }} />);
+      expect(room()).toHaveLength(2);
+      draw(<ProbabilityRadarCardView key="read" state={ready(EDITION_RICH)} />);
+      expect(all("radar-pick")).toHaveLength(3);
+      expect(spies[0]).toHaveBeenCalled();
+      expect(spies[1]).toHaveBeenCalled();
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
     }
   });
 });
@@ -532,7 +810,7 @@ describe("reading the radar", () => {
   });
 
   test("the made-up radars in these tests are real ones by the same check", () => {
-    for (const radar of [EDITION_2, EDITION_1_THIN, LOCKED_FRIEND, LOCKED_READER]) expect(isRadar(radar)).toBe(true);
+    for (const radar of [EDITION_RICH, EDITION_2, EDITION_1_THIN, LOCKED_FRIEND, LOCKED_READER]) expect(isRadar(radar)).toBe(true);
   });
 
   test("a saved game reads it again, and an edition it unlocked stays announced", async () => {
@@ -621,14 +899,17 @@ describe("when the strip is shown after a game", () => {
 });
 
 describe("the words on the pieces", () => {
-  const pieces = ["RadarBits.tsx", "RadarProgressStrip.tsx", "ProbabilityRadarCard.tsx"];
+  const pieces = ["RadarBits.tsx", "RadarInsights.tsx", "RadarProgressStrip.tsx", "ProbabilityRadarCard.tsx"];
   const runsOf = (text: string) =>
     [...text.matchAll(/"([^"\n]{6,})"|>\s*([^<>{}\n]{6,})\s*<|`([^`\n]{6,})`/g)].map((m) => m[1] ?? m[2] ?? m[3]);
 
   // A reader found the first card "really confusing" and did not see the point of it.
   test("none of them need explaining", () => {
     const needsExplaining = /scout report|unlock|sharpest|\blean\b|pure luck|wheelhouse|taste radar|world's number/i;
-    const states: RadarState[] = [EDITION_2, EDITION_1_THIN, LOCKED_FRIEND, LOCKED_READER].flatMap((radar) => [
+    // "Sharp" and "edge" are on the site's own list of betting words (readerWords14670).
+    // That list reads this repo's pages, not what a server sends, so it is asked for here.
+    const betting = /\b(?:sharp|edges?|bets?|betting|odds|stakes?|wagers?|payouts?|parlays?|gambl\w*|bookies?)\b/i;
+    const states: RadarState[] = [EDITION_RICH, EDITION_2, EDITION_1_THIN, LOCKED_FRIEND, LOCKED_READER].flatMap((radar) => [
       ready(radar),
       ready(radar, 1),
     ]);
@@ -641,9 +922,12 @@ describe("the words on the pieces", () => {
       );
       expect(words(host)).toContain("Your Probability Radar");
       expect(words(host)).not.toMatch(needsExplaining);
+      expect(words(host)).not.toMatch(betting);
+      expect(words(host)).not.toContain("\u2014");
     }
     // The check is awake: a line from the first card is caught.
     expect("Edition 3 is 67% unlocked. Grade 2 more pairs to refresh your scout report.").toMatch(needsExplaining);
+    expect("You're sharp on awards shows.").toMatch(betting);
   });
 
   // The hosted build checks the built website against these rules. This checks the
@@ -664,7 +948,7 @@ describe("the words on the pieces", () => {
 });
 
 describe("light mode tokens only", () => {
-  const files = ["RadarBits.tsx", "RadarProgressStrip.tsx", "ProbabilityRadarCard.tsx"].map((name) =>
+  const files = ["RadarBits.tsx", "RadarInsights.tsx", "RadarProgressStrip.tsx", "ProbabilityRadarCard.tsx"].map((name) =>
     source(path.join("components", "radar", name)),
   );
 

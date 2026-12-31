@@ -37,6 +37,7 @@ from app.dependencies.auth import get_current_user
 from app.main import app
 from app.models.models import (
     Base,
+    GuessDailyEdition,
     GuessGroupEntry,
     GuessRodeoCard,
     GuessUserAnswer,
@@ -48,7 +49,9 @@ from app.routes import admin_utils, auth
 from app.services import friends_round_service as rounds
 from app.services import get_db, get_db_rw
 from app.services import probability_radar_service as service
+from app.services import radar_niches_service as niche_facts
 from app.services.durable_snapshots import STATUS_CAS_MISS, STATUS_OK
+from app.services.guess_markets import markets_behind
 from app.services.llm_models import TASKS
 from app.services.taste_arena_service import TASTE_ARENA_SURFACE
 from app.utils import friends_round as rules
@@ -117,11 +120,14 @@ class World:
                 GuessUserGame.__table__,
                 GuessUserAnswer.__table__,
                 GuessRodeoCard.__table__,
+                GuessDailyEdition.__table__,
             ],
         )
         self.sessions = sessionmaker(engine, expire_on_commit=False)
         self.ids = iter(range(1, 100_000))
         self.documents: dict = {}
+        self.facts: dict[int, dict] = {}
+        self.names: dict[int, str] = {}
         self.statements: list = []
         self.writes = 0
         self.unreadable = False
@@ -161,6 +167,13 @@ class World:
         db.staged[envelope.identity] = envelope
         return {"status": STATUS_OK}
 
+    # What is stored with markets, and the registry's names. Tests fill these in.
+    async def load_facts(self, _db, market_ids):
+        return {i: self.facts[i] for i in market_ids if i in self.facts}
+
+    async def load_names(self, _db, entity_ids):
+        return {i: self.names[i] for i in entity_ids if i in self.names}
+
     async def topics(self, _db, market_ids):
         return {i: TOPICS[i] for i in market_ids if i in TOPICS}
 
@@ -194,9 +207,35 @@ class World:
             )
             s.commit()
 
+    def daily(self, day: date, markets: dict[str, list[int]]) -> None:
+        """The Daily of a day: its card ids, and the markets each was made from."""
+        with self.sessions() as s:
+            s.add(
+                GuessDailyEdition(
+                    day_pt=day,
+                    edition_code=f"{day:%y%m%d}",
+                    frozen_at=datetime(2031, 3, 4, 8, tzinfo=UTC),
+                    pack_json={"cards": []},
+                    source_snapshot=[
+                        {"_writer_meta": True},
+                        *(
+                            {"card_id": card, "market_id": market}
+                            for card, behind in markets.items()
+                            for market in behind
+                        ),
+                    ],
+                )
+            )
+            s.commit()
+
+    def plays_the_daily(self, who: str, day: date, markets: dict[str, list[int]]) -> None:
+        """Every card of that Daily, saved as the website saves it: without a market."""
+        self.daily(day, markets)
+        self.game(who, day=day, named=list(markets))
+
     def game(
         self, who: str, kind: str = "daily", day: date = TODAY, cards: int = 5,
-        served: list[int] | None = None, **answer,
+        served: list[int] | None = None, named: list[str] | None = None, **answer,
     ):
         """One finished round of ``cards`` slider cards, all guessed 70 against 80.
 
@@ -207,6 +246,8 @@ class World:
         row = {"topic": "Stars", "guess": 70, "answer": 80} | answer
         if served is not None:
             cards = len(served)
+        if named is not None:
+            cards = len(named)
         with self.sessions() as s:
             game = GuessUserGame(
                 id=next(self.ids),
@@ -229,9 +270,15 @@ class World:
                         game_kind=kind,
                         day_pt=day,
                         card_index=index,
-                        card_id=f"srv-{served[index]}" if served else f"m-{20 + index}-x",
+                        card_id=(
+                            f"srv-{served[index]}" if served
+                            else named[index] if named
+                            else f"m-{20 + index}-x"
+                        ),
                         card_kind="chance",
-                        market_id=served[index] if served else 20 + index,
+                        market_id=(
+                            served[index] if served else None if named else 20 + index
+                        ),
                         topic=row["topic"],
                         categories_snapshot=[],
                         guess_value=row["guess"],
@@ -280,6 +327,8 @@ def world(monkeypatch) -> World:
     monkeypatch.setattr(service, "read_snapshot", made.read)
     monkeypatch.setattr(service, "publish_cas_snapshot_in_txn", made.publish)
     monkeypatch.setattr(service, "load_market_topics", made.topics)
+    monkeypatch.setattr(niche_facts, "load_facts", made.load_facts)
+    monkeypatch.setattr(niche_facts, "load_names", made.load_names)
     monkeypatch.setattr(service, "_ask_model", made.ask)
     monkeypatch.setattr(service, "today_pt", lambda: TODAY)
     monkeypatch.setattr(rounds, "_pool", None)
@@ -489,13 +538,19 @@ async def test_a_person_is_shown_their_own_rows_and_nobody_elses(client, world):
 
 
 async def test_every_read_names_the_account_it_is_for(client, world):
-    """No statement the radar runs may select picks or games without saying whose."""
+    """No statement the radar runs may select picks or games without saying whose.
+
+    What a Daily or a bank card was made from is nobody's own, and is read by its key.
+    """
+    shared = {"guess_daily_editions", "guess_rodeo_cards"}
     world.game("player")
     world.pairs("player", 6)
     world.statements.clear()
     await page(client)
     assert world.statements
     for statement in world.statements:
+        if {table.name for table in statement.get_final_froms()} <= shared:
+            continue
         sql = str(statement.compile(compile_kwargs={"literal_binds": True}))
         assert (f"user_id = {IDS['player']}" in sql) or (f"'user:{IDS['player']}'" in sql), sql
 
@@ -916,3 +971,212 @@ def test_the_feed_cannot_reach_the_radar():
         assert "probability_radar" not in source, name
     reached = [route.path for route in app.routes if "radar" in getattr(route, "path", "")]
     assert sorted(reached) == ["/api/radar/chances", READ, REFRESH, "/api/radar/skill"]
+
+
+# ── Version 2: niches, blind spots and why a market is offered ──────────────
+
+
+def facts(*keys: str, entities=(), oddity: int = 1) -> dict:
+    return {"niches": list(keys), "entities": list(entities), "oddity": oddity}
+
+
+async def test_a_specific_edition_leads_with_what_it_found(client, world, monkeypatch):
+    world.facts = {n: facts("area:awards", entities=[7]) for n in range(20, 26)}
+    world.names = {7: "Velta Cloud"}
+    world.game("player", cards=6)
+    pool = film_pool(90001, 90002)
+    pool[1] = rules.PoolCard(
+        pool[1].card, pool[1].leg, {"facts": facts("area:awards"), "moves": {"o900021": 9}}
+    )
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), pool))
+    got = await page(client)
+    edition = got["edition"]
+    assert edition["lead"]["title"] == "You're strong on Velta Cloud. You guess favorites too low."
+    assert edition["lead"]["basis"] == "Right on 6 of 6. Favorites: 10 points too low over 6 guesses."
+    # The same six guesses are not told a second time as awards shows.
+    assert [e["key"] for e in edition["specific_edges"]] == ["name:7"]
+    assert edition["blind_spots"] == [
+        {"key": "band:favorites", "label": "Favorites", "line": "10 points too low · 6 guesses", "picks": 6}
+    ]
+    assert [(c["market_id"], c["why"]) for c in got["wheelhouse"]] == [
+        (90002, "Up 9 points in the last day. You got 6 of 6 right on awards shows."),
+        (90001, "You got 100% right on movies, TV and music, over 6 guesses."),
+    ]
+    # Everything from before is still there, for a page or an app that knows no more.
+    assert edition["takeaway"]["title"] == "You're good at movies, TV and music."
+    assert {row["key"] for row in edition["accuracy"]["topics"]} == {"screen"}
+    assert got["refresh"] is False
+
+
+async def test_a_sparse_edition_claims_nothing(client, world):
+    world.facts = {n: facts("area:awards") for n in range(20, 24)}
+    world.game("player", cards=4)
+    edition = (await page(client))["edition"]
+    assert (edition["lead"], edition["specific_edges"], edition["blind_spots"]) == (None, [], [])
+    assert edition["takeaway"]["title"] == "You're just getting started."
+
+
+async def test_one_persons_niches_are_never_anothers(client, world):
+    world.facts = {n: facts("area:awards", entities=[7]) for n in range(20, 30)}
+    world.names = {7: "Velta Cloud"}
+    world.game("other", cards=10)
+    world.pairs("other", 6, a=20, b=21)
+    world.game("player", cards=2)
+    edition = (await page(client))["edition"]
+    assert (edition["lead"], edition["specific_edges"], edition["blind_spots"]) == (None, [], [])
+    kept = world.edition("player")
+    assert "Velta Cloud" in str(kept["specific"]["known"]) and kept["specific"]["known"][0]["of"] == 2
+    assert sorted(kept["seen"]) == [20, 21]
+
+
+async def test_a_market_from_the_daily_is_not_offered_back(client, world, monkeypatch):
+    """A Daily answer is saved without its market. The Daily itself knows which it was."""
+    world.plays_the_daily("player", TODAY, {"e1": [90001], "h2": [90002, 90003], "s3": []})
+    monkeypatch.setattr(
+        rounds, "_pool", (time.monotonic(), film_pool(90001, 90002, 90003, 90004, 90005))
+    )
+    got = await page(client)
+    assert [c["market_id"] for c in got["wheelhouse"]] == [90004, 90005]
+    assert sorted(world.edition("player")["seen"]) == [90001, 90002, 90003]
+
+
+async def test_what_was_played_since_the_edition_is_not_offered_back(client, world, monkeypatch):
+    world.game("player")
+    monkeypatch.setattr(
+        rounds, "_pool", (time.monotonic(), film_pool(90001, 90002, 90003, 90004, 90005, 90006))
+    )
+    assert [c["market_id"] for c in (await page(client))["wheelhouse"]] == [90001, 90002, 90003]
+    # Three guesses and one pair later: too little for another edition.
+    world.bank(4501, 90001)
+    world.game("player", kind="rodeo", served=[4501])
+    world.pairs("player", 1, a=90002, b=90003)
+    got = (await read(client)).json()
+    assert got["edition"]["number"] == 1
+    assert [c["market_id"] for c in got["wheelhouse"]] == [90004, 90005, 90006]
+    # What somebody else played says nothing about this person.
+    world.game("other", kind="rodeo", served=[4501])
+    world.pairs("other", 1, a=90004, b=90005)
+    assert (await read(client)).json()["wheelhouse"] == got["wheelhouse"]
+
+
+async def test_no_market_is_offered_when_what_was_played_cannot_be_read(client, world, monkeypatch):
+    world.game("player")
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(90001, 90002)))
+    assert len((await page(client))["wheelhouse"]) == 2
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(service, "markets_behind", broken)
+    got = await read(client)
+    assert got.status_code == 200 and got.json()["wheelhouse"] == []
+    assert got.json()["edition"]["number"] == 1
+
+
+def as_saved_before(world, who: str = "player") -> dict:
+    """The newest edition as the version before this one saved it."""
+    edition = world.edition(who)
+    for key in ("specific", "seen_at"):
+        edition.pop(key, None)
+    edition["seen"] = edition["seen"][:1]
+    return edition
+
+
+async def test_an_edition_from_before_niches_is_given_them_once(client, world, monkeypatch):
+    world.facts = {n: facts("area:awards") for n in range(20, 26)}
+    world.game("player", cards=6)
+    before = copy.deepcopy((await page(client))["edition"])
+    old = as_saved_before(world)
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(20, 21, 25, 90001)))
+    first = (await read(client)).json()
+    # A read changes nothing, asks for the refresh, and already offers nothing played.
+    assert "specific" not in old and first["refresh"] is True
+    assert first["edition"]["specific_edges"] == []
+    assert first["edition"]["blind_spots"][0]["key"] == "band:favorites"
+    assert [c["market_id"] for c in first["wheelhouse"]] == [90001]
+    asked = len(world.asked)
+    after = (await refresh(client)).json()
+    assert after["refresh"] is False and after["edition"] == before
+    assert [e["key"] for e in after["edition"]["specific_edges"]] == ["area:awards"]
+    assert sorted(world.edition("player")["seen"]) == list(range(20, 26))
+    assert len(world.asked) == asked  # no model was asked for it
+    writes = world.writes
+    await refresh(client)
+    assert world.writes == writes
+
+
+async def test_guesses_made_after_an_old_edition_do_not_get_into_it(client, world):
+    world.facts = {n: facts("area:awards") for n in range(20, 30)}
+    world.game("player", cards=4)
+    await page(client)
+    old = as_saved_before(world)
+    old["unlocked_at"] = "2020-01-01T00:00:00+00:00"  # before anything was played
+    got = (await refresh(client)).json()
+    assert got["edition"]["specific_edges"] == [] and got["refresh"] is False
+    assert world.edition("player")["specific"]["strong"] == []
+    assert world.edition("player")["seen"] == []  # and a read finds the rest by itself
+
+
+async def test_niches_that_cannot_be_read_cost_nothing_else(client, world, monkeypatch):
+    async def broken(*_a, **_k):
+        raise RuntimeError("statement timeout")
+
+    whole = niche_facts.load_facts
+    monkeypatch.setattr(niche_facts, "load_facts", broken)
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(20, 90001)))
+    world.game("player")
+    got = await page(client)
+    assert got["edition"]["number"] == 1 and got["edition"]["specific_edges"] == []
+    assert [c["market_id"] for c in got["wheelhouse"]] == [90001]
+    # It is tried again on later visits, but not for ever.
+    for _ in range(5):
+        got = await page(client)
+    assert world.edition("player")["specific"] == {"tries": service.MAX_SPECIFIC_TRIES}
+    assert got["refresh"] is False
+    # The next edition starts afresh.
+    monkeypatch.setattr(niche_facts, "load_facts", whole)
+    world.game("player", kind="rodeo", day=TODAY, cards=10)
+    await page(client)
+    assert "strong" in world.edition("player")["specific"]
+
+
+async def test_only_the_newest_edition_keeps_what_was_played(client, world):
+    for round_ in range(3):
+        world.game("player", kind="showdown", cards=10)
+        assert (await page(client))["edition"]["number"] == round_ + 1
+    editions = world.documents[service.identity(IDS["player"])].payload["editions"]
+    assert ["seen" in edition for edition in editions] == [False, False, True]
+
+
+async def test_the_markets_behind_each_kind_of_answer(world):
+    world.bank(4501, 80001)
+    world.bank(4502, None)  # about a game
+    world.daily(TODAY, {"e1": [31, 32, 31], "h2": [True, 0, "9"]})
+    kinds = [
+        ("rodeo", "srv-4501", 4501, (80001,)),
+        ("showdown", " SRV-4501 ", 77, (80001,)),
+        ("rodeo", "srv-4502", 4502, ()),
+        ("rodeo", "srv-4599", 4599, ()),  # gone from the bank
+        ("daily", "e1", None, (31, 32)),
+        ("daily", "h2", None, ()),
+        ("daily", "not-in-it", 55, (55,)),
+        ("versus", "m-77-x", 77, (77,)),
+        ("versus", "m-0-x", 0, ()),
+        ("versus", "e1", None, ()),  # a Daily card id in another game means nothing
+    ]
+    answers = [
+        {"game_kind": kind, "card_id": card, "market_id": market, "day_pt": TODAY}
+        for kind, card, market, _behind in kinds
+    ]
+    got = await markets_behind(Session(world), answers)
+    assert got == [behind for *_rest, behind in kinds]
+    assert await markets_behind(Session(world), []) == []
+
+
+def test_a_days_move_never_leaves_with_a_card():
+    """A card is sent before the guess. How far it moved would give the number away."""
+    entry = film_pool(90001)[0]
+    entry = rules.PoolCard(entry.card, entry.leg, {"facts": facts("area:awards"), "moves": {"o900011": 9}})
+    assert "move" not in str(rules.public_card(entry.card)) and "about" not in entry.card
+    dealt = rules.practice_pair([entry, *film_pool(90002, 90003)], seed="x")
+    assert dealt is None or "move" not in str((dealt.a, dealt.b))

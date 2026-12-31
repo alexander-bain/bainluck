@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from app.utils.friends_round import PAIRS_PER_ROUND
@@ -64,7 +64,7 @@ TOPICS: tuple[tuple[str, str], ...] = (
 )
 TOPIC_LABELS: dict[str, str] = dict(TOPICS)
 #: The same topics inside a sentence: "You're best at movies, TV and music."
-_SPOKEN_TOPICS: dict[str, str] = {
+SPOKEN_TOPICS: dict[str, str] = {
     "sports": "sports",
     "screen": "movies, TV and music",
     "tech": "space and tech",
@@ -167,6 +167,16 @@ def _percent(part_doubled: int, whole: int) -> int:
     return (100 * part_doubled + whole) // (2 * whole)
 
 
+def whole_percent(part: int, whole: int) -> int:
+    """``part`` out of ``whole`` as a whole percent, halves rounded up."""
+    return _percent(2 * part, whole)
+
+
+def called_fun(verdict: Any) -> tuple[int, int] | None:
+    """Which cards of a pair a verdict calls fun. None for a verdict that is not one."""
+    return _FUN.get(str(verdict or ""))
+
+
 def call_credit(answer: Mapping[str, Any]) -> int | None:
     """Twice the credit of one call: 2 right, 1 for a guess of exactly 50, 0 wrong.
 
@@ -223,9 +233,13 @@ def topic_accuracy(answers: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     return {"overall": overall, "topics": topics}
 
 
-def bucket_bias(answers: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """On slider cards, the average of guess minus the world's number, by bucket."""
-    sums: dict[str, list[int]] = {}
+def band_of(percent: int) -> str:
+    """The band a whole chance from 0 to 100 falls in."""
+    return next(key for key, _l, _r, low, high in BUCKETS if low <= percent <= high)
+
+
+def slider_gaps(answers: Iterable[Mapping[str, Any]]) -> Iterator[tuple[str, int]]:
+    """Each slider guess with a result: its band, and the guess minus the world's number."""
     for answer in answers:
         if str(answer.get("card_kind") or "").strip().lower() not in _SLIDER_KINDS:
             continue
@@ -234,10 +248,16 @@ def bucket_bias(answers: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         guess, actual = _whole(answer.get("guess_value")), _whole(answer.get("answer_value"))
         if guess is None or actual is None or not (0 <= guess <= 100 and 0 <= actual <= 100):
             continue
-        key = next(k for k, _l, _r, low, high in BUCKETS if low <= actual <= high)
+        yield band_of(actual), guess - actual
+
+
+def bucket_bias(answers: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """On slider cards, the average of guess minus the world's number, by bucket."""
+    sums: dict[str, list[int]] = {}
+    for key, gap in slider_gaps(answers):
         row = sums.setdefault(key, [0, 0])
         row[0] += 1
-        row[1] += guess - actual
+        row[1] += gap
     buckets = []
     for key, label, span, _low, _high in BUCKETS:
         if key not in sums:
@@ -508,7 +528,7 @@ def delta_line(number: int, moves: Sequence[Mapping[str, Any]]) -> str | None:
         top = next((m for m in moves if m["kind"] == kind), None)
         if top is None:
             continue
-        topic, was, now = _SPOKEN_TOPICS[top["key"]], top["from"], top["to"]
+        topic, was, now = SPOKEN_TOPICS[top["key"]], top["from"], top["to"]
         if kind == "accuracy":
             moved = f"you went from {was}% to {now}% right on {topic}"
             close = f"you are about the same on {topic}: {was}% right then, {now}% now"
@@ -545,9 +565,9 @@ def takeaway(summary: Mapping[str, Any]) -> dict[str, Any]:
         best = proven[0]
         how = "best" if len(proven) > 1 and best["percent"] > proven[1]["percent"] else "good"
         return {
-            "title": f"You're {how} at {_SPOKEN_TOPICS[best['key']]}.",
+            "title": f"You're {how} at {SPOKEN_TOPICS[best['key']]}.",
             "bars": [_bar("You", best["percent"], "right"), coin],
-            "basis": f"From {best['picks']} guesses on {_SPOKEN_TOPICS[best['key']]}.",
+            "basis": f"From {best['picks']} guesses on {SPOKEN_TOPICS[best['key']]}.",
         }
     if overall is not None and overall["enough"]:
         if overall["vs_luck"] >= AHEAD_POINTS:
@@ -575,7 +595,7 @@ def takeaway(summary: Mapping[str, Any]) -> dict[str, Any]:
     ):
         top = liked[0]
         return {
-            "title": f"You like {_SPOKEN_TOPICS[top['key']]} most.",
+            "title": f"You like {SPOKEN_TOPICS[top['key']]} most.",
             "bars": [
                 _bar(top["label"], top["percent"], "fun"),
                 _bar("All your cards", taste["percent"], "fun"),
@@ -629,7 +649,7 @@ def fallback_scout_report(summary: Mapping[str, Any], *, number: int) -> str:
         )
     elif favorite is not None and you["word"] != "fun":
         said.append(
-            f"You called {favorite['percent']}% of {_SPOKEN_TOPICS[favorite['key']]} cards fun."
+            f"You called {favorite['percent']}% of {SPOKEN_TOPICS[favorite['key']]} cards fun."
         )
     return " ".join(said)
 
@@ -637,7 +657,7 @@ def fallback_scout_report(summary: Mapping[str, Any], *, number: int) -> str:
 def _cards_named(bar: Mapping[str, Any], facts: Mapping[str, Any]) -> str:
     favorite = facts["favorite"]
     if favorite is not None and favorite["label"] == bar["label"]:
-        return f"{_SPOKEN_TOPICS[favorite['key']]} cards"
+        return f"{SPOKEN_TOPICS[favorite['key']]} cards"
     return "your cards"
 
 
@@ -654,6 +674,11 @@ _REFUSED_WORDS = re.compile(
     r"stake|stakes|sportsbook|bookie|profit|invest\w*)\b",
     re.I,
 )
+
+
+def refused_words(text: str) -> bool:
+    """Whether ``text`` holds a word this product never uses about a chance."""
+    return bool(_REFUSED_WORDS.search(text))
 
 
 def summary_numbers(summary: Mapping[str, Any], *, number: int) -> set[str]:
@@ -772,60 +797,3 @@ def played_refs(answers: Iterable[Mapping[str, Any]]) -> list[PlayedRef]:
         if market is not None and market > 0:
             refs.append(("market", market))
     return list(dict.fromkeys(refs))
-
-
-def played_markets(
-    refs: Iterable[PlayedRef], market_of_card: Mapping[int, int | None]
-) -> list[int]:
-    """The markets behind ``refs``, in the same order, each once.
-
-    A card that is not in ``market_of_card`` (it was removed, or it is about a game
-    and not a market) names no market. Its number is never used in a market's place.
-    """
-    markets: list[int] = []
-    for kind, number in refs:
-        market = market_of_card.get(number) if kind == "card" else number
-        if market is not None:
-            markets.append(int(market))
-    return list(dict.fromkeys(markets))
-
-
-def pick_wheelhouse(
-    cards: Sequence[Mapping[str, Any]],
-    topics: Sequence[str],
-    *,
-    seen: Iterable[int] = (),
-    limit: int = WHEELHOUSE,
-) -> list[dict[str, Any]]:
-    """Up to ``limit`` cards for these topics, one topic after another.
-
-    ``cards`` are live cards in the order the site would rank them, each with its
-    ``market_id``, ``topic``, ``title``, ``answer`` and ``percent``. A market the
-    person has already played is passed over.
-    """
-    if not topics:
-        return []
-    skipped = {int(market_id) for market_id in seen}
-    by_topic: dict[str, list[Mapping[str, Any]]] = {key: [] for key in topics}
-    for card in cards:
-        if card.get("topic") in by_topic and int(card["market_id"]) not in skipped:
-            by_topic[str(card["topic"])].append(card)
-    chosen: list[dict[str, Any]] = []
-    depth = 0
-    while len(chosen) < limit and any(len(rows) > depth for rows in by_topic.values()):
-        for key in topics:
-            if len(chosen) < limit and len(by_topic[key]) > depth:
-                card = by_topic[key][depth]
-                chosen.append(
-                    {
-                        "market_id": int(card["market_id"]),
-                        "title": str(card["title"]),
-                        "answer": card.get("answer"),
-                        "percent": int(card["percent"]),
-                        "topic": key,
-                        "topic_label": TOPIC_LABELS[key],
-                        "href": f"/futures/{int(card['market_id'])}",
-                    }
-                )
-        depth += 1
-    return chosen

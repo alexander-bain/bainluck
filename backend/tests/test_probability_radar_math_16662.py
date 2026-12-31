@@ -747,29 +747,7 @@ def test_the_model_is_told_the_length_it_must_keep_to():
     assert radar.clean_scout_text(too_long, SUMMARY, number=1) is None
 
 
-# ── Three live markets ──────────────────────────────────────────────────────
-
-
-def card(market_id: int, topic: str) -> dict:
-    return {
-        "market_id": market_id,
-        "topic": topic,
-        "title": f"Made-up market {market_id}",
-        "answer": None,
-        "percent": 40 + market_id,
-    }
-
-
-def test_wheelhouse_goes_topic_by_topic_and_skips_what_was_played():
-    cards = [card(1, "sports"), card(2, "sports"), card(3, "screen"), card(4, "world"), card(5, "screen")]
-    got = radar.pick_wheelhouse(cards, ["screen", "sports"], seen=[3])
-    assert [(c["market_id"], c["topic"], c["href"]) for c in got] == [
-        (5, "screen", "/futures/5"),
-        (1, "sports", "/futures/1"),
-        (2, "sports", "/futures/2"),
-    ]
-    assert radar.pick_wheelhouse(cards, []) == []
-    assert radar.pick_wheelhouse([], ["sports"]) == []
+# ── What was played ─────────────────────────────────────────────────────────
 
 
 def test_a_rodeo_card_number_is_a_card_and_never_a_market():
@@ -785,23 +763,4 @@ def test_a_rodeo_card_number_is_a_card_and_never_a_market():
     ]
     refs = radar.played_refs(answers)
     assert refs == [("card", 4501), ("market", 77), ("card", 9), ("card", 12), ("market", 31)]
-    # Card 9 is about a game, and card 12 is gone from the bank: neither names a market,
-    # and neither number is ever used in a market's place.
-    assert radar.played_markets(refs, {4501: 80001, 9: None}) == [80001, 77, 31]
-    assert radar.played_markets(refs, {}) == [77, 31]
-    assert radar.played_refs([]) == [] and radar.played_markets([], {4501: 1}) == []
-
-
-def test_two_cards_on_one_market_are_one_played_market():
-    refs = radar.played_refs(
-        [{"card_id": "srv-1", "market_id": 1}, {"card_id": "srv-2", "market_id": 2}]
-    )
-    assert radar.played_markets(refs, {1: 500, 2: 500}) == [500]
-
-
-def test_wheelhouse_topics_put_proven_strengths_before_thin_ones():
-    summary = summary_of(
-        [slider(70, 80, "Space and tech")] * 2 + [slider(70, 80)] * 3 + [slider(70, 20)] * 3,
-        [pick("a_better", "world", "screen")] * 5,
-    )
-    assert radar.wheelhouse_topics(summary) == ["sports", "world", "screen", "tech"]
+    assert radar.played_refs([]) == []

@@ -6,6 +6,7 @@
 // so the website and the app can never disagree about one.
 
 import { API_URL } from "./api";
+import { ABOVE_NINETY_NINE_PERCENT, BELOW_ONE_PERCENT } from "./probabilityDisplay";
 
 export interface RadarAccuracyRow {
   picks: number;
@@ -56,9 +57,23 @@ export interface RadarTakeaway {
   basis: string;
 }
 
+/** One specific thing somebody is good at, or keeps missing, with the count behind it. */
+export interface RadarEdge {
+  key: string;
+  label: string;
+  /** The claim with its count: "Right on 7 of 8". */
+  line: string;
+  picks: number;
+}
+
 export interface RadarEdition {
   number: number;
   unlocked_at: string;
+  /** The most specific thing to say. Null for a sparse account. Read it with `leadOf`. */
+  lead?: RadarTakeaway | null;
+  /** Best first. Read these two with `edgesOf`. */
+  specific_edges?: RadarEdge[];
+  blind_spots?: RadarEdge[];
   /** Not sent by a server from before the plain-words card. Read it with `takeawayOf`. */
   takeaway?: RadarTakeaway;
   scout: { text: string; written_by: "model" | "plain" };
@@ -99,6 +114,8 @@ export interface RadarWheelhouseMarket {
   percent: number;
   topic_label: string;
   href: string;
+  /** One sentence on why this person is shown it. Read the picks with `picksOf`. */
+  why?: string;
 }
 
 export interface ProbabilityRadar {
@@ -180,6 +197,108 @@ export function takeawayOf(edition: RadarEdition): RadarTakeaway {
   const sent: unknown = edition.takeaway;
   if (isObject(sent) && typeof sent.title === "string" && Array.isArray(sent.bars)) return edition.takeaway!;
   return { title: edition.scout.text, bars: [], basis: "" };
+}
+
+// The parts below are newer than some servers that answer this page. Each is read by a
+// small reader that takes a missing or misshapen one as not sent, and never throws.
+
+const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+const list = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.filter(isObject) : []);
+const isPercent = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+
+const isBar = (bar: unknown): boolean =>
+  isObject(bar) && text(bar.label) !== "" && typeof bar.word === "string" && (bar.percent === null || isPercent(bar.percent));
+
+/**
+ * What the card says first: the server's most specific sentence, or else the takeaway.
+ * A lead that does not say what it rests on is not shown.
+ */
+export function leadOf(edition: RadarEdition): RadarTakeaway {
+  const sent: unknown = edition.lead;
+  const whole = isObject(sent) && text(sent.title) && text(sent.basis) && Array.isArray(sent.bars) && sent.bars.every(isBar);
+  return whole ? edition.lead! : takeawayOf(edition);
+}
+
+/** Fewer guesses than this say nothing about anybody. The server holds the same line. */
+const FEWEST_PICKS = 5;
+
+const edgesIn = (sent: unknown, most: number): RadarEdge[] =>
+  list(sent)
+    .map((edge) => ({
+      key: text(edge.key) || text(edge.label),
+      label: text(edge.label),
+      line: text(edge.line),
+      picks: isPercent(edge.picks) ? edge.picks : 0,
+    }))
+    .filter((edge) => edge.label && edge.line && edge.picks >= FEWEST_PICKS)
+    .slice(0, most);
+
+/** What this person is good at and what they keep missing. Never one without its count. */
+export function edgesOf(edition: RadarEdition): { strengths: RadarEdge[]; blindSpots: RadarEdge[] } {
+  return { strengths: edgesIn(edition.specific_edges, 3), blindSpots: edgesIn(edition.blind_spots, 2) };
+}
+
+/** A market on somebody's radar, ready to draw. */
+export interface RadarPick {
+  title: string;
+  answer: string | null;
+  percent: number;
+  /** Null from a server that does not say why. */
+  why: string | null;
+  href: string;
+}
+
+/** A pick only ever leads to a market's own page. */
+const MARKET_PAGE = /^\/futures\/\d+$/;
+
+/** The open markets picked for this person, in the server's order. */
+export function picksOf(radar: ProbabilityRadar): RadarPick[] {
+  return list(radar.wheelhouse)
+    .flatMap((market) => {
+      const [title, href] = [text(market.title), text(market.href)];
+      if (!title || !MARKET_PAGE.test(href) || !isPercent(market.percent)) return [];
+      return [{ title, answer: text(market.answer) || null, percent: market.percent, why: text(market.why) || null, href }];
+    })
+    .slice(0, 3);
+}
+
+/** An open market's chance. Nothing still open is certain, so it never reads 0% or 100%. */
+export function openChance(percent: number): string {
+  if (percent >= 100) return ABOVE_NINETY_NINE_PERCENT;
+  if (percent <= 0) return BELOW_ONE_PERCENT;
+  return `${percent}%`;
+}
+
+/**
+ * How much room a closed card takes: with no picks, with picks, or with picks and the
+ * strengths or blind spots as well.
+ */
+export type RadarRoom = "small" | "picks" | "full";
+
+export function roomOf(radar: ProbabilityRadar): RadarRoom {
+  if (picksOf(radar).length === 0) return "small";
+  const { strengths, blindSpots } = radar.edition ? edgesOf(radar.edition) : { strengths: [], blindSpots: [] };
+  return strengths.length + blindSpots.length > 0 ? "full" : "picks";
+}
+
+const LAST_ROOM = "bainluck_radar_room";
+
+/** The room the last radar took in this browser, so the wait for the next can take the same. */
+export function lastRoom(): RadarRoom {
+  try {
+    const kept = window.localStorage.getItem(LAST_ROOM);
+    return kept === "picks" || kept === "full" ? kept : "small";
+  } catch {
+    return "small";
+  }
+}
+
+export function rememberRoom(room: RadarRoom): void {
+  try {
+    window.localStorage.setItem(LAST_ROOM, room);
+  } catch {
+    // Storage is off: the wait takes the smallest room.
+  }
 }
 
 /** What a card says before there is an edition: the same bars, with nothing on yours yet. */

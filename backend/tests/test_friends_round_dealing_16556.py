@@ -355,6 +355,43 @@ async def test_cards_come_from_public_markets_only(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_what_the_radar_needs_is_kept_beside_the_card_and_not_on_it(monkeypatch):
+    """The niches, the names and a day's move (#16662), from the site's own card."""
+
+    async def nothing_withheld(_db, _markets):
+        return {}
+
+    monkeypatch.setattr(
+        futures_routes, "withheld_price_outcome_ids_for_markets", nothing_withheld
+    )
+    moved, still, only_no, undated = (
+        market(n, p) for n, p in ((1, 40), (2, 55), (3, 30), (4, 60))
+    )
+    for row in (moved, still, only_no):
+        row.mutually_exclusive = False
+    # The site only shows this one's move when it holds yesterday's whole field.
+    undated.outcomes[0].probability_change_24h = 0.2
+    moved.outcomes[0].probability_change_24h = 0.09
+    moved.outcomes[1].probability_change_24h = -0.09
+    moved.market_type, moved.market_metadata = "claim", {
+        "cu_entity_links": {"title": [7, "x"]}
+    }
+    only_no.outcomes[1].probability_change_24h = 0.06
+    rows = [listed(1, subtopic="awards", oddity=4), listed(2), listed(3), listed(4)]
+    pool = await rounds.build_pool(
+        Reads(rows, [moved, still, only_no, undated], []), NOW
+    )
+    entry = {e.market_id: e for e in pool}
+    assert entry[1].about["moves"] == {"yes": 9}
+    assert entry[1].about["facts"]["entities"] == [7]
+    assert entry[1].about["facts"]["oddity"] == 4
+    assert entry[2].about["moves"] == entry[4].about["moves"] == {}
+    assert entry[3].about["moves"] == {"yes": -6}  # the site shows the other side's
+    for e in pool:
+        assert "move" not in str(e.card) and "facts" not in e.card
+
+
+@pytest.mark.asyncio
 async def test_a_card_kept_back_for_the_owners_blind_test_is_not_dealt(monkeypatch):
     kept_back = rounds.fun_item_key(("kalshi", "INVENTED-2"))
     monkeypatch.setattr(rounds, "fun_reserved", lambda _set, key: key == kept_back)
