@@ -340,16 +340,72 @@ struct LabelProgressPanel: View {
         let accuracy = review.facts.ratio.map { "\($0) fact checks right" } ?? "No checks yet"
         return review.pending > 0 ? "\(accuracy) · \(review.pending) pending" : accuracy
     }
+
+    /// Strips internal numeric user IDs from helper labels (`"<Display Name> · <id>"` -> `"<Display Name>"`,
+    /// `"Reviewer <id>"` -> `"Helper"`, blank -> `"Helper"`) while keeping display numbers that aren't trailing ID suffixes.
+    static func displayHelperName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = trimmed.range(of: #"\s*·\s*[0-9]+$"#, options: .regularExpression) {
+            let stripped = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return stripped.isEmpty ? "Helper" : stripped
+        }
+        if trimmed.range(of: #"^Reviewer\s+[0-9]+$"#, options: .regularExpression) != nil {
+            return "Helper"
+        }
+        if trimmed.isEmpty || trimmed == "·" {
+            return "Helper"
+        }
+        return trimmed
+    }
+
+    /// Produces stable, strictly distinct, privacy-safe display names for a helper list
+    /// without exposing raw internal numeric user IDs. Unique names stay clean; colliding or
+    /// blank names receive deterministic ordinal suffixes (`"Maya Lin (1)"`, `"Helper 1"`, etc.).
+    static func displayHelperNames(for helpers: [LabelReviewProgress.Summary]) -> [String] {
+        let baseNames = helpers.map { displayHelperName($0.label) }
+        var counts: [String: Int] = [:]
+        for name in baseNames {
+            counts[name, default: 0] += 1
+        }
+        var nextOrdinal: [String: Int] = [:]
+        var used = Set<String>()
+        return baseNames.map { name in
+            if (counts[name] ?? 1) == 1 && !used.contains(name) {
+                used.insert(name)
+                return name
+            }
+            var idx = nextOrdinal[name] ?? 1
+            while true {
+                let candidate = name == "Helper" ? "Helper \(idx)" : "\(name) (\(idx))"
+                idx += 1
+                if !used.contains(candidate) {
+                    nextOrdinal[name] = idx
+                    used.insert(candidate)
+                    return candidate
+                }
+            }
+        }
+    }
+
+    static func navigationTitle(owner: Bool, local: Bool) -> String {
+        if local { return "Practice progress" }
+        return owner ? "Helper progress" : "Your progress"
+    }
 }
 
-private struct LabelProgressDetails: View {
+struct LabelProgressDetails: View {
     typealias Summary = LabelReviewProgress.Summary
     let owner: Bool
     let local: Bool
     @ObservedObject var model: LabelProgressModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
-    @State private var confirming: Summary?
+    private struct ConfirmingPayment {
+        let row: Summary
+        let displayName: String
+    }
+
+    @State private var confirming: ConfirmingPayment?
 
     var body: some View {
         NavigationStack {
@@ -371,6 +427,25 @@ private struct LabelProgressDetails: View {
                 }
                 if let data = model.data {
                     if owner, !local {
+                        let ratesMissing = model.sharedPlan != nil && model.sharedPlan?.values == nil
+                        let allHelperEarningsMissing = !data.helpers.isEmpty
+                            && data.helpers.allSatisfy { $0.earningDetail == nil && $0.earnings == nil }
+                        let showUnconfiguredBanner = ratesMissing || allHelperEarningsMissing
+                        if showUnconfiguredBanner {
+                            Section {
+                                Label {
+                                    Text(ratesMissing
+                                         ? "Set rates below to start tracking helper earnings."
+                                         : "Earnings are unavailable right now.")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(DS.textPrimary)
+                                } icon: {
+                                    Image(systemName: "info.circle.fill")
+                                        .foregroundStyle(DS.amber)
+                                }
+                                .accessibilityIdentifier("label-rates-unconfigured-banner")
+                            }
+                        }
                         if let offer = model.sharedPlan {
                             Section("Shared settings") {
                                 LabelPlanForm(values: Binding(
@@ -384,8 +459,9 @@ private struct LabelProgressDetails: View {
                                 .disabled(model.loading || model.recording)
                             }
                         }
-                        ForEach(Array(data.helpers.enumerated()), id: \.offset) { _, row in
-                            helper(row)
+                        let helperNames = LabelProgressPanel.displayHelperNames(for: data.helpers)
+                        ForEach(Array(zip(data.helpers, helperNames).enumerated()), id: \.offset) { _, pair in
+                            helper(pair.0, displayName: pair.1, ratesUnconfigured: showUnconfiguredBanner)
                         }
                     }
                     if !local, !owner, let detail = data.personal.earningDetail {
@@ -420,7 +496,7 @@ private struct LabelProgressDetails: View {
             #if os(iOS)
             .scrollDismissesKeyboard(.immediately)
             #endif
-            .navigationTitle(local ? "Practice progress" : "Your progress")
+            .navigationTitle(LabelProgressPanel.navigationTitle(owner: owner, local: local))
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }.disabled(model.recording || model.hasEdits)
@@ -442,13 +518,13 @@ private struct LabelProgressDetails: View {
             .task { if !model.loading { await model.refresh() } }
             .alert("Record this payment?", isPresented: Binding(
                 get: { confirming != nil }, set: { if !$0 { confirming = nil } }
-            ), presenting: confirming) { row in
-                Button("Record as paid") { Task { await model.recordPaid(row) } }
-                    .disabled(!model.canRecord(row))
+            ), presenting: confirming) { item in
+                Button("Record as paid") { Task { await model.recordPaid(item.row) } }
+                    .disabled(!model.canRecord(item.row))
                 Button("Cancel", role: .cancel) {}
-            } message: { row in
-                if let due = row.payable {
-                    Text("Confirm that you already paid \(row.label) \(due.amountText) outside the app. Today’s estimate stays open. No money moves.")
+            } message: { item in
+                if let due = item.row.payable {
+                    Text("Confirm that you already paid \(item.displayName) \(due.amountText) outside the app. Today’s estimate stays open. No money moves.")
                 }
             }
         }
@@ -560,13 +636,58 @@ private struct LabelProgressDetails: View {
     }
 
     @ViewBuilder
-    private func helper(_ row: Summary) -> some View {
-        Section(row.label) {
+    private func helperStatsRow(_ row: Summary) -> some View {
+        let totalFromKinds = row.earnings?.byKind.reduce(0) { $0 + $1.count } ?? 0
+        let answeredCount = row.earningDetail?.counted ?? (totalFromKinds > 0 ? totalFromKinds : nil)
+        let checksText = row.facts.score ?? "No checks yet"
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Checks right")
+                        .font(.caption2)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                    Text(checksText)
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                }
+                if let answeredCount {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Counted")
+                            .font(.caption2)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                        Text(answeredCount.formatted())
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                    }
+                }
+                if row.pending > 0 {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Pending")
+                            .font(.caption2)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                        Text(row.pending.formatted())
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 2)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func helper(_ row: Summary, displayName: String, ratesUnconfigured: Bool) -> some View {
+        Section(displayName) {
+            helperStatsRow(row)
             if let detail = row.earningDetail {
                 LabelEarningsBreakdown(detail: detail)
             }
             if let due = row.payable, row.settlementId != nil, due.cents > 0 {
-                Button("Record payment of \(due.amountText)") { confirming = row }
+                Button("Record payment of \(due.amountText)") {
+                    confirming = ConfirmingPayment(row: row, displayName: displayName)
+                }
                     .disabled(!model.canRecord(row))
                     .accessibilityIdentifier("label-record-payment")
                 Text(model.hasEdits ? "Save or discard settings first." :
@@ -582,15 +703,17 @@ private struct LabelProgressDetails: View {
                     }
                 }
             }
-            LabelCatchList(row: row, model: model)
+            LabelCatchList(row: row, displayName: displayName, model: model)
             if let earnings = row.earnings {
                 if row.earningDetail != nil {
                     DisclosureGroup("Earnings history") { amounts(earnings, detailed: true) }
                 } else {
                     amounts(earnings)
                 }
-            } else if row.earningDetail == nil {
-                Text("Earnings are unavailable.")
+            } else if row.earningDetail == nil && !ratesUnconfigured {
+                Text("Earnings not available yet.")
+                    .font(.footnote)
+                    .foregroundStyle(DS.textSecondaryReadable)
             }
             DisclosureGroup("How many you got right") { scores(row) }
             DisclosureGroup("What happened after these answers") { effects(row) }
