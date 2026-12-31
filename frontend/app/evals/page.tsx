@@ -197,14 +197,14 @@ export default function EvalsPage() {
       <Chapter id="combining" {...STORY_COPY.combining}>
         <SourcesAccuracyPicture state={forward} />
         <div
-          data-evals-why-combined=""
+          data-evals-how-combined=""
           className="rounded-xl border border-surface-border bg-surface-elevated px-4 py-3 space-y-2 max-w-3xl"
         >
           <h3 className="text-caption-strong text-text-primary">
-            {STORY_COPY.combining.whyMoreAccurateHeading}
+            {STORY_COPY.combining.howWeCombineHeading}
           </h3>
           <p className="text-caption text-text-secondary leading-relaxed">
-            {STORY_COPY.combining.whyMoreAccurateBody}
+            {STORY_COPY.combining.howWeCombineBody}
           </p>
           <details data-evals-methodology-fold="" className="group pt-0.5">
             <summary className="cursor-pointer list-none text-caption font-medium text-accent-brand hover:underline [&::-webkit-details-marker]:hidden inline-flex items-center gap-1">

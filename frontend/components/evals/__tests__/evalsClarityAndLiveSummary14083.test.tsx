@@ -104,12 +104,38 @@ describe("/evals clarity, study separation, cadence softening, and live-summary 
     expect(PROGRAM_ROWS.find((r) => r.id === "at-least-once")?.promise).toBe("Full game and market coverage");
   });
 
-  it("explains why the combined forecast is more accurate with an expandable methodology footnote linking to /calibration", async () => {
+  it("explains how sources are combined without unmeasured superiority claims or venue jargon, with a methodology footnote linking to /calibration", async () => {
     const page = await mountPage();
-    const block = page.querySelector('[data-evals-chapter="combining"] [data-evals-why-combined]');
+    const block = page.querySelector('[data-evals-chapter="combining"] [data-evals-how-combined]');
     expect(block).not.toBeNull();
-    expect(block?.textContent).toContain("Why is our combined forecast more accurate?");
-    expect(block?.textContent).toContain(STORY_COPY.combining.whyMoreAccurateBody);
+    expect(block?.textContent).toContain("How we combine sources into one forecast");
+    expect(block?.textContent).toContain(STORY_COPY.combining.howWeCombineBody);
+
+    const combinedText = [
+      STORY_COPY.combining.howWeCombineHeading,
+      STORY_COPY.combining.howWeCombineBody,
+      STORY_COPY.combining.methodologySummary,
+      STORY_COPY.combining.methodologyBody,
+      block?.textContent ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+
+    for (const banned of [
+      "more accurate",
+      "cancels single-venue blind spots",
+      "blind spots",
+      "odds sites",
+      "combining by track record",
+      "track-record weighting",
+      "single-venue",
+      "venue",
+      "prediction markets",
+      "sportsbooks",
+    ]) {
+      expect(combinedText).not.toContain(banned);
+    }
+
     const fold = block?.querySelector("details[data-evals-methodology-fold]");
     expect(fold).not.toBeNull();
     expect(fold?.hasAttribute("open")).toBe(false);
