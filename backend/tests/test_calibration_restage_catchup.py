@@ -83,6 +83,36 @@ def test_classify_restage_catchup_fails_closed_when_unreadable():
     ) == (False, "cursor_unreadable")
 
 
+def test_classify_restage_catchup_runs_when_served_drift_positive_with_zero_committed():
+    """Recover after timeout cancellation saves (0 committed, served_drift_units >= 1)."""
+    served = [f"u-{i}" for i in range(128)]
+    for age_s in (600, 86_400, 86_401):
+        for served_drift in (1, 128):
+            payload = {
+                "served_units": served,
+                "committed_units": [],
+                "roster_drift_units": 0,
+                "served_drift_units": served_drift,
+                "served_at": NOW - age_s,
+            }
+            assert cmb.classify_futures_restage_catchup(
+                "ok", payload, now_epoch=NOW
+            ) == (True, "served_stale_or_drifted")
+
+    # Fresh bank with both drift counters at 0 remains idle.
+    clean_payload = {
+        "served_units": served,
+        "committed_units": [],
+        "roster_drift_units": 0,
+        "served_drift_units": 0,
+        "served_at": NOW - 600,
+    }
+    assert cmb.classify_futures_restage_catchup("ok", clean_payload, now_epoch=NOW) == (
+        False,
+        "bank_complete",
+    )
+
+
 def test_classify_restage_catchup_refinement_continues_past_old_served_count():
     """128 served units refined to 131 planned units must keep running at 128-130."""
     served = [f"u-{i}" for i in range(128)]
@@ -340,6 +370,77 @@ async def test_rebuild_futures_fails_on_unbanked_or_missing_beat_gauge(monkeypat
     res2 = await pc._rebuild_futures_calibration_bank()
     assert res2["status"] == "failed"
     assert res2["reason"] == "cursor_save_failed"
+
+
+def test_tracked_run_records_failed_cursor_save_as_failure_not_success(monkeypatch):
+    """Enforced verdict keeps failed/skipped/idle out of task success counts."""
+    import app.tasks as tasks_mod
+    from app.utils.task_verdict import COMPLETE, ENFORCED_TASKS, FAILED, UNKNOWN, verdict_for
+
+    assert "rebuild_futures_calibration_bank" in ENFORCED_TASKS
+
+    v_fail = verdict_for(
+        "rebuild_futures_calibration_bank",
+        {"status": "failed", "reason": "cursor_save_failed", "unbanked_completions": 1},
+    )
+    assert v_fail.verdict == FAILED
+    assert v_fail.authoritative is True
+
+    v_skip = verdict_for(
+        "rebuild_futures_calibration_bank",
+        {"status": "skipped", "reason": "cursor_refused:version_mismatch"},
+    )
+    assert v_skip.verdict == UNKNOWN
+    assert v_skip.authoritative is True
+
+    v_idle = verdict_for(
+        "rebuild_futures_calibration_bank",
+        {"status": "idle", "reason": "bank_complete"},
+    )
+    assert v_idle.verdict == UNKNOWN
+    assert v_idle.authoritative is True
+
+    v_ok = verdict_for(
+        "rebuild_futures_calibration_bank",
+        {"status": "ok", "reason": "restage_in_flight", "rebuild_units_this_beat": 2},
+    )
+    assert v_ok.verdict == COMPLETE
+    assert v_ok.authoritative is True
+
+    import app.tasks.redis_state as rs_mod
+
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(rs_mod, "record_task_started", lambda *_a, **_kw: None)
+    monkeypatch.setattr(rs_mod, "record_task_label", lambda *_a, **_kw: None)
+    monkeypatch.setattr(rs_mod, "touch_worker_liveness", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        rs_mod,
+        "record_task_success",
+        lambda name, *_a, **_kw: calls.append(("success", name)),
+    )
+    monkeypatch.setattr(
+        rs_mod,
+        "record_task_failure",
+        lambda name, *_a, **_kw: calls.append(("failure", name)),
+    )
+    monkeypatch.setattr(
+        rs_mod,
+        "record_task_incomplete",
+        lambda name, *_a, **_kw: calls.append(("incomplete", name)),
+    )
+
+    async def _fail_coro():
+        return {"status": "failed", "reason": "cursor_save_failed", "unbanked_completions": 1}
+
+    async def _idle_coro():
+        return {"status": "idle", "reason": "bank_complete"}
+
+    tasks_mod._tracked_run("rebuild_futures_calibration_bank", _fail_coro())
+    tasks_mod._tracked_run("rebuild_futures_calibration_bank", _idle_coro())
+    assert calls == [
+        ("failure", "rebuild_futures_calibration_bank"),
+        ("incomplete", "rebuild_futures_calibration_bank"),
+    ]
 
 
 def test_beat_schedule_wiring_and_disable_switch():

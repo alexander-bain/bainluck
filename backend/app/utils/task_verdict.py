@@ -758,6 +758,9 @@ ENFORCED_TASKS = frozenset({
     "generic_market_history",          # terminal + errors
     # #15963: the same for the tournament charts. Points nobody can read are not "nothing there".
     "futures_chart_series",            # terminal + errors
+    # Quiet-hours staged futures restage catch-up: failed cursor/unit writes
+    # must record FAILED (never legacy unverified success resetting failures).
+    "rebuild_futures_calibration_bank",  # status: failed | skipped | idle | ok
 })
 
 

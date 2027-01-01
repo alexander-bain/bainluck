@@ -3102,6 +3102,7 @@ def classify_futures_restage_catchup(
     committed = payload.get("committed_units")
     planned = payload.get("planned_units")
     drift = payload.get("roster_drift_units")
+    served_drift = payload.get("served_drift_units")
     served_at = payload.get("served_at")
     has_served = isinstance(served, list) and len(served) > 0
     if not has_served:
@@ -3135,7 +3136,18 @@ def classify_futures_restage_catchup(
         and served_at > 0
         and (ref - float(served_at)) <= RESTAGE_FRESH_MAX_AGE_S
     )
-    drift_zero = isinstance(drift, int) and not isinstance(drift, bool) and drift == 0
+    roster_drift_zero = (
+        isinstance(drift, int) and not isinstance(drift, bool) and drift == 0
+    )
+    # Include served_drift_units alongside roster_drift_units so catch-up recovers
+    # after statement-timeout cancellation saves (128 served, 0 committed, served
+    # digests already moved). Legacy cursors without the key remain compatible.
+    served_drift_zero = served_drift is None or (
+        isinstance(served_drift, int)
+        and not isinstance(served_drift, bool)
+        and served_drift == 0
+    )
+    drift_zero = roster_drift_zero and served_drift_zero
     if served_fresh and drift_zero and not committed_set:
         return False, "bank_complete"
     if not served_fresh or not drift_zero:
@@ -3181,4 +3193,8 @@ async def read_futures_restage_catchup_decision(
             payload.get("roster_drift_units"), bool
         ):
             counts["roster_drift_units"] = int(payload["roster_drift_units"])
+        if isinstance(payload.get("served_drift_units"), int) and not isinstance(
+            payload.get("served_drift_units"), bool
+        ):
+            counts["served_drift_units"] = int(payload["served_drift_units"])
     return should_run, reason, counts
