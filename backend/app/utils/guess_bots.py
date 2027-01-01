@@ -8,7 +8,7 @@ betting words, or with a link in it, is left out and the answer stands.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
@@ -16,7 +16,7 @@ import re
 from typing import Any, Optional
 
 from app.services.llm_models import ASTRA_MODEL, GEMINI_MODEL, STRONGEST_MODEL
-from app.utils.guess_daily import is_valid_guess, max_guess
+from app.utils.guess_daily import is_valid_guess, max_guess, points_for
 
 CARDS = 15
 MAX_REASON_CHARS = 160
@@ -162,6 +162,29 @@ def games_for(payload: Any, cards: Sequence[Mapping[str, Any]]) -> dict[str, dic
         ):
             games[bot.key] = {"answers": answers, "reasons": [str(r) for r in reasons]}
     return games
+
+
+def best_score(payload: Any, pack: Any) -> Optional[int]:
+    """The highest score a bot had on that day's cards, or None on a day none played."""
+    cards = pack_cards(pack)
+    if cards is None:
+        return None
+    return max(
+        (
+            sum(points_for(card, answer) for card, answer in zip(cards, game["answers"]))
+            for game in games_for(payload, cards).values()
+        ),
+        default=None,
+    )
+
+
+def record_against(days: Iterable[tuple[int, Any, Any]]) -> Optional[dict[str, int]]:
+    """On how many days a player beat every bot, from each day's score, stored bot games and pack.
+
+    Only a higher score beats a bot, as in the results. A day without bots doesn't count.
+    """
+    beaten = [score > best for score, payload, pack in days if (best := best_score(payload, pack)) is not None]
+    return {"beat_days": sum(beaten), "total_days": len(beaten)} if beaten else None
 
 
 def _usd(value: Any) -> float:

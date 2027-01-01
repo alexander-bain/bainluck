@@ -24,16 +24,31 @@ export type CardOneVersion = (typeof CARD_ONE_VERSIONS)[number];
 
 /**
  * Card 1's words. a: the full question. b: the card's short name for it, eight words at most, large,
- * with the full question small under it. Drawn apart from the four looks above, so every visit counts
- * in both tests. Only a card whose short names fit is in it (`hasShortQuestion`).
+ * with the full question small under it, on a card whose short names fit (`hasShortQuestion`).
+ *
+ * Ended December 31: about as many answered with either, so everyone keeps the full question. No visit
+ * draws it any more. `&words=b` still shows b, for the next idea about card 1's words.
  */
 export const CARD_ONE_WORDS_TEST = "card_one_2";
 export const CARD_ONE_WORDS_VERSIONS = ["a", "b"] as const;
 export type CardOneWordsVersion = (typeof CARD_ONE_WORDS_VERSIONS)[number];
 
-/** The way on from the five-card score. a: ten more to rank. b: card 6's question. c: five more. */
-export const AFTER_FIVE_TEST = "after_five_1";
-export const AFTER_FIVE_VERSIONS = ["a", "b", "c"] as const;
+/**
+ * A visitor's first card, the ad's own question included, after some seconds with no tap
+ * (`useCardOneNudge.ts`). a: as it was. b: the two answers move gently and "Tap your guess" shows.
+ * Drawn apart from the looks above, so a visit counts in each on its own.
+ */
+export const CARD_ONE_NUDGE_TEST = "card_one_3";
+export const CARD_ONE_NUDGE_VERSIONS = ["a", "b"] as const;
+export type CardOneNudgeVersion = (typeof CARD_ONE_NUDGE_VERSIONS)[number];
+
+/**
+ * Where the five-card score shows. a: on a screen of its own, before card 6. b: in a slim bar above
+ * card 6, so the game never stops, and a tap on the bar opens that same screen. `after_five_1` was
+ * three buttons on the screen.
+ */
+export const AFTER_FIVE_TEST = "after_five_2";
+export const AFTER_FIVE_VERSIONS = ["a", "b"] as const;
 export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
 
 /**
@@ -47,7 +62,10 @@ export const RIVALS_VERSIONS = ["a", "b"] as const;
 
 /**
  * Right after an answer that surprised them (`surprise.ts`), on any of the first five cards.
- * a: "Next card" alone, as it was. b: "Ask a friend" beside it. (`share_1` is the score screen's.)
+ * a: "Next card" alone, as it was. b: "Ask a friend" beside it.
+ *
+ * `share_1` was three invitations on the five-card score. It ended December 31 with none of them sent,
+ * and the score screen no longer asks.
  */
 export const SURPRISE_SEND_TEST = "share_2";
 export const SURPRISE_SEND_VERSIONS = ["a", "b"] as const;
@@ -79,13 +97,18 @@ const COUNTED = new Set([
   "surprise",
   "question_share",
   "rival_share",
+  "nudge_due",
+  "card_1_waited",
 ]);
 
-/** Steps that only one test counts, so another test's messages never carry them. */
+/** Steps that only one test counts, so another test's messages never carry them.
+ *  `question_share` is strictly a pre-score send for `share_2` (`guess_versions.py:14-15`). */
 const COUNTED_BY: Record<string, string> = {
   surprise: SURPRISE_SEND_TEST,
   question_share: SURPRISE_SEND_TEST,
   rival_share: OPENER_SEND_TEST,
+  nudge_due: CARD_ONE_NUDGE_TEST,
+  card_1_waited: CARD_ONE_NUDGE_TEST,
 };
 
 interface AdTags {
@@ -104,17 +127,22 @@ interface Drawn {
   tags?: AdTags;
   /** This tab was shown a version by its link, so nothing more of it counts. */
   out?: boolean;
+  /** Not in this test any more that day, and not drawn for it again. What it counted stays counted. */
+  left?: boolean;
 }
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 let drawn: Record<string, Drawn> | null = null;
 const busy = new Set<string>();
+/** The round whose first card was answered since the page loaded. A preview counts nothing, so it can't tell from its counts. */
+let answered: string | null = null;
 
 /** Forget everything, as a new tab does. */
 export function resetVersionsForTests(): void {
   drawn = null;
   busy.clear();
+  answered = null;
 }
 
 function all(): Record<string, Drawn> {
@@ -143,16 +171,16 @@ function keep(): void {
 
 /**
  * `?look=b` on an ad's link shows one version, for a picture or a check. Card 1's words have their
- * own, `&words=b`, so that each look can be seen with both.
+ * own, `&words=b`, so that each look can be seen with both, and so has the nudge, `&nudge=b`.
  */
-function asked(name: "look" | "words"): string | null {
+function asked(name: "look" | "words" | "nudge"): string | null {
   const params = new URLSearchParams(window.location.search);
   return isPaidAdLink(params) ? params.get(name) : null;
 }
 
-const anyAsked = () => asked("look") !== null || asked("words") !== null;
+const anyAsked = () => asked("look") !== null || asked("words") !== null || asked("nudge") !== null;
 
-/** A tab that has used either stops counting for good, also for a version it drew before. */
+/** A tab that has used any of them stops counting for good, also for a version it drew before. */
 function isLooking(): boolean {
   const rows = Object.values(all());
   if (anyAsked() && rows.some((one) => !one.out)) {
@@ -184,23 +212,42 @@ export function drawVersion(test: string, versions: readonly string[], round: st
   keep();
 }
 
+/** Keeps this tab out of a test for the day, whether or not it had drawn a version of it. */
+export function leaveTest(test: string, round: string): void {
+  if (typeof window === "undefined") return;
+  const mine = all();
+  const before = mine[test]?.round === round ? mine[test] : { round, version: "a", owed: [], told: [] };
+  mine[test] = { ...before, left: true };
+  keep();
+}
+
 /** The version to show. Anyone who isn't in the test sees `a`, the screen as it was. */
 export function versionOf<V extends string>(test: string, versions: readonly V[], round: string): V | "a" {
   if (typeof window === "undefined") return "a";
   const mine = all()[test];
-  const version = asked(test === CARD_ONE_WORDS_TEST ? "words" : "look") ?? (mine?.round === round ? mine.version : "a");
+  const name = test === CARD_ONE_WORDS_TEST ? "words" : test === CARD_ONE_NUDGE_TEST ? "nudge" : "look";
+  const version = asked(name) ?? (mine?.round === round ? mine.version : "a");
   return versions.find((one) => one === version) ?? "a";
 }
 
 /** The version this visit drew, if it counts. Null for one that was shown a version by its link. */
 export function countedVersion(test: string, round: string): string | null {
   const mine = all()[test];
-  return mine?.round === round && !mine.out ? mine.version : null;
+  return mine?.round === round && !mine.out && !mine.left ? mine.version : null;
 }
 
 export const cardOneVersion = (round: string): CardOneVersion => versionOf(CARD_ONE_TEST, CARD_ONE_VERSIONS, round);
 export const cardOneWords = (round: string): CardOneWordsVersion =>
   versionOf(CARD_ONE_WORDS_TEST, CARD_ONE_WORDS_VERSIONS, round);
+const counted = (one: Drawn, step: string): boolean => one.told.includes(step) || one.owed.includes(step);
+
+/** Null for anyone who isn't in the test, and once this visit has answered its first card. */
+export function cardOneNudge(round: string): CardOneNudgeVersion | null {
+  if (typeof window === "undefined") return null;
+  const mine = all()[CARD_ONE_NUDGE_TEST];
+  if (mine?.round !== round || mine.left || answered === round || counted(mine, "card_1")) return null;
+  return versionOf(CARD_ONE_NUDGE_TEST, CARD_ONE_NUDGE_VERSIONS, round);
+}
 export const surpriseSendVersion = (round: string): SurpriseSendVersion =>
   versionOf(SURPRISE_SEND_TEST, SURPRISE_SEND_VERSIONS, round);
 export const openerSendVersion = (round: string): OpenerSendVersion =>
@@ -213,6 +260,7 @@ export const afterFiveVersion = (round: string): AfterFiveVersion => versionOf(A
  * own landing in the same row.
  */
 export function countVersionStep(step: string, round: string, tags: AdTags): void {
+  if (step === "card_1") answered = round;
   // Nothing drawn or picked up: not an ad visitor's game, so the tab's storage isn't touched.
   if (drawn === null || !COUNTED.has(step) || isLooking()) return;
   const only = COUNTED_BY[step];
@@ -222,12 +270,18 @@ export function countVersionStep(step: string, round: string, tags: AdTags): voi
     utm_content: tags.utm_content,
   };
   for (const [test, one] of rows) {
-    if (one.owed.includes(step) || one.told.includes(step)) continue;
+    if (one.left || counted(one, step)) continue;
+    // `share_2.question_share` is strictly a pre-score send (`guess_versions.py:14-15`).
+    if (test === SURPRISE_SEND_TEST && step === "question_share" && counted(one, "card_15_finish")) continue;
     one.tags ??= first;
     one.owed.push(step);
     keep();
     tell(test, one);
   }
+  // Answered after the nudge's wait, in either version. Set against `nudge_due`, it is the share of the
+  // people who were still there that answered; `card_1` also holds those who answered in time.
+  const nudge = all()[CARD_ONE_NUDGE_TEST];
+  if (step === "card_1" && nudge?.round === round && counted(nudge, "nudge_due")) countVersionStep("card_1_waited", round, tags);
 }
 
 function tell(test: string, one: Drawn): void {

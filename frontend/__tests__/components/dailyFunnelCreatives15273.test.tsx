@@ -229,6 +229,19 @@ describe("#15273: the Daily funnel, ad by ad", () => {
     );
   });
 
+  it("says the friend link ended, in place of a share nobody could have had", async () => {
+    const ended = ad("ad_new", [80, 60, 40, 20, 20, 20, 20, 20, null]);
+    ended.transitions[7] = { ...ended.transitions[7], ended_on: "2026-12-31" };
+    const before = ad("ad_before", [80, 60, 40, 20, 20, 20, 20, 20, 5]);
+    before.transitions[7] = { ...before.transitions[7], ended_on: "2026-12-31" };
+    await card({ data: data({ creatives: [ended, before] }) });
+    const link = (block: HTMLElement) => block.querySelector<HTMLElement>('[data-testid="daily-funnel-creative-step-five_card_share"]');
+    const [first, second] = all("daily-funnel-creative");
+    expect(link(first)?.textContent).toBe("Friend link—Ended Dec 31");
+    expect(link(second)?.textContent).toBe("Friend link25.0%5 of 20");
+    expect(link(second)?.title).toBe("Friend link, out of Score, before it ended on Dec 31");
+  });
+
   it("says which of an ad's days are from the older flow", async () => {
     await card({
       data: data({
@@ -555,7 +568,7 @@ describe("#15273: the Daily funnel, ad by ad", () => {
     expect(daysSince("2026-12-29", "2027-01-27")).toBe(DAILY_FUNNEL_MAX_DAYS);
     expect(daysSince("2026-12-29", "2027-01-28")).toBeNull();
     expect(daysSince("not a day", "2027-01-01")).toBeNull();
-    expect(PAID_FLOW_SINCE).toBe("2026-12-30");
+    expect(PAID_FLOW_SINCE).toBe("2027-01-01");
   });
 
   it("reads today in Pacific Time", () => {

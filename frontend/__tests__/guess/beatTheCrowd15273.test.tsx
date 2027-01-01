@@ -9,13 +9,14 @@ jest.mock("@/hooks", () => ({
 }));
 
 import GuessPageClient from "@/app/guess/GuessPageClient";
+import { BOTS_RECORD_STORE } from "@/lib/guess/bots";
 import { addToCrowd, crowdAverageLine, crowdVerdict, CROWD_SENT_KEY, loadCrowd, rightOfFirstTen } from "@/lib/guess/crowd";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
-import { resetVersionsForTests, RIVALS_TEST } from "@/lib/guess/versions";
+import { AFTER_FIVE_TEST, resetVersionsForTests, RIVALS_TEST, VERSIONS_STORE } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -87,6 +88,11 @@ describe("#15273: the crowd is the rival after card 10", () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     resetVersionsForTests();
+    // The five-card score on its own screen. `afterFiveVersions15273` has the bar above card 6.
+    window.sessionStorage.setItem(
+      VERSIONS_STORE,
+      JSON.stringify({ [AFTER_FIVE_TEST]: { round: DAY, version: "a", owed: [], told: [] } }),
+    );
     resetDailyFunnelAttributionForTests();
     saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
@@ -193,6 +199,51 @@ describe("#15273: the crowd is the rival after card 10", () => {
     expect(saved).toHaveLength(1);
   });
 
+  test("a finished game still has the bots in a new tab", async () => {
+    bots = [{ key: "fable", name: "Fable", answers: PACK.cards.map((card) => fullGuess(card)), reasons: PACK.cards.map(() => "") }];
+    jest.spyOn(Math, "random").mockReturnValue(0.9);
+    await open(AD);
+    await playFive();
+    await click("round-button");
+    await playFive();
+    await click("round-button");
+    for (let i = 0; i < 5; i++) {
+      await click("lock-button");
+      await click("next-button");
+    }
+    await settle(() => saved.length > 0 && find("bots-headline") !== null);
+    expect(text("bots-headline")).toBe("Fable beat you today.");
+
+    // This browser's own storage stays, and the version went with the old tab.
+    const address = `${window.location.pathname}${window.location.search}`;
+    await act(async () => root?.unmount());
+    window.sessionStorage.clear();
+    resetVersionsForTests();
+    await open(address);
+    await settle(() => find("bots-headline") !== null);
+    expect(text("bots-headline")).toBe("Fable beat you today.");
+    expect(window.localStorage.getItem(BOTS_RECORD_STORE)).toBeNull();
+  }, 15_000);
+
+  test.each([
+    ["1", "Fable beat you today."],
+    [null, null],
+  ])("an ordinary visit has the bots in its results only where a record is kept: %s", async (kept, headline) => {
+    bots = [{ key: "fable", name: "Fable", answers: PACK.cards.map((card) => fullGuess(card)), reasons: PACK.cards.map(() => "") }];
+    if (kept) window.localStorage.setItem(BOTS_RECORD_STORE, kept);
+    await open("/guess?from=start");
+    for (let i = 0; i < 15; i++) {
+      if (find("tap-0")) await click("tap-0");
+      if (find("lock-button")) await click("lock-button");
+      await click("next-button");
+      if (find("round-button")) await click("round-button");
+    }
+    await settle(() => find("winner") !== null && (kept === null || find("bots-headline") !== null));
+    expect(find("winner")).not.toBeNull();
+    expect(text("bots-headline")).toBe(headline);
+    expect(calls("/api/guess/bots").length > 0).toBe(kept !== null);
+  });
+
   test("version a sees no crowd and still adds to it", async () => {
     jest.spyOn(Math, "random").mockReturnValue(0);
     await open(AD);
@@ -247,7 +298,8 @@ describe("#15273: the crowd is the rival after card 10", () => {
   test.each(["look", "words"])("a tab opened with ?%s adds nothing, and a real game after it counts", async (name) => {
     await open(`${AD}&${name}=b`);
     await playFive();
-    await click("round-button");
+    // `look=b` also shows the bar, which has no stop after card 5.
+    if (find("round-button")) await click("round-button");
     await playFive();
     expect(sent()).toEqual([]);
     expect(window.localStorage.getItem(CROWD_SENT_KEY)).toBeNull();
