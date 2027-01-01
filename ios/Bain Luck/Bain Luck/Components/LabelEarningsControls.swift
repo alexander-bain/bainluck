@@ -107,63 +107,124 @@ struct LabelPlanForm: View {
     let changed: Bool
     let discard: () -> Void
     let save: () -> Void
-    @State private var expanded = false
+    @State private var expanded: Bool
     @State private var confirming = false
     @FocusState private var editing: Bool
     @Environment(\.scenePhase) private var phase
 
+    init(
+        values: Binding<LabelPlan>,
+        kinds: [LabelPlanOffer.Kind],
+        configured: Bool,
+        changed: Bool,
+        initiallyExpanded: Bool = false,
+        discard: @escaping () -> Void,
+        save: @escaping () -> Void
+    ) {
+        _values = values
+        self.kinds = kinds
+        self.configured = configured
+        self.changed = changed
+        self.discard = discard
+        self.save = save
+        _expanded = State(initialValue: initiallyExpanded)
+    }
+
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            Text("The same settings apply to every helper. Each saved answer counts once. Skips and practice don’t count.")
-                .font(.footnote)
-            heading("Rate per answer in USD")
-            ForEach(kinds) { kind in
-                field(kind.label, text: Binding(
-                    get: { values.rates[kind.key] ?? "" },
-                    set: { values.rates[kind.key] = $0.isEmpty ? nil : $0 }
+        let validationError = values.validationMessage(for: kinds)
+        VStack(alignment: .leading, spacing: 8) {
+            DisclosureGroup(isExpanded: $expanded) {
+                Text("The same settings apply to every helper. Each saved answer counts once. Skips and practice don’t count.")
+                    .font(.footnote)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                heading("Rate per answer in USD")
+                ForEach(kinds) { kind in
+                    field(kind.label, placeholder: "0.05", currencyPrefix: true, text: Binding(
+                        get: { values.rates[kind.key] ?? "" },
+                        set: { values.rates[kind.key] = $0.isEmpty ? nil : $0 }
+                    ))
+                }
+                heading("Daily limit and catches")
+                field("Daily limit (optional)", placeholder: "25.00", currencyPrefix: true, text: Binding(
+                    get: { values.dailyCap ?? "" },
+                    set: { values.dailyCap = $0.isEmpty ? nil : $0 }
                 ))
-            }
-            heading("Daily limit and catches")
-            field("Daily limit in USD (optional)", text: Binding(
-                get: { values.dailyCap ?? "" },
-                set: { values.dailyCap = $0.isEmpty ? nil : $0 }
-            ))
-            Text("Leave the limit blank for no limit. Later answers are saved without pay once the limit is reached.")
-                .font(.footnote).foregroundStyle(DS.textSecondaryReadable)
-            field("Bonus for a good catch in USD", text: $values.catchBonus)
-            Text("Approved notes earn this bonus outside the limit.").font(.footnote).foregroundStyle(DS.textSecondaryReadable)
-            heading("Recent fact checks")
-            field("Checks before accuracy affects pay", text: $values.minimumChecks)
-            field("Recent checks to use", text: $values.recentChecks)
-            field("Score for no pay (%)", text: $values.zeroPercent)
-            field("Score for full pay (%)", text: $values.fullPercent)
-            Text("The full rate applies until there are enough checks. Only facts affect pay. Each day closes at midnight Pacific.")
-                .font(.footnote).foregroundStyle(DS.textSecondaryReadable)
-            heading("When to start")
-            field("Start day in Pacific time", text: $values.startDay, date: true)
-            Text("Use YYYY-MM-DD. Changes only apply to future answers.")
-                .font(.footnote).foregroundStyle(DS.textSecondaryReadable)
-            if changed, let message = values.validationMessage(for: kinds) {
-                Label(message, systemImage: "info.circle").font(.footnote)
-            }
-            Button("Save for everyone") {
-                editing = false
-                confirming = true
-            }
-            .disabled(!changed || values.validationMessage(for: kinds) != nil)
-            .accessibilityIdentifier("label-plan-save")
-            if changed {
-                Button("Discard changes", role: .destructive) {
+                Text("Leave the limit blank for no limit. Later answers are saved without pay once the limit is reached.")
+                    .font(.footnote).foregroundStyle(DS.textSecondaryReadable)
+                field("Bonus for a good catch", placeholder: "0.25", currencyPrefix: true, text: $values.catchBonus)
+                Text("Approved notes earn this bonus outside the limit.").font(.footnote).foregroundStyle(DS.textSecondaryReadable)
+                heading("Recent fact checks")
+                field("Checks before accuracy affects pay", placeholder: "10", text: $values.minimumChecks)
+                field("Recent checks to use", placeholder: "20", text: $values.recentChecks)
+                field("Score for no pay", placeholder: "50", unitSuffix: "%", text: $values.zeroPercent)
+                field("Score for full pay", placeholder: "85", unitSuffix: "%", text: $values.fullPercent)
+                Text("The full rate applies until there are enough checks. Only facts affect pay. Each day closes at midnight Pacific.")
+                    .font(.footnote).foregroundStyle(DS.textSecondaryReadable)
+                heading("When to start")
+                field("Start day in Pacific time", placeholder: "YYYY-MM-DD", text: $values.startDay, date: true)
+                Text("Use YYYY-MM-DD. Changes only apply to future answers.")
+                    .font(.footnote).foregroundStyle(DS.textSecondaryReadable)
+                if changed, let message = validationError {
+                    Label(message, systemImage: "info.circle").font(.footnote)
+                }
+                Button {
                     editing = false
-                    discard()
+                    confirming = true
+                } label: {
+                    Text("Save for everyone")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!changed || validationError != nil)
+                .padding(.top, 6)
+                .accessibilityIdentifier("label-plan-save")
+                if changed {
+                    Button("Discard changes", role: .destructive) {
+                        editing = false
+                        discard()
+                    }
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(configured ? "Earnings settings" : "Set rates for everyone", systemImage: "slider.horizontal.3")
+                        .font(.headline)
+                    Text(changed ? "Unsaved changes" : configured ? "Shared by all helpers" : "Earnings start only after setup.")
+                        .font(.caption).foregroundStyle(DS.textSecondaryReadable)
                 }
             }
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Label(configured ? "Earnings settings" : "Set rates for everyone", systemImage: "slider.horizontal.3")
-                    .font(.headline)
-                Text(changed ? "Unsaved changes" : configured ? "Shared by all helpers" : "Earnings start only after setup.")
-                    .font(.caption).foregroundStyle(DS.textSecondaryReadable)
+
+            if !expanded && changed {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let message = validationError {
+                        Label(message, systemImage: "info.circle")
+                            .font(.caption)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                    }
+                    HStack(spacing: 8) {
+                        Button {
+                            editing = false
+                            confirming = true
+                        } label: {
+                            Text("Save")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(validationError != nil)
+                        .accessibilityIdentifier("label-plan-collapsed-save")
+
+                        Button("Discard", role: .destructive) {
+                            editing = false
+                            discard()
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("label-plan-collapsed-discard")
+                    }
+                }
+                .padding(.top, 2)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("label-plan-collapsed-actions")
             }
         }
         .privacySensitive()
@@ -181,29 +242,54 @@ struct LabelPlanForm: View {
         Text(title).font(.subheadline.bold()).padding(.top, 8)
     }
 
-    private func field(_ title: String, text: Binding<String>, date: Bool = false) -> some View {
+    private func field(
+        _ title: String,
+        placeholder: String,
+        currencyPrefix: Bool = false,
+        unitSuffix: String? = nil,
+        text: Binding<String>,
+        date: Bool = false
+    ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.subheadline.weight(.medium))
-            TextField(title, text: text)
-                .textFieldStyle(.roundedBorder)
-                .autocorrectionDisabled()
-                .focused($editing)
-                #if os(iOS)
-                .keyboardType(date ? .numbersAndPunctuation : .decimalPad)
-                #endif
-                .accessibilityLabel(title)
+            HStack(spacing: 6) {
+                if currencyPrefix {
+                    Text("$")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
+                TextField(placeholder, text: text)
+                    .monospacedDigit()
+                    .autocorrectionDisabled()
+                    .focused($editing)
+                    #if os(iOS)
+                    .keyboardType(date ? .numbersAndPunctuation : .decimalPad)
+                    #endif
+                    .accessibilityLabel(title)
+                if let unitSuffix {
+                    Text(unitSuffix)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.pageBackground, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.barTrack.opacity(0.65), lineWidth: 1))
         }
     }
 }
 
 struct LabelCatchList: View {
     let row: LabelReviewProgress.Summary
+    var displayName: String? = nil
     @ObservedObject var model: LabelProgressModel
     @State private var confirming: LabelCatch?
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         let pending = (row.catches ?? []).filter { $0.reviewHeading != nil }
+        let resolvedName = displayName ?? LabelProgressPanel.displayHelperName(row.label)
         if !pending.isEmpty {
             DisclosureGroup("Notes to review (\(pending.count))") {
                 ForEach(Array(pending.enumerated()), id: \.offset) { _, item in
@@ -226,7 +312,7 @@ struct LabelCatchList: View {
                 Button("Approve catch") { Task { await model.markCatch(item, for: row) } }
                     .disabled(!model.canConfirm(item, for: row))
                 Button("Cancel", role: .cancel) {}
-            } message: { _ in Text("This adds a bonus for \(row.label) today, outside the daily limit.") }
+            } message: { _ in Text("This adds a bonus for \(resolvedName) today, outside the daily limit.") }
             .onChange(of: phase) { _, next in if next != .active { confirming = nil } }
         }
     }

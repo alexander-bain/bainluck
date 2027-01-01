@@ -777,7 +777,7 @@
             ],
             "prompt": "Japan releases new UFO files in 2026",
             "short": "Japan’s UFO files",
-            "context": "The year has about a month left.",
+            "context": "A release in January comes too late.",
             "source": {
               "market_id": 20887550,
               "outcome_name": "Yes"
@@ -815,7 +815,7 @@
             ],
             "prompt": "The US confirms that aliens exist before 2027",
             "short": "The US confirms aliens",
-            "context": "The year has about a month left.",
+            "context": "A January announcement comes too late.",
             "roastHigh": "{n} said {g}%. {n} {has} seen something in the backyard.",
             "roastLow": "{n} said {g}%. {n} {is} right that nobody is landing this month.",
             "source": {
@@ -962,7 +962,7 @@
             ],
             "prompt": "Netflix releases a series made entirely by AI before 2027",
             "short": "An all-AI series on Netflix",
-            "context": "Entirely means every picture and every voice. The year has about a month left.",
+            "context": "Entirely means every picture and every voice.",
             "source": {
               "market_id": 109441,
               "outcome_name": "Netflix"
@@ -1308,7 +1308,7 @@
             ],
             "prompt": "Jake Paul announces a run for public office in 2026",
             "short": "Jake Paul runs for office",
-            "context": "The year has about a month left.",
+            "context": "An announcement in January comes too late.",
             "roastHigh": "{n} said {g}%. {n} {has} a campaign sign in the yard already.",
             "roastLow": "{n} said {g}%. {n} {is} right that a month is not long.",
             "source": {
@@ -1623,7 +1623,7 @@
             ],
             "prompt": "Megan Thee Stallion releases a new album before the year ends",
             "short": "A new Megan Thee Stallion album",
-            "context": "Her last album came out in 2024. The year has about a month left.",
+            "context": "Her last album came out in 2024.",
             "roastHigh": "{n} said {g}%. {n} {has} already cleared the playlist for it.",
             "roastLow": "{n} said {g}%. {n} think{s} December is for Christmas music only.",
             "source": {
@@ -2780,7 +2780,7 @@
             ],
             "prompt": "Katy Perry and Justin Trudeau get engaged before the year ends",
             "short": "Katy Perry and Trudeau engaged",
-            "context": "The year has about a month left.",
+            "context": "An engagement in January comes too late.",
             "source": {
               "market_id": 113658,
               "outcome_name": "Yes"
@@ -3019,7 +3019,7 @@
             ],
             "prompt": "No earthquake reaches magnitude 8 in 2026",
             "short": "No magnitude 8 this year",
-            "context": "The last earthquake that big was off Russia in July 2025. The year has about a month left.",
+            "context": "The last earthquake that big was off Russia in July 2025.",
             "source": {
               "market_id": 59153600,
               "outcome_name": "7.9 or below"
@@ -4489,7 +4489,7 @@
             ],
             "prompt": "The 49ers finish this season as the NFC’s No. 1 seed",
             "short": "49ers get the NFC’s top seed",
-            "context": "San Francisco is 11-1 with five games left. Chicago is one game back. The top seed skips a playoff round.",
+            "context": "The top seed skips a playoff round.",
             "source": {
               "market_id": 52755859,
               "outcome_name": "San Francisco"

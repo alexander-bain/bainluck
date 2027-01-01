@@ -33,6 +33,7 @@ from app.models.models import (
     GuessUserAnswer,
     GuessUserGame,
 )
+from app.services.guess_markets import daily_card_markets, markets_behind
 from app.services.probability_radar_service import MAX_ANSWERS, RadarUnavailable
 from app.utils import play_chances as chances
 from app.utils.futures_liveness import ENTITY_LINKS_METADATA_KEY
@@ -108,22 +109,6 @@ def _card(
     return chances.Card(card_id, sort, (chances.topic_subject(topic), *about))
 
 
-def _market_ids(snapshot: Any) -> dict[str, list[int]]:
-    """The markets behind each card of a Daily, from what it was made from."""
-    markets: dict[str, list[int]] = {}
-    for row in snapshot if isinstance(snapshot, list) else ():
-        if not isinstance(row, Mapping) or row.get("_writer_meta"):
-            continue
-        card, market = row.get("card_id"), row.get("market_id")
-        if (
-            isinstance(card, str)
-            and isinstance(market, int)
-            and not isinstance(market, bool)
-        ):
-            markets.setdefault(card, []).append(market)
-    return markets
-
-
 async def daily_cards(db: AsyncSession, day: date) -> list[chances.Card]:
     """The cards of a Daily that is out. One that is still to come is not given away."""
     row = None
@@ -138,7 +123,7 @@ async def daily_cards(db: AsyncSession, day: date) -> list[chances.Card]:
     if row is None:
         raise NoSuchGame("No Daily for that day.")
     pack, snapshot = row
-    markets = _market_ids(snapshot)
+    markets = daily_card_markets(snapshot)
     names = await _names(db, (m for found in markets.values() for m in found))
     return [
         _card(
@@ -205,34 +190,6 @@ async def dealt_cards(db: AsyncSession, card_ids: Sequence[str]) -> list[chances
 # ── Past guesses ────────────────────────────────────────────────────────────
 
 
-async def _markets_of(db: AsyncSession, rows: Sequence[Any]) -> list[tuple[int, ...]]:
-    """The markets behind each saved answer, however the game it came from kept them."""
-    cards = {n for row in rows if (n := bank_card_number(row.card_id)) is not None}
-    targets = await bank_card_targets(db, cards)
-    days = sorted({row.day_pt for row in rows if row.game_kind == "daily"})
-    daily: dict[date, dict[str, list[int]]] = {}
-    if days:
-        editions = (
-            await db.execute(
-                select(
-                    GuessDailyEdition.day_pt, GuessDailyEdition.source_snapshot
-                ).where(GuessDailyEdition.day_pt.in_(days))
-            )
-        ).all()
-        daily = {day: _market_ids(snapshot) for day, snapshot in editions}
-    found: list[tuple[int, ...]] = []
-    for row in rows:
-        number = bank_card_number(row.card_id)
-        if number is not None:
-            market = targets.get(number, (None, None))[0]
-            found.append((market,) if market is not None else ())
-        elif row.game_kind == "daily":
-            found.append(tuple(daily.get(row.day_pt, {}).get(row.card_id, ())))
-        else:
-            found.append((row.market_id,) if row.market_id else ())
-    return found
-
-
 async def past_guesses(
     db: AsyncSession,
     user_id: int,
@@ -281,7 +238,9 @@ async def past_guesses(
     }
     named: list[set[int]] = [set() for _ in rows]
     if wanted:
-        markets = await _markets_of(db, rows[:MAX_LINKED_ANSWERS])
+        markets = await markets_behind(
+            db, [row._mapping for row in rows[:MAX_LINKED_ANSWERS]]
+        )
         linked = await _linked_ids(db, (m for found in markets for m in found))
         for index, found in enumerate(markets):
             named[index] = {i for market in found for i in linked.get(market, ())}

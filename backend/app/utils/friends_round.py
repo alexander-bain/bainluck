@@ -22,7 +22,7 @@ import random
 import re
 import unicodedata
 from collections.abc import Collection, Iterable, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from hashlib import sha256
 from itertools import combinations
@@ -84,6 +84,10 @@ class PoolCard:
 
     card: Card
     leg: CardLeg
+    #: What the radar tells a person about it (#16662): the niches it is in, who it
+    #: names and how far each option moved in a day. Kept apart from ``card``, which is
+    #: saved and sent before a guess, when a move would give the number away.
+    about: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def market_id(self) -> int:

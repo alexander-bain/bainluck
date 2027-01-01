@@ -18,7 +18,6 @@ import {
   CARD_ONE_TEST,
   CARD_ONE_VERSIONS,
   CARD_ONE_WORDS_TEST,
-  CARD_ONE_WORDS_VERSIONS,
   cardOneVersion,
   cardOneWords,
   countVersionStep,
@@ -219,12 +218,6 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
       await act(settle);
     }
   }
-  /** A tab that already drew card 1's usual words, so a test of the look sees only the look. */
-  const usualWords = () =>
-    window.sessionStorage.setItem(
-      VERSIONS_STORE,
-      JSON.stringify({ [CARD_ONE_WORDS_TEST]: { round: DAY, version: "a", owed: [], told: [] } }),
-    );
   const tap = async (place: number) => act(async () => find(`tap-${place}`)?.click());
 
   beforeEach(() => {
@@ -277,7 +270,6 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
   });
 
   it("c is the ad's split screen, where each half is an answer", async () => {
-    usualWords();
     draw(0.6);
     await open(`/guess${AD}`);
     expect(find("ad-visitor-identity")).not.toBeNull();
@@ -303,7 +295,6 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
   });
 
   it("d is the split screen with the ad's clover to beat on it", async () => {
-    usualWords();
     draw(0.9);
     await open(`/guess${AD}`);
     expect(find("ad-visitor-identity")).not.toBeNull();
@@ -323,7 +314,6 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
     for (const [roll, version] of [[0, "a"], [0.4, "b"], [0.6, "c"], [0.9, "d"]] as const) {
       window.localStorage.clear();
       window.sessionStorage.clear();
-      usualWords();
       resetVersionsForTests();
       resetDailyFunnelAttributionForTests();
       jest.mocked(globalThis.fetch).mockClear();
@@ -408,10 +398,9 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
       expect(hasShortQuestion({ ...PIE, options: [PIE.options[0], { ...PIE.options[1], short: PIE.options[1].label }] })).toBe(false);
     });
 
-    it("stands large above the full question, which stays on the screen, and is counted in its own test", async () => {
+    it("stands large above the full question, which stays on the screen", async () => {
       PACK = opensOn(KITES, "words");
-      draw(0.6);
-      await open(`/guess${AD}`);
+      await open(`/guess${AD}&look=c&words=b`);
       expect(find("card-one-split")).not.toBeNull();
       expect(find("prompt")?.textContent).toBe(KITES.short);
       expect(find("full-words")?.textContent).toBe(`${KITES.prompt}. Tap one.`);
@@ -421,8 +410,7 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
       expect(find("prompt")?.textContent).toBe(KITES.prompt);
       expect(find("full-words")).toBeNull();
       expect(loadGame(PACK)?.here[0].guesses[0]).toBe(1);
-      expect(sent(CARD_ONE_WORDS_TEST).map((message) => [message.version, ...message.steps])).toEqual([["b", "landing"], ["b", "card_1"]]);
-      expect(sent().map((message) => [message.version, ...message.steps])).toEqual([["c", "landing"], ["c", "card_1"]]);
+      expect(sentByAll()).toEqual([]);
     });
 
     it("names each of two answers in short, with its full words under it, on every look", async () => {
@@ -452,37 +440,21 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
       expect(sentByAll()).toEqual([]);
     });
 
-    it("leaves half the ad visitors, and everyone else, on the full question", async () => {
+    it("is drawn for nobody now, and shown to nobody who didn't come from an ad", async () => {
       PACK = opensOn(KITES, "words");
-      draw(0.4);
+      draw(0.9);
       await open(`/guess${AD}`);
-      expect(find("prompt")?.textContent).toBe(KITES.prompt);
+      expect(find("prompt")?.textContent).toBe(`${KITES.prompt}. Tap one.`);
       expect(find("full-words")).toBeNull();
-      expect(sent(CARD_ONE_WORDS_TEST).map((message) => [message.version, ...message.steps])).toEqual([["a", "landing"]]);
+      expect(sent()).toHaveLength(1);
+      expect(sent(CARD_ONE_WORDS_TEST)).toEqual([]);
       await act(async () => root?.unmount());
       window.localStorage.clear();
       window.sessionStorage.clear();
       resetVersionsForTests();
-      draw(0.9);
       await open("/guess?from=start&words=b");
       expect(find("full-words")).toBeNull();
       expect(cardOneWords(DAY)).toBe("a");
-    });
-
-    it("isn't tested on a day whose first card has no short name that fits", async () => {
-      PACK = opensOn({ ...KITES, short: KITES.prompt }, "wordsn");
-      draw(0.9);
-      await open(`/guess${AD}`);
-      expect(find("prompt")?.textContent).toBe(`${KITES.prompt}. Tap one.`);
-      expect(sent()).toHaveLength(1);
-      expect(sent(CARD_ONE_WORDS_TEST)).toEqual([]);
-    });
-
-    it("draws apart from the look", () => {
-      jest.spyOn(Math, "random").mockReturnValueOnce(0.9).mockReturnValueOnce(0);
-      drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, DAY);
-      drawVersion(CARD_ONE_WORDS_TEST, CARD_ONE_WORDS_VERSIONS, DAY);
-      expect([cardOneVersion(DAY), cardOneWords(DAY)]).toEqual(["d", "a"]);
     });
   });
 });
