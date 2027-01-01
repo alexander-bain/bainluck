@@ -1,0 +1,1099 @@
+{
+  "base_url": "https://api.bainluck.com",
+  "date": "2027-01-01",
+  "generated_at": "2027-01-01T17:21:35.790230+00:00",
+  "http_errors": [],
+  "http_errors_count": 0,
+  "list_vs_page": {
+    "disagreements": [
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:23:30+00:00",
+          "fetched_at": "2027-01-01T17:23:31.122053+00:00",
+          "reading_age_seconds": 3.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:23:26.602911+00:00",
+          "summary": "copy 0s (fresh), read 3s"
+        },
+        "detail_value": 63,
+        "event_id": 15366710,
+        "fetch_gap_seconds": 3.1,
+        "field": "headline_percent",
+        "matchup": "Bandirma Bordo @ Korfez Basket",
+        "sport_key": "basketball_other",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 6.2,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2027-01-01T17:23:20.800000+00:00",
+          "fetched_at": "2027-01-01T17:23:27.990079+00:00",
+          "reading_age_seconds": 20.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2027-01-01T17:23:06.550015+00:00",
+          "summary": "copy 6s (page_base_hit), read 20s"
+        },
+        "surface_value": 60
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:23:30+00:00",
+          "fetched_at": "2027-01-01T17:23:31.122053+00:00",
+          "reading_age_seconds": 3.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:23:26.602911+00:00",
+          "summary": "copy 0s (fresh), read 3s"
+        },
+        "detail_value": 63,
+        "event_id": 15366710,
+        "fetch_gap_seconds": 3.1,
+        "field": "source.polymarket",
+        "matchup": "Bandirma Bordo @ Korfez Basket",
+        "sport_key": "basketball_other",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 6.2,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2027-01-01T17:23:20.800000+00:00",
+          "fetched_at": "2027-01-01T17:23:27.990079+00:00",
+          "reading_age_seconds": 20.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2027-01-01T17:23:06.550015+00:00",
+          "summary": "copy 6s (page_base_hit), read 20s"
+        },
+        "surface_value": 60
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.3,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:24:10.700000+00:00",
+          "fetched_at": "2027-01-01T17:24:17.883874+00:00",
+          "reading_age_seconds": 93.9,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:22:43.079051+00:00",
+          "summary": "copy 6s (cached), read 94s"
+        },
+        "detail_value": [
+          "betting",
+          "polymarket"
+        ],
+        "event_id": 15367153,
+        "fetch_gap_seconds": 3.5,
+        "field": "source_keys",
+        "matchup": "Canisius Golden Griffins @ Marist Red Foxes",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/leagues/basketball_ncaab",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 128.4,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2027-01-01T17:22:04.600000+00:00",
+          "fetched_at": "2027-01-01T17:24:14.421274+00:00",
+          "reading_age_seconds": 146.6,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2027-01-01T17:21:46.406844+00:00",
+          "summary": "copy 2.1m, read 2.4m"
+        },
+        "surface_value": [
+          "betting"
+        ]
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 21.3,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:26:16.700000+00:00",
+          "fetched_at": "2027-01-01T17:26:38.289034+00:00",
+          "reading_age_seconds": 63.1,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:25:34.943810+00:00",
+          "summary": "copy 21s (cached), read 63s"
+        },
+        "detail_value": 40,
+        "event_id": 15363743,
+        "fetch_gap_seconds": 3.6,
+        "field": "headline_percent",
+        "matchup": "Manhattan Jaspers @ Merrimack College Warriors",
+        "sport_key": "basketball_wncaab",
+        "surface": "GET /api/leagues/basketball_wncaab",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 262.2,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2027-01-01T17:22:11.800000+00:00",
+          "fetched_at": "2027-01-01T17:26:34.732785+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 4.4m, read ?"
+        },
+        "surface_value": 39
+      }
+    ],
+    "disagreements_at_different_ages_count": 0,
+    "disagreements_count": 4,
+    "games_selected": 60,
+    "games_verified": 60,
+    "live_tick_drifts": [
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.5,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:23:09.500000+00:00",
+          "fetched_at": "2027-01-01T17:23:16.685476+00:00",
+          "reading_age_seconds": 9.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:23:06.550015+00:00",
+          "summary": "copy 6s (cached), read 9s"
+        },
+        "event_id": 15366710,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:23:09+00:00",
+              "fetched_at": "2027-01-01T17:23:09.814420+00:00",
+              "reading_age_seconds": 2.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:23:06.550015+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 60,
+            "event_id": 15366710,
+            "fetch_gap_seconds": 36.0,
+            "field": "headline_percent",
+            "matchup": "Bandirma Bordo @ Korfez Basket",
+            "sport_key": "basketball_other",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2027-01-01T17:22:33.860144+00:00",
+              "reading_age_seconds": 5.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:22:26.437797+00:00",
+              "summary": "copy ? (miss), read 6s"
+            },
+            "surface_value": 57
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:23:09+00:00",
+              "fetched_at": "2027-01-01T17:23:09.814420+00:00",
+              "reading_age_seconds": 2.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:23:06.550015+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 60,
+            "event_id": 15366710,
+            "fetch_gap_seconds": 36.0,
+            "field": "source.polymarket",
+            "matchup": "Bandirma Bordo @ Korfez Basket",
+            "sport_key": "basketball_other",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2027-01-01T17:22:33.860144+00:00",
+              "reading_age_seconds": 5.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:22:26.437797+00:00",
+              "summary": "copy ? (miss), read 6s"
+            },
+            "surface_value": 57
+          }
+        ],
+        "is_live": true,
+        "matchup": "Bandirma Bordo @ Korfez Basket",
+        "sport_key": "basketball_other",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2027-01-01T17:23:13.127057+00:00",
+          "reading_age_seconds": 5.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2027-01-01T17:23:06.550015+00:00",
+          "summary": "copy ? (hit), read 5s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:23:23+00:00",
+          "fetched_at": "2027-01-01T17:23:23.921706+00:00",
+          "reading_age_seconds": 16.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:23:06.550015+00:00",
+          "summary": "copy 0s (fresh), read 16s"
+        },
+        "event_id": 15366710,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:23:09+00:00",
+              "fetched_at": "2027-01-01T17:23:09.814420+00:00",
+              "reading_age_seconds": 2.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:23:06.550015+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 60,
+            "event_id": 15366710,
+            "fetch_gap_seconds": 86.6,
+            "field": "headline_percent",
+            "matchup": "Bandirma Bordo @ Korfez Basket",
+            "sport_key": "basketball_other",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2027-01-01T17:21:43.247510+00:00",
+              "reading_age_seconds": 25.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:21:16.745282+00:00",
+              "summary": "copy ?, read 25s"
+            },
+            "surface_value": 58
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:23:09+00:00",
+              "fetched_at": "2027-01-01T17:23:09.814420+00:00",
+              "reading_age_seconds": 2.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:23:06.550015+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 60,
+            "event_id": 15366710,
+            "fetch_gap_seconds": 86.6,
+            "field": "source.polymarket",
+            "matchup": "Bandirma Bordo @ Korfez Basket",
+            "sport_key": "basketball_other",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2027-01-01T17:21:43.247510+00:00",
+              "reading_age_seconds": 25.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:21:16.745282+00:00",
+              "summary": "copy ?, read 25s"
+            },
+            "surface_value": 58
+          }
+        ],
+        "is_live": true,
+        "matchup": "Bandirma Bordo @ Korfez Basket",
+        "sport_key": "basketball_other",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2027-01-01T17:23:20.319205+00:00",
+          "reading_age_seconds": 12.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2027-01-01T17:23:06.550015+00:00",
+          "summary": "copy ?, read 12s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:23:44+00:00",
+          "fetched_at": "2027-01-01T17:23:45.515933+00:00",
+          "reading_age_seconds": 0.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:23:44.666524+00:00",
+          "summary": "copy 0s (fresh), read 0s"
+        },
+        "event_id": 15362933,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:23:37+00:00",
+              "fetched_at": "2027-01-01T17:23:38.595013+00:00",
+              "reading_age_seconds": 16.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:23:20.120317+00:00",
+              "summary": "copy 0s (fresh), read 17s"
+            },
+            "detail_value": 89,
+            "event_id": 15362933,
+            "fetch_gap_seconds": 56.4,
+            "field": "source.betting",
+            "matchup": "Iowa Hawkeyes @ Notre Dame Fighting Irish",
+            "sport_key": "americanfootball_ncaaf",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2027-01-01T17:22:42.237511+00:00",
+              "reading_age_seconds": 26.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:22:13.680319+00:00",
+              "summary": "copy ? (miss), read 26s"
+            },
+            "surface_value": 88
+          }
+        ],
+        "is_live": true,
+        "matchup": "Iowa Hawkeyes @ Notre Dame Fighting Irish",
+        "sport_key": "americanfootball_ncaaf",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2027-01-01T17:23:41.972916+00:00",
+          "reading_age_seconds": 20.9,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2027-01-01T17:23:20.120317+00:00",
+          "summary": "copy ? (hit), read 21s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:23:51+00:00",
+          "fetched_at": "2027-01-01T17:23:52.739234+00:00",
+          "reading_age_seconds": 4.6,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:23:46.384937+00:00",
+          "summary": "copy 0s (fresh), read 5s"
+        },
+        "event_id": 15362933,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:23:37+00:00",
+              "fetched_at": "2027-01-01T17:23:38.595013+00:00",
+              "reading_age_seconds": 16.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:23:20.120317+00:00",
+              "summary": "copy 0s (fresh), read 17s"
+            },
+            "detail_value": 86,
+            "event_id": 15362933,
+            "fetch_gap_seconds": 115.3,
+            "field": "headline_percent",
+            "matchup": "Iowa Hawkeyes @ Notre Dame Fighting Irish",
+            "sport_key": "americanfootball_ncaaf",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2027-01-01T17:21:43.247510+00:00",
+              "reading_age_seconds": 25.1,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:21:16.923788+00:00",
+              "summary": "copy ?, read 25s"
+            },
+            "surface_value": 85
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:23:37+00:00",
+              "fetched_at": "2027-01-01T17:23:38.595013+00:00",
+              "reading_age_seconds": 16.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:23:20.120317+00:00",
+              "summary": "copy 0s (fresh), read 17s"
+            },
+            "detail_value": 89,
+            "event_id": 15362933,
+            "fetch_gap_seconds": 115.3,
+            "field": "source.betting",
+            "matchup": "Iowa Hawkeyes @ Notre Dame Fighting Irish",
+            "sport_key": "americanfootball_ncaaf",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2027-01-01T17:21:43.247510+00:00",
+              "reading_age_seconds": 25.1,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:21:16.923788+00:00",
+              "summary": "copy ?, read 25s"
+            },
+            "surface_value": 87
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:23:37+00:00",
+              "fetched_at": "2027-01-01T17:23:38.595013+00:00",
+              "reading_age_seconds": 16.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:23:20.120317+00:00",
+              "summary": "copy 0s (fresh), read 17s"
+            },
+            "detail_value": 71,
+            "event_id": 15362933,
+            "fetch_gap_seconds": 115.3,
+            "field": "source.stat_model",
+            "matchup": "Iowa Hawkeyes @ Notre Dame Fighting Irish",
+            "sport_key": "americanfootball_ncaaf",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2027-01-01T17:21:43.247510+00:00",
+              "reading_age_seconds": 25.1,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:21:16.923788+00:00",
+              "summary": "copy ?, read 25s"
+            },
+            "surface_value": 68
+          }
+        ],
+        "is_live": true,
+        "matchup": "Iowa Hawkeyes @ Notre Dame Fighting Irish",
+        "sport_key": "americanfootball_ncaaf",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2027-01-01T17:23:49.145305+00:00",
+          "reading_age_seconds": 1.6,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2027-01-01T17:23:46.384937+00:00",
+          "summary": "copy ?, read 2s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 5.3,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:23:52.700000+00:00",
+          "fetched_at": "2027-01-01T17:23:59.887386+00:00",
+          "reading_age_seconds": 11.6,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:23:46.384937+00:00",
+          "summary": "copy 5s (cached), read 12s"
+        },
+        "event_id": 15362933,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:23:37+00:00",
+              "fetched_at": "2027-01-01T17:23:38.595013+00:00",
+              "reading_age_seconds": 16.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:23:20.120317+00:00",
+              "summary": "copy 0s (fresh), read 17s"
+            },
+            "detail_value": 89,
+            "event_id": 15362933,
+            "fetch_gap_seconds": 107.7,
+            "field": "source.betting",
+            "matchup": "Iowa Hawkeyes @ Notre Dame Fighting Irish",
+            "sport_key": "americanfootball_ncaaf",
+            "surface": "GET /api/leagues/americanfootball_ncaaf",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "envelope_built_at",
+              "copy_made_at": "2027-01-01T17:21:49+00:00",
+              "fetched_at": "2027-01-01T17:21:50.907665+00:00",
+              "reading_age_seconds": 301.2,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:16:47.826298+00:00",
+              "summary": "copy 0s, read 5.0m"
+            },
+            "surface_value": 88
+          }
+        ],
+        "is_live": true,
+        "matchup": "Iowa Hawkeyes @ Notre Dame Fighting Irish",
+        "sport_key": "americanfootball_ncaaf",
+        "surface": "GET /api/leagues/americanfootball_ncaaf",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "in_play_read_at",
+          "copy_made_at": "2027-01-01T17:23:55+00:00",
+          "fetched_at": "2027-01-01T17:23:56.407933+00:00",
+          "reading_age_seconds": 129.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2027-01-01T17:21:45.791168+00:00",
+          "summary": "copy 0s, read 2.2m"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:26:04+00:00",
+          "fetched_at": "2027-01-01T17:26:05.921627+00:00",
+          "reading_age_seconds": 5.5,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:25:58.511555+00:00",
+          "summary": "copy 0s (fresh), read 6s"
+        },
+        "event_id": 15366878,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:25:57+00:00",
+              "fetched_at": "2027-01-01T17:25:58.761908+00:00",
+              "reading_age_seconds": 2.7,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:25:54.291112+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 89,
+            "event_id": 15366878,
+            "fetch_gap_seconds": 255.5,
+            "field": "headline_percent",
+            "matchup": "Legia Warszawa @ MKS Start Lublin",
+            "sport_key": "basketball_other",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2027-01-01T17:21:43.247510+00:00",
+              "reading_age_seconds": 12.7,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:21:29.285080+00:00",
+              "summary": "copy ?, read 13s"
+            },
+            "surface_value": 83
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:25:57+00:00",
+              "fetched_at": "2027-01-01T17:25:58.761908+00:00",
+              "reading_age_seconds": 2.7,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:25:54.291112+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 89,
+            "event_id": 15366878,
+            "fetch_gap_seconds": 255.5,
+            "field": "source.polymarket",
+            "matchup": "Legia Warszawa @ MKS Start Lublin",
+            "sport_key": "basketball_other",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2027-01-01T17:21:43.247510+00:00",
+              "reading_age_seconds": 12.7,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:21:29.285080+00:00",
+              "summary": "copy ?, read 13s"
+            },
+            "surface_value": 83
+          }
+        ],
+        "is_live": true,
+        "matchup": "Legia Warszawa @ MKS Start Lublin",
+        "sport_key": "basketball_other",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2027-01-01T17:26:02.346072+00:00",
+          "reading_age_seconds": 6.7,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2027-01-01T17:25:54.291112+00:00",
+          "summary": "copy ?, read 7s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.1,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:26:05.900000+00:00",
+          "fetched_at": "2027-01-01T17:26:13.092783+00:00",
+          "reading_age_seconds": 13.5,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:25:58.511555+00:00",
+          "summary": "copy 6s (cached), read 14s"
+        },
+        "event_id": 15366878,
+        "fetch_gap_seconds": 3.3,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:25:57+00:00",
+              "fetched_at": "2027-01-01T17:25:58.761908+00:00",
+              "reading_age_seconds": 2.7,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:25:54.291112+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 89,
+            "event_id": 15366878,
+            "fetch_gap_seconds": 251.8,
+            "field": "headline_percent",
+            "matchup": "Legia Warszawa @ MKS Start Lublin",
+            "sport_key": "basketball_other",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 24.8,
+              "copy_age_source": "envelope_built_at",
+              "copy_made_at": "2027-01-01T17:21:20.200000+00:00",
+              "fetched_at": "2027-01-01T17:21:46.959255+00:00",
+              "reading_age_seconds": 35.7,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:21:09.260724+00:00",
+              "summary": "copy 25s (page_base_hit), read 36s"
+            },
+            "surface_value": 81
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:25:57+00:00",
+              "fetched_at": "2027-01-01T17:25:58.761908+00:00",
+              "reading_age_seconds": 2.7,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:25:54.291112+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 89,
+            "event_id": 15366878,
+            "fetch_gap_seconds": 251.8,
+            "field": "source.polymarket",
+            "matchup": "Legia Warszawa @ MKS Start Lublin",
+            "sport_key": "basketball_other",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 24.8,
+              "copy_age_source": "envelope_built_at",
+              "copy_made_at": "2027-01-01T17:21:20.200000+00:00",
+              "fetched_at": "2027-01-01T17:21:46.959255+00:00",
+              "reading_age_seconds": 35.7,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:21:09.260724+00:00",
+              "summary": "copy 25s (page_base_hit), read 36s"
+            },
+            "surface_value": 81
+          }
+        ],
+        "is_live": true,
+        "matchup": "Legia Warszawa @ MKS Start Lublin",
+        "sport_key": "basketball_other",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 17.8,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2027-01-01T17:25:50.200000+00:00",
+          "fetched_at": "2027-01-01T17:26:09.807724+00:00",
+          "reading_age_seconds": 38.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2027-01-01T17:25:29.958219+00:00",
+          "summary": "copy 18s (page_base_hit), read 38s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 5.3,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:26:16.700000+00:00",
+          "fetched_at": "2027-01-01T17:26:23.888214+00:00",
+          "reading_age_seconds": 47.1,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:25:34.943810+00:00",
+          "summary": "copy 5s (cached), read 47s"
+        },
+        "event_id": 15363743,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:26:15+00:00",
+              "fetched_at": "2027-01-01T17:26:16.740628+00:00",
+              "reading_age_seconds": 40.1,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:25:34.943810+00:00",
+              "summary": "copy 0s (fresh), read 40s"
+            },
+            "detail_value": 40,
+            "event_id": 15363743,
+            "fetch_gap_seconds": 274.9,
+            "field": "headline_percent",
+            "matchup": "Manhattan Jaspers @ Merrimack College Warriors",
+            "sport_key": "basketball_wncaab",
+            "surface": "GET /api/events?status=scheduled",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2027-01-01T17:21:41.874090+00:00",
+              "reading_age_seconds": 97.5,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:20:00.536714+00:00",
+              "summary": "copy ?, read 98s"
+            },
+            "surface_value": 39
+          }
+        ],
+        "is_live": false,
+        "matchup": "Manhattan Jaspers @ Merrimack College Warriors",
+        "sport_key": "basketball_wncaab",
+        "surface": "GET /api/events?status=scheduled",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2027-01-01T17:26:20.404521+00:00",
+          "reading_age_seconds": 0.6,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2027-01-01T17:26:18.363512+00:00",
+          "summary": "copy ?, read 1s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 14.3,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:26:16.700000+00:00",
+          "fetched_at": "2027-01-01T17:26:31.088554+00:00",
+          "reading_age_seconds": 56.1,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:25:34.943810+00:00",
+          "summary": "copy 14s (cached), read 56s"
+        },
+        "event_id": 15363743,
+        "fetch_gap_seconds": 3.3,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:26:15+00:00",
+              "fetched_at": "2027-01-01T17:26:16.740628+00:00",
+              "reading_age_seconds": 40.1,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:25:34.943810+00:00",
+              "summary": "copy 0s (fresh), read 40s"
+            },
+            "detail_value": 40,
+            "event_id": 15363743,
+            "fetch_gap_seconds": 269.8,
+            "field": "headline_percent",
+            "matchup": "Manhattan Jaspers @ Merrimack College Warriors",
+            "sport_key": "basketball_wncaab",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 24.8,
+              "copy_age_source": "envelope_built_at",
+              "copy_made_at": "2027-01-01T17:21:20.200000+00:00",
+              "fetched_at": "2027-01-01T17:21:46.959255+00:00",
+              "reading_age_seconds": 104.5,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:20:00.536714+00:00",
+              "summary": "copy 25s (page_base_hit), read 104s"
+            },
+            "surface_value": 39
+          }
+        ],
+        "is_live": false,
+        "matchup": "Manhattan Jaspers @ Merrimack College Warriors",
+        "sport_key": "basketball_wncaab",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 13.2,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2027-01-01T17:26:12.800000+00:00",
+          "fetched_at": "2027-01-01T17:26:27.769140+00:00",
+          "reading_age_seconds": 51.1,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2027-01-01T17:25:34.943810+00:00",
+          "summary": "copy 13s (page_base_hit), read 51s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 186.5,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:23:56.500000+00:00",
+          "fetched_at": "2027-01-01T17:27:03.491881+00:00",
+          "reading_age_seconds": 200.2,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:23:42.796969+00:00",
+          "summary": "copy 3.1m (cached), read 3.3m"
+        },
+        "event_id": 15367139,
+        "fetch_gap_seconds": 3.4,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "cached",
+              "copy_age_seconds": 179.5,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:23:56.500000+00:00",
+              "fetched_at": "2027-01-01T17:26:56.290447+00:00",
+              "reading_age_seconds": 193.2,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:23:42.796969+00:00",
+              "summary": "copy 3.0m (cached), read 3.2m"
+            },
+            "detail_value": 46,
+            "event_id": 15367139,
+            "fetch_gap_seconds": 314.4,
+            "field": "source.kalshi",
+            "matchup": "Boston Bruins @ Chicago Blackhawks",
+            "sport_key": "icehockey_nhl",
+            "surface": "GET /api/events?status=scheduled",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2027-01-01T17:21:41.874090+00:00",
+              "reading_age_seconds": 5.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:21:32.385734+00:00",
+              "summary": "copy ?, read 6s"
+            },
+            "surface_value": 45
+          }
+        ],
+        "is_live": false,
+        "matchup": "Boston Bruins @ Chicago Blackhawks",
+        "sport_key": "icehockey_nhl",
+        "surface": "GET /api/events?status=scheduled",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2027-01-01T17:27:00.066627+00:00",
+          "reading_age_seconds": 0.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2027-01-01T17:26:59.034760+00:00",
+          "summary": "copy ?, read 0s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 193.5,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2027-01-01T17:23:56.500000+00:00",
+          "fetched_at": "2027-01-01T17:27:10.690984+00:00",
+          "reading_age_seconds": 207.2,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2027-01-01T17:23:42.796969+00:00",
+          "summary": "copy 3.2m (cached), read 3.5m"
+        },
+        "event_id": 15367139,
+        "fetch_gap_seconds": 3.3,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "cached",
+              "copy_age_seconds": 179.5,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2027-01-01T17:23:56.500000+00:00",
+              "fetched_at": "2027-01-01T17:26:56.290447+00:00",
+              "reading_age_seconds": 193.2,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2027-01-01T17:23:42.796969+00:00",
+              "summary": "copy 3.0m (cached), read 3.2m"
+            },
+            "detail_value": 46,
+            "event_id": 15367139,
+            "fetch_gap_seconds": 309.3,
+            "field": "source.kalshi",
+            "matchup": "Boston Bruins @ Chicago Blackhawks",
+            "sport_key": "icehockey_nhl",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 24.8,
+              "copy_age_source": "envelope_built_at",
+              "copy_made_at": "2027-01-01T17:21:20.200000+00:00",
+              "fetched_at": "2027-01-01T17:21:46.959255+00:00",
+              "reading_age_seconds": 47.9,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2027-01-01T17:20:57.097445+00:00",
+              "summary": "copy 25s (page_base_hit), read 48s"
+            },
+            "surface_value": 45
+          }
+        ],
+        "is_live": false,
+        "matchup": "Boston Bruins @ Chicago Blackhawks",
+        "sport_key": "icehockey_nhl",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 5.4,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2027-01-01T17:27:00.600000+00:00",
+          "fetched_at": "2027-01-01T17:27:07.375307+00:00",
+          "reading_age_seconds": 7.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2027-01-01T17:26:59.034760+00:00",
+          "summary": "copy 5s (page_base_hit), read 7s"
+        }
+      }
+    ],
+    "live_tick_drifts_count": 11,
+    "rechecks_matched_count": 11,
+    "sports_covered": [
+      "americanfootball_ncaaf",
+      "americanfootball_nfl",
+      "basketball_nba",
+      "basketball_nbl",
+      "basketball_ncaab",
+      "basketball_other",
+      "basketball_wncaab",
+      "cricket_big_bash",
+      "cricket_odi",
+      "cricket_test_match",
+      "esports",
+      "icehockey_ahl",
+      "icehockey_liiga",
+      "icehockey_nhl",
+      "icehockey_sweden_allsvenskan",
+      "icehockey_sweden_hockey_league",
+      "rugby_other",
+      "soccer_australia_aleague",
+      "soccer_efl_champ",
+      "soccer_england_league1",
+      "soccer_england_league2",
+      "soccer_epl",
+      "soccer_france_ligue_one",
+      "soccer_france_ligue_two",
+      "soccer_italy_serie_a",
+      "soccer_other",
+      "soccer_portugal_primeira_liga",
+      "soccer_saudi_arabia_pro_league",
+      "soccer_spain_la_liga",
+      "soccer_spain_segunda_division",
+      "soccer_spl",
+      "tennis_atp",
+      "tennis_other"
+    ],
+    "surface_comparisons": 114,
+    "unconfirmed_disagreements": [],
+    "unconfirmed_disagreements_count": 0
+  },
+  "live_commit": "87c23a3f",
+  "overall_status": "FAIL",
+  "pace_seconds": 3.6,
+  "requests_made": 114,
+  "schema_version": 1,
+  "stale_sportsbook_census": {
+    "scheduled_total": 457,
+    "scheduled_with_betting": 145,
+    "stale_games": [],
+    "stale_over_threshold_count": 0,
+    "stale_threshold_hours": 72.0
+  },
+  "status_summary": "4 list-vs-page disagreement(s) across 60 game(s) read."
+}
