@@ -220,6 +220,20 @@ def _autopilot_tile(beat: dict, metrics: dict) -> dict:
     last_dt = _parse_iso(metrics.get("last_success_at"))
     hrs = _hours_since(last_dt)
     successes = metrics.get("successes_24h")
+    failures = metrics.get("failures_24h")
+    incompletes = metrics.get("incompletes_24h")
+    starts = metrics.get("starts_24h")
+    raw_consec = metrics.get("consecutive_failures")
+    try:
+        consec = int(raw_consec) if raw_consec is not None else 0
+    except (TypeError, ValueError):
+        consec = 0
+    fail_dt = _parse_iso(metrics.get("last_failure_at"))
+    inc_dt = _parse_iso(metrics.get("last_incomplete_at"))
+    start_dt = _parse_iso(metrics.get("last_started_at"))
+    fail_hrs = _hours_since(fail_dt)
+    inc_hrs = _hours_since(inc_dt)
+    start_hrs = _hours_since(start_dt)
     summary = metrics.get("last_result_summary")
     # `rescued_field` is OPTIONAL (#5001). It names a top-level count in the
     # task's own summary, and not every beat worth a tile has one:
@@ -236,9 +250,27 @@ def _autopilot_tile(beat: dict, metrics: dict) -> dict:
     expected = beat.get("expected_24h")
     stale = beat["stale_hours"]
 
+    has_failure_evidence = bool(
+        (fail_dt is not None)
+        or (isinstance(failures, int) and failures > 0)
+        or consec > 0
+    )
+    has_incomplete_evidence = bool(
+        (inc_dt is not None) or (isinstance(incompletes, int) and incompletes > 0)
+    )
+    has_start_evidence = bool(
+        (start_dt is not None) or (isinstance(starts, int) and starts > 0)
+    )
+    has_any_run_evidence = (
+        last_dt is not None
+        or has_failure_evidence
+        or has_incomplete_evidence
+        or has_start_evidence
+    )
+
     # Pre-first-fire: a beat scheduled to begin later isn't broken — it's pending.
     first_fire = _parse_iso(beat.get("first_fire"))
-    if last_dt is None and first_fire is not None and first_fire > datetime.now(timezone.utc):
+    if not has_any_run_evidence and first_fire is not None and first_fire > datetime.now(timezone.utc):
         return {
             "key": key,
             "label": beat["display"],
@@ -267,13 +299,37 @@ def _autopilot_tile(beat: dict, metrics: dict) -> dict:
         detail_bits.append(f"{successes}{exp} fires/24h")
     else:
         detail_bits.append("no fires/24h recorded")
+    if isinstance(failures, int) and failures > 0:
+        detail_bits.append(f"{failures} failed/24h")
+    if isinstance(incompletes, int) and incompletes > 0:
+        detail_bits.append(f"{incompletes} incomplete/24h")
+    if consec > 0 and (hrs is None or hrs > stale or consec >= 2):
+        detail_bits.append(f"×{consec} consecutive failures")
     if rescued is not None:
         detail_bits.append(f"{rescued} rescued")
+
+    # Never report "never fired" when Redis proves the beat IS firing and
+    # failing or returning incomplete/partial instead of succeeding.
+    if hrs is not None:
+        value = f"{hrs}h ago"
+    elif has_failure_evidence:
+        if consec > 0:
+            value = f"failing ×{consec}"
+        elif fail_hrs is not None:
+            value = f"failing ({fail_hrs}h ago)"
+        else:
+            value = "failing"
+    elif has_incomplete_evidence:
+        value = f"incomplete ({inc_hrs}h ago)" if inc_hrs is not None else "incomplete"
+    elif has_start_evidence:
+        value = f"started ({start_hrs}h ago)" if start_hrs is not None else "started"
+    else:
+        value = "never fired"
 
     return {
         "key": key,
         "label": beat["display"],
-        "value": f"{hrs}h ago" if hrs is not None else "never fired",
+        "value": value,
         "numeric": hrs,
         "status": status,
         "detail": " · ".join(detail_bits),

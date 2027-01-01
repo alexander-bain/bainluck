@@ -1085,7 +1085,8 @@ class TestThemeCollectionWiring9935:
     def test_the_beat_entry_is_hourly_on_a_minute_no_other_entry_uses(self):
         entry = celery_app.conf.beat_schedule[self.BEAT]
         assert entry["task"] == "app.tasks.assemble_theme_collections"
-        assert entry["options"] == {"queue": "background"}
+        assert entry["options"]["queue"] == "background"
+        assert entry["options"]["expires"] == 3600
         assert entry["schedule"].minute == {59}
         assert entry["schedule"].hour == set(range(24))
         sharing = [
