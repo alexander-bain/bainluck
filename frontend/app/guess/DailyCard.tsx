@@ -452,7 +452,8 @@ export function dailyCard(daily: Daily, nudged = false) {
     const sendSurprise = surprised && (!adGame || surpriseSendVersion(pack.id) === "b");
     // The day's lead question is the one worth sending by itself. A friend who was sent it gets this
     // beside how they compared, above the button for the next card, and can pass it on (#15273).
-    const sendCardOne = game.index === 0 && canSendCard && !sendSurprise && (
+    // Not someone from an ad: none of them ever sent it, so they get the next card alone.
+    const sendCardOne = game.index === 0 && canSendCard && !sendSurprise && (!adGame || askedPick !== null) && (
       <AskAFriend
         label={askedPick === null ? undefined : "Ask another friend"}
         text={questionShareText(card, selfGuess)}
