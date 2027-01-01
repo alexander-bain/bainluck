@@ -50,7 +50,8 @@ export function adScreenToFit(daily: Pick<Daily, "adGame" | "adFiveCards" | "gam
   if (game.phase === "round" && adFiveCards) {
     return {
       key: "five",
-      targets: '[data-testid="round-button"]',
+      // The bots an ad promised are named right under the button.
+      targets: '[data-testid="round-button"], [data-testid="five-card-bots"]',
       anchor: '[data-testid="five-card-score"]',
     };
   }

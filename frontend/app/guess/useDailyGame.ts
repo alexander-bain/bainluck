@@ -21,9 +21,11 @@ import {
   afterFiveVersion,
   countedVersion,
   drawVersion,
+  hasPromisedBots,
   resumeVersions,
   RIVALS_TEST,
   RIVALS_VERSIONS,
+  showPromisedBots,
   TOMORROW_TEST,
   TOMORROW_VERSIONS,
   versionOf,
@@ -318,6 +320,7 @@ export interface DailyGameProps {
 }
 
 const NO_BOTS: BotGame[] = [];
+const NO_NAMES: string[] = [];
 
 export function useDailyGame({
   pack,
@@ -1746,6 +1749,8 @@ export function useDailyGame({
     ((keepsRecord || metBots) && game.here.length === 1 && game.phase === "results") ||
     (adScoreAfterFive && isToday && game.index + 2 >= pack.perRound);
   const nextBots = useMemo(() => (adScoreAfterFive ? knownBots.map((bot) => bot.name) : []), [adScoreAfterFive, knownBots]);
+  // Named on the five-card score for someone an ad promised them to. Everyone else meets them after card 10.
+  const promisedBots = adScoreAfterFive && isToday && (metBots || hasPromisedBots(pack.id)) ? nextBots : NO_NAMES;
   useEffect(() => {
     if (!wantsCrowd) return;
     let current = true;
@@ -2497,6 +2502,8 @@ export function useDailyGame({
           void import("@/lib/metaSignal").then((m) => m.tellMetaCardFivePlayed()).catch(() => {});
         }
         // Drawn here, because the button under this card's result already says where it leads.
+        // A game begun from the ad that promised the bots keeps the promise in a new tab, on any link.
+        if (adFiveCards && metBots) showPromisedBots(pack.id);
         if (adFiveCards) drawVersion(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, pack.id);
         if (adFiveCards && !toldOfBots && !keepsRecord) drawVersion(RIVALS_TEST, RIVALS_VERSIONS, pack.id);
       } else if (game.index === 5 && !isLegacyPack && isToday) {
@@ -2541,7 +2548,7 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [card, draftAt, pack, kept, game.turn, game.here, game.index, isLegacyPack, isToday, friendPick, adFiveCards, pickedInAd, toldOfBots, keepsRecord]);
+  }, [card, draftAt, pack, kept, game.turn, game.here, game.index, isLegacyPack, isToday, friendPick, adFiveCards, pickedInAd, toldOfBots, keepsRecord, metBots]);
 
   const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
 
@@ -5457,7 +5464,7 @@ export function useDailyGame({
     dayLabel, dayPossessive, cleanDraftName, total, coin, dailyCheckIn, checkInState, notifyChannelState,
     auth, rememberedSignedIn, hydratedFromAccount, accountSyncError, setAccountSyncError,
     setAccountHydrateTick, accountStreak, myStats, myStatsLoading, myStatsError, refreshMyStats,
-    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, adScoreInBar, adScoreBarUp, fiveCardStreak, crowd, bots, nextBots, betCheckAnswer, boardGraphsOpen,
+    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, adScoreInBar, adScoreBarUp, fiveCardStreak, crowd, bots, nextBots, promisedBots, betCheckAnswer, boardGraphsOpen,
     setBoardGraphsOpen, handleBetCheck, browserSaved, detailsOpen, setDetailsOpen, inlineLeaderboardOpen,
     setInlineLeaderboardOpen, everyoneTodayRef, liveReturnForecast, effectiveReturnStage,
     returnSettlementLine, chooseReturnSelfForecast, retryReturnForecastSync, acceptReturnAsk,

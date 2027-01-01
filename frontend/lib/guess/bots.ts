@@ -92,6 +92,21 @@ export function metBotsOn(day: string): boolean {
   }
 }
 
+/** "AI bots Fable, Astra and Gemini". */
+export function aiBots(names: readonly string[]): string {
+  if (names.length === 1) return `AI bot ${names[0]}`;
+  return `AI bots ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/**
+ * On the five-card score of someone an ad promised the bots to: who they are, and where to see how they
+ * did. Never how they did, which nobody is told before the last card. Null with no bot to name.
+ */
+export function botsPlayedLine(names: readonly string[], cards: number): string | null {
+  if (names.length === 0) return null;
+  return `${aiBots(names)} played these same cards. Can you beat ${names.length === 1 ? "it" : "them"}? See after card ${cards}.`;
+}
+
 export function botsRecordLine({ beat_days: beaten, total_days: days }: GuessBotsRecord): string {
   return `You've beaten every AI bot on ${beaten} of ${days} ${days === 1 ? "day" : "days"} so far.`;
 }

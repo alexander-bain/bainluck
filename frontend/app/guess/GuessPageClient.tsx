@@ -49,7 +49,7 @@ import {
   drawVersion,
   leaveTest,
   resumeVersions,
-  RIVALS_TEST,
+  showPromisedBots,
   SURPRISE_SEND_TEST,
   SURPRISE_SEND_VERSIONS,
   OPENER_SEND_TEST,
@@ -232,10 +232,10 @@ export default function GuessPage({
         resumeVersions();
       }
       // An ad that promised the bots shows them to everyone it brings, also in a game they had begun and
-      // pick up in a new tab. Such a visit counts in neither half of the rivals' test.
+      // pick up in a new tab. Such a visit is in no test of what comes after card 5.
       if (fromPaidAd && isToday && adPromisesBots(params.get("utm_content"))) {
         keepBotsMet(resp.pack.id);
-        leaveTest(RIVALS_TEST, resp.pack.id, "b");
+        showPromisedBots(resp.pack.id);
       }
       const openerAnswer = askedOpener ? adOpenerAnswer(askedOpener.name) : null;
       const search = answeredInAd
