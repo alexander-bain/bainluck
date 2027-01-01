@@ -925,9 +925,8 @@ final class DailyGameViewModel12619: ObservableObject {
             return currentIndex == activeTarget
         }()
 
-        // Ordinary link (`nil`) arriving while an unanswered standalone friend card is active
-        // returns the fresh recipient to normal Daily start (never affecting reveals or saved play).
-        guard let link else {
+        @discardableResult
+        func resetUnansweredStandaloneToStart() -> Bool {
             guard isOnUnansweredStandalone else { return false }
             activeFriendCardTargetIndex15273 = nil
             activeFriendCardLink15273 = nil
@@ -943,18 +942,30 @@ final class DailyGameViewModel12619: ObservableObject {
             return true
         }
 
-        // Ignore redundant re-delivery of the already-active link or already-answered links.
-        guard activeFriendCardLink15273 != link,
-              !handledFriendCardLinks15273.contains(link),
+        // Ordinary link (`nil`) arriving while an unanswered standalone friend card is active
+        // returns the fresh recipient to normal Daily start (never affecting reveals or saved play).
+        guard let link else {
+            return resetUnansweredStandaloneToStart()
+        }
+
+        // Ignore redundant re-delivery of the already-active link without disturbing it.
+        if activeFriendCardLink15273 == link {
+            return false
+        }
+
+        // Any other incoming link that fails eligibility checks (wrong day, already handled,
+        // out-of-range card index, unsupported card kind, or invalid ask) resets an abandoned
+        // unanswered standalone session cleanly to normal Daily start (including bet-check if due).
+        guard !handledFriendCardLinks15273.contains(link),
               isAtFreshStart || isOnUnansweredStandalone,
               link.day == (edition?.day ?? pack.id),
               pack.cards.indices.contains(link.cardIndex) else {
-            return false
+            return resetUnansweredStandaloneToStart()
         }
         let targetCard = pack.cards[link.cardIndex]
         guard DailyGameCallHighlights.isSingleCardShareSupported(card: targetCard, cardIndex: link.cardIndex),
               DailyGameScoring12619.isValidGuess(targetCard, guess: link.ask) else {
-            return false
+            return resetUnansweredStandaloneToStart()
         }
         activeFriendCardLink15273 = link
         activeFriendCardTargetIndex15273 = link.cardIndex

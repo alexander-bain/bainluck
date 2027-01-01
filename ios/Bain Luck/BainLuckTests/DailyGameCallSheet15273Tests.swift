@@ -1227,6 +1227,193 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
         }
     }
 
+    func testPlayTabHostBackFromTodayFriendCardThenYesterdayOrIneligibleLinkResetsToNormalStart() async throws {
+        let edition = try makeFifteenCardEditionWithLaterTap()
+        let yesterday = "2026-12-19"
+        XCTAssertNotEqual(yesterday, edition.day)
+        let todayCard7URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=7&ask=3"))
+        let todayCard13URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=13&ask=90"))
+        let yesterdayCard13URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(yesterday)&card=13&ask=90"))
+        let yesterdayCard7URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(yesterday)&card=7&ask=3"))
+        let unsupportedCard9URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=9&ask=4"))
+
+        // 1. Fresh guest (bet-check due): today card=7 tap -> Back -> yesterday card=13 slider
+        //    must reset abandoned standalone card 7 to normal bet-check start (then Card 1, zero comparison).
+        do {
+            let coordinator = NavigationCoordinator()
+            coordinator.dailyGameEnabledForTabRouting = true
+            let auth = AuthManager()
+            XCTAssertTrue(coordinator.handleURL(todayCard7URL))
+
+            let (defaults, suite) = makeDefaults("TabHostYesterdayAfterTap7")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let vm = DailyGameViewModel12619(
+                loader: { edition },
+                tracker: tracker,
+                runClockLoop: false,
+                todayDayPT: edition.day
+            )
+            let hosted = mount(
+                DailyGameTabHost12619(
+                    vm: vm,
+                    initialNotificationAuthorizationStatus: .notDetermined,
+                    notificationAuthStatusReader: { .notDetermined }
+                )
+                .environmentObject(auth)
+                .environmentObject(coordinator),
+                size: .large,
+                height: 1100
+            )
+            defer { hosted.tearDown() }
+
+            let onCard7 = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == 6
+                    && rectsById(in: hosted.host.view)["dailyGame12619.friendCardHeader"] != nil
+            }
+            XCTAssertTrue(onCard7, "Play tab host must land directly on today's standalone card 7")
+
+            coordinator.playDoorPath = []
+            await hosted.layout(loops: 4)
+            XCTAssertEqual(vm.activeFriendCardTargetIndex15273, 6)
+
+            XCTAssertTrue(coordinator.handleURL(yesterdayCard13URL))
+            XCTAssertEqual(coordinator.pendingDailyFriendCardLink15273?.day, yesterday)
+
+            let resetToBetCheck = await pumpUntil(hosted) {
+                vm.activeFriendCardTargetIndex15273 == nil
+                    && vm.currentIndex == 0
+                    && vm.phase == .betCheckGate
+                    && rectsById(in: hosted.host.view)["dailyGame12619.betCheckCard"] != nil
+            }
+            XCTAssertTrue(resetToBetCheck, "Yesterday's card=13 link after Back from today's card 7 must reset to normal bet-check start")
+            XCTAssertNil(rectsById(in: hosted.host.view)["dailyGame12619.friendCardHeader"])
+
+            vm.selectBetCheck(.no)
+            XCTAssertEqual(vm.phase, .playingCard)
+            XCTAssertEqual(vm.currentIndex, 0)
+            vm.selectTapOption(0)
+            vm.lockInCurrentAnswer()
+            await hosted.layout(loops: 4)
+            XCTAssertNil(rectsById(in: hosted.host.view)["dailyGame12619.friendCardComparison"], "Wrong-day link must not show a comparison on Card 1")
+        }
+
+        // 2. Bet-check already answered: today card=13 slider -> Back -> yesterday card=7 tap
+        //    must reset abandoned standalone card 13 directly to normal Card 1 (no slider, no comparison).
+        do {
+            let coordinator = NavigationCoordinator()
+            coordinator.dailyGameEnabledForTabRouting = true
+            let auth = AuthManager()
+            XCTAssertTrue(coordinator.handleURL(todayCard13URL))
+
+            let (defaults, suite) = makeDefaults("TabHostYesterdayAfterSlider13")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            tracker.recordBetCheckAnswered()
+            let vm = DailyGameViewModel12619(
+                loader: { edition },
+                tracker: tracker,
+                runClockLoop: false,
+                todayDayPT: edition.day
+            )
+            let hosted = mount(
+                DailyGameTabHost12619(
+                    vm: vm,
+                    initialNotificationAuthorizationStatus: .notDetermined,
+                    notificationAuthStatusReader: { .notDetermined }
+                )
+                .environmentObject(auth)
+                .environmentObject(coordinator),
+                size: .large,
+                height: 1100
+            )
+            defer { hosted.tearDown() }
+
+            let onCard13 = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == 12
+                    && rectsById(in: hosted.host.view)["dailyGame12619.chanceSlider"] != nil
+            }
+            XCTAssertTrue(onCard13, "Play tab host must land directly on today's standalone card 13 slider")
+
+            coordinator.playDoorPath = []
+            await hosted.layout(loops: 4)
+            XCTAssertEqual(vm.activeFriendCardTargetIndex15273, 12)
+
+            XCTAssertTrue(coordinator.handleURL(yesterdayCard7URL))
+            let resetToCard1 = await pumpUntil(hosted) {
+                vm.activeFriendCardTargetIndex15273 == nil
+                    && vm.currentIndex == 0
+                    && vm.phase == .playingCard
+                    && rectsById(in: hosted.host.view)["dailyGame12619.chanceSlider"] == nil
+            }
+            XCTAssertTrue(resetToCard1, "Yesterday's card=7 link after Back from today's card 13 must reset to normal Card 1")
+            XCTAssertNil(rectsById(in: hosted.host.view)["dailyGame12619.friendCardHeader"])
+
+            vm.selectTapOption(0)
+            vm.lockInCurrentAnswer()
+            await hosted.layout(loops: 4)
+            XCTAssertNil(rectsById(in: hosted.host.view)["dailyGame12619.friendCardComparison"], "Wrong-day link must not show a comparison on Card 1")
+        }
+
+        // 3. Unsupported card kind (e.g. card=9 .count) arriving while on unanswered standalone card 7
+        //    also resets cleanly to normal Card 1 start, while saved play stays untouched.
+        do {
+            let coordinator = NavigationCoordinator()
+            coordinator.dailyGameEnabledForTabRouting = true
+            let auth = AuthManager()
+            XCTAssertTrue(coordinator.handleURL(todayCard7URL))
+
+            let (defaults, suite) = makeDefaults("TabHostUnsupportedAfterTap7")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            tracker.recordBetCheckAnswered()
+            let vm = DailyGameViewModel12619(
+                loader: { edition },
+                tracker: tracker,
+                runClockLoop: false,
+                todayDayPT: edition.day
+            )
+            let hosted = mount(
+                DailyGameTabHost12619(
+                    vm: vm,
+                    initialNotificationAuthorizationStatus: .notDetermined,
+                    notificationAuthStatusReader: { .notDetermined }
+                )
+                .environmentObject(auth)
+                .environmentObject(coordinator),
+                size: .large,
+                height: 1100
+            )
+            defer { hosted.tearDown() }
+
+            let onCard7 = await pumpUntil(hosted) { vm.phase == .playingCard && vm.currentIndex == 6 }
+            XCTAssertTrue(onCard7)
+            coordinator.playDoorPath = []
+            await hosted.layout(loops: 4)
+
+            XCTAssertTrue(coordinator.handleURL(unsupportedCard9URL))
+            let resetToCard1 = await pumpUntil(hosted) {
+                vm.activeFriendCardTargetIndex15273 == nil
+                    && vm.currentIndex == 0
+                    && vm.phase == .playingCard
+            }
+            XCTAssertTrue(resetToCard1, "Unsupported card link after Back from standalone card 7 must reset to normal Card 1")
+
+            // Saved in-progress and finished runs remain protected from wrong-day links.
+            let yesterdayLink = DailyFriendCardLink15273(day: yesterday, cardNumber: 13, cardIndex: 12, ask: 90)
+            let vmInProgress = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            vmInProgress.seedForTesting(edition, startAtIndex: 2, answers: [1, 0], phase: .playingCard, betCheckCompletedOnDevice: true)
+            XCTAssertFalse(vmInProgress.routeToFriendCardIfEligible15273(yesterdayLink))
+            XCTAssertEqual(vmInProgress.currentIndex, 2)
+            XCTAssertEqual(vmInProgress.answers, [1, 0])
+
+            let vmFinished = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            vmFinished.seedForTesting(edition, startAtIndex: 14, answers: Array(repeating: 0, count: 15), phase: .finished, betCheckCompletedOnDevice: true)
+            XCTAssertFalse(vmFinished.routeToFriendCardIfEligible15273(yesterdayLink))
+            XCTAssertEqual(vmFinished.phase, .finished)
+        }
+    }
+
     // MARK: - Simulator UI tests (390pt default + AX5)
 
     func testHeroRankPillHoldsStillAndCallSheetDualShareKeepsSoloLeaderboardExpanded() async throws {
