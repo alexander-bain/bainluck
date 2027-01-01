@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from .checkpoints import StageError, warehouse_path
+from .club_codes import CLUB_CODES, halves
 from .contract_keys import contract_keys
 from .schema import init_warehouse, sha256_file, sha256_json, sha256_text
 from .split_guard import QUESTION_START_RE as _QUESTION_START_RE
@@ -101,14 +102,17 @@ _NOT_THE_COIN_RE = re.compile(
 #    Wording that only a coin's market has. Beside one of those words it decides, whatever
 #    the category says: the rules categorizer files "Avalanche above $40" under hockey.
 _COIN_SIGN_RE = re.compile(
-    r"[$€£]\s?\d|\b(?:usd|price[ds]?|tokens?|coins?|blockchains?|on-?chain|mainnet|testnet|"
+    r"[$€£]\s?\d|\b(?:usd|dollars?|cents?|price[ds]?|tokens?|coins?|blockchains?|on-?chain|mainnet|testnet|"
     r"airdrops?|staking|staked|market\s+cap|all[- ]time\s+high|new\s+highs?|etfs?|tvl|"
     r"validators?|hard\s+fork|depeg\w*|up\s+or\s+down|coinbase|binance|bybit|okx|upbit|"
-    r"robinhood|listing|delist\w*)\b",
+    r"robinhood|listing|list(?:s|ed)?\s+(?:on|by)|delist\w*|"
+    r"(?:trad(?:e|es|ed|ing)|clos(?:e|es|ed|ing)|settl(?:e|es|ed|ing))\s+(?:above|below|over|under|at|near|higher|lower))\b",
     re.IGNORECASE,
 )
 #    What makes clear that it is not a coin: the catalog's own sport category, or a league
-#    or competition in the title.
+#    or competition in the title. The category is no help for Avalanche, because it comes
+#    from rules that read that very word as hockey. There the title has to show the club:
+#    its full name, a league or competition, or another NHL club beside it.
 _SPORT_CATEGORIES = frozenset({
     "sports", "athletics", "aussierules", "baseball", "basketball", "boxing", "chess", "cricket",
     "darts", "esports", "football", "golf", "hockey", "horse_racing", "lacrosse", "mma",
@@ -121,6 +125,11 @@ _SPORT_SIGN_RE = re.compile(
     r"roland\s+garros|(?:us|french|australian)\s+open|atp|wta|grand\s+slam|ufc|pga|"
     r"formula\s+(?:1|one)|f1|grand\s+prix)\b",
     re.IGNORECASE,
+)
+_BESIDE_ANOTHER_NHL_CLUB_RE = re.compile(
+    r"\b(?:" + "|".join(sorted(
+        {re.escape(halves(club)[1]) for club in CLUB_CODES["nhl"].values()} - {"Avalanche", "Kraken", "Lightning"}
+    )) + r")\b"  # as a club writes its name, with capitals. Kraken and Lightning are an exchange and a network too.
 )
 #    Three words have one more plain meaning each: snow in a weather market, a dog beside
 #    dog words, and the department whose initials are DOGE where its full name is given.
@@ -146,18 +155,28 @@ def _is_crypto(title: str, category: Any = None, llm_cat: Any = None) -> bool:
         text = re.sub(r"\bdoge\b", " ", text, flags=re.IGNORECASE)
     if _SOMETIMES_COIN_RE.search(text) and _COIN_WORD_RE.search(text):
         return True
-    names = [m.group(0) for m in _COIN_NAME_RE.finditer(text)]
-    tickers = [m.group(0) for m in _COIN_TICKER_RE.finditer(text)]
+    names = {m.group(0).split()[0].lower() for m in _COIN_NAME_RE.finditer(text)}
+    tickers = [m for m in _COIN_TICKER_RE.finditer(text)]
     if not names and not tickers:
         return False
-    # A coin's wording, or two coins in one title, is crypto whatever else the title says.
-    if _COIN_SIGN_RE.search(text) or len({name.split()[0].lower() for name in names}) > 1:
+    # A ticker in capitals outside brackets. In brackets after a name it is a country: "(SUI)".
+    loose = {
+        m.group(0).lower() for m in tickers
+        if m.group(0).isupper() and not (text[:m.start()].rstrip().endswith("(") and text[m.end():].lstrip().startswith(")"))
+    }
+    # A coin's wording is crypto whatever else the title says, and so is a coin beside a second coin.
+    if _COIN_SIGN_RE.search(text) or (names and len(names | loose) > 1):
         return True
-    if cats & _SPORT_CATEGORIES or _SPORT_SIGN_RE.search(text):
-        return False
-    if any(word.isupper() for word in tickers):
-        return True
-    return any(not _ALSO_CLEAR.get(name.split()[0].lower(), lambda *_: False)(text, cats) for name in names)
+    league = bool(_SPORT_SIGN_RE.search(text))
+    sport = league or bool(cats & _SPORT_CATEGORIES)
+    for name in names:
+        if name == "avalanche":
+            plain = league or bool(_BESIDE_ANOTHER_NHL_CLUB_RE.search(text))
+        else:
+            plain = sport
+        if not plain and not _ALSO_CLEAR.get(name, lambda *_: False)(text, cats):
+            return True
+    return not sport and any(m.group(0).isupper() for m in tickers)
 
 
 # Mirrors discover_fun_tags._TASTE_GUARD_RULES (Ruling 273: B & Ruling 623: B).

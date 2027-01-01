@@ -26,6 +26,7 @@ from tools.research_loop.club_codes import CLUB_CODES, halves  # noqa: E402
 SPORT = ["sports", "hockey", "basketball", "soccer", "tennis", "golf", "olympics"]
 PLAIN = [None, "", "other", "championship", "economics", "tech", "politics", "entertainment"]
 ANY = [*PLAIN, *SPORT, "weather"]
+NO_SNOW = [*PLAIN, *SPORT]  # in a weather market an avalanche is snow
 
 # The pattern this file replaces, to show what was read as crypto before.
 OLD = re.compile(
@@ -72,7 +73,15 @@ CLUB_BY_NICKNAME_WITH_A_LEAGUE = [
     "Avalanche to win the Western Conference?",
     "Will the Avalanche have the best record in the NHL?",
 ]
-NICKNAME_ALONE = ["Avalanche", "Avalanche vs Stars", "Will the Avalanche win on Tuesday?", "Avalanche at Kraken"]
+NICKNAME_BESIDE_ANOTHER_NHL_CLUB = [
+    "Avalanche vs Stars", "Avalanche at Wild", "Will the Avalanche finish above the Golden Knights?",
+    "Will the Avalanche outscore the Maple Leafs this season?", "Blues at Avalanche",
+]
+NICKNAME_ALONE = [
+    "Will Avalanche gain 20 percent this quarter?", "Will Avalanche double this year?",
+    "Avalanche", "Will the Avalanche win on Tuesday?", "Will the Avalanche score first?", "Avalanche at Kraken",
+    "Avalanche vs Lightning", "Will Avalanche go wild this year?", "Will Avalanche join the stars of the year?",
+]
 THE_COIN = [
     "Avalanche (AVAX)",
     "AVAX",
@@ -86,6 +95,7 @@ THE_COIN = [
     "Avalanche Up or Down today?",
     "Will an Avalanche ETF be approved?",
     "Will Avalanche be delisted?",
+    "Will Avalanche be listed on Kraken?",
 ]
 MIXED = [
     "Will Avalanche be above $40 the night the Colorado Avalanche open the NHL season?",
@@ -112,10 +122,18 @@ def test_the_nickname_is_the_club_when_the_title_names_a_league_or_a_cup(title):
     assert is_not(title)
 
 
+@pytest.mark.parametrize("title", NICKNAME_BESIDE_ANOTHER_NHL_CLUB)
+def test_the_nickname_is_the_club_beside_another_nhl_club(title):
+    assert is_not(title)
+
+
 @pytest.mark.parametrize("title", NICKNAME_ALONE)
-def test_the_nickname_alone_is_the_club_only_when_the_catalog_says_sport(title):
-    assert is_not(title, SPORT)
-    assert is_crypto(title, PLAIN)  # nothing says which it is, so it stays out
+def test_the_nickname_alone_stays_out_even_when_the_catalog_says_hockey(title):
+    """The catalog's hockey comes from rules that read this very word. It is no second opinion.
+
+    Kraken and Lightning do not count as the other club: one is an exchange and one a network.
+    """
+    assert is_crypto(title, NO_SNOW)
 
 
 @pytest.mark.parametrize("title", THE_COIN + MIXED)
@@ -125,7 +143,7 @@ def test_the_coin_is_crypto_under_every_category_and_in_mixed_wording(title):
     assert is_crypto(title)
 
 
-@pytest.mark.parametrize("title", CLUB_BY_NAME + CLUB_BY_NICKNAME_WITH_A_LEAGUE + NICKNAME_ALONE + THE_COIN + MIXED)
+@pytest.mark.parametrize("title", CLUB_BY_NAME + CLUB_BY_NICKNAME_WITH_A_LEAGUE + NICKNAME_BESIDE_ANOTHER_NHL_CLUB + NICKNAME_ALONE + THE_COIN + MIXED)
 @pytest.mark.parametrize("column", [0, 1])
 def test_a_market_the_catalog_calls_crypto_is_crypto(title, column):
     for said in ("crypto", "Crypto", " CRYPTO "):
@@ -152,14 +170,12 @@ def test_a_sibling_club_is_never_crypto_in_its_own_wording(club, nickname, cup):
         nickname,
         f"Will the {club} win the {cup}?",
         f"Will the {nickname} win on Tuesday?",
-        f"{nickname} vs Avalanche",
+        f"{nickname} vs Rovers",
         f"Will the {club} payroll pass $200 million?",
         f"Will the {nickname} trade their first-round pick?",
         f"Will the {nickname} win the coin toss?",
     ):
-        assert is_not(title, SPORT), title
-        if "Avalanche" not in title:
-            assert is_not(title, PLAIN), title
+        assert is_not(title), title
 
 
 @pytest.mark.parametrize("title", [
@@ -277,8 +293,13 @@ def test_a_price_decides_where_only_the_other_words_said_it_was_plain():
     assert is_not("Will the Colorado Avalanche payroll pass $90 million?")
 
 
+def test_a_small_ticker_beside_a_players_name_is_still_a_word():
+    assert is_not("Will Pepe Marlow pass Sol Tarn in goals?", SPORT)
+    assert is_crypto("Will Pepe Marlow pass SOL in goals?")
+
+
 def test_the_same_nickname_twice_is_still_one_club():
-    assert is_not("Will the Avalanche break the Avalanche record for wins?", SPORT)
+    assert is_not("Will the Avalanche break the Avalanche record for NHL wins?")
     assert is_not("Will Pepe Marlow pass Pepe Tarn in goals?", SPORT)
 
 
@@ -429,6 +450,8 @@ COIN_SIGNS = [
     "on-chain", "onchain", "mainnet", "testnet", "airdrop", "airdrops", "staking", "staked", "market cap", "all-time high",
     "all time high", "new high", "new highs", "ETF", "ETFs", "TVL", "validator", "validators", "hard fork", "depeg", "depegged",
     "up or down", "Coinbase", "Binance", "Bybit", "OKX", "Upbit", "Robinhood", "listing", "delist", "delisted",
+    "dollar", "dollars", "cent", "cents", "listed on", "lists on", "list by", "trade above", "trading below", "traded at",
+    "closes over", "closing near", "settle higher", "settled lower",
 ]
 SPORT_SIGNS = [
     "NHL", "NBA", "NFL", "MLB", "MLS", "WNBA", "NWSL", "NCAA", "Stanley Cup", "Super Bowl", "World Series", "playoff", "playoffs",
@@ -442,7 +465,10 @@ SPORT_SIGNS = [
 def test_each_sign_of_a_coins_market_keeps_a_coin_out_even_under_a_sport_category(sign):
     for coin in ("Avalanche", "Solana", "Pepe", "sol"):
         assert is_crypto(f"Will {coin} and {sign} make news in June?"), (coin, sign)
-    assert is_not("Will Avalanche make news in June?", SPORT)  # the sign is what decided
+    for plain in ("Will Pepe Marlow make news in June?", "Will SUI make news in June?"):
+        assert is_not(plain, SPORT)  # the sign is what decided
+    assert is_not("Will the Avalanche and the Stars make news in June?")
+    assert is_crypto(f"Will the Avalanche and the Stars and {sign} make news in June?")
     assert is_not(f"Will the Colorado Avalanche and {sign} make news in June?")  # the club by name has no coin in it
     assert is_not(f"Will the Fed and {sign} make news in June?")  # and a sign alone is not crypto
 
@@ -452,6 +478,7 @@ def test_each_league_or_competition_in_a_title_makes_a_nickname_or_a_name_plain(
     for word in ("the Avalanche", "Solana Ferri", "Pepe Marlow", "SUI"):
         assert is_not(f"Will {word} win in the {sign} this year?"), (word, sign)
         assert is_crypto(f"Will {word} win this year?", PLAIN)  # the sign is what decided
+    assert is_crypto("Will the Avalanche win this year?", NO_SNOW)  # under hockey too
     assert is_crypto(f"Will Avalanche hit $40 before the {sign} ends?")  # it never clears a coin's wording
     assert is_crypto(f"Will the {sign} accept Bitcoin?")
 
@@ -485,9 +512,67 @@ def test_a_coins_market_stays_out_under_whatever_the_rules_categorizer_calls_it(
             called.add(category)
             assert _is_crypto(title, None, category) and _is_crypto(title, category, None), (title, category)
     assert "hockey" in called  # the case this guards
-    # And the club's own markets are hockey to the same rules, which is what lets a bare nickname through.
+    # The rules read the bare word as hockey whatever the rest says, so their answer clears nothing.
     for title in NICKNAME_ALONE:
-        assert categorize_by_rules(title) == "hockey" and not _is_crypto(title, None, categorize_by_rules(title))
+        assert categorize_by_rules(title) == "hockey" and _is_crypto(title, None, "hockey")
+
+
+# The Checker's cases at 7906504e84: a coin beside another coin's ticker, and a price in words.
+COMPARISONS = [
+    "Will {a} outperform {b} this quarter?", "{a} or {b}: which has the better quarter?", "Will {b} beat {a} on quarterly performance?",
+    "{a} vs {b} quarterly return", "Will {a} gain more than {b} this year?", "Which will have the better quarter, {b} or {a}?",
+]
+IN_WORDS = [
+    "Will {a} trade above forty dollars this quarter?", "Will {a} close above forty dollars?", "Will {a} fall below fifty cents?",
+    "Will {a} trade above forty this quarter?", "Will {a} close below forty this week?", "Will {a} settle higher this quarter?",
+    "Will {a} be worth forty dollars by June?",
+]
+
+
+def _four_ways(title):
+    """The rules' own category in either column, in both, and beside "other" in the first."""
+    from app.utils.futures_categorization import categorize_by_rules
+
+    said = categorize_by_rules(title)
+    return said, [_is_crypto(title, said, None), _is_crypto(title, None, said), _is_crypto(title, said, said), _is_crypto(title, "other", said)]
+
+
+@pytest.mark.parametrize("name", ["Avalanche", "Solana", "Pepe", "Polygon", "Ripple", "Doge", "Tether", "Bonk", "Shiba Inu", "Satoshi"])
+def test_a_coin_beside_another_coins_ticker_is_crypto_whatever_the_rules_call_it(name):
+    hockey = 0
+    for ticker in ("SOL", "ETH", "ADA", "SUI"):
+        for shape in COMPARISONS:
+            said, read = _four_ways(shape.format(a=name, b=ticker))
+            assert read == [True] * 4, (shape.format(a=name, b=ticker), said)
+            hockey += said == "hockey"
+    for other in ("Solana", "Polygon", "Pepe", "Avalanche"):
+        if other != name:
+            assert _four_ways(COMPARISONS[0].format(a=name, b=other))[1] == [True] * 4
+    assert (hockey >= 12) is (name == "Avalanche") and (hockey == 0) is (name != "Avalanche")  # hockey to the rules
+
+
+@pytest.mark.parametrize("shape", IN_WORDS)
+def test_a_price_in_words_is_a_coins_wording(shape):
+    for name in ("Avalanche", "Solana", "Pepe", "SOL", "sol"):
+        said, read = _four_ways(shape.format(a=name))
+        assert read == [True] * 4, (shape.format(a=name), said)
+    assert is_not(shape.format(a="the Colorado Avalanche"))  # the club by name has no coin in it
+
+
+def test_a_code_in_brackets_after_a_name_is_a_country_and_a_loose_one_is_a_ticker():
+    assert is_not("Will Pepe Marlow (SUI) score on Saturday?", SPORT)
+    assert is_not("Will Solana Ferri ( SUI ) reach the final?", SPORT)
+    assert is_crypto("Will Pepe Marlow score in SUI vs ITA?")  # strict: a coin's name beside a loose ticker
+    assert is_crypto("Will Pepe (SUI) pass SOL?") and is_crypto("Avalanche (SOL) or ETH?")
+    assert is_crypto("Will Pepe Marlow score (SUI vs ITA)?")  # only a code alone in its brackets is a country
+    assert is_not("SUI vs ETH", SPORT) and is_not("Will SUI beat SOL?", SPORT)  # two codes and no coin's name: countries
+    assert is_crypto("SUI vs ETH", PLAIN)
+
+
+def test_the_club_controls_still_come_through_under_the_rules_own_category():
+    for title in CLUB_BY_NAME + CLUB_BY_NICKNAME_WITH_A_LEAGUE + NICKNAME_BESIDE_ANOTHER_NHL_CLUB:
+        said, read = _four_ways(title)
+        assert read == [False] * 4 and said != "crypto", (title, said)
 
 
 # --- Through the atomizer ------------------------------------------------------------------------
@@ -526,13 +611,17 @@ def test_an_avalanche_market_comes_through_the_atomizer_and_the_coin_does_not(tm
     atoms = _atoms(tmp_path, [
         ("Will the Colorado Avalanche win the Stanley Cup?", "championship", "hockey", YES_NO),
         ("Will the Colorado Avalanche win the Central Division?", None, None, YES_NO),
-        ("Which Avalanche skater will score the most goals?", "prop", "hockey", SKATERS),
+        ("Which Avalanche skater will lead the NHL in goals?", "prop", "hockey", SKATERS),
         ("Who will lead the Colorado Avalanche in points?", "other", "other", SKATERS),
         ("Will Avalanche (AVAX) close above $40?", "championship", "hockey", YES_NO),
         ("Will Avalanche be above $40 on Friday?", "championship", "hockey", YES_NO),
         ("Will the Colorado Avalanche accept AVAX for tickets?", "championship", "hockey", YES_NO),
         ("Which Avalanche token will gain the most?", "prop", "hockey", SKATERS),
         ("Will the Avalanche win on Tuesday?", "other", "other", YES_NO),
+        ("Will the Avalanche win on Friday?", "championship", "hockey", YES_NO),
+        ("Will Avalanche outperform SOL this quarter?", "championship", "hockey", YES_NO),
+        ("Will Avalanche trade above forty dollars this quarter?", "hockey", None, YES_NO),
+        ("Avalanche vs Stars", "championship", "hockey", YES_NO),
         ("Will the Colorado Avalanche win the Presidents' Trophy?", "crypto", "hockey", YES_NO),
         ("Will the Seattle Kraken make the playoffs?", "championship", "hockey", YES_NO),
         ("Will Kraken list a new token?", "championship", "hockey", YES_NO),
@@ -542,7 +631,8 @@ def test_an_avalanche_market_comes_through_the_atomizer_and_the_coin_does_not(tm
     assert atoms["Will the Colorado Avalanche win the Stanley Cup?"] == ("binary_market", *good, 1)
     assert atoms["Will the Colorado Avalanche win the Central Division?"] == ("binary_market", *good, 1)
     assert atoms["Will the Seattle Kraken make the playoffs?"] == ("binary_market", *good, 1)
-    for field in ("Which Avalanche skater will score the most goals?", "Who will lead the Colorado Avalanche in points?"):
+    assert atoms["Avalanche vs Stars"][1:4] == good
+    for field in ("Which Avalanche skater will lead the NHL in goals?", "Who will lead the Colorado Avalanche in points?"):
         assert atoms[field] == ("field_market", *good, 0)
         legs = {name: atoms[f"{name} — {field}"] for name, _ in SKATERS}
         assert set(legs.values()) == {("field_outcome_leg", *good, 0)}  # each option is kept, and is not crypto
@@ -551,10 +641,13 @@ def test_an_avalanche_market_comes_through_the_atomizer_and_the_coin_does_not(tm
         "Will Avalanche be above $40 on Friday?",
         "Will the Colorado Avalanche accept AVAX for tickets?",
         "Will the Avalanche win on Tuesday?",
+        "Will the Avalanche win on Friday?",
+        "Will Avalanche outperform SOL this quarter?",
+        "Will Avalanche trade above forty dollars this quarter?",
         "Will the Colorado Avalanche win the Presidents' Trophy?",
         "Will Kraken list a new token?",
     ):
         assert atoms[title] == ("binary_market", *crypto, 0), title
     assert atoms["Which Avalanche token will gain the most?"] == ("field_market", *crypto, 0)
     assert not [p for p in atoms if p.endswith(" — Which Avalanche token will gain the most?")]  # a crypto field has no options
-    assert len(atoms) == 12 + 6
+    assert len(atoms) == 16 + 6
