@@ -40,9 +40,13 @@ function readBot(pack: GamePack, raw: unknown): BotGame | null {
   };
 }
 
-export async function loadBots(pack: GamePack): Promise<BotGame[]> {
+/** `fresh` asks the server even when this browser holds a reply from the last few minutes. */
+export async function loadBots(pack: GamePack, fresh = false): Promise<BotGame[]> {
   try {
-    const res = await fetch(`${API_URL}/api/guess/bots?day=${encodeURIComponent(pack.id)}`, { credentials: "omit" });
+    const res = await fetch(`${API_URL}/api/guess/bots?day=${encodeURIComponent(pack.id)}`, {
+      credentials: "omit",
+      cache: fresh ? "no-cache" : "default",
+    });
     if (!res.ok) return [];
     const { bots } = (await res.json()) as { bots?: unknown };
     return Array.isArray(bots) ? bots.map((raw) => readBot(pack, raw)).filter((bot): bot is BotGame => bot !== null) : [];

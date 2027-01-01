@@ -10,18 +10,22 @@ import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
 import { dailyFunnelStepCounted, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { isMetaAdVisit } from "@/lib/metaAdVisit";
-import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
+import { isFirstDay, noteFirstDayStage, noteFirstDayTomorrow } from "@/lib/guess/firstDayGroup";
 import { forgetAdPick, keepAdPickWithGame } from "@/lib/guess/adPick";
 import { keepBotsMet, keepsBotsRecord, loadBots, metBotsOn, type BotGame } from "@/lib/guess/bots";
+import { nextBotsLine, wasToldOfBots } from "@/lib/guess/nextBots";
 import { addToCrowd, loadCrowd, rightOfFirstTen, type Crowd } from "@/lib/guess/crowd";
 import {
   AFTER_FIVE_TEST,
   AFTER_FIVE_VERSIONS,
   afterFiveVersion,
+  countedVersion,
   drawVersion,
   resumeVersions,
   RIVALS_TEST,
   RIVALS_VERSIONS,
+  TOMORROW_TEST,
+  TOMORROW_VERSIONS,
   versionOf,
 } from "@/lib/guess/versions";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
@@ -1714,7 +1718,7 @@ export function useDailyGame({
   // Half of them get that score in a bar above card 6 and play straight on (`lib/guess/versions.ts`).
   const adScoreInBar = adScoreAfterFive && isToday && afterFiveVersion(pack.id) === "b";
   const adScoreBarUp = adScoreInBar && game.phase === "play" && game.index === pack.perRound;
-  // The version with rivals. Both are asked for with card 5, so the crowd is there with the score.
+  // The version with rivals. The crowd is asked for with card 5, so it is there with the score.
   const hasRivals =
     adGame &&
     isToday &&
@@ -1728,11 +1732,20 @@ export function useDailyGame({
   const keepsRecord = useMemo(() => isToday && !isLegacyPack && keepsBotsRecord(), [isToday, isLegacyPack]);
   // Someone whose results showed them today keeps them in a new tab, where no version is drawn.
   const metBots = useMemo(() => isToday && !isLegacyPack && metBotsOn(pack.id), [isToday, isLegacyPack, pack.id]);
-  const wantsBots = hasRivals || ((keepsRecord || metBots) && game.here.length === 1 && game.phase === "results");
   const [loadedCrowd, setLoadedCrowd] = useState<{ day: string; crowd: Crowd | null } | null>(null);
   const crowd = wantsCrowd && loadedCrowd?.day === pack.id ? loadedCrowd.crowd : null;
   const [loadedBots, setLoadedBots] = useState<{ pack: GamePack; bots: BotGame[] } | null>(null);
-  const bots = wantsBots && loadedBots?.pack === pack ? loadedBots.bots : NO_BOTS;
+  const knownBots = loadedBots?.pack === pack ? loadedBots.bots : NO_BOTS;
+  // Someone told yesterday that the bots would play these cards gets their scores, whatever the version.
+  const toldOfBots = useMemo(() => isToday && !isLegacyPack && wasToldOfBots(pack.id), [isToday, isLegacyPack, pack.id]);
+  const bots = hasRivals || toldOfBots || keepsRecord || metBots ? knownBots : NO_BOTS;
+  // From card 4 on for every ad visitor: their five-card score can say that the bots play the next cards.
+  const wantsBots =
+    hasRivals ||
+    toldOfBots ||
+    ((keepsRecord || metBots) && game.here.length === 1 && game.phase === "results") ||
+    (adScoreAfterFive && isToday && game.index + 2 >= pack.perRound);
+  const nextBots = useMemo(() => (adScoreAfterFive ? knownBots.map((bot) => bot.name) : []), [adScoreAfterFive, knownBots]);
   useEffect(() => {
     if (!wantsCrowd) return;
     let current = true;
@@ -1743,17 +1756,21 @@ export function useDailyGame({
       current = false;
     };
   }, [wantsCrowd, pack.id]);
+  // Asked for again with the results: a game begun around midnight Pacific can be open before every bot
+  // has played. A reply with fewer of them never takes away one that is known.
+  const atResults = game.phase === "results";
   useEffect(() => {
     if (!wantsBots) return;
     let current = true;
-    void loadBots(pack).then((found) => {
-      if (current) setLoadedBots({ pack, bots: found });
+    void loadBots(pack, atResults).then((found) => {
+      if (!current) return;
+      setLoadedBots((known) => (known?.pack === pack && known.bots.length > found.length ? known : { pack, bots: found }));
     });
     return () => {
       current = false;
     };
-  }, [wantsBots, pack]);
-  const showsBots = game.phase === "results" && bots.length > 0;
+  }, [wantsBots, pack, atResults]);
+  const showsBots = atResults && bots.length > 0;
   useEffect(() => {
     if (showsBots) keepBotsMet(pack.id);
   }, [showsBots, pack.id]);
@@ -2481,7 +2498,7 @@ export function useDailyGame({
         }
         // Drawn here, because the button under this card's result already says where it leads.
         if (adFiveCards) drawVersion(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, pack.id);
-        if (adFiveCards && !keepsRecord) drawVersion(RIVALS_TEST, RIVALS_VERSIONS, pack.id);
+        if (adFiveCards && !toldOfBots && !keepsRecord) drawVersion(RIVALS_TEST, RIVALS_VERSIONS, pack.id);
       } else if (game.index === 5 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_6", { roundKey: pack.id });
         if (dailyFunnelStepCounted("five_card_result", pack.id)) {
@@ -2524,7 +2541,7 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [card, draftAt, pack, kept, game.turn, game.here, game.index, isLegacyPack, isToday, friendPick, adFiveCards, pickedInAd, keepsRecord]);
+  }, [card, draftAt, pack, kept, game.turn, game.here, game.index, isLegacyPack, isToday, friendPick, adFiveCards, pickedInAd, toldOfBots, keepsRecord]);
 
   const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
 
@@ -2641,6 +2658,15 @@ export function useDailyGame({
         recordFunnelStep("G", "easy_finished", { flushImmediately: true });
       }
       if (adFiveCards && isToday) {
+        // The line about tomorrow is on the score's own screen. Someone who gets the bar may never open
+        // that, so they stay out. Only when there is something to say, so that both halves could have seen
+        // it, and only on a browser's first day, the one day whose return is counted. So each version's
+        // score screens are what its returns are divided by.
+        if (!adScoreInBar && isFirstDay() && nextBotsLine(pack.id, nextBots, total) !== null) {
+          drawVersion(TOMORROW_TEST, TOMORROW_VERSIONS, pack.id);
+          const shown = countedVersion(TOMORROW_TEST, pack.id);
+          if (shown !== null) noteFirstDayTomorrow(pack.id, shown);
+        }
         recordDailyFunnelStep("five_card_result", { roundKey: pack.id });
       }
       if (game.index + 1 >= total) {
@@ -2657,7 +2683,7 @@ export function useDailyGame({
       });
       window.scrollTo(0, 0);
     },
-    [game.index, pack.perRound, total, recordAllFifteenFinished, adFiveCards, adScoreInBar, isToday],
+    [game.index, pack.perRound, total, recordAllFifteenFinished, adFiveCards, adScoreInBar, isToday, nextBots],
   );
 
   /** From the bar above card 6 to the five-card score's own screen. Its button leads back to card 6. */
@@ -5431,7 +5457,7 @@ export function useDailyGame({
     dayLabel, dayPossessive, cleanDraftName, total, coin, dailyCheckIn, checkInState, notifyChannelState,
     auth, rememberedSignedIn, hydratedFromAccount, accountSyncError, setAccountSyncError,
     setAccountHydrateTick, accountStreak, myStats, myStatsLoading, myStatsError, refreshMyStats,
-    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, adScoreInBar, adScoreBarUp, fiveCardStreak, crowd, bots, betCheckAnswer, boardGraphsOpen,
+    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, adScoreInBar, adScoreBarUp, fiveCardStreak, crowd, bots, nextBots, betCheckAnswer, boardGraphsOpen,
     setBoardGraphsOpen, handleBetCheck, browserSaved, detailsOpen, setDetailsOpen, inlineLeaderboardOpen,
     setInlineLeaderboardOpen, everyoneTodayRef, liveReturnForecast, effectiveReturnStage,
     returnSettlementLine, chooseReturnSelfForecast, retryReturnForecastSync, acceptReturnAsk,

@@ -87,14 +87,16 @@ def test_each_version_and_ad_keeps_its_own_totals(store, send, caplog):
         assert send("b", ["card_2"]).status_code == 202
         assert send("b", utm_content="ad_b").status_code == 202
         assert send("b", test="after_five_1", steps=["five_card_result"]).status_code == 202
+        assert send("b", test="tomorrow_1", steps=["five_card_result"]).status_code == 202
     assert store.rows() == {
         "card_one_1|a|meta|ad_a": {"landing": 1},
         "card_one_1|b|meta|ad_a": {"landing": 1, "card_1": 1, "card_2": 1},
         "card_one_1|b|meta|ad_b": {"landing": 1},
         "after_five_1|b|meta|ad_a": {"five_card_result": 1},
+        "tomorrow_1|b|meta|ad_a": {"five_card_result": 1},
     }
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("guess_version_count ")]
-    assert len(lines) == 5
+    assert len(lines) == 6
     assert lines[2] == (
         "guess_version_count day_pt=2025-06-15 test=card_one_1 version=b utm_source=meta "
         "utm_content=ad_a landing=1 card_1=1 card_2=1 card_3=0 card_4=0 card_5=0 "

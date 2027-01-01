@@ -6,12 +6,13 @@
  * and which steps were counted. The server only adds to totals for a version and the ad's own tags.
  * Nothing sent says who or which device this is, or what was answered.
  *
- * A test is `card_one_N`, `after_five_N` or `share_N`; the server refuses any other name. To start a new
- * one, take the next number, so its counts never mix with an earlier one's.
+ * A test is `card_one_N`, `after_five_N`, `share_N` or `tomorrow_N`; the server refuses any other name.
+ * To start a new one, take the next number, so its counts never mix with an earlier one's.
  * To end one, take out its `drawVersion` call and keep the winner's look.
  */
 
 import { isPaidAdLink } from "./adLink";
+import { noteFirstDayTomorrow } from "./firstDayGroup";
 
 /**
  * Card 1, for both kinds a day can open on: one question to put above or below 50%, and the more
@@ -59,6 +60,11 @@ export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
  */
 export const RIVALS_TEST = "after_five_4";
 export const RIVALS_VERSIONS = ["a", "b"] as const;
+
+/** The five-card score. a: as it was. b: it says that the AI bots play the next cards overnight.
+ * Drawn only on a browser's first day (`firstDayGroup.ts`), which is what the returns are counted for. */
+export const TOMORROW_TEST = "tomorrow_1";
+export const TOMORROW_VERSIONS = ["a", "b"] as const;
 
 /**
  * Right after an answer that surprised them (`surprise.ts`), on any of the first five cards.
@@ -294,6 +300,10 @@ function tell(test: string, one: Drawn): void {
   keep();
   const settle = (nothingStored: boolean) => {
     busy.delete(test);
+    // The next day's return is set against this score, so it says which one only while the score counts.
+    if (test === TOMORROW_TEST && steps.includes("five_card_result")) {
+      noteFirstDayTomorrow(one.round, nothingStored ? null : one.version);
+    }
     if (nothingStored) {
       // A refused step goes out again with the next one. After any other failure it may have been
       // stored, so it isn't sent twice. Both happen to every version alike.
