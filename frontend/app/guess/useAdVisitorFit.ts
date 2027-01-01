@@ -35,12 +35,12 @@ const PROMPT = `${CARD} [data-testid="prompt"]`;
 const STAYS = `[data-testid="card1-intro-box"], [data-testid="five-card-bar"], ${PROMPT}`;
 
 /** What has to be reachable on the screen now up, and what must stay above it. Null: leave the page be. */
-export function adScreenToFit(daily: Pick<Daily, "adGame" | "adFiveCards" | "game" | "card">): {
+export function adScreenToFit(daily: Pick<Daily, "adGame" | "adFiveCards" | "game" | "card" | "promisedBots">): {
   key: string;
   targets: string;
   anchor: string;
 } | null {
-  const { adGame, adFiveCards, game, card } = daily;
+  const { adGame, adFiveCards, game, card, promisedBots } = daily;
   if (!adGame || game.here.length !== 1) return null;
   // Card 1 is left as it arrives: it is the screen the ad opens on, with its own lines above it.
   if (game.phase === "play" && game.index > 0) {
@@ -49,15 +49,17 @@ export function adScreenToFit(daily: Pick<Daily, "adGame" | "adFiveCards" | "gam
   }
   if (game.phase === "round" && adFiveCards) {
     return {
-      key: "five",
-      targets: '[data-testid="round-button"]',
+      // The bots an ad promised are named right under the button. Their names can arrive after the score
+      // does, and take more lines than what they replace, so the page is measured again with them.
+      key: promisedBots.length > 0 ? "five:bots" : "five",
+      targets: '[data-testid="round-button"], [data-testid="five-card-bots"]',
       anchor: '[data-testid="five-card-score"]',
     };
   }
   return null;
 }
 
-/** Moves the page, before it is painted, so an ad visitor's answers can be tapped. Once per screen. */
+/** Moves the page, before it is painted, so an ad visitor's answers can be tapped. Once per screen, and again when the bots' names arrive. */
 export function useAdAnswersInView(daily: Daily): void {
   const fit = adScreenToFit(daily);
   const key = fit?.key ?? null;

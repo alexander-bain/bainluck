@@ -10,6 +10,7 @@
  * never sent.
  */
 
+import { aiBots } from "./bots";
 import { nextGameWhen, remindDay } from "./remindDay";
 import { isDay } from "./remindTomorrow";
 import { pacificTodayPackId } from "./storage";
@@ -21,9 +22,7 @@ export function nextBotsLine(gameDay: string, names: readonly string[], cards: n
   const day = remindDay(gameDay, now);
   // A page left open past midnight Pacific: the next game is out.
   if (names.length === 0 || day === null || pacificTodayPackId(now) !== gameDay) return null;
-  const who =
-    names.length === 1 ? `AI bot ${names[0]}` : `AI bots ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  return `Pure Luck and ${who} play the next ${cards} cards overnight. Come back ${nextGameWhen(day, now)} and see if you can beat them.`;
+  return `Pure Luck and ${aiBots(names)} play the next ${cards} cards overnight. Come back ${nextGameWhen(day, now)} and see if you can beat them.`;
 }
 
 function daysTold(): string[] {

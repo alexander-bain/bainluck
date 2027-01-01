@@ -120,6 +120,8 @@ export function scrollToShowOnPage(doc: Document, viewportHeight: number, target
     const span = spanOf(el);
     if (!span) return;
     spans.push(span);
+    // A line of text is there to be read, not tapped, so all of it has to clear the bars.
+    if (el.tagName === "P") words.push(span);
     // An answer's picture and its lines are the button's own children.
     for (const child of Array.from(el.children)) {
       const line = spanOf(child);

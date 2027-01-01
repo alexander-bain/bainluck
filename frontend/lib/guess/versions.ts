@@ -242,6 +242,24 @@ export function leaveTest(test: string, round: string, shown?: string): void {
   keep();
 }
 
+/**
+ * For someone an ad promised the AI bots to: the rivals, and the five-card score on its own screen, where
+ * the bots are named. Without the line about the next cards, which would name them a second time. Such a
+ * game counts in none of the three tests.
+ */
+export function showPromisedBots(round: string): void {
+  leaveTest(RIVALS_TEST, round, "b");
+  leaveTest(AFTER_FIVE_TEST, round, "a");
+  leaveTest(TOMORROW_TEST, round, "a");
+}
+
+/** Whether `showPromisedBots` was called for this day in this tab. */
+export function hasPromisedBots(round: string): boolean {
+  if (typeof window === "undefined") return false;
+  const mine = all()[RIVALS_TEST];
+  return mine?.round === round && mine.left === true && mine.version === "b";
+}
+
 /** The version to show. Anyone who isn't in the test sees `a`, the screen as it was. */
 export function versionOf<V extends string>(test: string, versions: readonly V[], round: string): V | "a" {
   if (typeof window === "undefined") return "a";

@@ -16,7 +16,7 @@ import { fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
-import { AFTER_FIVE_TEST, resetVersionsForTests, RIVALS_TEST, VERSIONS_STORE } from "@/lib/guess/versions";
+import { AFTER_FIVE_TEST, resetVersionsForTests, RIVALS_TEST, TOMORROW_TEST, VERSIONS_STORE } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -204,7 +204,8 @@ describe("#15273: the crowd is the rival after card 10", () => {
     jest.spyOn(Math, "random").mockReturnValue(0);
     await open(AD.replace("ad_a", "rival_ai_bots"));
     await playFive();
-    await settle(() => find("five-card-next-rival") !== null);
+    await settle(() => find("five-card-bots") !== null);
+    expect(text("five-card-bots")).toBe("AI bot Fable played these same cards. Can you beat it? See after card 15.");
     await click("round-button");
     await playFive();
     expect(text("crowd-next-rival")).toBe("Can you beat Fable? See after card 15.");
@@ -216,6 +217,65 @@ describe("#15273: the crowd is the rival after card 10", () => {
     await settle(() => find("bots-headline") !== null);
     expect(text("bots-headline")).toBe("Fable beat you today.");
     expect(counted()).toEqual([]);
+  });
+
+  const BOTS_AD = AD.replace("ad_a", "rival_ai_bots");
+  const BOTS_LINE = "AI bots Fable, Astra and Gemini played these same cards. Can you beat them? See after card 15.";
+  const threeBots = () =>
+    ["Fable", "Astra", "Gemini"].map((name) => ({
+      key: name.toLowerCase(),
+      name,
+      answers: PACK.cards.map((card) => fullGuess(card)),
+      reasons: PACK.cards.map(() => "MADE-UP REASON"),
+    }));
+  /** Every test a count was sent for. */
+  const countedTests = () =>
+    calls("/api/guess/versions/step", "POST").map(([, init]) => JSON.parse(String(init?.body)).test as string);
+
+  test.each([0, 0.9])("that ad's five-card score names the three bots to everyone it brings (draw %s)", async (draw) => {
+    bots = threeBots();
+    // As a new browser comes: nothing drawn for what follows card 5.
+    window.sessionStorage.clear();
+    jest.spyOn(Math, "random").mockReturnValue(draw);
+    await open(BOTS_AD);
+    await playFive();
+    await settle(() => find("five-card-bots") !== null);
+
+    expect(find("five-card-score")).not.toBeNull();
+    expect(find("five-card-bar")).toBeNull();
+    expect(text("five-card-bots")).toBe(BOTS_LINE);
+    expect(find("five-card-next-rival")).toBeNull();
+    expect(find("five-card-rank-note")).toBeNull();
+    expect(find("five-card-next-bots")).toBeNull();
+    expect(text("five-card-pure-luck")).toContain("Pure Luck");
+    // Names only: not how any of them did, nor what they said.
+    expect(host.textContent).not.toContain("MADE-UP REASON");
+    for (const name of ["Fable", "Astra", "Gemini"]) expect(host.textContent?.split(name)).toHaveLength(2);
+
+    await click("round-button");
+    await playFive();
+    expect(text("crowd-next-rival")).toBe("Can you beat the AI bots? See after card 15.");
+    for (const test of [AFTER_FIVE_TEST, RIVALS_TEST, TOMORROW_TEST]) expect(countedTests()).not.toContain(test);
+  });
+
+  test("on a day no bot played, that ad's five-card score names none", async () => {
+    jest.spyOn(Math, "random").mockReturnValue(0);
+    await open(BOTS_AD);
+    await playFive();
+    await settle(() => find("five-card-next-rival") !== null);
+    expect(find("five-card-bots")).toBeNull();
+    expect(text("five-card-next-rival")).toBe("Can you beat the crowd? See after card 10.");
+  });
+
+  test.each([0, 0.9])("any other ad's five-card score doesn't say the bots played these cards (draw %s)", async (draw) => {
+    bots = threeBots();
+    jest.spyOn(Math, "random").mockReturnValue(draw);
+    await open(AD);
+    await playFive();
+    await settle(() => calls("/api/guess/bots").length > 0);
+    await settle(() => find(draw === 0 ? "five-card-rank-note" : "five-card-next-rival") !== null);
+    expect(find("five-card-bots")).toBeNull();
+    expect(host.textContent).not.toContain("played these same cards");
   });
 
   /** This browser's own storage stays, and the version went with the old tab. */
@@ -280,6 +340,79 @@ describe("#15273: the crowd is the rival after card 10", () => {
     expect(text("bots-headline")).toBe("Fable beat you today.");
     expect(counted()).toEqual([]);
   }, 15_000);
+
+  test.each([
+    ["a plain link", "/guess"],
+    ["another ad", AD],
+  ])("a game begun from that ad and picked up before card 5 from %s names the bots at five", async (_name, second) => {
+    bots = threeBots();
+    jest.spyOn(Math, "random").mockReturnValue(0.9);
+    await open(BOTS_AD);
+    for (let i = 0; i < 2; i++) {
+      await click("tap-0");
+      if (find("lock-button")) await click("lock-button");
+      await click("next-button");
+    }
+
+    await reopen(second);
+    if (find("carry-on")) await click("carry-on");
+    expect(text("prompt")).toBe(PACK.cards[2].prompt);
+    for (let i = 2; i < 5; i++) {
+      await click("tap-0");
+      if (find("lock-button")) await click("lock-button");
+      await click("next-button");
+    }
+    await settle(() => find("five-card-bots") !== null);
+    expect(text("five-card-bots")).toBe(BOTS_LINE);
+    for (const test of [AFTER_FIVE_TEST, RIVALS_TEST, TOMORROW_TEST]) expect(countedTests()).not.toContain(test);
+  }, 15_000);
+
+  const LEFT_BEFORE_SCORE: [string, string, number][] = [
+    ["a plain link", "/guess", 0],
+    ["a plain link", "/guess", 0.9],
+    ["another ad", AD, 0],
+    ["another ad", AD, 0.9],
+  ];
+  test.each(LEFT_BEFORE_SCORE)(
+    "a game begun from that ad, left between card 5 and its score and picked up from %s, stays out of the tests (%s, draw %s)",
+    async (_name, second, draw) => {
+      bots = threeBots();
+      window.sessionStorage.clear();
+      jest.spyOn(Math, "random").mockReturnValue(draw);
+      await open(BOTS_AD);
+      for (let i = 0; i < 5; i++) {
+        await click("tap-0");
+        if (find("lock-button")) await click("lock-button");
+        if (i < 4) await click("next-button");
+      }
+
+      await reopen(second);
+      if (find("carry-on")) await click("carry-on");
+      // The names are here before the score opens, which is when a version would be drawn.
+      await settle(() => calls("/api/guess/bots").length > 1);
+      await settle(() => false);
+      await click("next-button");
+      await settle(() => find("five-card-bots") !== null);
+      expect(text("five-card-bots")).toBe(BOTS_LINE);
+      expect(find("five-card-next-bots")).toBeNull();
+      for (const name of ["Fable", "Astra", "Gemini"]) expect(host.textContent?.split(name)).toHaveLength(2);
+
+      await click("round-button");
+      for (let i = 5; i < 10; i++) {
+        await click("tap-0");
+        if (find("lock-button")) await click("lock-button");
+        await click("next-button");
+      }
+      // The crowd after card 10 too, as in the tab it was begun in.
+      await settle(() => find("crowd-next-rival") !== null);
+      expect(text("crowd-next-rival")).toBe("Can you beat the AI bots? See after card 15.");
+      await playToTheEnd(10);
+      await settle(() => find("bots-headline") !== null);
+      expect(find("bots-headline")).not.toBeNull();
+      for (const test of [AFTER_FIVE_TEST, RIVALS_TEST, TOMORROW_TEST]) expect(countedTests()).not.toContain(test);
+    },
+    15_000,
+  );
 
   test("a finished game still has the bots in a new tab", async () => {
     bots = [{ key: "fable", name: "Fable", answers: PACK.cards.map((card) => fullGuess(card)), reasons: PACK.cards.map(() => "") }];

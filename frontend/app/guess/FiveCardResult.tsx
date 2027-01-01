@@ -3,6 +3,7 @@
 // For someone who came from a paid ad, five cards are the day's game (#15273): how many they got,
 // whether that beat random picks, and the other ten as the way onto the leaderboard.
 
+import { botsPlayedLine } from "@/lib/guess/bots";
 import { CROWD_CARDS } from "@/lib/guess/crowd";
 import { stepScore } from "@/lib/guess/engine";
 
@@ -29,12 +30,13 @@ export function pureLuckLine(mine: number, pureLuck: number): string {
  */
 export function fiveCardResult(daily: Daily) {
   const {
-    pack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak, crowd, nextBots,
+    pack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak, crowd, nextBots, promisedBots,
   } = daily;
 
   const me = game.here[0];
   const { right, cards } = stepScore(pack, me, 0);
   const pureLuck = stepScore(pack, coin, 0).right;
+  const botsLine = botsPlayedLine(promisedBots, total);
   const nextFew = Math.min(pack.perRound, total - cards);
 
   return (
@@ -74,7 +76,11 @@ export function fiveCardResult(daily: Daily) {
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
             Play {nextFew} more
           </button>
-          {crowd ? (
+          {botsLine !== null ? (
+            <p className="mt-1 text-center text-sm font-semibold text-text-primary" data-testid="five-card-bots">
+              {botsLine}
+            </p>
+          ) : crowd ? (
             <p className="mt-1 text-center text-sm font-semibold text-text-primary" data-testid="five-card-next-rival">
               Can you beat the crowd? See after card {CROWD_CARDS}.
             </p>
