@@ -353,7 +353,7 @@ def _alias_role(member):
 
 def _link_keys(member):
     """The only keys that may claim two members share a subject."""
-    name = _without_article(str(member.get("primary_entity") or ""))
+    name = _without_article(_name(member))
     primary = _subject_name(name)
     # One letter names nothing by itself: C, C++ and C# are three languages.
     if not primary or primary in _NO_SUBJECT or primary in _SHARED_NICKNAMES:
@@ -390,6 +390,43 @@ _NOT_A_CLUB = re.compile(
 def _may_be_a_club(member, alias):
     kind = _norm_entity(member.get("primary_entity_type"))
     return bool(_CLUB_KIND.search(kind)) or (alias in _LEAGUE_ALIASES and not _NOT_A_CLUB.search(kind))
+
+
+def _team_span(member):
+    """Typed as a team or club itself: "team", "sports_team", "football club". Not "team owner"."""
+    kind = _norm_entity(member.get("primary_entity_type"))
+    return bool(re.search(r"(?:team|club|franchise)$", kind)) and not _NOT_A_CLUB.search(kind)
+
+
+def _name(member):
+    """A member's name, with a team's code back in the capitals its own title has.
+
+    The check that a name is in its title does not look at case, so a title that says SFO
+    or OKC Thunder can come back as "sfo" or "okc thunder". A code is a code only in
+    capitals (club_codes.py). It is put back as the title writes it, and nothing else is
+    changed. Two things have to hold. The span is typed as a team or club: a person's or a
+    company's name is never touched. And the title itself has the code in capitals: a word
+    the title writes small or as a name stays one ("no", "la", "ne", "Cal", "Utah").
+    """
+    name = str(member.get("primary_entity") or "")
+    return _as_titled(name, str(member.get("raw_title") or "")) if _team_span(member) else name
+
+
+@lru_cache(maxsize=65536)
+def _as_titled(name, title):
+    spans = [
+        m.group(0)
+        for m in re.finditer(re.escape(name), title, flags=re.IGNORECASE)
+        if not title[max(m.start() - 1, 0):m.start()].isalnum() and not title[m.end():m.end() + 1].isalnum()
+    ]
+    if name in spans:
+        return name  # the title has it just as it is here
+
+    def put_back(word):
+        codes = [span[word.start():word.end()] for span in spans]
+        return next((code for code in codes if code_of(code)), word.group(0))
+
+    return re.sub(r"\S+", put_back, name)
 
 
 def _club_words(name):
@@ -511,7 +548,7 @@ def _listed_clubs(member):
     """The listed clubs a member can be. AZ the company is no club, whatever its letters."""
     if _not_a_club(member):
         return frozenset()
-    return _clubs_meant(str(member.get("primary_entity") or ""), _league(member))
+    return _clubs_meant(_name(member), _league(member))
 
 
 def _listed_apart(a, b):
@@ -524,7 +561,7 @@ def _listed_apart(a, b):
     if not _league(a) and not _league(b):
         # "Miami" and "the Hurricanes" may be a club of neither list. A code is a pro club's.
         halved = [_club_words(str(m.get("primary_entity") or "")) for m in (a, b)]
-        codes = [code_of(str(m.get("primary_entity") or "")) for m in (a, b)]
+        codes = [code_of(_name(m)) for m in (a, b)]
         if not any(codes) and any(not halved[i][1] and not halved[1 - i][0] for i in (0, 1)):
             return False
     return True
@@ -541,7 +578,7 @@ def _readings(member, beside=None):
     ("POR" beside "Portugal"), so it is also read as it stands. Beside a company or a
     person it is only read as it stands: ATL is not "Atlanta" in "Atlanta Labs".
     """
-    name = _without_article(str(member.get("primary_entity") or ""))
+    name = _without_article(_name(member))
     if _not_a_club(member) or (beside is not None and _not_a_club(beside)):
         return [name]
     code = code_of(name)
@@ -619,7 +656,7 @@ def _story(member):
     if not cluster or _subject_name(member.get("alias_subject_id")) not in _LEAGUE_ALIASES:
         return cluster
     listed = sorted(_listed_clubs(member))
-    nickname = listed[0].casefold() if listed else _club_nickname(str(member.get("primary_entity") or ""))
+    nickname = listed[0].casefold() if listed else _club_nickname(_name(member))
     return f"{cluster}|{nickname}" if nickname else cluster
 
 
@@ -669,7 +706,7 @@ def _short_form(a, b):
 
     A team's code has to be a whole word of it as it stands: DEN does not begin Denzel.
     """
-    whole = any(code_of(str(m.get("primary_entity") or "")) and _may_be_a_club(m, _league(m)) for m in (a, b))
+    whole = any(code_of(_name(m)) and _may_be_a_club(m, _league(m)) for m in (a, b))
     for x in _readings(a, b):
         for y in _readings(b, a):
             one, two = _bare_words(x), _bare_words(y)
