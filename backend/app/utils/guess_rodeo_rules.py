@@ -1089,6 +1089,105 @@ def _extract_entity_groups(source_title: str) -> list[list[str]]:
     return groups
 
 
+_COMPARATIVE_OPPONENT_RE = re.compile(
+    r"\b(?:over|ahead\s+of|against|versus|vs\.?|beating|defeating|topping|edging|instead\s+of|rather\s+than)\b",
+    re.IGNORECASE,
+)
+_WIN_VERB_RE = re.compile(
+    r"\b(?:beats?|defeats?|tops?|edges?|outlasts?|upsets?|sweeps?|eliminates?|knocks?\s+out|"
+    r"outscores?|outperforms?|outpaces?|wins?\s+over|won\s+over|"
+    r"finishes?\s+ahead\s+of|finished?\s+ahead\s+of|finish\s+ahead\s+of)\b",
+    re.IGNORECASE,
+)
+_SUBJECT_VERB_RE = re.compile(
+    r"\b(?:win|wins|won|take|takes|took|claim|claims|clinch|clinches|capture|captures|"
+    r"finish|finishes|finished|lead|leads|reach|reaches|advance|advances)\b",
+    re.IGNORECASE,
+)
+_LEADING_QUESTION_AUX_RE = re.compile(r"^(?:will|does|do|did|can|could|is|are|was|were)\s+", re.IGNORECASE)
+
+
+def _split_role_clause(text: str) -> Optional[tuple[str, str]]:
+    """Split a claim into (primary/winner span, opponent/loser span) when comparative or match verbs appear."""
+    cleaned = _LEADING_QUESTION_AUX_RE.sub("", text.strip()).rstrip("?.! ")
+    match = _WIN_VERB_RE.search(cleaned) or _COMPARATIVE_OPPONENT_RE.search(cleaned)
+    if not match:
+        return None
+    return cleaned[: match.start()].strip(), cleaned[match.end() :].strip()
+
+
+def _rodeo_primary_subject_role_faults(
+    prompt_clean: str,
+    *,
+    market_clean: str,
+    outcome_clean: str,
+    handed_folded: str,
+    handed_compact: str,
+    prompt_foreign_entities: list[str],
+) -> list[str]:
+    """Reject contradictory foreign primary subjects and reversed winner/opponent roles (#17023)."""
+    from app.utils.card_lines_writer import _extract_entities, _fold_ascii, _token_present_in_written
+
+    faults: list[str] = []
+    prompt_split = _split_role_clause(prompt_clean)
+    if prompt_split is None:
+        return faults
+
+    p_left, p_right = prompt_split
+    p_left_folded = _fold_ascii(p_left).lower()
+    p_left_compact = re.sub(r"[^a-z0-9]+", "", p_left_folded)
+    p_right_folded = _fold_ascii(p_right).lower()
+    p_right_compact = re.sub(r"[^a-z0-9]+", "", p_right_folded)
+
+    # 1. Any foreign entity in the prompt's primary/winner clause is contradictory even when the
+    #    real handed subject appears later after "over the" / "ahead of the" / "beat".
+    for ent in _extract_entities(p_left):
+        if ent in prompt_foreign_entities or not _token_present_in_written(ent, handed_folded, handed_compact):
+            faults.append(f"not_grounded:wrong_primary_subject:{ent}")
+
+    # 2. Multi-outcome market: the selected outcome cannot move into the opponent/loser slot.
+    if outcome_clean and outcome_clean.lower() not in {"yes", "no"}:
+        out_ents = _extract_entities(outcome_clean)
+        for ent in out_ents:
+            in_left = _token_present_in_written(ent, p_left_folded, p_left_compact)
+            in_right = _token_present_in_written(ent, p_right_folded, p_right_compact)
+            if in_right and not in_left:
+                faults.append(f"not_grounded:reversed_subject:{ent}")
+        return faults
+
+    # 3. Binary Yes/No market: compare winner/loser roles between market and prompt.
+    if market_clean:
+        market_split = _split_role_clause(market_clean)
+        if market_split is not None:
+            m_left, m_right = market_split
+            m_win_ents = _extract_entities(m_left)
+            m_lose_ents = _extract_entities(m_right)
+            m_win_low = {e.lower() for e in m_win_ents}
+            m_lose_low = {e.lower() for e in m_lose_ents}
+            w_only = [e for e in m_win_ents if e.lower() not in m_lose_low]
+            l_only = [e for e in m_lose_ents if e.lower() not in m_win_low]
+            if w_only and l_only:
+                opp_in_winner = [e for e in l_only if _token_present_in_written(e, p_left_folded, p_left_compact)]
+                win_in_loser = [e for e in w_only if _token_present_in_written(e, p_right_folded, p_right_compact)]
+                win_in_winner = [e for e in w_only if _token_present_in_written(e, p_left_folded, p_left_compact)]
+                if opp_in_winner or (win_in_loser and not win_in_winner):
+                    for ent in sorted(set(win_in_loser or opp_in_winner)):
+                        faults.append(f"not_grounded:reversed_subject:{ent}")
+        else:
+            # Single-participant market (e.g. "Will the Quill Otters win...?"): the handed
+            # subject must stay in the winner slot rather than moving after "over" / "ahead of".
+            m_stripped = _LEADING_QUESTION_AUX_RE.sub("", market_clean.strip()).rstrip("?.! ")
+            verb_match = _SUBJECT_VERB_RE.search(m_stripped)
+            m_subj = m_stripped[: verb_match.start()].strip() if verb_match else m_stripped
+            for ent in _extract_entities(m_subj):
+                in_left = _token_present_in_written(ent, p_left_folded, p_left_compact)
+                in_right = _token_present_in_written(ent, p_right_folded, p_right_compact)
+                if in_right and not in_left:
+                    faults.append(f"not_grounded:reversed_subject:{ent}")
+
+    return faults
+
+
 def rodeo_statement_grounding_faults(
     prompt: Any,
     sub: Any = "",
@@ -1130,6 +1229,16 @@ def rodeo_statement_grounding_faults(
     ]
 
     faults: list[str] = []
+    faults.extend(
+        _rodeo_primary_subject_role_faults(
+            prompt_clean,
+            market_clean=market_clean,
+            outcome_clean=outcome_clean,
+            handed_folded=handed_folded,
+            handed_compact=handed_compact,
+            prompt_foreign_entities=prompt_foreign_entities,
+        )
+    )
     for source in handed:
         entity_groups = _extract_entity_groups(source)
         _, reasons = written_title_preserves_market_facts(source, prompt_clean)
