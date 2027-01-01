@@ -34,11 +34,18 @@ jest.mock("@/lib/accountPitchMoments", () => ({
 jest.mock("@/lib/funnelCount", () => ({
   recordFirstFollowOnce: jest.fn(),
 }));
-jest.mock("@/lib/accountSaveNotice", () => ({
-  saveToAccount: ({ send }: { send: () => Promise<unknown> }) => send(),
-}));
-
-import { PIN_RESYNC_MIN_INTERVAL_MS, usePinnedIds, type UsePinnedIdsResult } from "@/hooks/usePinnedIds";
+import {
+  PIN_RESYNC_MIN_INTERVAL_MS,
+  _resetPinnedSyncStateForTests,
+  usePinnedIds,
+  type UsePinnedIdsResult,
+} from "@/hooks/usePinnedIds";
+import {
+  forgetUnsavedChoices,
+  readUnsavedChoices,
+  retryAccountSaves,
+  setAccountSaveOwner,
+} from "@/lib/accountSaveNotice";
 import { resolveScope } from "@/lib/clientPrincipal";
 import { parseIds } from "@/lib/pinnedIds";
 import { bucketKeyFor, type BucketPolicy } from "@/lib/principalStorage";
@@ -78,6 +85,9 @@ describe("usePinnedIds cross-device tab focus / visibility sync", () => {
     jest.useFakeTimers();
     jest.setSystemTime(new Date("2024-07-10T12:00:00Z"));
     window.localStorage.clear();
+    _resetPinnedSyncStateForTests();
+    forgetUnsavedChoices();
+    setAccountSaveOwner("user:acct-a");
     mockAuthState.isAuthenticated = true;
     mockAuthState.isLoading = false;
     mockAuthState.user = { uid: "acct-a" };
@@ -283,6 +293,7 @@ describe("usePinnedIds cross-device tab focus / visibility sync", () => {
 
     // Switch principal A -> B before A's focus response arrives.
     mockAuthState.user = { uid: "acct-b" };
+    setAccountSaveOwner("user:acct-b");
     await act(async () => {
       root!.render(<Harness />);
     });
@@ -302,6 +313,7 @@ describe("usePinnedIds cross-device tab focus / visibility sync", () => {
     const callsBeforeAnon = mockFetchUserPins.mock.calls.length;
     mockAuthState.isAuthenticated = false;
     mockAuthState.user = null;
+    setAccountSaveOwner(null);
     await act(async () => {
       root!.render(<Harness />);
     });
@@ -312,5 +324,141 @@ describe("usePinnedIds cross-device tab focus / visibility sync", () => {
     });
     await flush();
     expect(mockFetchUserPins).toHaveBeenCalledTimes(callsBeforeAnon);
+  });
+
+  it("preserves failed offline addPin and removePin across focus/visibility return until retried", async () => {
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      mockFetchUserPins.mockResolvedValue({ events: [10], futures: [] });
+      mockAddPin.mockRejectedValueOnce(new Error("offline"));
+
+      await act(async () => {
+        root!.render(<Harness />);
+      });
+      await flush();
+      expect(latest!.pinnedIds).toEqual([10]);
+
+      // pin(20) fails offline -> optimistic pin and Try again notice must stay.
+      await act(async () => {
+        latest!.pin(20);
+      });
+      await flush();
+      expect(latest!.pinnedIds).toEqual([10, 20]);
+      expect(parseIds(window.localStorage.getItem(BUCKET_A))).toEqual([10, 20]);
+      expect(readUnsavedChoices().pin).toBe(true);
+
+      // Focus and visibility return must NOT revert [10, 20] back to server [10].
+      jest.advanceTimersByTime(PIN_RESYNC_MIN_INTERVAL_MS + 100);
+      setVisibility("visible");
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await flush();
+      expect(latest!.pinnedIds).toEqual([10, 20]);
+      expect(parseIds(window.localStorage.getItem(BUCKET_A))).toEqual([10, 20]);
+      expect(readUnsavedChoices().pin).toBe(true);
+      expect(mockFetchUserPins).toHaveBeenCalledTimes(1);
+
+      // Retry succeeds -> unsaved notice clears, next focus re-syncs cleanly.
+      mockAddPin.mockResolvedValueOnce({ ok: true });
+      mockFetchUserPins.mockResolvedValueOnce({ events: [10, 20, 30], futures: [] });
+      await act(async () => {
+        await retryAccountSaves();
+      });
+      await flush();
+      expect(readUnsavedChoices().pin).toBe(false);
+
+      jest.advanceTimersByTime(PIN_RESYNC_MIN_INTERVAL_MS + 100);
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await flush();
+      expect(latest!.pinnedIds).toEqual([10, 20, 30]);
+      expect(parseIds(window.localStorage.getItem(BUCKET_A))).toEqual([10, 20, 30]);
+
+      // Now unpin(10) fails offline -> focus/visibility must NOT resurrect 10.
+      mockRemovePin.mockRejectedValueOnce(new Error("offline"));
+      await act(async () => {
+        latest!.unpin(10);
+      });
+      await flush();
+      expect(latest!.pinnedIds).toEqual([20, 30]);
+      expect(parseIds(window.localStorage.getItem(BUCKET_A))).toEqual([20, 30]);
+      expect(readUnsavedChoices().pin).toBe(true);
+
+      const fetchesBeforeFailedRemoveFocus = mockFetchUserPins.mock.calls.length;
+      jest.advanceTimersByTime(PIN_RESYNC_MIN_INTERVAL_MS + 100);
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await flush();
+      expect(latest!.pinnedIds).toEqual([20, 30]);
+      expect(parseIds(window.localStorage.getItem(BUCKET_A))).toEqual([20, 30]);
+      expect(readUnsavedChoices().pin).toBe(true);
+      expect(mockFetchUserPins).toHaveBeenCalledTimes(fetchesBeforeFailedRemoveFocus);
+
+      // Retrying removePin clears notice and re-enables focus re-sync.
+      mockRemovePin.mockResolvedValueOnce({ ok: true });
+      mockFetchUserPins.mockResolvedValueOnce({ events: [20, 30], futures: [] });
+      await act(async () => {
+        await retryAccountSaves();
+      });
+      await flush();
+      expect(readUnsavedChoices().pin).toBe(false);
+
+      jest.advanceTimersByTime(PIN_RESYNC_MIN_INTERVAL_MS + 100);
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await flush();
+      expect(mockFetchUserPins).toHaveBeenCalledTimes(fetchesBeforeFailedRemoveFocus + 1);
+      expect(latest!.pinnedIds).toEqual([20, 30]);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("discards a slow focus re-sync when a mutation starts and finishes before fetchUserPins resolves", async () => {
+    mockFetchUserPins.mockResolvedValueOnce({ events: [10], futures: [] });
+
+    await act(async () => {
+      root!.render(<Harness />);
+    });
+    await flush();
+    expect(latest!.pinnedIds).toEqual([10]);
+
+    let resolveSlowFetch!: (val: { events: number[]; futures: number[] }) => void;
+    mockFetchUserPins.mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveSlowFetch = res;
+        }),
+    );
+
+    // Start slow focus fetch.
+    jest.advanceTimersByTime(PIN_RESYNC_MIN_INTERVAL_MS + 100);
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(mockFetchUserPins).toHaveBeenCalledTimes(2);
+
+    // While slow fetch is pending, pin(20) starts AND resolves (in-flight count returns to 0).
+    mockAddPin.mockResolvedValueOnce({ ok: true });
+    await act(async () => {
+      latest!.pin(20);
+    });
+    await flush();
+    expect(latest!.pinnedIds).toEqual([10, 20]);
+    expect(parseIds(window.localStorage.getItem(BUCKET_A))).toEqual([10, 20]);
+
+    // Slow fetch now resolves with pre-toggle [10] -> must be discarded by mutationVersion guard!
+    await act(async () => {
+      resolveSlowFetch({ events: [10], futures: [] });
+    });
+    await flush();
+    expect(latest!.pinnedIds).toEqual([10, 20]);
+    expect(parseIds(window.localStorage.getItem(BUCKET_A))).toEqual([10, 20]);
   });
 });
