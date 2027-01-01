@@ -1,4 +1,6 @@
 import React from "react";
+import { readFileSync } from "fs";
+import { join } from "path";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import {
@@ -9,8 +11,10 @@ import {
   rankEventProps,
 } from "@/lib/eventPropRanking";
 import CompactMarketMap from "@/components/event/CompactMarketMap";
+import MarketMapSection from "@/components/MarketMapSection";
 import EventProps from "@/components/event/EventProps";
 import PropsSection, { type PropMark } from "@/components/event/PropsSection";
+import type { GameMarketsResponse } from "@/lib/api";
 
 describe("eventPropRanking pure contracts", () => {
   test("phase mapping covers scheduled, live, and final aliases", () => {
@@ -219,5 +223,223 @@ describe("component integration", () => {
     expect(html.indexOf("Role Player: Over 3.5 made threes")).toBeLessThan(
       html.indexOf("Star Guard: Over 18.5 points"),
     );
+  });
+
+  test("PropsSection resolves player+stat+threshold from item.key when labels are bare Over/Under across 384 orders", () => {
+    const families: { keyBase: string; prob: number }[] = [
+      { keyBase: "Star Forward 27.5 Points", prob: 0.5 },
+      { keyBase: "Star Guard 3.5 Made Threes", prob: 0.49 },
+      { keyBase: "Bench Guard 1.5 Rebounds", prob: 0.5 },
+      { keyBase: "Reserve Wing 1.5 Turnovers", prob: 0.5 },
+    ];
+
+    const permute = <T,>(arr: T[]): T[][] => {
+      if (arr.length <= 1) return [arr];
+      const out: T[][] = [];
+      for (let i = 0; i < arr.length; i++) {
+        const rest = [...arr.slice(0, i), ...arr.slice(i + 1)];
+        for (const tail of permute(rest)) out.push([arr[i], ...tail]);
+      }
+      return out;
+    };
+
+    const perms = permute(families); // 4! = 24 family orders
+    let checked = 0;
+    for (const order of perms) {
+      for (let mask = 0; mask < 16; mask++) {
+        // 24 × 16 = 384 input orderings flipping Over/Under order per family
+        const items: PropMark[] = [];
+        order.forEach((f, idx) => {
+          const flip = (mask >> idx) & 1;
+          const over: PropMark = {
+            key: `${f.keyBase}|Over`,
+            label: "Over",
+            pregame_mark: f.prob,
+            current: f.prob,
+          };
+          const under: PropMark = {
+            key: `${f.keyBase}|Under`,
+            label: "Under",
+            pregame_mark: 1 - f.prob,
+            current: 1 - f.prob,
+          };
+          items.push(...(flip ? [under, over] : [over, under]));
+        });
+        const html = renderToStaticMarkup(<PropsSection items={items} state="script" />);
+        const iStar = html.indexOf("Star Forward 27.5 Points");
+        const iBench = html.indexOf("Bench Guard 1.5 Rebounds");
+        expect(iStar).toBeGreaterThan(-1);
+        expect(iBench).toBeGreaterThan(-1);
+        expect(iStar).toBeLessThan(iBench);
+        checked += 1;
+      }
+    }
+    expect(checked).toBe(384);
+  });
+
+  test("MarketMapSection preserves pregame_mark percentage points on live totals ladder so 41pt and 47pt swings lead top 5", () => {
+    const gameMarkets: GameMarketsResponse = {
+      event_id: 99991,
+      home_team: "Home Hawks",
+      away_team: "Away Wolves",
+      home_score: 54,
+      away_score: 52,
+      status: "live",
+      totals: [
+        { threshold: 205.5, over_probability: 0.9, pregame_mark: 0.89, source: "kalshi", market_type: "game_total", market_name: "Total Points", outcome_name: "Over 205.5", movement: 0.01 },
+        { threshold: 209.5, over_probability: 0.85, pregame_mark: 0.84, source: "kalshi", market_type: "game_total", market_name: "Total Points", outcome_name: "Over 209.5", movement: 0.01 },
+        { threshold: 213.5, over_probability: 0.78, pregame_mark: 0.76, source: "kalshi", market_type: "game_total", market_name: "Total Points", outcome_name: "Over 213.5", movement: 0.02 },
+        { threshold: 217.5, over_probability: 0.68, pregame_mark: 0.27, source: "kalshi", market_type: "game_total", market_name: "Total Points", outcome_name: "Over 217.5", movement: 0.41 },
+        { threshold: 221.5, over_probability: 0.56, pregame_mark: 0.55, source: "kalshi", market_type: "game_total", market_name: "Total Points", outcome_name: "Over 221.5", movement: 0.01 },
+        { threshold: 225.5, over_probability: 0.45, pregame_mark: 0.44, source: "kalshi", market_type: "game_total", market_name: "Total Points", outcome_name: "Over 225.5", movement: 0.01 },
+        { threshold: 229.5, over_probability: 0.22, pregame_mark: 0.69, source: "kalshi", market_type: "game_total", market_name: "Total Points", outcome_name: "Over 229.5", movement: -0.47 },
+        { threshold: 233.5, over_probability: 0.14, pregame_mark: 0.13, source: "kalshi", market_type: "game_total", market_name: "Total Points", outcome_name: "Over 233.5", movement: 0.01 },
+      ],
+      player_props: [],
+      team_totals: [],
+      spreads: [],
+      period_markets: [],
+      matchups: [],
+      other: [],
+      pace: null,
+      props_script: [],
+    };
+    const html = renderToStaticMarkup(
+      <MarketMapSection
+        compact
+        gameMarkets={gameMarkets}
+        eventStatus="live"
+        homeTeam="Home Hawks"
+        awayTeam="Away Wolves"
+        homeScore={54}
+        awayScore={52}
+        sportKey="basketball_nba"
+      />,
+    );
+    const ladderHtml = html.slice(html.indexOf("Chance of going over"));
+    expect(ladderHtml).toContain("Over 229.5"); // 47-pt swing
+    expect(ladderHtml).toContain("Over 217.5"); // 41-pt swing
+    expect(ladderHtml.indexOf("Over 229.5")).toBeLessThan(ladderHtml.indexOf("Over 217.5"));
+    expect(ladderHtml).not.toContain("Over 205.5");
+    expect(ladderHtml).not.toContain("Over 233.5");
+  });
+
+  test("MarketMapSection compact preserves pregame_mark on live spreads ladder so swung margins lead top 5", () => {
+    const gameMarkets: GameMarketsResponse = {
+      event_id: 99992,
+      home_team: "Home Hawks",
+      away_team: "Away Wolves",
+      home_score: 54,
+      away_score: 52,
+      status: "live",
+      totals: [],
+      player_props: [],
+      team_totals: [],
+      spreads: [
+        { market_name: "Spread", outcome_name: "Home Hawks -2.5", threshold: -2.5, probability: 0.72, pregame_mark: 0.71, source: "kalshi" },
+        { market_name: "Spread", outcome_name: "Home Hawks -4.5", threshold: -4.5, probability: 0.65, pregame_mark: 0.64, source: "kalshi" },
+        { market_name: "Spread", outcome_name: "Home Hawks -6.5", threshold: -6.5, probability: 0.58, pregame_mark: 0.57, source: "kalshi" },
+        { market_name: "Spread", outcome_name: "Home Hawks -8.5", threshold: -8.5, probability: 0.49, pregame_mark: 0.08, source: "kalshi" },
+        { market_name: "Spread", outcome_name: "Home Hawks -10.5", threshold: -10.5, probability: 0.40, pregame_mark: 0.39, source: "kalshi" },
+        { market_name: "Spread", outcome_name: "Home Hawks -12.5", threshold: -12.5, probability: 0.32, pregame_mark: 0.31, source: "kalshi" },
+        { market_name: "Spread", outcome_name: "Home Hawks -14.5", threshold: -14.5, probability: 0.19, pregame_mark: 0.66, source: "kalshi" },
+        { market_name: "Spread", outcome_name: "Home Hawks -16.5", threshold: -16.5, probability: 0.12, pregame_mark: 0.11, source: "kalshi" },
+      ],
+      period_markets: [],
+      matchups: [],
+      other: [],
+      pace: null,
+      props_script: [],
+    };
+    const html = renderToStaticMarkup(
+      <MarketMapSection
+        compact
+        gameMarkets={gameMarkets}
+        eventStatus="live"
+        homeTeam="Home Hawks"
+        awayTeam="Away Wolves"
+        homeScore={54}
+        awayScore={52}
+        sportKey="basketball_nba"
+      />,
+    );
+    const ladderHtml = html.slice(html.indexOf("Chance of winning by"));
+    expect(ladderHtml).toContain("by 14.5+"); // 47-pt swing
+    expect(ladderHtml).toContain("by 8.5+"); // 41-pt swing
+    expect(ladderHtml.indexOf("by 14.5+")).toBeLessThan(ladderHtml.indexOf("by 8.5+"));
+    expect(ladderHtml).not.toContain("by 2.5+");
+    expect(ladderHtml).not.toContain("by 16.5+");
+  });
+
+  test("EventProps keeps confirmed 100% winners ahead of No confirmed winner cards on final events and preserves stage order on ties", () => {
+    const html = renderToStaticMarkup(
+      <EventProps
+        eventStatus="final"
+        items={[
+          {
+            market_id: 10,
+            name: "Stage 1 Winner",
+            market_name: "Stage 1 Winner",
+            prop_type: "stage",
+            settled: true,
+            outcomes: [
+              { name: "Rider A", probability: 0.55 },
+              { name: "Rider B", probability: 0.45 },
+            ],
+          },
+          {
+            market_id: 11,
+            name: "Stage 2 Winner",
+            market_name: "Stage 2 Winner",
+            prop_type: "stage",
+            settled: true,
+            outcomes: [
+              { name: "Rider C", probability: 1.0, won: true },
+              { name: "Rider D", probability: 0.0, won: false },
+            ],
+          },
+          {
+            market_id: 12,
+            name: "Stage 3 Winner",
+            market_name: "Stage 3 Winner",
+            prop_type: "stage",
+            settled: true,
+            outcomes: [
+              { name: "Rider E", probability: 0.5 },
+              { name: "Rider F", probability: 0.5 },
+            ],
+          },
+          {
+            market_id: 13,
+            name: "Stage 4 Winner",
+            market_name: "Stage 4 Winner",
+            prop_type: "stage",
+            settled: true,
+            outcomes: [
+              { name: "Rider G", probability: 1.0, won: true },
+              { name: "Rider H", probability: 0.0, won: false },
+            ],
+          },
+        ]}
+      />,
+    );
+    const iS2 = html.indexOf("Stage 2 Winner");
+    const iS4 = html.indexOf("Stage 4 Winner");
+    const iS1 = html.indexOf("Stage 1 Winner");
+    const iS3 = html.indexOf("Stage 3 Winner");
+    expect(iS2).toBeGreaterThan(-1);
+    expect(iS2).toBeLessThan(iS4); // confirmed winners keep stage order on tie
+    expect(iS4).toBeLessThan(iS1); // confirmed winners strictly ahead of unconfirmed
+    expect(iS1).toBeLessThan(iS3); // unconfirmed settled stages keep stage order on tie
+  });
+
+  test("event/[domain]/[slug]/page.tsx passes eventStatus to EventProps", () => {
+    const pageSrc = readFileSync(
+      join(__dirname, "../../app/event/[domain]/[slug]/page.tsx"),
+      "utf8",
+    );
+    const eventPropsCall = pageSrc.match(/<EventProps[\s\S]*?\/>/);
+    expect(eventPropsCall).not.toBeNull();
+    expect(eventPropsCall![0]).toContain("eventStatus={event.status}");
   });
 });

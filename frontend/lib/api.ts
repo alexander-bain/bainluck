@@ -1421,6 +1421,7 @@ export interface GameMarketsResponse {
   totals: {
     threshold: number;
     over_probability: number;
+    pregame_mark?: number | null;
     source: string;
     market_type: string;
     market_name: string;
@@ -1479,6 +1480,7 @@ export interface GameMarketsResponse {
     outcome_name: string;
     threshold: number | null;
     probability: number | null;
+    pregame_mark?: number | null;
     source: string;
   }[];
   period_markets: {

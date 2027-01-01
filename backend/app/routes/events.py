@@ -25338,8 +25338,9 @@ _DEFAULT_RELATED_FUTURES_WITHHELD_IDS = _related_futures_withheld_ids
 
 
 _STAKES_CONFERENCE_RE = re.compile(
-    r"\b(?:afc|nfc|al|nl|eastern\s+conference|western\s+conference|conference|pennant|"
-    r"make\s+(?:the\s+)?playoffs?|reach\s+(?:the\s+)?playoffs?|playoff\s+berth|"
+    r"\b(?:afc|nfc|al|nl|american\s+league|national\s+league|"
+    r"eastern\s+conference|western\s+conference|conference|pennant|"
+    r"playoffs?|qualifiers?|postseason|"
     r"wild\s+card|finals\s+appearance|to\s+reach\s+the\s+finals)\b",
     re.I,
 )

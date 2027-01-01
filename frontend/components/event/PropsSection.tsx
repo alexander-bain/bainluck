@@ -1092,13 +1092,20 @@ export default function PropsSection({
         : "pregame";
   const ranked = rankEventProps(
     items,
-    (item) => ({
-      label: item.label,
-      current: item.current,
-      pregame_mark: item.pregame_mark,
-      graded_result: item.graded_result ?? null,
-      settled: item.settled ?? null,
-    }),
+    (item) => {
+      const family = propFamilyName(item.key);
+      const label =
+        family && !item.label.toLowerCase().includes(family.toLowerCase())
+          ? `${family}: ${item.label}`
+          : item.label;
+      return {
+        label,
+        current: item.current,
+        pregame_mark: item.pregame_mark,
+        graded_result: item.graded_result ?? null,
+        settled: item.settled ?? null,
+      };
+    },
     { phase, scale: "01" },
   );
   const cards = ranked.filter(isCardMark);

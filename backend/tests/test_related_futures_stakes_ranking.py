@@ -76,3 +76,44 @@ def test_award_and_conference_and_division_name_disambiguation():
     assert _related_futures_stakes_rank(_entry(market_id=8, market_name="NL ROY", probability=0.15, market_tier=3)) == 3
     assert _related_futures_stakes_rank(_entry(market_id=9, market_name="Team Wins Over 45.5", probability=0.5, market_tier=None)) == 4
     assert _related_futures_stakes_rank(_entry(market_id=10, market_name="Anytime TD", probability=0.4, market_tier=5, display_category="game_prop")) == 5
+
+
+def test_pennants_and_playoff_qualifiers_rank_below_league_titles():
+    import itertools
+
+    # MLB: World Series Champion (0) strictly outranks AL/NL pennants (1) across all orders/tiers
+    assert _related_futures_stakes_rank(_entry(market_id=1, market_name="World Series Champion", probability=0.1, market_tier=1)) == 0
+    assert _related_futures_stakes_rank(_entry(market_id=2, market_name="American League Champion", probability=0.2, market_tier=1)) == 1
+    assert _related_futures_stakes_rank(_entry(market_id=3, market_name="National League Champion", probability=0.2, market_tier=1)) == 1
+    assert _related_futures_stakes_rank(_entry(market_id=4, market_name="American League East Division", probability=0.4, market_tier=2)) == 2
+    assert _related_futures_stakes_rank(_entry(market_id=5, market_name="American League MVP", probability=0.2, market_tier=1)) == 3
+
+    # NHL: Stanley Cup Champion (0) strictly outranks Stanley Cup Playoff Qualifiers (1)
+    assert _related_futures_stakes_rank(_entry(market_id=6, market_name="Stanley Cup Champion", probability=0.1, market_tier=1)) == 0
+    assert _related_futures_stakes_rank(_entry(market_id=7, market_name="Stanley Cup Playoff Qualifiers", probability=0.5, market_tier=1)) == 1
+    assert _related_futures_stakes_rank(_entry(market_id=8, market_name="Postseason Berth", probability=0.6, market_tier=None)) == 1
+    assert _related_futures_stakes_rank(_entry(market_id=9, market_name="Make Playoffs", probability=0.7, market_tier=None)) == 1
+
+    # All 8 pairings of World Series vs AL/NL Champion (2 pennants × 2 orders × 2 relevance flips)
+    for pennant in ("American League Champion", "National League Champion"):
+        for order in ((0, 1), (1, 0)):
+            for ws_rel, pen_rel in ((10.0, 99.0), (99.0, 10.0)):
+                pair = [
+                    _entry(market_id=1, market_name="World Series Champion", probability=0.08, market_tier=1, relevance_score=ws_rel),
+                    _entry(market_id=2, market_name=pennant, probability=0.45, market_tier=1, relevance_score=pen_rel),
+                ]
+                home = [pair[order[0]], pair[order[1]]]
+                _sort_related_futures_by_stakes(home, [])
+                assert [x["market_id"] for x in home] == [1, 2]
+
+    # All 4 pairings of Stanley Cup Champion vs Stanley Cup Playoff Qualifiers
+    for perm in itertools.permutations([
+        _entry(market_id=1, market_name="Stanley Cup Champion", probability=0.06, market_tier=1, relevance_score=10.0),
+        _entry(market_id=2, market_name="Stanley Cup Playoff Qualifiers", probability=0.65, market_tier=1, relevance_score=99.0),
+    ]):
+        for swap_rel in (False, True):
+            home = [dict(x) for x in perm]
+            if swap_rel:
+                home[0]["relevance_score"], home[1]["relevance_score"] = home[1]["relevance_score"], home[0]["relevance_score"]
+            _sort_related_futures_by_stakes(home, [])
+            assert [x["market_id"] for x in home] == [1, 2]

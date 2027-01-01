@@ -19,6 +19,8 @@ export interface MarketMapLadderRow {
   label: string;
   probability: number;
   side: "left" | "mid" | "right";
+  /** Optional pregame probability (0..100 scale) for live swing ranking. */
+  pregame_mark?: number | null;
   /**
    * #3769. How this rung actually finished, when the page knows. `probability`
    * is read live and collapses to ~0/~100 the moment the market resolves, so a

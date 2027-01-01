@@ -942,6 +942,7 @@ export default function MarketMapSection({
       ladder.push({
         label: marginLadderLabel(aAbbr, s.threshold),
         probability: Math.round(s.probability * 100),
+        pregame_mark: s.pregame_mark != null ? Math.round(s.pregame_mark * 100) : null,
         side: "left",
         outcome: gradeMarginRung(finalMarginGraded, false, s.threshold),
       });
@@ -950,6 +951,7 @@ export default function MarketMapSection({
       ladder.push({
         label: marginLadderLabel(hAbbr, s.threshold),
         probability: Math.round(s.probability * 100),
+        pregame_mark: s.pregame_mark != null ? Math.round(s.pregame_mark * 100) : null,
         side: "right",
         outcome: gradeMarginRung(finalMarginGraded, true, s.threshold),
       });
@@ -1264,6 +1266,10 @@ export default function MarketMapSection({
     const ladder: MarketMapLadderRow[] = gameTotals.map((t) => ({
       label: `Over ${t.threshold}`,
       probability: Math.round(t.over_probability * 100),
+      pregame_mark:
+        typeof t.pregame_mark === "number" && Number.isFinite(t.pregame_mark)
+          ? Math.round(t.pregame_mark * 100)
+          : null,
       side: "right" as const,
       outcome: gradeRung(t.threshold),
     }));
