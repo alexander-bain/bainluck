@@ -44,6 +44,11 @@ jest.mock("@/components/admin/AdminAuthProvider", () => ({
   useAdminAuth: () => mockAuthState,
 }));
 
+jest.mock("@/lib/ranking/otherGradingInbox373", () => ({
+  ...jest.requireActual("@/lib/ranking/otherGradingInbox373"),
+  loadWaitingAdminGradingRows: async () => ({ rows: [], failedCount: 0 }),
+}));
+
 import UnifiedLabelPage from "@/app/grade/label/page";
 
 const NO_PRACTICE_BATCH = {
@@ -436,6 +441,10 @@ describe("/grade/label owner-graded batch with no practice (#15676 Call 369)", (
       expect(startRealBtn).toBeDefined();
       expect(reviewPracticeBtn).toBeDefined();
       expect(buttons.some((b) => b.textContent?.includes("Start 2 practice examples"))).toBe(false);
+      expect(container.textContent).toContain("One card at a time.");
+      expect(container.textContent).toContain("Practice examples are optional below.");
+      expect(container.textContent).not.toContain("examples first");
+      expect(container.textContent).not.toContain("quick practice examples");
 
       await act(async () => {
         startRealBtn?.click();
@@ -454,4 +463,119 @@ describe("/grade/label owner-graded batch with no practice (#15676 Call 369)", (
       mockAuthState = prev;
     }
   });
+
+  it("owner caught up with only an optional 2-example set never sees contradictory examples-first copy", async () => {
+    const prev = { ...mockAuthState };
+    mockAuthState = {
+      ...mockAuthState,
+      secret: "tok-owner",
+      email: "owner@example.com",
+      displayName: "Owner",
+      accessLevel: "owner",
+    };
+    try {
+      global.fetch = jest.fn(async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("search-eval")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ slate_id: "s-1", total: 0, graded: 0, items: [] }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            batches: [
+              {
+                ...PRACTICE_BATCH,
+                optional: true,
+                start_here: false,
+                place: 1,
+              },
+            ],
+            inbox_order: [
+              {
+                id: PRACTICE_BATCH.batch_id,
+                place: 1,
+                start_here: false,
+                record_only: false,
+                optional: true,
+              },
+            ],
+          }),
+        };
+      }) as unknown as typeof fetch;
+
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(React.createElement(UnifiedLabelPage));
+      });
+      await flushEffects();
+
+      expect(container.textContent).toContain("You’re caught up. Extra grading is optional.");
+      expect(container.textContent).not.toContain("2 examples first");
+      expect(container.textContent).not.toContain("examples first");
+      expect(container.textContent).not.toContain("quick practice examples");
+      expect(
+        Array.from(container.querySelectorAll("button")).some((b) =>
+          b.textContent?.includes("Start 2 practice examples"),
+        ),
+      ).toBe(false);
+
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    } finally {
+      mockAuthState = prev;
+    }
+  });
+
+  it.each(["labeler", "admin"] as const)(
+    "%s control keeps mandatory 2 examples first copy and button",
+    async (level) => {
+      const prev = { ...mockAuthState };
+      mockAuthState = {
+        ...mockAuthState,
+        secret: `tok-${level}`,
+        email: `${level}@example.com`,
+        displayName: level,
+        accessLevel: level,
+      };
+      try {
+        global.fetch = jest.fn(async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({ batches: [PRACTICE_BATCH] }),
+        })) as unknown as typeof fetch;
+
+        const container = document.createElement("div");
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        await act(async () => {
+          root.render(React.createElement(UnifiedLabelPage));
+        });
+        await flushEffects();
+
+        expect(container.textContent).toContain("One card at a time. 2 examples first.");
+        expect(container.textContent).toContain("Start with 2 quick practice examples");
+        expect(
+          Array.from(container.querySelectorAll("button")).some((b) =>
+            b.textContent?.includes("Start 2 practice examples"),
+          ),
+        ).toBe(true);
+
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      } finally {
+        mockAuthState = prev;
+      }
+    },
+  );
 });

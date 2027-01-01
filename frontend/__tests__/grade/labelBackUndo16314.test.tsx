@@ -2681,7 +2681,11 @@ describe("#16314 Web Back unconfirmed revision stays visible across Next and Bac
 
       // Exit Fix panel, step Next, step Back -> banner persists; reopen Fix panel -> text & tag restored
       await act(async () => {
-        findChoiceButton(container, "Back").click();
+        const fixBackBtn = Array.from(container.querySelectorAll("button")).find(
+          (b) => b.textContent?.trim() === "Back",
+        ) as HTMLButtonElement | undefined;
+        expect(fixBackBtn).toBeDefined();
+        fixBackBtn!.click();
       });
       await flushEffects(2);
       await act(async () => {
@@ -2800,4 +2804,201 @@ describe("#16314 Web Back unconfirmed revision stays visible across Next and Bac
       await unmount();
     }
   });
+
+  test("distinguishes step-back Back, Fix-panel Back, and owner Back to inbox controls", async () => {
+    installScenarioFetch(async (body) => okAnswer(body));
+    const { container, unmount } = await mountAndOpen();
+    try {
+      const inboxBtn = container.querySelector('[data-testid="label-back-to-inbox-link"]') as HTMLButtonElement | null;
+      expect(inboxBtn).not.toBeNull();
+      expect(inboxBtn!.textContent?.trim()).toBe("Back to inbox");
+      expect(inboxBtn!.disabled).toBe(false);
+
+      // Card 1: step-back is disabled while Back to inbox is enabled.
+      const stepBack1 = container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement;
+      expect(stepBack1.disabled).toBe(true);
+
+      // Answer card 1 to reach card 2, open Fix panel, and exit only the Fix panel via exact "Back".
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects();
+      await act(async () => {
+        findChoiceButton(container, "Fix").click();
+      });
+      await flushEffects(2);
+      const exactBackBtn = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Back",
+      ) as HTMLButtonElement | undefined;
+      expect(exactBackBtn).toBeDefined();
+      expect(exactBackBtn).not.toBe(inboxBtn);
+      await act(async () => {
+        exactBackBtn!.click();
+      });
+      await flushEffects();
+      // Still on card 2 after closing Fix panel.
+      expect(container.textContent).toContain("Card 2 of 3");
+
+      // Step-back returns to card 1 (not inbox).
+      const stepBack2 = container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement;
+      expect(stepBack2.disabled).toBe(false);
+      await act(async () => {
+        stepBack2.click();
+      });
+      await flushEffects();
+      expect(container.textContent).toContain("Card 1 of 3");
+
+      // Back to inbox exits to the inbox view.
+      await act(async () => {
+        (container.querySelector('[data-testid="label-back-to-inbox-link"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      expect(container.querySelector('[data-testid="label-inbox-waiting"]')).not.toBeNull();
+    } finally {
+      await unmount();
+    }
+  });
+
+  test.each(["network", 422, 503] as const)(
+    "disables Back to inbox while answer save is in flight and surfaces %s failure for retry",
+    async (failureKind) => {
+      const realSetTimeout = globalThis.setTimeout;
+      jest.spyOn(globalThis, "setTimeout").mockImplementation(((fn: TimerHandler) => {
+        if (typeof fn === "function") fn();
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }) as unknown as typeof setTimeout);
+      try {
+        let answerCalls = 0;
+        let failAttempt = true;
+        let batchRefreshes = 0;
+        let settleFirst!: () => void;
+        const firstHeld = new Promise<void>((res) => {
+          settleFirst = res;
+        });
+        const items = [makeItems()[0]];
+        global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === "string" ? input : input.toString();
+          if (url.includes("/api/admin/ranking/label/batches")) {
+            batchRefreshes += 1;
+            return jsonRes({
+              grader: "user:owner-1",
+              batches: [
+                {
+                  batch_id: INVENTED_BATCH_ID,
+                  title: "Invented Save Guard Set",
+                  short_label: "Save guard",
+                  surface: "label_triage",
+                  question_kind: "keep_fix_drop",
+                  intro: "Grade this card.",
+                  total_items: 1,
+                  completed_count: 0,
+                  example_count: 0,
+                },
+              ],
+              inbox_order: [
+                { id: INVENTED_BATCH_ID, place: 1, start_here: true, record_only: false, optional: false },
+              ],
+            });
+          }
+          if (url.includes(`/api/admin/ranking/label/batch/${INVENTED_BATCH_ID}`)) {
+            return jsonRes({
+              batch_id: INVENTED_BATCH_ID,
+              title: "Invented Save Guard Set",
+              short_label: "Save guard",
+              surface: "label_triage",
+              question_kind: "keep_fix_drop",
+              intro: "Grade this card.",
+              instructions: ["Tap one choice."],
+              choices: CHOICES,
+              total_items: 1,
+              already_completed: 0,
+              examples: [],
+              items,
+              daily_streak: 0,
+            });
+          }
+          if (url.includes("/api/admin/ranking/label/answers")) {
+            const body = JSON.parse(String(init?.body ?? "{}"));
+            answerCalls += 1;
+            if (answerCalls === 1) {
+              await firstHeld;
+            }
+            if (failAttempt) {
+              if (failureKind === "network") throw new TypeError("Failed to fetch");
+              return { ok: false, status: failureKind, text: async () => "" } as unknown as Response;
+            }
+            return jsonRes({
+              status: "ok",
+              batch_id: INVENTED_BATCH_ID,
+              surface: "label_triage",
+              item_key: body.item_key,
+              position: body.position,
+              answer: body.answer,
+              grader: "user:owner-1",
+              expert: true,
+            });
+          }
+          if (url.includes("/api/admin/ranking/label/summary")) {
+            return jsonRes({
+              batch_id: INVENTED_BATCH_ID,
+              title: "Invented Save Guard Set",
+              grader: "user:owner-1",
+              grader_expert: true,
+              surface: "label_triage",
+              total_items: 1,
+              done_count: 1,
+              answer_counts: { great: 0, keep: 1, fix: 0, dull: 0, drop: 0 },
+              check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },
+            });
+          }
+          return jsonRes({ batches: [], total: 0, graded: 0, held: 0 });
+        }) as typeof fetch;
+
+        const { container, unmount } = await mountAndOpen();
+        try {
+          const refreshesBeforeSave = batchRefreshes;
+          await act(async () => {
+            findChoiceButton(container, "Keep").click();
+          });
+          await flushEffects(2);
+
+          // While save is held open, Back to inbox must be disabled and busy.
+          const exitBtn = container.querySelector('[data-testid="label-back-to-inbox-link"]') as HTMLButtonElement;
+          expect(exitBtn).not.toBeNull();
+          expect(exitBtn.disabled).toBe(true);
+          expect(exitBtn.getAttribute("aria-busy")).toBe("true");
+          await act(async () => {
+            exitBtn.click();
+          });
+          await flushEffects(2);
+          expect(batchRefreshes).toBe(refreshesBeforeSave);
+          expect(container.textContent).toContain("Card 1 of 1");
+
+          // Settle held save with failure -> error stays visible on card, Back to inbox re-enables.
+          await act(async () => {
+            settleFirst();
+          });
+          await flushEffects(12);
+          expect(container.textContent).toContain("Card 1 of 1");
+          const errorEl = container.querySelector("p.text-accent-danger");
+          expect(errorEl).not.toBeNull();
+          expect(errorEl!.textContent).toMatch(/could not save|failed to fetch/i);
+          expect((container.querySelector('[data-testid="label-back-to-inbox-link"]') as HTMLButtonElement).disabled).toBe(false);
+
+          // Retrying by tapping the choice again succeeds.
+          failAttempt = false;
+          await act(async () => {
+            findChoiceButton(container, "Keep").click();
+          });
+          await flushEffects(6);
+          expect(container.querySelector("p.text-accent-danger")).toBeNull();
+          expect(container.textContent).toContain("Back to Labeling");
+        } finally {
+          await unmount();
+        }
+      } finally {
+        globalThis.setTimeout = realSetTimeout;
+      }
+    },
+  );
 });

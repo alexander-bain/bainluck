@@ -1808,31 +1808,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               Searches · {searchHeld} on hold because wording is missing.
             </p>
           )}
-          <p className="mt-5 text-sm leading-relaxed text-text-secondary-strong">
-            <strong className="font-semibold text-text-primary">
-              {!linkedStart && batchHasPractice
-                ? `One card at a time. ${selectedBatchMeta!.example_count === 5 ? "Five" : selectedBatchMeta!.example_count} examples first.`
-                : "One card at a time."}
-            </strong>{" "}
-            {linkedStart ? "Open the suggested set or choose another above." : directStart ? selectedBatchMeta.intro : batchHasPractice
-              ? `Each card has everything you need. Start with ${selectedBatchMeta!.example_count} quick practice examples that explain the rules as you tap.`
-              : "Each card has everything you need."}
-          </p>
-          <InReach>{(() => {
-            if (linkedStart) {
-              const style = "flex min-h-[52px] w-full items-center justify-center rounded-xl bg-kit-accent px-4 py-3 font-semibold text-text-inverse";
-              if (linkedStart === "discover" && discoverSlot) return (
-                <button type="button" data-testid="label-linked-start" className={style}
-                  onClick={() => setDiscoverOpen(true)}>Start {discoverSlot.title}</button>
-              );
-              const linked = linkedStart === "searches"
-                ? { href: "/grade/search", title: "Searches" }
-                : otherById.get(linkedStart);
-              if (linked) return <Link data-testid="label-linked-start" className={style}
-                href={linked.href}>Start {linked.title}</Link>;
-            }
-            if (optionalSelection) return null;
-            if (!selectedBatchMeta) return local ? <p role="status">No local assignments.</p> : null;
+          {(() => {
             const remainingCount = selectedBatchMeta
               ? Math.max(0, selectedBatchMeta.total_items - selectedBatchMeta.completed_count)
               : 0;
@@ -1845,53 +1821,105 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 alreadyDidExamples ||
                 (selectedBatchMeta && selectedBatchMeta.completed_count > 0),
             );
-            if (selectedBatchMeta.record_only && pickedBatch !== selectedBatchMeta.batch_id) return null;
-            if (directStart || skipExamplesFirst) {
-              const primaryLabel = batchIsDone
-                ? "View summary"
-                : selectedBatchMeta && selectedBatchMeta.completed_count > 0
-                  ? `Continue (${remainingCount} left)`
-                  : batchHasPractice
-                    ? "Start real cards"
-                    : directStart ? "Start labeling" : "Start cards";
-              return (
-                <>
-                  <button
-                    type="button"
-                    disabled={!cleanName || loading}
-                    ref={primaryAction}
-                    data-summary-for={batchIsDone ? selectedBatchMeta.batch_id : undefined}
-                    onClick={() => void startBatch("batch", selectedBatchMeta.batch_id)}
-                    className="w-full min-h-[52px] rounded-xl bg-kit-accent px-4 py-2 text-base font-semibold text-text-inverse disabled:opacity-50"
-                  >
-                    {primaryLabel}
-                    <span className="block text-sm font-medium">{formatLabelCardEyebrowDate(selectedBatchMeta.title)}</span>
-                  </button>
-                  {batchHasPractice && (
+            const showPracticeFirstCopy = Boolean(
+              !linkedStart &&
+                !optionalSelection &&
+                selectedBatchMeta &&
+                batchHasPractice &&
+                !skipExamplesFirst &&
+                !directStart,
+            );
+            const showOptionalPracticeHint = Boolean(
+              !linkedStart &&
+                !optionalSelection &&
+                selectedBatchMeta &&
+                batchHasPractice &&
+                isOwner &&
+                !batchIsDone,
+            );
+            return (
+              <>
+                <p className="mt-5 text-sm leading-relaxed text-text-secondary-strong">
+                  <strong className="font-semibold text-text-primary">
+                    {showPracticeFirstCopy
+                      ? `One card at a time. ${selectedBatchMeta!.example_count === 5 ? "Five" : selectedBatchMeta!.example_count} examples first.`
+                      : "One card at a time."}
+                  </strong>{" "}
+                  {linkedStart
+                    ? "Open the suggested set or choose another above."
+                    : !optionalSelection && directStart
+                      ? selectedBatchMeta.intro
+                      : showPracticeFirstCopy
+                        ? `Each card has everything you need. Start with ${selectedBatchMeta!.example_count} quick practice examples that explain the rules as you tap.`
+                        : showOptionalPracticeHint
+                          ? "Each card has everything you need. Practice examples are optional below."
+                          : "Each card has everything you need."}
+                </p>
+                <InReach>{(() => {
+                  if (linkedStart) {
+                    const style = "flex min-h-[52px] w-full items-center justify-center rounded-xl bg-kit-accent px-4 py-3 font-semibold text-text-inverse";
+                    if (linkedStart === "discover" && discoverSlot) return (
+                      <button type="button" data-testid="label-linked-start" className={style}
+                        onClick={() => setDiscoverOpen(true)}>Start {discoverSlot.title}</button>
+                    );
+                    const linked = linkedStart === "searches"
+                      ? { href: "/grade/search", title: "Searches" }
+                      : otherById.get(linkedStart);
+                    if (linked) return <Link data-testid="label-linked-start" className={style}
+                      href={linked.href}>Start {linked.title}</Link>;
+                  }
+                  if (optionalSelection) return null;
+                  if (!selectedBatchMeta) return local ? <p role="status">No local assignments.</p> : null;
+                  if (selectedBatchMeta.record_only && pickedBatch !== selectedBatchMeta.batch_id) return null;
+                  if (directStart || skipExamplesFirst) {
+                    const primaryLabel = batchIsDone
+                      ? "View summary"
+                      : selectedBatchMeta && selectedBatchMeta.completed_count > 0
+                        ? `Continue (${remainingCount} left)`
+                        : batchHasPractice
+                          ? "Start real cards"
+                          : directStart ? "Start labeling" : "Start cards";
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          disabled={!cleanName || loading}
+                          ref={primaryAction}
+                          data-summary-for={batchIsDone ? selectedBatchMeta.batch_id : undefined}
+                          onClick={() => void startBatch("batch", selectedBatchMeta.batch_id)}
+                          className="w-full min-h-[52px] rounded-xl bg-kit-accent px-4 py-2 text-base font-semibold text-text-inverse disabled:opacity-50"
+                        >
+                          {primaryLabel}
+                          <span className="block text-sm font-medium">{formatLabelCardEyebrowDate(selectedBatchMeta.title)}</span>
+                        </button>
+                        {batchHasPractice && (
+                          <button
+                            type="button"
+                            disabled={!cleanName || loading}
+                            onClick={() => void startBatch("examples", selectedBatchMeta.batch_id)}
+                            className="mt-2.5 w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-xs font-semibold text-text-secondary-strong disabled:opacity-50"
+                          >
+                            Review {selectedBatchMeta?.example_count ?? 5} practice examples
+                          </button>
+                        )}
+                      </>
+                    );
+                  }
+                  return (
                     <button
                       type="button"
                       disabled={!cleanName || loading}
                       onClick={() => void startBatch("examples", selectedBatchMeta.batch_id)}
-                      className="mt-2.5 w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-xs font-semibold text-text-secondary-strong disabled:opacity-50"
+                      className="w-full min-h-[52px] rounded-xl bg-kit-accent px-4 py-2 text-base font-semibold text-text-inverse disabled:opacity-50"
                     >
-                      Review {selectedBatchMeta?.example_count ?? 5} practice examples
+                      Start {selectedBatchMeta?.example_count ?? 5} practice examples
+                      <span className="block text-sm font-medium">{formatLabelCardEyebrowDate(selectedBatchMeta.title)}</span>
                     </button>
-                  )}
-                </>
-              );
-            }
-            return (
-              <button
-                type="button"
-                disabled={!cleanName || loading}
-                onClick={() => void startBatch("examples", selectedBatchMeta.batch_id)}
-                className="w-full min-h-[52px] rounded-xl bg-kit-accent px-4 py-2 text-base font-semibold text-text-inverse disabled:opacity-50"
-              >
-                Start {selectedBatchMeta?.example_count ?? 5} practice examples
-                <span className="block text-sm font-medium">{formatLabelCardEyebrowDate(selectedBatchMeta.title)}</span>
-              </button>
+                  );
+                })()}</InReach>
+              </>
             );
-          })()}</InReach>
+          })()}
 
           {(recordRows.length > 0 || finishedRows.length > 0) && (
             <details className="mt-4 border-t border-surface-border" data-testid="label-inbox-archive">
@@ -2273,14 +2301,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               <button
                 type="button"
                 data-testid="label-back-to-inbox-link"
+                disabled={saving}
+                aria-busy={saving || undefined}
                 onClick={() => {
+                  if (saving) return;
                   summaryRequest.current += 1;
                   batchDetailRequest.current += 1;
                   setLoading(false);
                   setStage("intro");
                   void loadBatches(listGrader);
                 }}
-                className="text-xs font-medium text-text-secondary-strong hover:underline"
+                className="text-xs font-medium text-text-secondary-strong hover:underline disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Back to inbox
               </button>
