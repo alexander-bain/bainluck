@@ -1370,7 +1370,7 @@ The Discover feed no longer stops abruptly when the pool is exhausted. `frontend
 ### Settlement / Resolution Timeliness
 There is no single "rapid grading" component; settled-state correctness comes from several cooperating pieces:
 - Forward settlement capture at ingest: `_poll_kalshi_markets` sets `is_winner`/`resolution_source='api_settlement'` when `market.result` is present (the earliest, freshest grade; gotcha #33/#35 make this the only reliable window).
-- `app.tasks.transition_event_statuses` (`espn_sync.py`, every 60s) drives scheduled→live→closed transitions; `app.tasks.mark_resolved_futures` (every 6h) marks futures resolved when `resolution_date` passes.
+- `app.tasks.transition_event_statuses` (`espn_sync.py`, every 60s) drives scheduled→live→closed transitions; `app.tasks.mark_resolved_futures` (every 6h) closes a one-winner board the venue has graded. A passed `resolution_date` alone closes nothing from Kalshi or Polymarket: a Polymarket market also needs its own game to be over, and every other one waits for `sync_polymarket_resolved`, which asks the venue and writes the winner with the close.
 - `backfill_winners` + dedicated integrity siblings (`regrade_polymarket_under_signflip`, `correct_both_winner_guess_side`, etc.) backfill and correct historical grades under the resolution-authority ladder (`app/utils/resolution_authority.py`).
 
 ### The Open Golf Sprint (coverage machinery)

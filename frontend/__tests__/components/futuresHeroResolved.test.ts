@@ -32,9 +32,10 @@ describe("FuturesHero resolved hero (#883 L2-53)", () => {
     }
   });
 
-  test("resolved branch renders the Won/Resolved chip", () => {
+  test("resolved branch renders the Won chip, or the one that names no winner", () => {
     expect(code).toMatch(/resolved &&/);
-    expect(code).toContain('resolvedWon ? "Won" : "Resolved"');
+    expect(code).toContain('resolvedWon ? "Won" : noWinnerChip');
+    expect(code).toContain('noWinnerChip = winnerUnconfirmed ? "Closed" : "Resolved"');
   });
 
   test("the Yes/No live bar is also gated on !resolved", () => {

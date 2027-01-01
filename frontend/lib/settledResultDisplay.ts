@@ -165,12 +165,18 @@ export function boardResultCertainty(
   return unknown === outcomes.length ? "all" : "some";
 }
 
-/** The chart caption on a settled board, from the same effective verdicts. */
+/**
+ * The chart caption on a settled board, from the same effective verdicts. With
+ * `unconfirmed` the market is closed and nobody is confirmed to have won it, so it is
+ * never called settled.
+ */
 export function settledChartCaption(
   certainty: "all" | "some" | null,
   championLabel: string | null,
+  unconfirmed = false,
 ): string {
   if (certainty === "all") return "Result unknown; chart shows recorded probabilities.";
+  if (unconfirmed) return "No winner confirmed; chart shows recorded probabilities.";
   const settled = championLabel ? `Settled — ${championLabel} won.` : "Settled.";
   return certainty === "some" ? `${settled} Some results unknown.` : settled;
 }

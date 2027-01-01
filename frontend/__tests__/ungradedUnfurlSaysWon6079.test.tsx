@@ -148,7 +148,7 @@ describe("a resolved market with no graded outcome claims no winner", () => {
     const m = await meta(overwatch());
     expect(m.title).toBe("Overwatch: Sweden vs France - Game 4 Winner");
     expect(m.description).toContain("Overwatch: Sweden vs France - Game 4 Winner");
-    expect(m.description).toContain("resolved");
+    expect(m.description).toContain("This market is closed. No winner has been confirmed.");
   });
 
   it("agrees with its own picture, which already withheld the verdict", async () => {
@@ -156,7 +156,7 @@ describe("a resolved market with no graded outcome claims no winner", () => {
     const m = await meta(overwatch());
     // The picture was never wrong here; this pins the two together so a later
     // change cannot reopen the gap from either side.
-    expect(drawn).toContain("RESOLVED");
+    expect(drawn).toContain("CLOSED");
     expect(drawn).not.toContain("WON");
     expect(m.title).not.toMatch(/\bwon\b/i);
   });

@@ -1,0 +1,252 @@
+{
+  "about": "What a closed futures market may say about its result. Made-up markets, as /api/futures/{id} serves them. backend/tests/test_futures_result_state.py and frontend/__tests__/finalResultsNeedAConfirmedWinner.test.tsx both read this file, so the server and the website cannot answer one case two ways.",
+  "cases": [
+    {
+      "name": "open and trading",
+      "market": {"status": "open", "source": "polymarket", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 0.41, "is_winner": false, "resolution_source": null},
+        {"name": "Pine Owls", "probability": 0.33, "is_winner": false, "resolution_source": null},
+        {"name": "Copper Foxes", "probability": 0.26, "is_winner": false, "resolution_source": null}
+      ],
+      "result_state": null
+    },
+    {
+      "name": "open past its own end date",
+      "market": {"status": "open", "source": "polymarket", "mutually_exclusive": true, "market_type": "field", "resolution_date": "2025-01-27T00:00:00+00:00"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 0.41, "is_winner": false, "resolution_source": null},
+        {"name": "Pine Owls", "probability": 0.33, "is_winner": false, "resolution_source": null},
+        {"name": "Copper Foxes", "probability": 0.26, "is_winner": false, "resolution_source": null}
+      ],
+      "result_state": null
+    },
+    {
+      "name": "open with one option already called",
+      "market": {"status": "open", "source": "kalshi", "mutually_exclusive": false, "market_type": "quantity"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 1, "is_winner": true, "resolution_source": "api_settlement"},
+        {"name": "Pine Owls", "probability": 0.33, "is_winner": false, "resolution_source": null},
+        {"name": "Copper Foxes", "probability": 0.26, "is_winner": false, "resolution_source": null}
+      ],
+      "result_state": null
+    },
+    {
+      "name": "withdrawn by the venue",
+      "market": {"status": "withdrawn", "source": "kalshi", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 0.41, "is_winner": false, "resolution_source": null},
+        {"name": "Pine Owls", "probability": 0.33, "is_winner": false, "resolution_source": null},
+        {"name": "Copper Foxes", "probability": 0.26, "is_winner": false, "resolution_source": null}
+      ],
+      "result_state": null
+    },
+    {
+      "name": "one winner",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 1, "is_winner": true, "resolution_source": "api_settlement"},
+        {"name": "Pine Owls", "probability": 0, "is_winner": false, "resolution_source": "api_settlement"},
+        {"name": "Copper Foxes", "probability": 0, "is_winner": false, "resolution_source": "api_settlement"}
+      ],
+      "result_state": "winner_confirmed"
+    },
+    {
+      "name": "one winner, one result unknown",
+      "market": {"status": "resolved", "source": "polymarket", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 1, "is_winner": true, "resolution_source": "api_settlement", "settlement_display": {"verdict": "won", "basis": "stored_terminal_agreement"}},
+        {"name": "Pine Owls", "probability": 0, "is_winner": false, "resolution_source": "api_settlement", "settlement_display": {"verdict": "lost", "basis": "stored_terminal_agreement"}},
+        {"name": "Copper Foxes", "probability": 0.26, "is_winner": false, "resolution_source": null, "settlement_display": {"verdict": "unknown", "basis": "missing_grade_source"}}
+      ],
+      "result_state": "winner_confirmed"
+    },
+    {
+      "name": "one option, and it won",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "claim"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 1, "is_winner": true, "resolution_source": "api_settlement"}
+      ],
+      "result_state": "winner_confirmed"
+    },
+    {
+      "name": "several winners where several can win",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": false, "market_type": "participation"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 1, "is_winner": true, "resolution_source": "api_settlement"},
+        {"name": "Pine Owls", "probability": 1, "is_winner": true, "resolution_source": "api_settlement"},
+        {"name": "Copper Foxes", "probability": 0, "is_winner": false, "resolution_source": "api_settlement"}
+      ],
+      "result_state": "winner_confirmed"
+    },
+    {
+      "name": "served before grades carried a source",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 1, "is_winner": true},
+        {"name": "Pine Owls", "probability": 0, "is_winner": false},
+        {"name": "Copper Foxes", "probability": 0, "is_winner": false}
+      ],
+      "result_state": "winner_confirmed"
+    },
+    {
+      "name": "one option, and it lost",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "claim"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 0, "is_winner": false, "resolution_source": "api_settlement"}
+      ],
+      "result_state": "none_won"
+    },
+    {
+      "name": "every option lost",
+      "market": {"status": "resolved", "source": "polymarket", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 0, "is_winner": false, "resolution_source": "api_settlement", "settlement_display": {"verdict": "lost", "basis": "stored_terminal_agreement"}},
+        {"name": "Pine Owls", "probability": 0, "is_winner": false, "resolution_source": "api_settlement", "settlement_display": {"verdict": "lost", "basis": "stored_terminal_agreement"}},
+        {"name": "Copper Foxes", "probability": 0, "is_winner": false, "resolution_source": "api_settlement", "settlement_display": {"verdict": "lost", "basis": "stored_terminal_agreement"}},
+        {"name": "Slate Herons", "probability": 0, "is_winner": false, "resolution_source": "api_settlement", "settlement_display": {"verdict": "lost", "basis": "stored_terminal_agreement"}}
+      ],
+      "result_state": "none_won"
+    },
+    {
+      "name": "voided by the venue",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "duel"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": null, "is_winner": false, "resolution_source": null, "settlement_display": {"verdict": "void", "basis": "venue_voided"}},
+        {"name": "Pine Owls", "probability": null, "is_winner": false, "resolution_source": null, "settlement_display": {"verdict": "void", "basis": "venue_voided"}}
+      ],
+      "result_state": "voided"
+    },
+    {
+      "name": "voided, with each grade taken back",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "duel"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": null, "is_winner": false, "resolution_source": "ungradeable_result", "settlement_display": {"verdict": "void", "basis": "venue_voided"}},
+        {"name": "Pine Owls", "probability": null, "is_winner": false, "resolution_source": "ungradeable_result", "settlement_display": {"verdict": "void", "basis": "venue_voided"}}
+      ],
+      "result_state": "voided"
+    },
+    {
+      "name": "one option voided, the rest lost",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": null, "is_winner": false, "resolution_source": null, "settlement_display": {"verdict": "void", "basis": "venue_voided"}},
+        {"name": "Pine Owls", "probability": 0, "is_winner": false, "resolution_source": "api_settlement", "settlement_display": {"verdict": "lost", "basis": "stored_terminal_agreement"}},
+        {"name": "Copper Foxes", "probability": 0, "is_winner": false, "resolution_source": "api_settlement", "settlement_display": {"verdict": "lost", "basis": "stored_terminal_agreement"}}
+      ],
+      "result_state": "unconfirmed"
+    },
+    {
+      "name": "one winner, one option voided",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 1, "is_winner": true, "resolution_source": "api_settlement", "settlement_display": {"verdict": "won", "basis": "stored_terminal_agreement"}},
+        {"name": "Pine Owls", "probability": null, "is_winner": false, "resolution_source": null, "settlement_display": {"verdict": "void", "basis": "venue_voided"}},
+        {"name": "Copper Foxes", "probability": 0, "is_winner": false, "resolution_source": "api_settlement", "settlement_display": {"verdict": "lost", "basis": "stored_terminal_agreement"}}
+      ],
+      "result_state": "winner_confirmed"
+    },
+    {
+      "name": "closed with nothing graded",
+      "market": {"status": "resolved", "source": "polymarket", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 0.41, "is_winner": false, "resolution_source": null, "settlement_display": {"verdict": "unknown", "basis": "missing_grade_source"}},
+        {"name": "Pine Owls", "probability": 0.33, "is_winner": false, "resolution_source": null, "settlement_display": {"verdict": "unknown", "basis": "missing_grade_source"}},
+        {"name": "Copper Foxes", "probability": 0.26, "is_winner": false, "resolution_source": null, "settlement_display": {"verdict": "unknown", "basis": "missing_grade_source"}}
+      ],
+      "result_state": "unconfirmed"
+    },
+    {
+      "name": "closed with nothing graded, no verdicts served",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 0.41, "is_winner": false, "resolution_source": null},
+        {"name": "Pine Owls", "probability": 0.33, "is_winner": false, "resolution_source": null},
+        {"name": "Copper Foxes", "probability": 0.26, "is_winner": false, "resolution_source": null}
+      ],
+      "result_state": "unconfirmed"
+    },
+    {
+      "name": "one option, and nothing graded",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "claim"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 0.41, "is_winner": false, "resolution_source": null}
+      ],
+      "result_state": "unconfirmed"
+    },
+    {
+      "name": "some lost, the rest unknown",
+      "market": {"status": "resolved", "source": "polymarket", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 0, "is_winner": false, "resolution_source": "api_settlement", "settlement_display": {"verdict": "lost", "basis": "stored_terminal_agreement"}},
+        {"name": "Pine Owls", "probability": 0, "is_winner": false, "resolution_source": "api_settlement", "settlement_display": {"verdict": "lost", "basis": "stored_terminal_agreement"}},
+        {"name": "Copper Foxes", "probability": 0.26, "is_winner": false, "resolution_source": null, "settlement_display": {"verdict": "unknown", "basis": "missing_grade_source"}}
+      ],
+      "result_state": "unconfirmed"
+    },
+    {
+      "name": "two winners where only one can win",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 1, "is_winner": true, "resolution_source": "api_settlement"},
+        {"name": "Pine Owls", "probability": 1, "is_winner": true, "resolution_source": "api_settlement"},
+        {"name": "Copper Foxes", "probability": 0, "is_winner": false, "resolution_source": "api_settlement"}
+      ],
+      "result_state": "unconfirmed"
+    },
+    {
+      "name": "both sides lost",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "duel"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 0, "is_winner": false, "resolution_source": "api_settlement"},
+        {"name": "Pine Owls", "probability": 0, "is_winner": false, "resolution_source": "api_settlement"}
+      ],
+      "result_state": "unconfirmed"
+    },
+    {
+      "name": "a winner flag over a price that decided nothing",
+      "market": {"status": "resolved", "source": "polymarket", "mutually_exclusive": true, "market_type": "duel"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 0.5, "is_winner": true, "resolution_source": "api_settlement", "settlement_display": {"verdict": "unknown", "basis": "nonterminal_stored_price"}},
+        {"name": "Pine Owls", "probability": 0.5, "is_winner": false, "resolution_source": "api_settlement", "settlement_display": {"verdict": "unknown", "basis": "nonterminal_stored_price"}}
+      ],
+      "result_state": "unconfirmed"
+    },
+    {
+      "name": "a winner flag nobody signed",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 1, "is_winner": true, "resolution_source": null},
+        {"name": "Pine Owls", "probability": 0, "is_winner": false, "resolution_source": null},
+        {"name": "Copper Foxes", "probability": 0, "is_winner": false, "resolution_source": null}
+      ],
+      "result_state": "unconfirmed"
+    },
+    {
+      "name": "every grade taken back",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 0.3, "is_winner": false, "resolution_source": "ungradeable_result"},
+        {"name": "Pine Owls", "probability": 0.3, "is_winner": false, "resolution_source": "ungradeable_result"},
+        {"name": "Copper Foxes", "probability": 0.3, "is_winner": false, "resolution_source": "ungradeable_result"}
+      ],
+      "result_state": "unconfirmed"
+    },
+    {
+      "name": "a source named, and no result entered",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [
+        {"name": "Harbor Gulls", "probability": 0.41, "is_winner": null, "resolution_source": "api_settlement"},
+        {"name": "Pine Owls", "probability": 0.33, "is_winner": null, "resolution_source": "api_settlement"},
+        {"name": "Copper Foxes", "probability": 0.26, "is_winner": null, "resolution_source": "api_settlement"}
+      ],
+      "result_state": "unconfirmed"
+    },
+    {
+      "name": "closed with no options",
+      "market": {"status": "resolved", "source": "kalshi", "mutually_exclusive": true, "market_type": "field"},
+      "outcomes": [],
+      "result_state": "unconfirmed"
+    }
+  ]
+}

@@ -186,3 +186,82 @@ def settlement_display(
     if price == 0 and is_winner is False:
         return {"verdict": VERDICT_LOST, "basis": BASIS_TERMINAL_AGREEMENT}
     return unknown(BASIS_CONFLICTING)
+
+
+# ---------------------------------------------------------------------------
+# The whole market: what kind of closed is it?
+#
+# `status` is one word for two different things. It is "resolved" when the venue
+# named a winner, and it was also "resolved" when our own clock had closed a board
+# on a wrong date with nobody graded. A reader saw "Final Results" over the second
+# kind. `result_state` is the field that tells them apart; `status` keeps its words
+# because the iPhone app and every list key off them.
+# ---------------------------------------------------------------------------
+
+#: Somebody is confirmed to have won. The only state that may be called final results.
+RESULT_WINNER_CONFIRMED = "winner_confirmed"
+#: Every listed option is confirmed to have lost.
+RESULT_NONE_WON = "none_won"
+#: The venue voided the market, so no side won.
+RESULT_VOIDED = "voided"
+#: The market is closed and nobody is confirmed to have won it.
+RESULT_UNCONFIRMED = "unconfirmed"
+
+RESULT_STATES: tuple[str, ...] = (
+    RESULT_WINNER_CONFIRMED,
+    RESULT_NONE_WON,
+    RESULT_VOIDED,
+    RESULT_UNCONFIRMED,
+)
+
+
+def _served_row_verdict(row: Mapping[str, Any]) -> str | None:
+    """``won``, ``lost``, ``void``, or None for one SERVED row on a closed market.
+
+    The rule the page prints a row by (`outcomeRowVerdict`), so the market's state
+    can never disagree with the rows under it: a grade that was taken back says
+    nothing, a served verdict is the answer, and `is_winner` counts only when its
+    source is not a served null. An absent source is an older answer, not a null.
+    """
+    display = row.get("settlement_display") or {}
+    if display.get("verdict") == VERDICT_VOID:
+        return VERDICT_VOID
+    if row.get("resolution_source") == RETRACTED_SOURCE:
+        return None
+    if display:
+        verdict = display.get("verdict")
+        return verdict if verdict in (VERDICT_WON, VERDICT_LOST) else None
+    if "resolution_source" in row and row["resolution_source"] is None:
+        return None
+    if row.get("is_winner") is None:
+        return None
+    return VERDICT_WON if row["is_winner"] else VERDICT_LOST
+
+
+def market_result_state(detail: Mapping[str, Any]) -> str | None:
+    """One of :data:`RESULT_STATES` for a closed market's served answer, else None.
+
+    None means the market is not closed (open, or withdrawn by the venue), so there
+    is no result to describe. Two calls are deliberately cautious:
+
+    * two winners on a market that says only one can win is a contradiction, and
+      nothing here can say which one is wrong, so no winner is confirmed;
+    * two options that both lost is the same contradiction on a two-sided market.
+
+    The cases, one by one, are in ``contracts/futures_result_state.json``.
+    """
+    if detail.get("status") != "resolved":
+        return None
+    verdicts = [_served_row_verdict(row) for row in detail.get("outcomes") or ()]
+    won = verdicts.count(VERDICT_WON)
+    if won == 1 or (won > 1 and detail.get("mutually_exclusive") is not True):
+        return RESULT_WINNER_CONFIRMED
+    if verdicts and verdicts.count(VERDICT_VOID) == len(verdicts):
+        return RESULT_VOIDED
+    if (
+        verdicts
+        and len(verdicts) != 2
+        and verdicts.count(VERDICT_LOST) == len(verdicts)
+    ):
+        return RESULT_NONE_WON
+    return RESULT_UNCONFIRMED

@@ -154,7 +154,7 @@ describe("#7060 the page cannot say it another way", () => {
 
   it("gets the banner from the guarded decision", () => {
     expect(source).toContain('from "@/lib/settlementBanner"');
-    expect(source).toContain("settlementBannerText(market)");
+    expect(source).toContain("settlementBannerText(market, resultState)");
   });
 
   it("holds no settlement wording of its own", () => {

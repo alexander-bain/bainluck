@@ -14,6 +14,7 @@ import { unresolvedCardCopy } from "@/lib/unresolvedCardCopy";
 import type { ResolutionFailure } from "@/lib/unresolvedShareMeta";
 import { unfurlImageOptions } from "@/lib/unfurlImageCache";
 import { withSettledResultCertainty } from "@/lib/settledResultDisplay";
+import { futuresResultState } from "@/lib/futuresResultState";
 import { VERIFIED_TITLE } from "@/lib/verifiedTitleDetail";
 import { withMetadataTimeout } from "@/lib/metadataFetch";
 
@@ -194,6 +195,8 @@ export default async function Image({ params }: { params: { id: string } }) {
   // settled market the winner is the story and there is NO percentage.
   // #6061 — the count and the price are NOT passed in any more: the caption is
   // the hook or it is nothing, and every number on this card is drawn below.
+  const resultState = futuresResultState(market);
+  const winnerUnconfirmed = resultState === "unconfirmed";
   const { featuredName, isResolved, settledWon, subtitle } = futuresUnfurlCopy({
     outcomes: market.outcomes ?? market.top_outcomes ?? [],
     leader,
@@ -203,6 +206,7 @@ export default async function Image({ params }: { params: { id: string } }) {
     // crown on exactly the boards the page and the title decline one on.
     marketType: market.market_type,
     mutuallyExclusive: market.mutually_exclusive,
+    resultState,
   });
 
   const change = leader?.probability_change_24h;
@@ -303,7 +307,7 @@ export default async function Image({ params }: { params: { id: string } }) {
                     padding: "8px 22px",
                   }}
                 >
-                  {settledWon ? "WON" : "RESOLVED"}
+                  {settledWon ? "WON" : winnerUnconfirmed ? "CLOSED" : "RESOLVED"}
                 </span>
               </div>
             ) : priceWithheld ? null : (
@@ -365,7 +369,8 @@ export default async function Image({ params }: { params: { id: string } }) {
     ),
     // #6049 — the same `isResolved` that decides whether a percentage is drawn
     // decides how long the picture may be kept: the settled branch draws a
-    // winner that cannot move, the live branch draws a price that does.
-    unfurlImageOptions(size, isResolved ? "settled" : "moving")
+    // winner that cannot move, the live branch draws a price that does. Closed with
+    // no confirmed winner can still be graded, or open again, so it is not kept.
+    unfurlImageOptions(size, isResolved && !winnerUnconfirmed ? "settled" : "moving")
   );
 }

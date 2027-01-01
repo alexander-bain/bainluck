@@ -255,6 +255,10 @@ interface FuturesChartProps {
    *  false, so every existing caller renders exactly as before; a caller that knows
    *  it is settled (SettledPathChart, a resolved futures page) passes it. */
   settled?: boolean;
+  /** With `settled`: nobody is confirmed to have won, so the empty chart says
+   *  "Closed" and not "Final", and the key explains "Won" and "Lost" only when one
+   *  of them is drawn. */
+  winnerUnconfirmed?: boolean;
   /** #7813: the name of the board whose `<h1>` is on screen above this chart, so a
    *  series label that merely repeats it can drop the repeat (#6765's rule, applied
    *  to the legend and the hover tooltip).
@@ -322,6 +326,7 @@ export function FuturesChart({
   showCombinedProbability = false,
   allowZoom = false,
   settled = false,
+  winnerUnconfirmed = false,
   marketName,
   cadenceNoteShown = false,
   seriesOrder,
@@ -530,7 +535,7 @@ export function FuturesChart({
         <span>Limited probability history available</span>
         {!cadenceNoteShown && (
           <span className="text-xs text-text-muted">
-            {priceCadenceNote(settled, { long: true })}
+            {priceCadenceNote(settled, { long: true, unconfirmed: winnerUnconfirmed })}
           </span>
         )}
         {/* #683 — too few prices left to draw is exactly when the withheld
@@ -821,7 +826,7 @@ export function FuturesChart({
       {atlas && !mini && (
         <div className="space-y-2">
           <AtlasChartMarkKey
-            settled={settled || resultMarkSpecs.length > 0}
+            settled={(settled && !winnerUnconfirmed) || resultMarkSpecs.length > 0}
             showOpening={effectiveAtlasIncludesOpening}
           />
           <AtlasSelectedReadingReadout

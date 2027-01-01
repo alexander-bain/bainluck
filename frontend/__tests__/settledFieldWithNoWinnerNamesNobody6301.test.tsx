@@ -248,7 +248,10 @@ describe("a settled field with no graded winner crowns nobody", () => {
     // rather than matching the word "Settled" on the outcome rows' price chips.
     expect(html).toContain("Settled.");
     expect(html).not.toContain("Tadej Pogacar won");
-    expect(html).not.toMatch(/\bwon\./);
+    // The one sentence on the page that may end in "won." is the one saying nobody did.
+    const nobody = "None of the listed options won.";
+    expect(html.split(nobody)).toHaveLength(2);
+    expect(html.replace(nobody, "")).not.toMatch(/\bwon\./);
   });
 
   test("a missing is_winner field is not read as a grade by omission", () => {

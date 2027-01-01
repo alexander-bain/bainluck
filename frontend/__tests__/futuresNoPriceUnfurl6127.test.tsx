@@ -491,10 +491,11 @@ describe("#6127 — the rows this ship must NOT touch", () => {
   it("keeps an ungraded resolved market on the settled branch, not this one", async () => {
     // #6079's third shape. It has no prices AND no grade, so it satisfies this
     // ship's predicate too — and it must still take `isResolved`, because the
-    // grey RESOLVED pill is the one thing the card still honestly knows.
+    // grey CLOSED pill is the one thing the card still honestly knows.
     const text = allText(await renderCard(RESOLVED_UNGRADED));
 
-    expect(text).toContain("RESOLVED");
+    expect(text).toContain("CLOSED");
+    expect(text).not.toContain("RESOLVED");
     expect(text).not.toContain("WON");
     expect(text).not.toContain("--");
   });

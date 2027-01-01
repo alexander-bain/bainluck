@@ -22,6 +22,7 @@ import {
   type ResolutionFailure,
 } from "@/lib/unresolvedShareMeta";
 import { withSettledResultCertainty } from "@/lib/settledResultDisplay";
+import { futuresResultState } from "@/lib/futuresResultState";
 import { VERIFIED_TITLE } from "@/lib/verifiedTitleDetail";
 import { APP_STORE_CAMPAIGNS, smartAppBannerContent } from "@/lib/brandCopy";
 import { withMetadataTimeout } from "@/lib/metadataFetch";
@@ -177,9 +178,12 @@ export async function generateMetadata({
   // #7906 — the shape is handed over for the same reason the page hands it over:
   // an og:title reading "Ludvig Aberg won - BMW PGA Championship - Make the Cut"
   // is the same false claim as the hero's, and it travels further.
-  const winnerName = leaderLabel(
-    gradedWinner(outcomes, leader, market.status, market.market_type, market.mutually_exclusive),
-  );
+  const resultState = futuresResultState(market);
+  const winnerName = resultState === "winner_confirmed"
+    ? leaderLabel(
+        gradedWinner(outcomes, leader, market.status, market.market_type, market.mutually_exclusive),
+      )
+    : null;
 
   const titleText = futuresTitleText({
     marketName: market.name,
@@ -231,12 +235,17 @@ export async function generateMetadata({
   //    prices are the frozen last trades that L2-55 keeps out of settled copy, so
   //    letting it fall into the board branch would have swapped "No won" for
   //    "No 91%, Yes 9%." — a live-looking board on a closed market. It states the
-  //    market and its state, in the picture's own word, and stops there.
+  //    market and its state, in the picture's own word, and stops there. Closed with
+  //    no confirmed winner is not "resolved" in either place.
   const description = truncateShareText(
     winnerName
       ? `${winnerName} won (${market.name}). See the full probability board on Bain Luck.`
       : isResolved
-        ? `${endShareSentence(market.name)} This market has resolved. See the full probability board on Bain Luck.`
+        ? `${endShareSentence(market.name)} ${
+            resultState === "unconfirmed"
+              ? "This market is closed. No winner has been confirmed."
+              : "This market has resolved."
+          } See the full probability board on Bain Luck.`
         : binaryYesNo && binaryYesProbability
           ? `${binaryYesProbability} chance. See the chance over time on Bain Luck.`
           : leader && openBoardProbability

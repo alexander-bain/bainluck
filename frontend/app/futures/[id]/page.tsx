@@ -139,6 +139,7 @@ import {
 import { buildAmbientPoints } from "@/lib/futuresAmbient";
 import { formatResolvesLabel } from "@/lib/gameTimeLabel";
 import { settlementBannerText } from "@/lib/settlementBanner";
+import { futuresOptionsTitle, futuresResultState } from "@/lib/futuresResultState";
 import { independentOutcomesNote } from "@/lib/outcomeExclusivity";
 import {
   boardResultCertainty,
@@ -1156,6 +1157,10 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // the competition finished, so no "Final Results", no settled hero. It only
   // stands down the furniture that reads as a live market below.
   const isWithdrawn = market.status === "withdrawn";
+  // `isResolved` says the market is closed, not that anybody won it. Everything below
+  // that says "final", "settled" or "result", or names a winner, asks this as well.
+  const resultState = futuresResultState(market);
+  const winnerUnconfirmed = resultState === "unconfirmed";
   // The Probability Trend card draws only a body it can name for THIS market.
   const trendCardShown = !!historyData && !historyMalformed && historyOutcomes.length > 0 && !historyIsForeign;
   // #7545's empty state, for the current rung's empty answer — or, #7547, for a
@@ -1172,11 +1177,12 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   const trendCadenceNote = historyData?.sparse
     ? priceCadenceNote(isResolved, {
         dormant: isCadenceDormant(boardLastObservationMs),
+        unconfirmed: winnerUnconfirmed,
       })
     : null;
   // #7060 — the banner is gated on settlement EVIDENCE (`status`), never on a
   // scheduled date having gone by. See `lib/settlementBanner.ts`.
-  const settlementBanner = settlementBannerText(market);
+  const settlementBanner = settlementBannerText(market, resultState);
   // #3358: whether the "Last move" column is worth any width is a decision about the
   // WHOLE table, so it is made here and passed down, never re-derived per row. On
   // this issue's own market and on `/futures/202` every row prints `–`, and that dead
@@ -1278,13 +1284,15 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // 163 golfers on this page's own specimen made the cut) crowns none of them,
   // while a cumulative ladder — the one shape whose plural grades are the design —
   // still names its rung. See the helper's block comment.
-  const gradedChampion = gradedWinner(
-    market.outcomes,
-    leader,
-    market.status,
-    market.market_type,
-    market.mutually_exclusive,
-  );
+  const gradedChampion = resultState === "winner_confirmed"
+    ? gradedWinner(
+        market.outcomes,
+        leader,
+        market.status,
+        market.market_type,
+        market.mutually_exclusive,
+      )
+    : null;
   // #6301 — A SETTLED FIELD WITH NO WINNER NAMES NOBODY.
   //
   // `pickHeroOutcome` answers "which row does this surface feature", and on a
@@ -1523,6 +1531,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         resolvedLost={settledSingleLostOutcome !== null}
         resultUnknown={resultCertainty === "all"}
         voided={marketVoided}
+        winnerUnconfirmed={winnerUnconfirmed}
         atlas={atlasEnabled}
         showMissingProbability={!hasNoOptions && !openFieldNoLivePrices && (pricedOutcomes.length > 0 || foldedOutcomes.length === 0)}
         openingProbability={atlasOpeningProbability}
@@ -1544,7 +1553,9 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           onClick={() => setDetailsSheetOpen(true)}
           className="self-start text-sm font-medium text-accent-brand underline underline-offset-2"
         >
-          {isResolved ? "Where this result comes from" : "Where this number comes from"}
+          {isResolved && !winnerUnconfirmed
+            ? "Where this result comes from"
+            : "Where this number comes from"}
         </button>
       )}
 
@@ -1914,6 +1925,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
                 fixedYAxis
                 fieldCeiling
                 settled={isResolved}
+                winnerUnconfirmed={winnerUnconfirmed}
                 marketName={market?.name}
                 cadenceNoteShown={trendCadenceNote != null}
                 seriesOrder={chartSeriesOrder}
@@ -1968,6 +1980,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
                 {marketVoided ? VOIDED_CHART_CAPTION : settledChartCaption(
                   resultCertainty,
                   gradedChampion ? boardOutcomeLabel(gradedChampion.name, market?.name) : null,
+                  winnerUnconfirmed,
                 )}
               </span>
             </p>
@@ -2034,6 +2047,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           marketShape={marketShape}
           mutuallyExclusive={market.mutually_exclusive}
           isResolved={isResolved}
+          winnerUnconfirmed={winnerUnconfirmed}
           sourceCount={market.source_count ?? null}
           hasThresholdGroups={thresholdEntries.length > 0}
           independenceNote={independenceNote}
@@ -2114,7 +2128,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
                defaults to `undefined` on a non-interactive group, which this
                one is, so no other caller of the component changes. */
             <QuantityGroup
-              title={isResolved ? "Final Results" : "All Outcomes"}
+              title={futuresOptionsTitle(resultState)}
               rungs={pricedRungs.map(withPagePercent)}
               // #2437 — the freshness line is a claim about PRICES, and a settled
               // ladder prints results. The ranked table suppresses it on resolved
@@ -2193,7 +2207,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-title-3 font-semibold text-text-primary flex items-center gap-2">
             <span>📊</span>
-            {isResolved ? "Final Results" : "All Outcomes"}
+            {futuresOptionsTitle(resultState)}
             {/* UX-P233 (board item 11): ONE as-of for the whole table, so every
                 number under it is interpretable without repeating a date on all
                 eight rows. Absent entirely when the prices are genuinely fresh —
