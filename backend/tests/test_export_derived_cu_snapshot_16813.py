@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import itertools
 import json
 import math
 import stat
@@ -23,7 +24,12 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 
 from app.models.models import Base, FuturesMarket, FuturesOutcome
+from app.utils.derived_cu_review import review_batch
+from app.utils.market_shape import classify_market_semantics
 from scripts import export_derived_cu_snapshot as export
+from scripts import stage_derived_cu_candidates as staging
+from scripts.local_review_inbox import validate_batch
+from tests import test_futures_page_and_chart_withheld_parity_14017 as market_page
 
 AS_OF = datetime(2026, 8, 1, 12, tzinfo=UTC)
 NAMES = (
@@ -41,6 +47,7 @@ MARKET_KEYS = {
     "domain",
     "status",
     "mutually_exclusive",
+    "outcome_prices_are_independent",
     "outcomes",
     "raw_mass",
     "unpriced_options",
@@ -102,7 +109,22 @@ def other(price=None, bid=None, ask=None, **extra):
 RULES = "If the listed team wins the 2031 Harbor Cup, this market will resolve to Yes."
 
 
-def market(outcomes, *, source="kalshi", mid=11, **extra):
+def answer(outcomes, *, rules=RULES, hours=0.0):
+    """The venue's own word on each option: its rules, and the book the row holds."""
+    return {
+        "read_at": (AS_OF - timedelta(hours=hours)).isoformat(),
+        "legs": {
+            o["external_id"]: {
+                "rules": rules,
+                "bid": o["current_yes_bid"],
+                "ask": o["current_yes_ask"],
+            }
+            for o in outcomes or ()
+        },
+    }
+
+
+def market(outcomes, *, source="kalshi", mid=11, rules=RULES, **extra):
     return {
         "id": mid,
         "source": source,
@@ -116,7 +138,7 @@ def market(outcomes, *, source="kalshi", mid=11, **extra):
         "market_metadata": None,
         "mutually_exclusive": True,
         "status": "open",
-        "rules": RULES,
+        "venue": answer(outcomes, rules=rules),
         "outcomes": outcomes,
         **extra,
     }
@@ -152,6 +174,7 @@ def test_a_field_carries_its_served_numbers_and_the_book_behind_each():
         "domain": "football",
         "status": "open",
         "mutually_exclusive": True,
+        "outcome_prices_are_independent": False,
         "raw_mass": 1.03,
         "unpriced_options": 0,
         "unpriced_catchall": False,
@@ -360,6 +383,45 @@ def test_a_price_the_site_withholds_is_marked_withheld():
     assert result["unpriced_options"] == 1
 
 
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize("bid", [0.06, 0.0, None])
+def test_an_other_whose_price_the_page_hides_is_not_an_empty_slot(source, bid):
+    """It was priced, so the contenders beside it are not known to be the whole field."""
+    late = other(0.07, bid, 0.08, hours=192)
+    result = built([*options(0.40, 0.32, 0.30), late], source=source)
+    row = by_name(result)["Other"]
+    assert (row["probability"], row["withheld"]) == (None, True)
+    assert (row["bid"], row["ask"], row["quote_age_hours"]) == (bid, 0.08, 192.0)
+    assert (result["unpriced_options"], result["unpriced_catchall"]) == (1, False)
+
+
+@pytest.mark.parametrize(
+    "slot",
+    [
+        # Hidden because its own book rules it out, and never priced though it has a bid.
+        other(0.30, 0.02, 0.04),
+        other(None, 0.05, 0.40),
+    ],
+)
+def test_an_other_with_a_bid_behind_it_is_counted(slot):
+    rows = [*options(0.60, 0.35), slot]
+    told = answer(rows)
+    told["legs"]["leg-190"]["bid"] = None  # gone by the time the venue was asked
+    result = built(rows, venue=told)
+    assert "Other" in by_name(result)
+    assert (result["unpriced_options"], result["unpriced_catchall"]) == (1, False)
+
+
+@pytest.mark.parametrize("slot", [other(), other(0.01, 0, 0.01)])
+def test_an_other_the_venue_now_has_a_bid_for_is_counted(slot):
+    rows = [*options(0.60, 0.35), slot]
+    told = answer(rows)
+    assert built(rows, venue=told)["unpriced_catchall"] is True
+    told["legs"]["leg-190"].update(bid=0.05, ask=0.40)
+    result = built(rows, venue=told)
+    assert (result["unpriced_options"], result["unpriced_catchall"]) == (1, False)
+
+
 def test_a_price_a_week_behind_the_others_is_withheld_with_its_book_and_age():
     late = option(103, NAMES[2], 0.12, 0.11, 0.13, hours=24 * 8)
     result = built([*options(0.60, 0.30), late])
@@ -373,9 +435,82 @@ def test_a_price_a_week_behind_the_others_is_withheld_with_its_book_and_age():
     assert (result["unpriced_options"], result["raw_mass"]) == (1, 0.9)
 
 
+# --- prices the page does not add up ------------------------------------------------
+
+
+def _served_page(monkeypatch, row):
+    """The same row through the route behind the market's own page."""
+    stored = FuturesMarket(
+        **{k: v for k, v in row.items() if k not in ("venue", "outcomes")}
+    )
+    stored.outcomes = [
+        FuturesOutcome(
+            **{**o, "last_updated": datetime.fromisoformat(o["last_updated"])}
+        )
+        for o in row["outcomes"]
+    ]
+    return asyncio.run(
+        market_page.TestUnscaledOneWinnerRenderedPercent14017._route_detail(
+            monkeypatch, stored
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "rows", "independent"),
+    [
+        ("kalshi", options(0.40, 0.32, 0.27), False),
+        ("polymarket", options(0.40, 0.32, 0.29), False),
+        ("polymarket", options(0.52, 0.30, 0.14, 0.01), True),
+        # Nobody bids on this "Other", and Kalshi's page still gives out the points.
+        ("kalshi", [*options(0.40, 0.32, 0.27), other(0.01, 0, 0.01)], False),
+        ("kalshi", [*options(0.40, 0.32, 0.27), other()], True),
+        ("polymarket", [*options(0.40, 0.32, 0.27), other()], True),
+        # Over one, the page scales it down and gives out the points after all.
+        ("polymarket", [*options(0.40, 0.32, 0.29), other()], False),
+        (
+            "kalshi",
+            [*options(0.40, 0.32, 0.27), other(0.07, 0.06, 0.08, hours=192)],
+            True,
+        ),
+        (
+            "polymarket",
+            [*options(0.40, 0.32, 0.27), other(0.07, 0.06, 0.08, hours=192)],
+            True,
+        ),
+        (
+            "polymarket",
+            [*options(0.40, 0.32, 0.27), option(107, NAMES[5], None, None, None)],
+            True,
+        ),
+    ],
+)
+def test_prices_the_page_calls_independent_are_exported_as_that(
+    monkeypatch, source, rows, independent
+):
+    row = market(rows, source=source)
+    page = _served_page(monkeypatch, row)
+    assert page.get("outcome_prices_are_independent", False) is independent
+    result = export.build_market(row, as_of=AS_OF)
+    assert result["outcome_prices_are_independent"] is independent
+    # Staging adds up the prices of an exclusive field only.
+    assert result["mutually_exclusive"] is not independent
+
+
+@pytest.mark.parametrize("market_type", [None, "duel", "field"])
+def test_prices_no_percents_were_given_out_over_are_never_added_up(market_type):
+    """The page says so on a field alone. On a row nobody has classified it is as true."""
+    rows = [*options(0.60, 0.37), other()]
+    assert built(rows, market_type=market_type)["outcome_prices_are_independent"]
+    assert not built(rows[:2], market_type=market_type)[
+        "outcome_prices_are_independent"
+    ]
+
+
 # --- books staging has to see as they are ------------------------------------------
 
 
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
 @pytest.mark.parametrize(
     ("bid", "ask"),
     [
@@ -384,12 +519,25 @@ def test_a_price_a_week_behind_the_others_is_withheld_with_its_book_and_age():
         (0.31, None),  # nobody is selling
         (None, 0.32),  # nobody is buying
         (0.33, 0.31),  # crossed
+        (0.55, 0.57),  # somewhere else by now
     ],
 )
-def test_a_poor_book_is_exported_as_it_was_recorded(bid, ask):
-    rows = [*options(0.60, 0.10), option(103, NAMES[2], 0.30, bid, ask)]
-    row = by_name(built(rows, source="polymarket"))[NAMES[2]]
-    assert (row["bid"], row["ask"]) == (bid, ask)
+def test_the_book_is_the_venues_own_and_not_the_one_the_row_kept(source, bid, ask):
+    """A trade moves a row's price and its time, and leaves the bid and the ask behind."""
+    rows = options(0.60, 0.10, 0.30)
+    told = answer(rows)
+    told["legs"]["leg-103"].update(bid=bid, ask=ask)
+    row = by_name(built(rows, source=source, venue=told))[NAMES[2]]
+    assert (row["probability"], row["bid"], row["ask"]) == (0.30, bid, ask)
+    assert row["quote_age_hours"] == 1.0
+
+
+def test_a_book_read_before_the_price_was_recorded_is_not_evidence_for_it():
+    rows = options(0.60, 0.40)
+    rows[1]["last_updated"] = (AS_OF - timedelta(hours=3)).isoformat()
+    assert built(rows, venue=answer(rows, hours=1.0))
+    for hours in (1.001, 2.0, 25.0):
+        assert refused(rows, venue=answer(rows, hours=hours)) == "book_behind_price"
 
 
 @pytest.mark.parametrize("hours", [0.0, 23.5, 24.0, 24.01, 720.0])
@@ -404,15 +552,34 @@ def test_a_quote_carries_its_real_age(hours):
 def test_a_quote_stamped_seconds_ahead_of_the_clock_is_new():
     rows = options(0.60, 0.40)
     rows[1]["last_updated"] = (AS_OF + timedelta(seconds=90)).isoformat()
-    assert by_name(built(rows))[NAMES[1]]["quote_age_hours"] == 0
+    result = built(rows, venue=answer(rows, hours=-90 / 3600))
+    assert by_name(result)[NAMES[1]]["quote_age_hours"] == 0
 
 
 # --- markets held back -------------------------------------------------------------
 
 
+NO_BOOK = {"current_yes_bid": None, "current_yes_ask": None}
+
+
 def _with(rows, index, **changes):
     rows[index].update(changes)
     return rows
+
+
+def _shape(names, *, listed):
+    """The site's own reading of a one-winner field whose venue lists ``listed`` options."""
+    return classify_market_semantics(
+        outcome_names=list(names),
+        expected_winners=1,
+        mutually_exclusive=True,
+        venue_leg_count=listed,
+    )
+
+
+def _listed(count, *, title="2031 Harbor Cup Winner"):
+    """What the poller writes beside a market about the venue's event."""
+    return {"event_title": title, "market_count": count}
 
 
 @pytest.mark.parametrize(
@@ -465,6 +632,33 @@ def _with(rows, index, **changes):
         ),
         # One question of an event, stored beside the event itself.
         ("sub_market", options(0.6, 0.4), {"group_type": "polymarket_sub_market"}),
+        # The venue lists more contenders than the row holds.
+        (
+            "partial_field",
+            options(0.40, 0.25, 0.35),
+            {"market_metadata": {"shape": _shape(NAMES[:3], listed=4)}},
+        ),
+        (
+            "partial_field",
+            options(0.6, 0.4),
+            {"market_metadata": {"shape": {"exhaustive": False}}},
+        ),
+        (
+            "partial_field",
+            options(0.6, 0.4),
+            {"market_metadata": {"shape": {"evidence": ["partial_field:2of3"]}}},
+        ),
+        ("partial_field", options(0.40, 0.25, 0.35), {"market_metadata": _listed(4)}),
+        # Two rows for one of its conditions do not make up for a contender.
+        (
+            "partial_field",
+            [
+                option(101, NAMES[0], 0.60, 0.59, 0.61, external_id="0xc1"),
+                option(102, NAMES[1], 0.40, 0.39, 0.41, external_id="0xc2"),
+                option(103, NAMES[0], 0.60, 0.59, 0.61, external_id="0xc1_yes"),
+            ],
+            {"source": "polymarket", "market_metadata": _listed(3)},
+        ),
         ("too_few_options", options(0.6), {}),
         ("too_few_options", [*options(0.6), other()], {"source": "polymarket"}),
         (
@@ -514,16 +708,23 @@ def _with(rows, index, **changes):
         ),
         ("option_not_on_page", [*options(0.03, 0.02), other(0.95, 0.94, 0.96)], {}),
         ("option_not_on_page", options(0.97, 0.96, 0.02), {}),
+        # The venue has nobody on either side of an option the page prices.
         (
             "no_book",
-            _with(options(0.6, 0.4), 1, current_yes_bid=None, current_yes_ask=None),
-            {"source": "odds_api"},
+            options(0.6, 0.4),
+            {"venue": answer(_with(options(0.6, 0.4), 1, **NO_BOOK))},
         ),
         ("no_quote_time", _with(options(0.6, 0.4), 1, last_updated=None), {}),
         (
             "future_quote_time",
             _with(options(0.6, 0.4), 1, last_updated="2026-08-01T13:00:00+00:00"),
             {},
+        ),
+        # A snapshot of an earlier moment cannot know a book that was read after it.
+        (
+            "future_quote_time",
+            options(0.6, 0.4),
+            {"venue": answer(options(0.6, 0.4), hours=-0.1)},
         ),
         (
             "unusable_row",
@@ -540,13 +741,14 @@ def _with(rows, index, **changes):
         ("unusable_row", _with(options(0.6, 0.4), 1, id=101), {}),
         ("unusable_row", None, {}),
         ("unusable_row", options(0.6, 0.4), {"market_metadata": {"shape": "field"}}),
-        ("no_rules_text", options(0.6, 0.4), {"rules": None}),
-        ("no_rules_text", options(0.6, 0.4), {"rules": " \n"}),
-        # The rules are asked for last, so this reason means nothing else is missing.
+        # What 1e999 in a rows file is read as.
+        ("unusable_row", options(0.6, 0.4), {"market_metadata": _listed(math.inf)}),
+        ("no_venue_answer", options(0.6, 0.4), {"venue": None}),
+        # The venue is asked last, so that reason means nothing else is missing.
         (
-            "no_book",
-            _with(options(0.6, 0.4), 1, current_yes_bid=None, current_yes_ask=None),
-            {"source": "odds_api", "rules": None},
+            "no_quote_time",
+            _with(options(0.6, 0.4), 1, last_updated=None),
+            {"venue": None},
         ),
     ],
 )
@@ -554,19 +756,48 @@ def test_a_market_that_cannot_be_exported_says_why(reason, rows, extra):
     assert refused(rows, **extra) == reason
 
 
-@pytest.mark.parametrize("prices", [(0.645, 0.355), (0.60, 0.30, 0.12, 0.01)])
-def test_a_field_whose_percents_cannot_be_worked_out_again_is_held_back(prices):
-    """Staging works each percent out from the served numbers and refuses one that differs.
+LEG = {"rules": RULES, "bid": 0.59, "ask": 0.61}
 
-    Beside an unpriced "Other" the site rounds 64.5 and 35.5 one row at a time, to 65 and 36.
-    A total of one tells staging they were allotted, to 65 and 35. A one-cent leg the site
-    divided along with the rest reads as a contender at 1% and not as the 0 the page prints.
-    """
-    assert (
-        refused([*options(*prices), other()], source="polymarket")
-        == "percents_not_told"
-    )
-    assert printed(built(options(*prices), source="polymarket"))
+
+@pytest.mark.parametrize(
+    "told",
+    [
+        {"legs": {"leg-101": LEG, "leg-102": LEG}},
+        {"read_at": AS_OF.isoformat()},
+        # A time without a zone.
+        {"read_at": "2026-08-01T12:00:00", "legs": {"leg-101": LEG, "leg-102": LEG}},
+        *(
+            {"read_at": AS_OF.isoformat(), "legs": {"leg-101": leg, "leg-102": LEG}}
+            for leg in (
+                {"bid": 0.59, "ask": 0.61},
+                {"rules": RULES, "ask": 0.61},
+                {"rules": RULES, "bid": 0.59},
+                LEG | {"bid": "0.59"},
+                LEG | {"bid": -0.1},
+                LEG | {"ask": 61},
+                LEG | {"ask": float("nan")},
+            )
+        ),
+    ],
+)
+def test_half_an_answer_from_a_venue_is_no_evidence(told):
+    whole = {"read_at": AS_OF.isoformat(), "legs": {"leg-101": LEG, "leg-102": LEG}}
+    assert built(options(0.6, 0.4), venue=whole)
+    assert refused(options(0.6, 0.4), venue=told) == "unusable_row"
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"shape": _shape(NAMES[:3], listed=3), **_listed(3)},
+        # Nobody has said how many there are.
+        {"shape": _shape(NAMES[:3], listed=None)},
+        # This count is of every market in a whole evening, not of one field's options.
+        _listed(30, title="Harbor Cup Finals Night"),
+    ],
+)
+def test_a_field_the_venue_lists_no_more_options_for_is_whole(meta):
+    assert built(options(0.40, 0.25, 0.35), market_metadata=meta)["raw_mass"] == 1.0
 
 
 # --- the topic staging reads -------------------------------------------------------
@@ -583,7 +814,8 @@ def test_a_field_whose_percents_cannot_be_worked_out_again_is_held_back(prices):
         # A political label anywhere wins, so staging leaves the market out.
         ("entertainment", "entertainment", ["awards", "Politics"], "politics"),
         ("geopolitics", "other", [], "geopolitics"),
-        (None, "other", [], "other"),
+        # A tag can name more than one topic, so it only ever keeps a market out.
+        (None, "other", ["basketball"], "other"),
     ],
 )
 def test_the_topic_label(sport, category, tags, domain):
@@ -617,7 +849,27 @@ BY_NAME = (
     "text",
     [
         "",
+        # The conditions every field has: nobody wins, or an option is out early.
         'If no winner is declared by the end of 2031, this market will resolve to "Other".',
+        'If the 2031 Harbor Cup is cancelled, this market will resolve to "No".',
+        (
+            "If the 2031 season is cancelled, postponed after the end of 2031, or there is "
+            "otherwise no winner declared within that timeframe, this market will resolve to "
+            "\u201cOther\u201d."
+        ),
+        (
+            "If at any point it becomes impossible for a listed team to win the 2031 Harbor Cup "
+            "(e.g., they are eliminated), the corresponding market will resolve to \u201cNo\u201d."
+        ),
+        (
+            "If a film is not officially nominated for the 2031 Harbor Prize, the corresponding "
+            'market will immediately resolve to "No".'
+        ),
+        (
+            'This market will resolve to "Yes" if the listed team is the league\'s champion. '
+            'Otherwise, it will resolve to "No".'
+        ),
+        "If Brackwater Elms wins the 2031 Harbor Cup, then the market resolves to Yes.",
         BY_LEAGUE,
         BY_CONTEST,
     ],
@@ -637,12 +889,8 @@ def test_a_market_without_its_own_rule_for_a_shared_win_follows_the_official_res
             "nominated film whose listed title comes first in alphabetical order."
         ),
         (
-            "In case of a tie for the winner, this market will resolve in favor of the "
-            "nominated actor whose listed last name comes first in alphabetical order."
-        ),
-        (
             f"{BY_LEAGUE} If multiple winners are announced then this market will resolve "
-            "to the player whose listed last name comes first alphabetically."
+            "to the player whose listed name comes first alphabetically."
         ),
         (
             f"{BY_CONTEST}\nIf still tied, ties will be broken alphabetically by the "
@@ -667,6 +915,40 @@ def test_a_shared_win_for_the_first_name_in_the_alphabet_is_said(text):
         "If two winners are named, both options will resolve to Yes.",
         "If there is no outright winner, this market will resolve to a fair price.",
         "If still tied, ties will be broken by the total number of points received.",
+        # A prize that is divided, in words that never say "tie".
+        "If two teams finish in first place, each gets half the payout.",
+        "Every club that finishes first is paid an equal part of 100 cents.",
+        "Each champion's market pays 50%.",
+        "If two clubs finish on the same points, both markets are void and refunded.",
+        # By last name is another order than by the name this market lists.
+        BY_NAME.replace("listed name", "listed last name"),
+        (
+            "In case of a tie for the winner, this market will resolve in favor of the "
+            "nominated actor whose listed last name comes first in alphabetical order."
+        ),
+        (
+            "If still tied, ties will be broken alphabetically by the artist's last name as "
+            "listed in this market."
+        ),
+        BY_NAME.replace("listed name", "last name"),
+        BY_NAME.replace("listed name", "surname"),
+        BY_NAME.replace("listed name", "name"),
+        # A case nobody here has read, whatever it is about.
+        "If the top spot is not decided, the older club is the champion.",
+        "If the league names no champion, this market resolves to the higher seed.",
+        "If no winner is declared, this market will resolve to the higher seed.",
+        "Should the league name no champion, this market resolves to the higher seed.",
+        "The leader is the champion unless the older club is.",
+        "The older club is the champion when the top spot is not decided.",
+        "The older club is the champion whenever the top spot is not decided.",
+        "Where the top spot is not decided, the older club is the champion.",
+        "The older club is the champion while the top spot is open.",
+        "The older club is the champion until the league decides.",
+        "The leader is the champion, except after a replay.",
+        "The leader is the champion, provided the league agrees.",
+        "The league names the champion; otherwise the older club is.",
+        "In the event of a replay, the older club is the champion.",
+        "In the case of a replay, the older club is the champion.",
         # One word away from a form that is read.
         BY_NAME.replace("comes first", "comes last"),
         BY_NAME.replace("will resolve", "will not resolve"),
@@ -674,18 +956,118 @@ def test_a_shared_win_for_the_first_name_in_the_alphabet_is_said(text):
             "alphabetically.", "alphabetically, unless the league shares the cup."
         ),
         BY_LEAGUE.replace("rules.", "rules, or to the older club."),
+        BY_CONTEST.replace("official tie-breaking", "older"),
         # A form that is read, for a part of the market only.
         f"For the men's final only: {BY_NAME}",
         f"For the men's final only: {BY_LEAGUE}",
+        # A form that is read, run together with a case that is not.
+        'Otherwise, it will resolve to "No".Where the top spot is open, a club wins.',
+        f"{BY_LEAGUE}Where the top spot is open, the older club is the champion.",
+        f"{BY_NAME}Where the top spot is open, the older club is the champion.",
         # A form that is read, beside one that is not.
         f"{BY_NAME} If the cup is shared, this market will resolve to a fair price.",
     ],
 )
-def test_any_other_rule_is_named_for_staging_to_refuse(text):
-    assert (
-        built(options(0.6, 0.4), rules=f"{RULES} {text}")["shared_win"]
-        == "another_rule"
-    )
+def test_any_other_rule_holds_the_market_back(text):
+    assert refused(options(0.6, 0.4), rules=f"{RULES} {text}") == "unread_tie_rule"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A tie counts for neither team.",
+        "Tied teams do not win.",
+        "Tying teams do not win.",
+        "The tiebreaker is goal difference.",
+        "A dead heat counts for neither team.",
+        "A draw counts for neither team.",
+        "A drawn final counts for neither team.",
+        "Teams level on points do not win.",
+        "Co-holders do not win.",
+        "A joint title counts for neither team.",
+        "A shared title counts for neither team.",
+        "The title can be split.",
+        "Teams equal on points do not win.",
+        "The order of the alphabet decides.",
+        "Multiple teams can win.",
+        "Several teams can win.",
+        "Both teams can win.",
+        "Each finalist can win.",
+        "Two teams can win.",
+        "Three teams can win.",
+        "More than one team can win.",
+        "Four or more teams can win.",
+        "All winners count.",
+        "All champions count.",
+        "A single team can win.",
+        "The sole leader wins.",
+        "Only an outright win counts.",
+        "A win alongside another team counts.",
+        "Teams that finish together do not win.",
+        "Simultaneous wins do not count.",
+        "The market settles at half.",
+        "The market settles in halves.",
+        "The market settles at a fraction.",
+        "The market settles pro rata.",
+        "The market settles in proportion.",
+        "A partial win counts.",
+        "The title can be divided.",
+        "The market pays the older club.",
+        "The older club is paid.",
+        "The payout goes to the older club.",
+        "The market is refunded.",
+        "The market is void.",
+        "The last name decides.",
+        "The family name decides.",
+        "The surname decides.",
+        "The market settles 50-50.",
+        "The market settles at 50%.",
+        "The market settles at $0.50.",
+        "The market settles at $.50.",
+        "The market settles at .5 for the older club.",
+    ],
+)
+def test_a_word_for_two_winners_or_part_of_a_prize_needs_no_if(text):
+    with pytest.raises(export.Excluded, match="unread_tie_rule"):
+        export.shared_win(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The source is the official site of the Harbor Champions Cup.",
+        "The listed team needs 10.5 points.",
+    ],
+)
+def test_a_name_or_a_number_that_only_looks_like_one_is_not_a_rule(text):
+    assert export.shared_win(text) is None
+
+
+#: What a venue may say about the one option that is not like the others.
+NOTHING = (
+    None,
+    {"rules": None},
+    {"rules": " \n"},
+    {"rules": f'{RULES} A tie resolves to "Other".'},
+    {"rules": f"{RULES} {BY_NAME}"},
+)
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize("said", NOTHING)
+@pytest.mark.parametrize("place", range(5))
+def test_one_option_without_the_same_rule_holds_the_market_back(source, said, place):
+    """The rules of the others say nothing about it, wherever in the field it stands."""
+    slot = option(107, "Person C", None, None, None)
+    rows = [*options(0.40, 0.25, 0.35), slot, other()]
+    told = answer(rows)
+    leg = list(told["legs"])[place]
+    if said is None:
+        del told["legs"][leg]
+    else:
+        told["legs"][leg].update(said)
+    assert refused(rows, source=source, venue=told) == "unread_tie_rule"
+    assert built(rows, source=source)["shared_win"] is None
 
 
 # --- the receipt -------------------------------------------------------------------
@@ -739,20 +1121,26 @@ def test_the_receipt_counts_what_staging_will_ask_about():
             rules=f"{RULES} {BY_NAME}",
         ),
         market(
-            [*options(0.60, 0.37), option(107, "Person C", None, None, None)],
+            [
+                *options(0.60, 0.37),
+                option(107, "Person C", None, None, None),
+                option(108, "Person D", None, None, None),
+            ],
             mid=3,
             source="polymarket",
         ),
+        market([*options(0.60, 0.37), other()], mid=4, source="polymarket"),
     ]
     _, receipt = export.build_snapshot(rows, as_of=AS_OF)
     assert receipt == {
         "as_of": "2026-08-01T12:00:00+00:00",
-        "markets_read": 3,
-        "exported": 3,
+        "markets_read": 4,
+        "exported": 4,
         "excluded": {},
         "exported_with": {
             "one_winner_proved": 1,
-            "unpriced_catchall": 0,
+            "independent_prices": 1,
+            "unpriced_catchall": 1,
             "unpriced_options": 2,
             "reserved_slots": 1,
             "shared_win_rule": 1,
@@ -842,6 +1230,9 @@ def test_an_existing_file_is_never_replaced(tmp_path, flag):
     args[flag] = str(kept)
     command = [part for pair in args.items() for part in pair]
     assert export.main(["--from-json", str(rows), *command]) == 1
+    # Not even one that appeared after the command looked.
+    with pytest.raises(FileExistsError):
+        export._write_private(kept, {})
     assert kept.read_text() == "kept"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["kept.json", "rows.json"]
 
@@ -851,12 +1242,12 @@ def test_an_existing_file_is_never_replaced(tmp_path, flag):
     [
         "[]",
         "not json",
-        '{"schema": "derived-cu-rows/1"}',
-        '{"schema": "derived-cu-rows/0", "markets": []}',
-        '{"schema": "derived-cu-rows/1", "markets": {}}',
-        '{"schema": "derived-cu-rows/1", "markets": [], "notes": "Harbor"}',
-        '{"schema": "derived-cu-rows/1", "markets": [{"id": 1, "id": 2}]}',
-        '{"schema": "derived-cu-rows/1", "markets": [{"id": NaN}]}',
+        '{"schema": "derived-cu-rows/2"}',
+        '{"schema": "derived-cu-rows/1", "markets": []}',
+        '{"schema": "derived-cu-rows/2", "markets": {}}',
+        '{"schema": "derived-cu-rows/2", "markets": [], "notes": "Harbor"}',
+        '{"schema": "derived-cu-rows/2", "markets": [{"id": 1, "id": 2}]}',
+        '{"schema": "derived-cu-rows/2", "markets": [{"id": NaN}]}',
     ],
 )
 def test_a_rows_file_in_another_shape_is_refused(tmp_path, capsys, text):
@@ -873,6 +1264,10 @@ def test_a_rows_file_in_another_shape_is_refused(tmp_path, capsys, text):
     [
         ["--database", "--as-of", "2026-08-01T12:00:00+00:00"],
         ["--from-json", "rows.json", "--as-of", "2026-08-01T12:00:00"],
+        [
+            *("--from-json", "rows.json", "--ask-venues"),
+            *("--as-of", "2026-08-01T12:00:00+00:00"),
+        ],
         ["--from-json", "rows.json", "--database"],
         [],
     ],
@@ -883,169 +1278,476 @@ def test_an_unclear_command_is_a_usage_error(tmp_path, command):
     assert stopped.value.code == 2
 
 
-# --- the rules, from the venues ----------------------------------------------------
+# --- asking the venues -------------------------------------------------------------
+
+
+class _Venues:
+    """Both venues behind their own clients, holding what ``lists`` was told."""
+
+    def __init__(self):
+        self.events, self.books = {}, {}
+        self.asked, self.down, self.broken = [], set(), {}
+
+    def lists(self, row, *rules, about=RULES):
+        """The venue's event for a row: an option for each text, in the row's order.
+
+        Fewer texts leave the last options out. One more is an option the row lacks.
+        """
+        legs = [
+            (o["external_id"], o["current_yes_bid"], o["current_yes_ask"])
+            for o in row["outcomes"]
+        ] + [("0xadded", 0.1, 0.12)]
+        self.events[row["external_id"]] = {
+            "about": about,
+            "legs": {leg[0]: text for leg, text in zip(legs, rules)},
+        }
+        self.books.update({leg_id: (bid, ask) for leg_id, bid, ask in legs})
+        return row
+
+    def answer(self, request):
+        self.asked.append(request.url)
+        host = request.url.host
+        if host == "clob.polymarket.com":
+            items = json.loads(request.content)
+            if len(items) > 2 * export.CLOB_TOKENS_PER_REQUEST:
+                return httpx.Response(400)
+            return httpx.Response(200, json=self._prices(items))
+        ids = request.url.params.get_list("id") or [request.url.path.rsplit("/", 1)[-1]]
+        if self.down & set(ids):
+            return httpx.Response(503)
+        if broken := self.broken.keys() & set(ids):
+            return httpx.Response(200, text=self.broken[broken.pop()])
+        known = [i for i in ids if i in self.events]
+        if host == "gamma-api.polymarket.com":
+            unasked = {"id": "1", "description": RULES, "markets": []}
+            return httpx.Response(200, json=[*map(self._gamma, known), unasked])
+        if not known:
+            return httpx.Response(404)
+        return httpx.Response(200, json={"event": self._kalshi(*known)})
+
+    def _gamma(self, event_id):
+        event = self.events[event_id]
+        return {
+            "id": event_id,
+            "description": event["about"],
+            "markets": [
+                {
+                    "conditionId": leg,
+                    "description": text,
+                    "clobTokenIds": json.dumps([f"{leg}:yes", f"{leg}:no"]),
+                    # Gamma's own copy of the book runs behind the order book itself.
+                    "bestBid": 0.5,
+                    "bestAsk": 0.51,
+                }
+                for leg, text in event["legs"].items()
+            ],
+        }
+
+    def _prices(self, items):
+        prices = {}
+        for item in items:
+            leg, _, side = item["token_id"].partition(":")
+            if leg not in self.books:
+                continue
+            bid, ask = self.books[leg]
+            if side == "no":
+                bid, ask = ask and round(1 - ask, 4), bid and round(1 - bid, 4)
+            told = bid if item["side"] == "BUY" else ask
+            prices.setdefault(item["token_id"], {})[item["side"]] = str(told or 0)
+        return prices
+
+    def _kalshi(self, ticker):
+        legs = self.events[ticker]["legs"]
+        return {
+            "event_ticker": ticker,
+            "markets": [
+                {
+                    "ticker": leg,
+                    "event_ticker": ticker,
+                    "rules_primary": text,
+                    "rules_secondary": self.events[ticker]["about"],
+                    **{
+                        f"yes_{side}_dollars": None if price is None else f"{price:.4f}"
+                        for side, price in zip(("bid", "ask"), self.books[leg])
+                    },
+                }
+                for leg, text in legs.items()
+            ],
+        }
 
 
 @pytest.fixture
 def venues(monkeypatch):
-    """Both venues behind their own clients. ``legs`` holds each option's rules by event."""
-    asked: list[httpx.URL] = []
-    about: dict[str, str] = {}
-    legs: dict[str, list[str | None]] = {}
-    down: set[str] = set()
+    held = _Venues()
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(
+            httpx.AsyncClient, transport=httpx.MockTransport(held.answer)
+        ),
+    )
+    return held
 
-    def answer(request):
-        asked.append(request.url)
-        ids = request.url.params.get_list("id") or [request.url.path.rsplit("/", 1)[-1]]
-        if down & set(ids):
-            return httpx.Response(503)
-        if request.url.host == "gamma-api.polymarket.com":
-            events = [
-                {
-                    "id": i,
-                    "description": about.get(i, RULES),
-                    "markets": [{"description": t} for t in legs[i]],
-                }
-                for i in ids
-                if i in legs
-            ]
-            return httpx.Response(200, json=events)
-        (ticker,) = ids
-        if ticker not in legs:
-            return httpx.Response(404)
-        markets = [
-            {"event_ticker": ticker, "rules_primary": RULES, "rules_secondary": t}
-            for t in legs[ticker]
-        ]
-        return httpx.Response(
-            200, json={"event": {"event_ticker": ticker, "markets": markets}}
+
+def _unasked(source, mid=11, prices=(0.40, 0.25, 0.35), **extra):
+    """A row as the database gives it, with the ids that venue uses."""
+    rows = options(*prices, start=100 * mid + 1)
+    for o in rows:
+        o["external_id"] = (
+            f"0x{o['id']:x}" if source == "polymarket" else f"T-{o['id']}"
         )
-
-    client = functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(answer))
-    monkeypatch.setattr(httpx, "AsyncClient", client)
-    return SimpleNamespace(asked=asked, about=about, legs=legs, down=down)
+    return market(rows, source=source, mid=mid, venue=None, **extra)
 
 
-def _polymarket(mid, **extra):
-    return market(options(0.6, 0.4), source="polymarket", mid=mid, rules=None, **extra)
+def _asked(rows):
+    """What asking gave: how a shared win counts in each market, the rest, and the calls."""
+    calls = asyncio.run(export.ask_venues(rows, clock=lambda: AS_OF))
+    snapshot, receipt = export.build_snapshot(rows, as_of=AS_OF)
+    exported = {m["id"]: m["shared_win"] for m in snapshot["markets"]}
+    return exported, receipt["excluded"], calls
 
 
-def _with_rules(tmp_path, capsys, rows):
-    """Exported ids with how a shared win counts in each, and the receipt."""
-    code = _replay(tmp_path, rows, "--venue-rules", "--as-of", AS_OF.isoformat())
-    receipt = json.loads(capsys.readouterr().out)
-    assert code == (0 if receipt["exported"] else 1)
-    if code:
-        return {}, receipt
-    markets = json.loads((tmp_path / "snapshot.json").read_text())["markets"]
-    return {m["id"]: m["shared_win"] for m in markets}, receipt
+BOTH = pytest.mark.parametrize("source", ["kalshi", "polymarket"])
 
 
 def test_a_venue_is_asked_only_when_told_to(tmp_path, venues, capsys):
-    venues.legs["900011"] = [BY_NAME]
-    assert _replay(tmp_path, [_polymarket(11)]) == 1
-    assert json.loads(capsys.readouterr().out)["excluded"] == {"no_rules_text": 1}
+    row = venues.lists(_unasked("polymarket"), *[BY_NAME] * 3)
+    assert _replay(tmp_path, [row]) == 1
+    assert json.loads(capsys.readouterr().out)["excluded"] == {"no_venue_answer": 1}
     assert venues.asked == []
 
 
-def test_a_venue_is_asked_only_about_markets_that_lack_nothing_else(
-    tmp_path, venues, capsys
-):
-    venues.legs.update({"900011": [RULES, BY_NAME], "900014": [BY_LEAGUE]})
+def test_a_venue_is_asked_only_about_markets_that_lack_nothing_else(venues):
     rows = [
-        _polymarket(11),
-        {**_polymarket(12), "rules": RULES},
-        _polymarket(13, mutually_exclusive=False),
-        _polymarket(14),
+        venues.lists(_unasked("polymarket", 11), *[BY_NAME] * 3),
+        market(options(0.6, 0.4), mid=12, source="polymarket"),
+        venues.lists(
+            _unasked("polymarket", 13, mutually_exclusive=False), *[RULES] * 3
+        ),
+        venues.lists(_unasked("polymarket", 14), *[BY_LEAGUE] * 3),
+        # No client here reads this venue, and this price is from after the present.
+        _unasked("elsewhere", 15),
+        venues.lists(_unasked("polymarket", 16), *[RULES] * 3),
     ]
-    exported, receipt = _with_rules(tmp_path, capsys, rows)
+    _with(rows[-1]["outcomes"], 1, last_updated="2026-08-01T14:00:00+00:00")
+    exported, excluded, calls = _asked(rows)
     assert exported == {11: "first_alphabetically", 12: None, 14: None}
-    assert receipt["venue_rules"] == {"needed": 2, "read": 2, "failed_calls": 0}
-    (asked,) = venues.asked
-    assert asked.path == "/events"
-    assert asked.params.get_list("id") == ["900011", "900014"]
+    assert excluded == {
+        "future_quote_time": 1,
+        "no_venue_answer": 1,
+        "not_mutually_exclusive": 1,
+    }
+    assert calls == {"needed": 2, "read": 2, "failed_calls": 0}
+    events, _ = venues.asked
+    assert events.path == "/events"
+    assert events.params.get_list("id") == ["900011", "900014"]
 
 
+@BOTH
 @pytest.mark.parametrize(
-    ("legs", "exported", "excluded"),
+    ("rules", "reason"),
     [
         # One option's own text is enough to change how the whole market settles.
-        ([BY_NAME, f'{BY_NAME} A tie resolves to "Other".'], {11: "another_rule"}, {}),
-        ([BY_NAME, None], {}, {"no_rules_text": 1}),
-        ([BY_NAME, " "], {}, {"no_rules_text": 1}),
-        ([], {}, {"no_rules_text": 1}),
+        ((RULES, RULES, 'A tie resolves to "Other".'), "unread_tie_rule"),
+        ((RULES, RULES, None), "unread_tie_rule"),
+        ((RULES, RULES, " "), "unread_tie_rule"),
+        # The venue left an option out of its answer, or all of them.
+        ((RULES, RULES), "unread_tie_rule"),
+        ((), "unread_tie_rule"),
+        # It lists one more than the row holds.
+        ((RULES, RULES, RULES, RULES), "partial_field"),
     ],
 )
-def test_the_rules_of_every_option_are_read(
-    tmp_path, venues, capsys, legs, exported, excluded
-):
-    venues.legs["900011"] = legs
-    got, receipt = _with_rules(tmp_path, capsys, [_polymarket(11)])
-    assert (got, receipt["excluded"]) == (exported, excluded)
+def test_every_option_the_venue_lists_is_read(venues, source, rules, reason):
+    row = venues.lists(_unasked(source), *rules)
+    assert _asked([row])[:2] == ({}, {reason: 1})
 
 
-def test_a_rule_only_the_event_states_is_read(tmp_path, venues, capsys):
-    venues.about["900011"], venues.legs["900011"] = BY_NAME, [RULES, RULES]
-    exported, _ = _with_rules(tmp_path, capsys, [_polymarket(11)])
-    assert exported == {11: "first_alphabetically"}
+@BOTH
+def test_a_rule_stated_once_for_all_the_options_is_read(venues, source):
+    """Polymarket writes it on the event, and Kalshi under each option's own sentence."""
+    row = venues.lists(_unasked(source), *[RULES] * 3, about=BY_NAME)
+    assert _asked([row])[0] == {11: "first_alphabetically"}
 
 
-def test_kalshi_is_asked_one_event_at_a_time_and_both_its_rules_are_read(
-    tmp_path, venues, capsys
-):
-    venues.legs.update({"HARBOR-31": [BY_NAME, BY_NAME], "TARN-31": ["", ""]})
+def _books(row):
+    result = export.build_market(row, as_of=AS_OF)
+    return [(o["bid"], o["ask"]) for o in result["outcomes"]]
+
+
+@BOTH
+def test_each_bid_and_ask_is_what_the_venue_answers(venues, source, monkeypatch):
+    """Not what the row kept, and on Polymarket not the older copy beside the rules."""
+    monkeypatch.setattr(export, "CLOB_TOKENS_PER_REQUEST", 2)
+    row = venues.lists(_unasked(source), *[RULES] * 3)
+    first, second, _ = (o["external_id"] for o in row["outcomes"])
+    venues.books.update({first: (0.35, 0.47), second: (0.24, None)})
+    assert _asked([row])[0] == {11: None}
+    assert _books(row) == [(0.35, 0.47), (0.34, 0.36), (0.24, None)]
+
+
+@BOTH
+def test_an_answer_carries_the_time_before_the_venue_was_asked(venues, source):
+    """So each bid and ask is at least that new, however long the answer took."""
+    row = venues.lists(_unasked(source), *[RULES] * 3)
+    asyncio.run(
+        export.ask_venues(
+            [row], clock=lambda: AS_OF + timedelta(minutes=len(venues.asked))
+        )
+    )
+    assert venues.asked
+    assert row["venue"]["read_at"] == AS_OF.isoformat()
+
+
+def test_a_polymarket_option_its_order_book_does_not_know_has_no_book(venues):
+    row = venues.lists(_unasked("polymarket"), *[RULES] * 3)
+    del venues.books[row["outcomes"][1]["external_id"]]
+    assert _asked([row])[1] == {"no_book": 1}
+
+
+def test_both_sides_of_one_polymarket_condition_are_read(venues):
+    """Each side has its own order book, and a repeat of a side has the same one."""
+    row = _unasked("polymarket", prices=(0.62, 0.40, 0.62))
+    first, second, repeat = row["outcomes"]
+    second["external_id"] = f"{first['external_id']}_side1"
+    repeat.update(external_id=f"{first['external_id']}_yes", name=first["name"])
+    venues.lists(row, RULES)
+    assert _asked([row])[0] == {11: None}
+    assert _books(row) == [(0.61, 0.63), (0.37, 0.39)]
+
+
+def test_kalshi_is_asked_one_event_at_a_time(venues):
     rows = [
-        market(options(0.6, 0.4), mid=mid, external_id=ticker, rules=None)
+        _unasked("kalshi", mid, external_id=ticker)
         for mid, ticker in ((1, "HARBOR-31"), (2, "TARN-31"), (3, "GONE-31"))
     ]
-    exported, receipt = _with_rules(tmp_path, capsys, rows)
-    assert exported == {1: "first_alphabetically", 2: None}
-    assert receipt["excluded"] == {"no_rules_text": 1}
-    assert receipt["venue_rules"] == {"needed": 3, "read": 2, "failed_calls": 0}
-    assert sorted(url.path.rsplit("/", 1)[-1] for url in venues.asked) == [
+    for row in rows[:2]:
+        venues.lists(row, *[RULES] * 3)
+    exported, excluded, calls = _asked(rows)
+    assert (exported, excluded) == ({1: None, 2: None}, {"no_venue_answer": 1})
+    assert calls == {"needed": 3, "read": 2, "failed_calls": 0}
+    assert [url.path.rsplit("/", 1)[-1] for url in venues.asked] == [
         "GONE-31",
         "HARBOR-31",
         "TARN-31",
     ]
 
 
-def test_a_failed_call_costs_only_the_markets_it_asked_about(
-    tmp_path, venues, capsys, monkeypatch
-):
+def _polymarket_rows(venues, count):
+    return [
+        venues.lists(_unasked("polymarket", 10 + n), *[RULES] * 3)
+        for n in range(1, count + 1)
+    ]
+
+
+def test_a_failed_call_costs_only_the_markets_it_asked_about(venues, monkeypatch):
     monkeypatch.setattr(export, "_POLYMARKET_BATCH", 2)
-    venues.legs.update({f"90001{n}": [BY_NAME] for n in range(1, 6)})
+    rows = _polymarket_rows(venues, 5)
     venues.down.add("900012")
-    exported, receipt = _with_rules(
-        tmp_path, capsys, [_polymarket(10 + n) for n in range(1, 6)]
-    )
-    assert set(exported) == {13, 14, 15}
-    assert receipt["excluded"] == {"no_rules_text": 2}
-    assert receipt["venue_rules"] == {"needed": 5, "read": 3, "failed_calls": 1}
+    exported, excluded, calls = _asked(rows)
+    assert (set(exported), excluded) == ({13, 14, 15}, {"no_venue_answer": 2})
+    assert calls == {"needed": 5, "read": 3, "failed_calls": 1}
 
 
-def test_an_answer_between_failures_keeps_the_asking_going(
-    tmp_path, venues, capsys, monkeypatch
+@BOTH
+@pytest.mark.parametrize(
+    "text", ["<html>", "7", '[{"id": "900012"}, 7]', '{"event": {"markets": [7]}}']
+)
+def test_an_answer_that_makes_no_sense_costs_only_its_own_market(
+    venues, monkeypatch, source, text
 ):
     monkeypatch.setattr(export, "_POLYMARKET_BATCH", 1)
-    venues.legs.update({"900013": [BY_NAME], "900016": [BY_NAME]})
+    rows = [venues.lists(_unasked(source, mid), *[RULES] * 3) for mid in (11, 12, 13)]
+    venues.broken["900012"] = text
+    exported, excluded, calls = _asked(rows)
+    assert set(exported) == {11, 13}
+    assert sum(excluded.values()) == 1
+    assert calls["needed"] == 3
+
+
+def test_a_polymarket_option_without_an_id_is_no_answer(venues):
+    row = venues.lists(_unasked("polymarket"), *[RULES] * 3)
+    told = venues._gamma("900011")
+    del told["markets"][1]["conditionId"]
+    venues.broken["900011"] = json.dumps([told])
+    assert _asked([row]) == (
+        {},
+        {"no_venue_answer": 1},
+        {"needed": 1, "read": 0, "failed_calls": 0},
+    )
+
+
+def test_an_answer_between_failures_keeps_the_asking_going(venues, monkeypatch):
+    monkeypatch.setattr(export, "_POLYMARKET_BATCH", 1)
+    rows = _polymarket_rows(venues, 6)
     venues.down.update({"900011", "900012", "900014", "900015"})
-    exported, receipt = _with_rules(
-        tmp_path, capsys, [_polymarket(10 + n) for n in range(1, 7)]
-    )
+    exported, _, calls = _asked(rows)
     assert set(exported) == {13, 16}
-    assert receipt["venue_rules"] == {"needed": 6, "read": 2, "failed_calls": 4}
+    assert calls == {"needed": 6, "read": 2, "failed_calls": 4}
 
 
-def test_a_venue_that_keeps_failing_is_not_asked_again(
-    tmp_path, venues, capsys, monkeypatch
-):
+def test_a_venue_that_keeps_failing_is_not_asked_again(venues, monkeypatch):
     monkeypatch.setattr(export, "_POLYMARKET_BATCH", 1)
-    venues.down.update(f"90001{n}" for n in range(1, 7))
-    _, receipt = _with_rules(
-        tmp_path, capsys, [_polymarket(10 + n) for n in range(1, 7)]
-    )
-    assert receipt["venue_rules"] == {"needed": 6, "read": 0, "failed_calls": 3}
+    rows = _polymarket_rows(venues, 6)
+    venues.down.update(row["external_id"] for row in rows)
+    assert _asked(rows)[2] == {"needed": 6, "read": 0, "failed_calls": 3}
     assert len(venues.asked) == 3
+
+
+# --- through staging, to the review import -----------------------------------------
+
+CONTEST = "Pro Football: 2031 Champion"
+
+
+@pytest.fixture(scope="module")
+def clubs(tmp_path_factory):
+    """Three invented clubs. Two are from one state, so a card adds their prices up."""
+    entities = [
+        {
+            "seed_id": i,
+            "name": name,
+            "domain": "football",
+            "kind": "team",
+            "verified_facts": {
+                "home_state": {
+                    "value": state,
+                    "source": "espn",
+                    "source_id": str(i),
+                    "source_url": "https://github.com/fixture/teams",
+                    "property_id": "venue_address_state",
+                    "verified_at": "2000-01-01",
+                }
+            },
+        }
+        for i, name, state in zip((1, 2, 3), NAMES, ("Utah", "Utah", "Ohio"))
+    ]
+    path = tmp_path_factory.mktemp("clubs") / "clubs.json"
+    path.write_text(json.dumps({"schema_version": 1, "entities": entities}))
+    return staging.load_catalog(path)
+
+
+def _review(row, clubs):
+    """Why a market is left out, or what its group card says once the inbox takes it."""
+    snapshot, receipt = export.build_snapshot([row], as_of=AS_OF)
+    if not snapshot["markets"]:
+        (reason,) = receipt["excluded"]
+        return reason
+    markets = json.loads(json.dumps(snapshot))["markets"]
+    staged = staging.stage(markets, clubs, include_rodeo=True)
+    if staged["rejected_markets"]:
+        (reason,) = staged["rejected_markets"]
+        return reason
+    batch = review_batch(
+        staged["cards"],
+        max_derived_per_run=30,
+        synthetic=False,
+        series_by_market={m["id"]: staging.series_key(m["name"]) for m in markets},
+    )
+    asyncio.run(validate_batch(batch))
+    (card,) = (c for c in staged["cards"] if c["card_kind"] == "group_by_fact")
+    by_name = staging.SHARED_WIN_LINES["first_alphabetically"] in card["sub"]
+    return card["answer_rp"], by_name
+
+
+def _reviews(row, clubs, *, ask=False):
+    """The answer :func:`_review` gives for every order the options can be stored in."""
+    answers = []
+    for order in itertools.permutations(row["outcomes"]):
+        ordered = {**row, "outcomes": list(order)}
+        if ask:
+            asyncio.run(export.ask_venues([ordered], clock=lambda: AS_OF))
+        answers.append(_review(ordered, clubs))
+    assert answers == answers[:1] * len(answers)
+    return answers[0]
+
+
+@BOTH
+def test_a_whole_field_with_all_its_evidence_reaches_the_review_inbox(
+    clubs, venues, source
+):
+    row = _unasked(source, name=CONTEST)
+    venues.lists(row, *[RULES] * 3)
+    assert _reviews(row, clubs, ask=True) == (65, False)
+    venues.lists(row, *[BY_NAME] * 3)
+    assert _reviews(row, clubs, ask=True) == (65, True)
+
+
+def test_staging_reads_the_percents_of_a_field_with_an_empty_other(clubs):
+    """The page scaled the one-cent contender with the rest, and prints it as 0."""
+    rows = [*options(0.35, 0.25, 0.42, 0.01), other()]
+    row = market(rows, source="polymarket", name=CONTEST)
+    told = by_name(export.build_market(row, as_of=AS_OF))
+    assert [told[name]["rendered_percent"] for name in NAMES[:4]] == [34, 25, 41, 0]
+    assert told[NAMES[3]]["probability"] == 0.00970874
+    assert _reviews(row, clubs) == (34 + 25, False)
+
+
+@BOTH
+def test_a_known_missing_contender_keeps_a_field_out(clubs, venues, source):
+    shape = _shape(NAMES[:3], listed=4)
+    assert shape["exhaustive"] is False and "partial_field:3of4" in shape["evidence"]
+    row = _unasked(source, name=CONTEST, market_metadata={"shape": shape})
+    venues.lists(row, *[RULES] * 3)
+    assert _reviews(row, clubs, ask=True) == "partial_field"
+    # Our own record says nothing, and the venue's list is one longer.
+    row["market_metadata"] = None
+    venues.lists(row, *[RULES] * 4)
+    assert _reviews(row, clubs, ask=True) == "partial_field"
+
+
+@BOTH
+@pytest.mark.parametrize(
+    ("third", "fourth", "reason"),
+    [
+        (0.30, other(0.07, 0.06, 0.08), "catchall_option"),
+        # By now the page hides its price, and somebody still bids on it.
+        (0.30, other(0.07, 0.06, 0.08, hours=192), "catchall_option"),
+        (0.30, option(190, NAMES[3], 0.07, 0.06, 0.08, hours=192), "unpriced_option"),
+        # The page prints these three as they are and says that they do not add up.
+        (0.27, other(), "independent_prices"),
+    ],
+)
+def test_an_option_the_three_contenders_do_not_cover_keeps_a_field_out(
+    clubs, source, third, fourth, reason
+):
+    rows = [*options(0.40, 0.32, third), fourth]
+    assert _reviews(market(rows, source=source, name=CONTEST), clubs) == reason
+
+
+@BOTH
+@pytest.mark.parametrize(
+    "rules",
+    [
+        (RULES, RULES, 'A tie resolves to "Other".'),
+        (RULES, RULES, " "),
+        # The venue's answer has no third option at all.
+        (RULES, RULES),
+        ["If two teams finish in first place, each gets half the payout."] * 3,
+        [BY_NAME.replace("listed name", "listed last name")] * 3,
+    ],
+)
+def test_rules_that_are_not_read_for_every_option_keep_a_field_out(
+    clubs, venues, source, rules
+):
+    row = venues.lists(_unasked(source, name=CONTEST), *rules)
+    assert _reviews(row, clubs, ask=True) == "unread_tie_rule"
+
+
+@BOTH
+def test_a_new_price_does_not_lend_its_time_to_an_old_book(clubs, venues, source):
+    """The row has a book from the day before, under a price a trade moved an hour ago."""
+    row = _unasked(source, prices=(0.41, 0.32, 0.27), name=CONTEST)
+    first = row["outcomes"][0]
+    first.update(current_yes_bid=0.38, current_yes_ask=0.42)
+    venues.lists(row, *[RULES] * 3)
+    assert _reviews(row, clubs, ask=True) == (73, False)
+    venues.books[first["external_id"]] = (0.35, 0.47)
+    assert _reviews(row, clubs, ask=True) == "wide_quote"
+    row["venue"] = answer(row["outcomes"], hours=25)
+    assert _reviews(row, clubs) == "book_behind_price"
+    for o in row["outcomes"]:
+        o["last_updated"] = (AS_OF - timedelta(hours=25)).isoformat()
+    assert _reviews(row, clubs) == "old_quote"
 
 
 # --- the database ------------------------------------------------------------------
@@ -1064,7 +1766,7 @@ def catalog(tmp_path):
 def _store(engine, *rows):
     with Session(engine) as session:
         for row in rows:
-            fields = {k: v for k, v in row.items() if k not in ("outcomes", "rules")}
+            fields = {k: v for k, v in row.items() if k not in ("venue", "outcomes")}
             session.add(FuturesMarket(**fields))
             for o in row["outcomes"]:
                 stamp = datetime.fromisoformat(o["last_updated"])
@@ -1090,14 +1792,14 @@ def test_the_reader_returns_open_markets_with_the_evidence_as_stored(catalog):
     )
     with Session(catalog) as session:
         rows = export.read_rows(session)
-    # The database has no column for a venue's rules.
+    # The database has no column for what the venue itself says.
     assert rows == [
-        {**read, "rules": None},
+        {**read, "venue": None},
         # Ruled out by its own row, so its options are counted out without being read.
-        market(None, mid=12, mutually_exclusive=False, rules=None),
+        market(None, mid=12, mutually_exclusive=False, venue=None),
     ]
     _, receipt = export.build_snapshot(rows, as_of=AS_OF)
-    assert receipt["excluded"] == {"no_rules_text": 1, "not_mutually_exclusive": 1}
+    assert receipt["excluded"] == {"no_venue_answer": 1, "not_mutually_exclusive": 1}
 
 
 def test_the_reader_reaches_the_last_page(catalog, monkeypatch):
@@ -1193,10 +1895,9 @@ def test_an_async_session_reads_the_same_rows(catalog):
 def test_a_database_export_replays_offline_to_the_same_snapshot(
     catalog, venues, tmp_path, monkeypatch, capsys
 ):
-    venues.legs["900011"] = [BY_NAME]
     _store(
         catalog,
-        market([*options(0.60, 0.30, 0.07), other()], source="polymarket"),
+        venues.lists(_unasked("polymarket"), *[BY_NAME] * 3),
         market(options(0.6, 0.4, start=201), mid=12, mutually_exclusive=False),
     )
     monkeypatch.setenv("DATABASE_URL", str(catalog.url))
@@ -1204,7 +1905,7 @@ def test_a_database_export_replays_offline_to_the_same_snapshot(
     first, rows, again = (
         str(tmp_path / n) for n in ("first.json", "rows.json", "again.json")
     )
-    command = ["--database", "--venue-rules", "--output", first, "--rows-output", rows]
+    command = ["--database", "--ask-venues", "--output", first, "--rows-output", rows]
     assert export.main(command) == 0
     receipt = json.loads(capsys.readouterr().out)
     assert (receipt["markets_read"], receipt["exported"], receipt["clock"]) == (
@@ -1212,7 +1913,7 @@ def test_a_database_export_replays_offline_to_the_same_snapshot(
         1,
         "now",
     )
-    assert receipt.pop("venue_rules") == {"needed": 1, "read": 1, "failed_calls": 0}
+    assert receipt.pop("venues") == {"needed": 1, "read": 1, "failed_calls": 0}
     assert stat.S_IMODE((tmp_path / "rows.json").stat().st_mode) == 0o600
     command = ["--from-json", rows, "--output", again, "--as-of", receipt["as_of"]]
     assert export.main(command) == 0
@@ -1220,7 +1921,7 @@ def test_a_database_export_replays_offline_to_the_same_snapshot(
     assert (tmp_path / "again.json").read_text() == (
         tmp_path / "first.json"
     ).read_text()
-    assert len(venues.asked) == 1
+    assert len(venues.asked) == 2
 
 
 def test_the_database_is_left_alone_in_busy_hours(tmp_path, monkeypatch, capsys):
