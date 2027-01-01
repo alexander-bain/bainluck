@@ -28,6 +28,7 @@ from app.utils.guess_daily import (
     extract_edition_writer_meta,
     get_or_freeze_daily_edition,
     load_daily_schedule,
+    load_passed_writer_cards,
     load_site_market_details,
     stage_written_daily_draft,
     stage_written_daily_failure,
@@ -328,6 +329,8 @@ async def _run_write_guess_daily_cards_once(
             if second_look_client is None:
                 logger.error("guess_daily_second_look_error client unavailable")
 
+    # What this try has passed so far. A try that fails leaves it for the next one.
+    passed_cards: dict[str, list[dict[str, Any]]] = {}
     try:
         # Point 5: read candidates & played claims, close DB session, THEN call model.
         reserved_stories = None
@@ -346,6 +349,7 @@ async def _run_write_guess_daily_cards_once(
                     )
                     reserved_stories = await read_game_day_reservation(db, day, now=now)
                     approved_pairs = await load_owner_great_pairings(db)
+                    kept_cards = await load_passed_writer_cards(db, day)
                     if lead_card is not None:
                         market_details = {
                             **market_details,
@@ -464,6 +468,8 @@ async def _run_write_guess_daily_cards_once(
             enforce_pairing_groups=approved_pairs is not None,
             require_owner_pair_approval=False,
             lead_card=lead_card_for_writer(lead_card) if lead_card is not None else None,
+            kept_cards=kept_cards,
+            passed_cards_out=passed_cards,
         )
         if lead_refusal is not None:
             metrics["lead_question_refused"] = lead_refusal
@@ -501,6 +507,7 @@ async def _run_write_guess_daily_cards_once(
                 reason=reason,
                 written_at=now,
                 writer_metrics=timeout_metrics,
+                passed_cards=passed_cards,
             )
         return {
             "terminal": "failed",
@@ -523,6 +530,7 @@ async def _run_write_guess_daily_cards_once(
                 reason=str(reason),
                 written_at=now,
                 writer_metrics=metrics,
+                passed_cards=passed_cards,
             )
         return {
             "terminal": "failed",

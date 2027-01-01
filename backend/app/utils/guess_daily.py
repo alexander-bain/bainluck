@@ -2891,6 +2891,21 @@ async def _recent_frozen_bank_fps(
     return fps
 
 
+def _merged_passed_cards(*stores: Any) -> dict[str, list[dict[str, Any]]]:
+    """Every stored card once, by step, in the order the tries passed them. Empty when there are none."""
+    merged: dict[str, list[dict[str, Any]]] = {"easy": [], "medium": [], "hard": []}
+    seen: set[str] = set()
+    for store in stores:
+        if not isinstance(store, Mapping):
+            continue
+        for step, cards in merged.items():
+            for card in store.get(step) or ():
+                if isinstance(card, Mapping) and str(card.get("id")) not in seen:
+                    seen.add(str(card.get("id")))
+                    cards.append(dict(card))
+    return merged if seen else {}
+
+
 async def _upsert_draft_row(
     db: AsyncSession,
     target_day: date,
@@ -2914,6 +2929,12 @@ async def _upsert_draft_row(
             and isinstance(existing.pack_json.get("draft_day_entry"), Mapping)
         ):
             return existing
+        if preserve_valid_draft and isinstance(existing.pack_json, Mapping):
+            # Two tries can overlap, and one can stop before it writes anything. Neither may lose what
+            # another passed, so the cards add up across the night.
+            merged = _merged_passed_cards(existing.pack_json.get("passed_cards"), draft_pack.get("passed_cards"))
+            if merged:
+                draft_pack = {**draft_pack, "passed_cards": merged}
         existing.edition_code = code
         existing.frozen_at = now
         existing.pack_json = draft_pack
@@ -2989,6 +3010,24 @@ async def stage_written_daily_draft(
     )
 
 
+async def load_passed_writer_cards(db: AsyncSession, target_day: date) -> dict[str, list[dict[str, Any]]]:
+    """Cards an earlier failed try for ``target_day`` wrote and passed, by step. Empty when there are none."""
+    if not callable(getattr(db, "scalar", None)):
+        return {}
+    existing = await db.scalar(
+        select(GuessDailyEdition).where(GuessDailyEdition.day_pt == target_day)
+    )
+    if existing is None or not _is_draft_edition(existing) or not isinstance(existing.pack_json, Mapping):
+        return {}
+    stored = existing.pack_json.get("passed_cards")
+    if not isinstance(stored, Mapping):
+        return {}
+    return {
+        step: [copy.deepcopy(dict(card)) for card in stored.get(step) or () if isinstance(card, Mapping)]
+        for step in ("easy", "medium", "hard")
+    }
+
+
 async def stage_written_daily_failure(
     db: AsyncSession,
     target_day: date,
@@ -2996,8 +3035,13 @@ async def stage_written_daily_failure(
     reason: str,
     written_at: Optional[datetime] = None,
     writer_metrics: Optional[Mapping[str, Any]] = None,
+    passed_cards: Optional[Mapping[str, Sequence[Mapping[str, Any]]]] = None,
 ) -> Optional[GuessDailyEdition]:
-    """Record why the nightly writer missed `target_day` without clobbering any valid draft or frozen day (#14970)."""
+    """Record why the nightly writer missed `target_day` without clobbering any valid draft or frozen day (#14970).
+
+    ``passed_cards`` are the cards the failed try wrote and passed. They wait in the draft row, which no
+    player is served, for the next try of the same night (`load_passed_writer_cards`).
+    """
     if not callable(getattr(db, "scalar", None)):
         return None
     now = written_at or datetime.now(timezone.utc)
@@ -3012,6 +3056,8 @@ async def stage_written_daily_failure(
         "writer_metrics": dict(writer_metrics or {}),
         "cards": [],
     }
+    if passed_cards and any(passed_cards.values()):
+        draft_pack["passed_cards"] = {step: [dict(c) for c in cards] for step, cards in passed_cards.items()}
     draft_snap = [
         {
             "_writer_meta": True,

@@ -4699,6 +4699,15 @@ def _select_schedule_examples(target_day: date, target_step: str) -> list[dict[s
     return selected[:4]
 
 
+# Cards an earlier try for the same day wrote and passed, kept for the next try. The limits leave every
+# step and topic room for new ones, so a lopsided set can still be balanced.
+_KEPT_CARDS_PER_STEP = 5
+_KEPT_CARDS_PER_TOPIC = 6
+_KEPT_CARDS_CHOOSE_RULE = (
+    "\n\nSome of this day's cards are already written. `already_written_topics` counts them by topic. Count "
+    "them in the balance of >= 3 Sports / Stars / Odd stuff cards, and plan the topics with the fewest first."
+)
+
 # The day holds one two-market card (839: A). A hand-picked first question that is one leaves no room
 # for another, so a second can never be played, as a main or as a spare.
 _DAY_PAIR_TAKEN_CHOOSE_RULE = (
@@ -6218,6 +6227,7 @@ def _build_choose_messages(
     spare_topics_needed: Mapping[str, Sequence[str]] | None = None,
     cooling_ids: set[int] | frozenset[int] = frozenset(),
     day_pair_taken: bool = False,
+    already_written_topics: Optional[Mapping[str, int]] = None,
 ) -> list[dict[str, str]]:
     """Build Stage-1 `choose` prompt asking ONLY for the day's planned markets (Call 187)."""
     step_list = [s for s in steps if s in ("easy", "medium", "hard")]
@@ -6254,6 +6264,9 @@ def _build_choose_messages(
         user_payload["cooldown_market_ids"] = [c["id"] for c in candidates if c["id"] in cooling_ids]
     if day_pair_taken:
         system_prompt += _DAY_PAIR_TAKEN_CHOOSE_RULE
+    if already_written_topics:
+        system_prompt += _KEPT_CARDS_CHOOSE_RULE
+        user_payload["already_written_topics"] = dict(already_written_topics)
     if spare_topics_needed:
         user_payload["spare_topics_needed"] = {
             step: list(spare_topics_needed[step])
@@ -6516,11 +6529,17 @@ async def write_guess_daily_day(
     require_owner_pair_approval: bool = False,
     lead_card: Optional[Mapping[str, Any]] = None,
     recent_clusters: set[str] | frozenset[str] = frozenset(),
+    kept_cards: Optional[Mapping[str, Sequence[Mapping[str, Any]]]] = None,
+    passed_cards_out: Optional[dict[str, list[dict[str, Any]]]] = None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Two-stage daily writer: choose planned markets once, then write step cards on those markets.
 
     ``lead_card`` is a card picked by hand for this day. It counts as one of the easy cards, and
     the day leads with it.
+
+    ``kept_cards`` are cards an earlier try for this same day wrote and passed, by step. Each one that
+    still passes every check at today's prices counts, so this try only writes what is missing.
+    ``passed_cards_out`` holds the passed cards as they come in, for the next try if this one fails.
     """
     ranking_approved_pairs = frozenset(approved_pairs) if approved_pairs else None
     validation_approved_pairs = approved_pairs if require_owner_pair_approval else None
@@ -6542,7 +6561,8 @@ async def write_guess_daily_day(
             today=call_day_early,
             model_override=advisor_config.get("model") or STRONGEST_MODEL,
         )
-    validated_by_step: dict[str, list[dict[str, Any]]] = {"easy": [], "medium": [], "hard": []}
+    validated_by_step: dict[str, list[dict[str, Any]]] = passed_cards_out if passed_cards_out is not None else {}
+    validated_by_step.update(easy=[], medium=[], hard=[])
     accepted_fps: set[str] = set(played_fps.keys() if isinstance(played_fps, Mapping) else played_fps)
     accepted_market_ids: set[int] = set()
     accepted_subject_keys: set[str] = set()
@@ -6628,6 +6648,48 @@ async def write_guess_daily_day(
         }
         for cand in candidates
     }
+
+    kept_count = 0
+    topics_written = {t: 0 for t in ALLOWED_TOPICS}
+    for card in validated_by_step["easy"]:
+        topics_written[str(card.get("topic"))] = topics_written.get(str(card.get("topic")), 0) + 1
+    for step_key in ("easy", "medium", "hard"):
+        for raw_card in (kept_cards or {}).get(step_key) or ():
+            card = copy.deepcopy(dict(raw_card))
+            market_ids = _referenced_market_ids(card)
+            is_pair = _cross_market_pair_ids(card) is not None
+            pairs_kept = sum(_cross_market_pair_ids(c) is not None for c in validated_by_step["easy"])
+            if (
+                len(validated_by_step[step_key]) >= _KEPT_CARDS_PER_STEP
+                or topics_written.get(str(card.get("topic")), 0) >= _KEPT_CARDS_PER_TOPIC
+                or not market_ids
+                or any(mid not in candidates_by_id or mid in avoid_main_set for mid in market_ids)
+                or (is_pair and effective_max_daily_pairs is not None and pairs_kept >= effective_max_daily_pairs)
+                or not validate_written_card(
+                    card,
+                    expected_step=step_key,
+                    market_details=market_details,
+                    reference_time=reference_time,
+                    day_seed=target_day.isoformat(),
+                    played_fps=accepted_fps,
+                    allowed_candidate_outcomes=allowed_candidate_outcomes,
+                    used_market_ids=accepted_market_ids,
+                    used_subject_keys=accepted_subject_keys,
+                    recent_clusters=recent_clusters,
+                    allow_recent=True,
+                    reserved_stories=reserved_stories,
+                    approved_pairs=validation_approved_pairs,
+                    enforce_pairing_groups=effective_enforce_pairing_groups,
+                )
+            ):
+                continue
+            accepted_fps.update({card_claim_fingerprint(card), template_content_fingerprint(card)})
+            accepted_market_ids.update(market_ids)
+            accepted_subject_keys.update(_card_subject_keys(card, market_details))
+            validated_by_step[step_key].append(card)
+            topics_written[card["topic"]] += 1
+            kept_count += 1
+            _log_writer_card(target_day, status="kept", step=step_key, card=card)
 
     candidate_pool_per_topic: dict[str, int] = {t: 0 for t in ALLOWED_TOPICS}
     for cand in candidates:
@@ -6776,6 +6838,7 @@ async def write_guess_daily_day(
             enforce_pairing_groups=effective_enforce_pairing_groups,
             market_details=market_details,
             day_pair_taken=day_pair_taken,
+            already_written_topics=topics_written if kept_count else None,
         )
         choose_efforts: tuple[Optional[str], ...] = (
             WRITER_DEFAULT_EFFORT_ORDER if effort_override is _UNSET else (resolved_writer_effort,)
@@ -6891,7 +6954,7 @@ async def write_guess_daily_day(
                         used_fixed.update(mids)
                         plan_by_step[sk].append(dict(ent))
     elif candidates:
-        initial_plan = _run_choose(step_cycle, blocked_mids=set(avoid_main_set))
+        initial_plan = _run_choose(step_cycle, blocked_mids=avoid_main_set | accepted_market_ids)
         if initial_plan is None:
             max_calls = 0
         else:
@@ -7691,6 +7754,7 @@ async def write_guess_daily_day(
         "llm_calls": llm_calls,
         "choose_calls": choose_calls,
         "write_calls": write_calls,
+        "kept_cards": kept_count,
         "plan_market_ids": sorted(
             {
                 mid
