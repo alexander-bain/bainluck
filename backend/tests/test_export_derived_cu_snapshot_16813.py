@@ -471,6 +471,16 @@ def test_an_other_the_venue_now_has_a_bid_for_is_counted(slot):
     assert (result["unpriced_options"], result["unpriced_catchall"]) == (1, False)
 
 
+@pytest.mark.parametrize("slot", [other(), other(0.01, 0, 0.01)])
+def test_an_other_the_venue_now_calls_somebody_is_counted_under_that_name(slot):
+    rows = [*options(0.60, 0.35), slot]
+    told = answer(rows)
+    told["legs"]["leg-190"]["name"] = NAMES[3]
+    result = built(rows, venue=told)
+    assert by_name(result)[NAMES[3]]["probability"] is None
+    assert (result["unpriced_options"], result["unpriced_catchall"]) == (1, False)
+
+
 def test_a_price_a_week_behind_the_others_is_withheld_with_its_book_and_age():
     late = option(103, NAMES[2], 0.12, 0.11, 0.13, hours=24 * 8)
     result = built([*options(0.60, 0.30), late])
@@ -1048,32 +1058,174 @@ def _field(*more, rows=None, **told):
     return {"outcomes": rows, "venue": answer(rows, more=more, **told)}
 
 
+#: Names that say there is nobody yet, and the one for everybody else.
+NOBODY = (
+    "Player AB",
+    "Person C",
+    "Candidate Z",
+    "Nominee A",
+    "player  B",
+    "Placeholder k - TBD Artist",
+    "Placeholder ab - TBD Artist",
+    "TBD",
+)
+THE_REST = (
+    "Other",
+    "others",
+    "Any other",
+    "Someone  else",
+    "The Field",
+    "None of the above",
+)
+#: Somebody can have one of these, and a rule that turns doubtful names away refuses them.
+EITHER = (
+    "Team GB",
+    "Driver 44",
+    "Coach V",
+    "Team C",
+    "Movie 43",
+    "Person 7",
+    "Country CL",
+    "Driver AA",
+    "Team ab",
+    "Winner of Group A",
+    "8th Seed",
+    "Bye",
+    "Group A",
+    "Option B",
+    "Placeholder",
+    "No One",
+    "Another",
+    "Neither",
+    "None",
+    "Field",
+    # The words of a slot, or of everybody else, with something more to them.
+    "Player ABC",
+    "Player Al",
+    "Player C Ward",
+    "First Player C",
+    "Other Harbors",
+    "Brother Elm",
+    "TBD Ward",
+)
+
+
+def _idle(*names):
+    return [said(name, "never_opened") for name in names]
+
+
 @pytest.mark.parametrize(
     "leg",
     [
-        *(
-            said(name, "never_opened")
-            for name in (
-                "Player AB",
-                "Person 7",
-                "Team C",
-                "Country AB",
-                "Driver AA",
-                "Placeholder k - TBD Artist",
-                "Other",
-                "The Field",
-            )
-        ),
+        *_idle(*NOBODY, *THE_REST),
         # An empty book, as the other venue writes it.
         said("Player AB", "never_opened", bid=0.0, ask=0.0),
         said("Player AB", "never_opened", bid=0.0, ask=1.0),
-        *(said(name, "lost") for name in (NAMES[3], "Player AB", "Other", "X", None)),
+        *(said(name, "lost") for name in (NAMES[3], "Team GB", "Other", "X", None)),
     ],
 )
 def test_a_slot_that_never_opened_and_a_contender_who_is_out_are_not_missing(leg):
     alone = built(**_field())
     assert (alone["unpriced_options"], alone["unpriced_catchall"]) == (0, False)
     assert built(**_field(leg)) == built(**_field(leg, leg)) == alone
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        # The venue counts its empty slots by letter, and the first ones fill up first.
+        ("Team A", "Team B"),
+        ("Team F", "Team G", "Team H"),
+        ("Movie Y", "Movie Z", "Movie AA", "Movie AB"),
+        ("Country AA", "Country AB", "Country AC"),
+        ("Coach U", "Coach V", "Coach W"),
+        # Two rows, and the venue's list in some other order.
+        ("Party B", "Film A", "Party A", "film B"),
+        # The same slot twice over.
+        ("Song A", "Song B", "Song B"),
+    ],
+)
+def test_slots_in_an_unbroken_row_are_nobody(names):
+    for order in itertools.permutations(_idle(*names)):
+        assert built(**_field(*order)) == built(**_field())
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "Participant",
+        "Team",
+        "Party",
+        "Country",
+        "Company",
+        "Movie",
+        "Film",
+        "Song",
+        "Artist",
+        "Actor",
+        "Actress",
+        "Director",
+        "Fighter",
+        "Goalie",
+        "Coach",
+        "Manager",
+        "Driver",
+    ],
+)
+def test_a_row_of_slots_has_one_of_the_words_for_a_contender(word):
+    assert built(**_field(*_idle(f"{word} A", f"{word} B"))) == built(**_field())
+    assert refused(**_field(*_idle(f"{word} A"))) == "partial_field"
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        # One letter of a row, and two that somebody else may share.
+        ("Team A",),
+        ("Coach V", "Coach W"),
+        # Country codes come after AA.
+        ("Team CL", "Team CM", "Team CN"),
+        ("Team GA", "Team GB", "Team GC"),
+        ("Country AB", "Country AC", "Country AD"),
+        # A gap, and the same letter twice.
+        ("Team A", "Team C"),
+        ("Team F", "Team G", "Team I"),
+        ("Movie Y", "Movie Z", "Movie AB"),
+        ("Team A", "Team A"),
+        # Small letters are no place in a row.
+        ("Team A", "Team b"),
+        (*(f"Country A{letter}" for letter in "ABCDEF"), "Country a"),
+        # Each word has its own row, and only words for a contender have one.
+        ("Team A", "Country B"),
+        ("Group A", "Group B", "Group C"),
+        ("Vitamin A", "Vitamin B", "Vitamin C"),
+        # A number is somebody's own: a car, a bib, a film.
+        ("Driver 43", "Driver 44", "Driver 45"),
+        ("Team 1", "Team 2", "Team 3"),
+        # A whole row, and one more beside it.
+        ("Team A", "Team B", "Team GB"),
+        ("Team A", "Team B", "Driver 44"),
+        ("Team A", "Team B Juniors"),
+        ("Team A", "Dream Team B"),
+    ],
+)
+def test_names_that_only_look_like_a_row_of_slots_hold_the_market_back(names):
+    assert refused(**_field(*_idle(*names))) == "partial_field"
+
+
+@pytest.mark.parametrize(
+    "beside",
+    [
+        said("Team B"),
+        said("Team B", "lost"),
+        said("Team B", "unclear"),
+        said("Team B", "never_opened", bid=0.02),
+        said("Team B", "never_opened", ask=0.05),
+    ],
+)
+def test_only_a_slot_that_never_opened_makes_a_row(beside):
+    assert refused(**_field(*_idle("Team A"), beside)) == "partial_field"
+    assert built(**_field(*_idle("Team A", "Team B")))
 
 
 @pytest.mark.parametrize(
@@ -1086,7 +1238,7 @@ def test_a_slot_that_never_opened_and_a_contender_who_is_out_are_not_missing(leg
         # It never opened, and the name may be somebody's.
         *(
             (said(name, "never_opened"), "partial_field")
-            for name in (NAMES[3], "X", "QZ", "4012", " ", None)
+            for name in (NAMES[3], *EITHER, "X", "QZ", "4012", " ", None)
         ),
         # Somebody has quoted it all the same.
         (said("Player AB", "never_opened", bid=0.02), "partial_field"),
@@ -1252,13 +1404,141 @@ def test_a_slot_the_page_prices_before_it_opens_is_no_contender(name):
     )
 
 
-def test_a_slot_of_ours_somebody_has_filled_since_is_a_contender_without_a_price():
-    rows = _fourth(None, name="Person C")
+STATES = ("open", "never_opened", "lost", "won", "unclear")
+#: Who the venue says our option is: the same as we do, somebody, nobody, or either one.
+THEIRS = (NAMES[3], NAMES[4], "Player AB", "Other", "Team GB", "Coach V", None)
+
+
+def _where_it_stands(rows, name=None, *, theirs=None, **told):
+    """What a market comes to in each state the venue can give its last option.
+
+    That is the reason it is left out, or what it says of the options without a price.
+    """
+    found = {}
+    for state in STATES:
+        row = {"outcomes": rows, "venue": answer(rows), "source": "polymarket"}
+        row["venue"]["legs"][name or rows[-1]["external_id"]] = said(
+            theirs, state, **told
+        )
+        try:
+            result = built(**row)
+        except export.Excluded as reason:
+            found[state] = str(reason)
+        else:
+            found[state] = result["unpriced_options"], result["unpriced_catchall"]
+    return found
+
+
+@pytest.mark.parametrize("theirs", THEIRS)
+def test_every_mix_for_an_option_we_lack(theirs):
+    """Open, it is a contender we lack, whatever its name. Out, it is none."""
+    nobody = theirs in ("Player AB", "Other")
+    assert _where_it_stands(options(0.40, 0.25, 0.35), "0xfourth", theirs=theirs) == {
+        "open": "partial_field",
+        "never_opened": (0, False) if nobody else "partial_field",
+        "lost": (0, False),
+        "won": "graded_option",
+        "unclear": "partial_field",
+    }
+
+
+@pytest.mark.parametrize("theirs", THEIRS)
+@pytest.mark.parametrize(
+    # Two the page lists, two it leaves out, and its own line for everybody else.
+    "ours",
+    [NAMES[3], "Team GB", "Player AB", "Coach V", "Other"],
+)
+def test_every_mix_for_an_option_we_hold_without_a_price(ours, theirs):
+    """Open, it is a contender without a price, but for an "Other" both of us call that.
+    Never opened, it is nobody when both of us give it the name of a slot.
+    """
+    agreed = theirs == ours
+    nobody = agreed and ours in ("Player AB", "Other")
+    assert _where_it_stands(_fourth(None, name=ours), theirs=theirs) == {
+        "open": (0, True) if agreed and ours == "Other" else (1, False),
+        "never_opened": (0, ours == "Other") if nobody else "option_not_open",
+        "lost": (0, False),
+        "won": "graded_option",
+        "unclear": "option_not_open",
+    }
+
+
+@pytest.mark.parametrize("theirs", THEIRS)
+@pytest.mark.parametrize("ours", [NAMES[3], "Team GB", "Other"])
+@pytest.mark.parametrize("hours", [1, 192])
+def test_every_mix_for_an_option_we_hold_with_a_price(ours, theirs, hours):
+    """The page hides one nobody has confirmed for a week, and lists the option still."""
+    fourth = option(104, ours, 0.05, 0.04, 0.06, hours=hours)
+    told = _where_it_stands(
+        [*options(0.40, 0.25, 0.30), fourth], theirs=theirs, bid=0.04, ask=0.06
+    )
+    hidden = hours == 192
+    agreed = theirs == ours
+    assert told == {
+        "open": (int(hidden), False) if hidden or agreed else "option_name_differs",
+        "never_opened": "option_not_open",
+        "lost": (0, False) if hidden else "graded_option",
+        "won": "graded_option",
+        "unclear": "option_not_open",
+    }
+
+
+@pytest.mark.parametrize(
+    ("bid", "ask", "alone"),
+    [(None, 0.03, True), (0.0, 0.03, True), (0.01, 0.03, False)],
+)
+def test_an_other_somebody_bids_on_is_not_empty(bid, ask, alone):
+    told = _where_it_stands(
+        _fourth(None, name="Other"), theirs="Other", bid=bid, ask=ask
+    )
+    assert told["open"] == ((0, True) if alone else (1, False))
+    # Somebody has quoted it, so it is no slot that never opened.
+    assert told["never_opened"] == "option_not_open"
+
+
+@pytest.mark.parametrize("name", [*THE_REST, *NOBODY, *EITHER])
+def test_only_a_name_for_everybody_else_makes_an_empty_other(name):
+    """With any other name it is a contender without a price, as soon as it is open."""
+    told = _where_it_stands(_fourth(None, name=name), theirs=name, ask=0.03)
+    assert told["open"] == ((0, True) if name in THE_REST else (1, False))
+
+
+@pytest.mark.parametrize("ours", ["Other", NAMES[4]])
+def test_an_option_without_a_price_goes_by_the_name_the_venue_gives_it(ours):
+    rows = _fourth(None, name=ours)
     told = answer(rows)
-    told["legs"]["leg-104"]["name"] = NAMES[3]
-    assert built(rows, venue=told)["unpriced_options"] == 1
-    told["legs"]["leg-104"]["state"] = "never_opened"
-    assert refused(rows, venue=told) == "option_not_open"
+    for theirs, listed in (
+        (NAMES[3], NAMES[3]),
+        (f" {NAMES[3]}  ", NAMES[3]),
+        ("Player AB", "Player AB"),
+        # The page's own spelling stays, and so does our name when the venue has none.
+        (f" {ours.upper()}", None if ours == "Other" else ours),
+        (" ", ours),
+        (None, ours),
+    ):
+        told["legs"]["leg-104"]["name"] = theirs
+        names = by_name(built(rows, venue=told)).keys() - set(NAMES[:3])
+        assert names == ({listed} if listed else set())
+
+
+@pytest.mark.parametrize("place", [0, 1, 2])
+def test_a_price_goes_out_only_under_a_name_the_venue_still_gives(place):
+    rows = options(0.40, 0.25, 0.35)
+    leg = (told := answer(rows))["legs"][rows[place]["external_id"]]
+    for name in (f"  {NAMES[place].upper()} ", NAMES[place].replace(" ", "  ")):
+        leg["name"] = name
+        assert built(rows, venue=told) == built(rows)
+    for name in (NAMES[3], f"{NAMES[place]} II", NAMES[place - 1], "Other", "", None):
+        leg["name"] = name
+        assert refused(rows, venue=told) == "option_name_differs"
+
+
+def test_two_contenders_who_have_changed_places_are_not_exported():
+    rows = options(0.40, 0.25, 0.35)
+    told = answer(rows)
+    legs = told["legs"]
+    legs["leg-101"], legs["leg-102"] = legs["leg-102"], legs["leg-101"]
+    assert refused(rows, venue=told) == "option_name_differs"
 
 
 # --- the topic staging reads -------------------------------------------------------
@@ -1837,6 +2117,7 @@ class _Venues:
                     "question": f"Will {name} win the 2031 Harbor Cup?",
                     "groupItemTitle": name,
                     "description": text,
+                    "outcomes": '["Yes", "No"]',
                     "clobTokenIds": json.dumps([f"{leg}:yes", f"{leg}:no"]),
                     "active": True,
                     "closed": False,
@@ -2030,14 +2311,72 @@ def test_a_polymarket_option_its_order_book_does_not_know_has_no_book(venues):
 
 
 def test_both_sides_of_one_polymarket_condition_are_read(venues):
-    """Each side has its own order book, and a repeat of a side has the same one."""
+    """Each side has its own name and order book, and a repeat of a side has the same."""
     row = _unasked("polymarket", prices=(0.62, 0.40, 0.62))
     first, second, repeat = row["outcomes"]
     second["external_id"] = f"{first['external_id']}_side1"
     repeat.update(external_id=f"{first['external_id']}_yes", name=first["name"])
-    venues.lists(row, RULES)
+    venues.lists(row)
+    _pair(venues, row, *NAMES[:2], book=(0.61, 0.63))
     assert _asked([row])[0] == {11: None}
     assert _books(row) == [(0.61, 0.63), (0.37, 0.39)]
+    # The venue has the two the other way round, or somebody else on the second side.
+    for sides in (NAMES[1::-1], (NAMES[0], NAMES[3]), (NAMES[0], "No"), ("Yes", "No")):
+        row["venue"] = None
+        venues.lists(row)
+        _pair(venues, row, *sides, book=(0.61, 0.63))
+        assert _asked([row])[1] == {"option_name_differs": 1}
+
+
+def _pair(venues, row, *sides, title="Harbor Cup Final", **more):
+    """The first option's condition as a contest between two, each with a side."""
+    venues.adds(
+        row,
+        NAMES[0],
+        leg=row["outcomes"][0]["external_id"].removesuffix("_side1"),
+        groupItemTitle=None,
+        question=title,
+        outcomes=json.dumps(sides),
+        **more,
+    )
+
+
+@pytest.mark.parametrize("held", ["", "_side1"])
+def test_a_side_we_lack_is_an_option_we_lack(venues, held):
+    """Each of two named sides is a contender of its own. The "No" of one is nobody."""
+    row = _unasked("polymarket")
+    first = row["outcomes"][0]
+    alone = first["external_id"]
+    first["external_id"] += held
+    sides = [NAMES[0], NAMES[3]] if not held else [NAMES[3], NAMES[0]]
+    for raw, reason in (
+        ({}, "partial_field"),
+        (IDLE["polymarket"], "partial_field"),
+        # One side has won when the other is out.
+        (OUT["polymarket"], "graded_option"),
+    ):
+        row["venue"] = None
+        venues.lists(row)
+        _pair(venues, row, *sides, book=(0.59, 0.61) if held else (0.39, 0.41), **raw)
+        for o in row["outcomes"][1:]:
+            book = o["current_yes_bid"], o["current_yes_ask"]
+            venues.adds(row, o["name"], leg=o["external_id"], book=book)
+        assert _asked([row])[1] == {reason: 1}
+        other_side = alone if held else f"{alone}_side1"
+        assert row["venue"]["legs"][other_side]["name"] == NAMES[3]
+
+
+def test_the_no_of_an_option_is_no_option_of_its_own(venues):
+    row = venues.lists(_unasked("polymarket"), *[RULES] * 3)
+    for sides in ('["Yes", "No"]', '["YES", " no "]', '["Yes", ""]', '["Yes"]', None):
+        row["venue"] = None
+        venues.events["900011"]["raw"] = {
+            "markets": [
+                {**m, "outcomes": sides} for m in venues._gamma("900011")["markets"]
+            ]
+        }
+        assert _asked([row])[0] == {11: None}
+        assert {leg["name"] for leg in row["venue"]["legs"].values()} == {*NAMES[:3]}
 
 
 def test_kalshi_is_asked_one_event_at_a_time(venues):
@@ -2260,7 +2599,7 @@ def test_the_other_side_of_a_condition_wins_when_its_first_side_loses(venues):
     first, second = row["outcomes"]
     second["external_id"] = f"{first['external_id']}_side1"
     venues.lists(row)
-    venues.adds(row, NAMES[0], leg=first["external_id"], **OUT["polymarket"])
+    _pair(venues, row, *NAMES[:2], **OUT["polymarket"])
     assert _asked([row])[1] == {"graded_option": 1}
     states = {i: leg["state"] for i, leg in row["venue"]["legs"].items()}
     assert states == {first["external_id"]: "lost", second["external_id"]: "won"}
@@ -2386,10 +2725,15 @@ def _review(row, clubs):
     return card["answer_rp"], by_name
 
 
-def _reviews(row, clubs, *, ask=False):
-    """The answer :func:`_review` gives for every order the options can be stored in."""
+def _reviews(row, clubs, *, ask=False, last_moves=False):
+    """The answer :func:`_review` gives for every order the options can be stored in.
+
+    With ``last_moves`` only the last one changes its place.
+    """
     answers = []
-    for order in itertools.permutations(row["outcomes"]):
+    *rest, last = row["outcomes"]
+    places = (rest[:i] + [last] + rest[i:] for i in range(len(rest) + 1))
+    for order in places if last_moves else itertools.permutations(row["outcomes"]):
         ordered = {**row, "outcomes": list(order)}
         if ask:
             asyncio.run(export.ask_venues([ordered], clock=lambda: AS_OF))
@@ -2440,6 +2784,12 @@ def test_a_known_missing_contender_keeps_a_field_out(clubs, venues, source):
         ("Other", IDLE, (65, False)),
         (NAMES[3], OUT, (65, False)),
         ("Other", OUT, (65, False)),
+        ("Team GB", OUT, (65, False)),
+        # Real entrants have names like these, and nobody has opened them yet.
+        ("Team GB", IDLE, "partial_field"),
+        ("Team USA", IDLE, "partial_field"),
+        ("Driver 44", IDLE, "partial_field"),
+        ("Coach V", IDLE, "partial_field"),
         # It may be a slot, and it is open today.
         ("Player AB", {}, "partial_field"),
         (NAMES[3], {}, "partial_field"),
@@ -2502,6 +2852,117 @@ def test_a_slot_and_a_contender_who_is_out_can_stand_in_one_list(clubs, venues, 
     venues.adds(row, "Player AB", **IDLE[source])
     venues.adds(row, NAMES[3], leg="0xfifth", **OUT[source])
     assert _reviews(row, clubs, ask=True) == (65, False)
+
+
+@BOTH
+def test_a_row_of_empty_slots_is_nobody_and_a_name_beside_it_is(clubs, venues, source):
+    row = venues.lists(_unasked(source, name=CONTEST), *[RULES] * 3)
+    venues.adds(row, "Team A", **IDLE[source])
+    assert _reviews(row, clubs, ask=True) == "partial_field"
+    venues.adds(row, "Team B", leg="0xfifth", **IDLE[source])
+    assert _reviews(row, clubs, ask=True) == (65, False)
+    venues.adds(row, "Team GB", leg="0xsixth", **IDLE[source])
+    assert _reviews(row, clubs, ask=True) == "partial_field"
+
+
+#: What each venue sends for an option in each state.
+SENT = {
+    "open": {"polymarket": {}, "kalshi": {}},
+    "never_opened": IDLE,
+    "lost": OUT,
+    "won": WON,
+    "unclear": {
+        "polymarket": {"acceptingOrders": False},
+        "kalshi": {"status": "inactive"},
+    },
+}
+
+
+@BOTH
+@pytest.mark.parametrize("state", STATES)
+@pytest.mark.parametrize("ours", [None, NAMES[3], "Player AB", "Coach V", "Other"])
+def test_every_mix_reaches_the_inbox_or_stops_for_its_own_reason(
+    clubs, venues, source, ours, state
+):
+    """A fourth option by our name for it, the venue's name today and where it stands.
+
+    Nobody has priced it. An "Other" keeps its first name here until somebody does, even
+    when the venue has given its place to a contender.
+    """
+    row = _unasked(source, prices=(0.40, 0.32, 0.29), name=CONTEST)
+    if ours:
+        fourth = option(190, ours, None, None, None, external_id="0xfourth")
+        row["outcomes"].append(fourth)
+    told = {}
+    for theirs in filter(None, (*THEIRS, "Driver 44")):
+        venues.lists(row, *[RULES] * 3)
+        asked_for = (None, 0.03) if state == "open" else (None, None)
+        venues.adds(row, theirs, leg="0xfourth", book=asked_for, **SENT[state][source])
+        told[theirs] = _reviews(row, clubs, ask=True, last_moves=True)
+    whole = (71, False)
+    if state == "lost":
+        expected = dict.fromkeys(told, whole)
+    elif state == "won":
+        expected = dict.fromkeys(told, "graded_option")
+    elif state == "never_opened":
+        expected = dict.fromkeys(told, "option_not_open" if ours else "partial_field")
+        # Both of us have to give it the name of a slot.
+        for name in ("Player AB", "Other"):
+            if ours in (None, name):
+                expected[name] = whole
+    elif state == "unclear" or not ours:
+        expected = dict.fromkeys(told, "option_not_open" if ours else "partial_field")
+    else:
+        expected = dict.fromkeys(told, "unpriced_option")
+        if ours in (NAMES[3], "Other"):
+            # The page lists it, and staging turns these names away before it counts.
+            for name in ("Player AB", "Team GB", "Driver 44"):
+                expected[name] = "placeholder_option"
+            expected["Other"] = whole if ours == "Other" else "catchall_option"
+    assert told == expected
+
+
+@BOTH
+@pytest.mark.parametrize(
+    ("name", "bid", "outcome"),
+    [
+        ("Other", None, (71, False)),
+        ("Other", 0.01, "catchall_option"),
+        # Nobody has priced the contender yet, so our own row still says "Other".
+        (NAMES[3], None, "unpriced_option"),
+        (NAMES[3], 0.01, "unpriced_option"),
+    ],
+)
+def test_an_other_the_venue_has_given_to_a_contender_is_not_empty(
+    clubs, venues, source, name, bid, outcome
+):
+    row = _unasked(source, prices=(0.40, 0.32, 0.29), name=CONTEST)
+    row["outcomes"].append(other(external_id="0xfourth"))
+    venues.lists(row, *[RULES] * 3)
+    venues.adds(row, name, book=(bid, 0.03))
+    assert _reviews(row, clubs, ask=True) == outcome
+    # It stops the market as it would under that name in our own row.
+    row["outcomes"][3]["name"] = name
+    assert _reviews(row, clubs, ask=True) == outcome
+
+
+@BOTH
+@pytest.mark.parametrize("place", [0, 1, 2])
+def test_a_price_goes_out_under_the_name_the_venue_gives_it(
+    clubs, venues, source, place
+):
+    """A poll stores the new name with its next price, so the market waits for that."""
+    row = _unasked(source, name=CONTEST)
+    for name, outcome in (
+        (NAMES[place].upper(), (65, False)),
+        (NAMES[3], "option_name_differs"),
+        (NAMES[place - 1], "option_name_differs"),
+    ):
+        venues.lists(row, *[RULES] * 3)
+        legs = venues.events[row["external_id"]]["legs"]
+        leg, _, text, raw = legs[place]
+        legs[place] = (leg, name, text, raw)
+        assert _reviews(row, clubs, ask=True) == outcome
 
 
 @BOTH

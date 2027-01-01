@@ -12,14 +12,14 @@ with the as_of of the first receipt makes the first snapshot again:
     --output /private/again.json
 
 The snapshot holds open one-winner markets, and the receipt counts why each other market
-was left out. Each name, probability and percent is the one the market's own page prints.
-A price the page hides is marked withheld, whatever book the venue gives later. Behind a
-wide book the page goes by the last trade, which is read together with the prices. A
-market whose trades are not known is held back (no_trade_evidence), and so is one whose
-page prints more than its own row (joined_page). Beside the numbers go the bid, the ask,
-the hours since a poll last confirmed the price, the total before the site scaled the
-field to 100, and how many options have no price. A poor book is exported as it is:
-staging refuses it by name.
+was left out. Each probability and percent is the one the market's own page prints, and so
+is the name of each option with a price. A price the page hides is marked withheld,
+whatever book the venue gives later. Behind a wide book the page goes by the last trade,
+which is read together with the prices. A market whose trades are not known is held back
+(no_trade_evidence), and so is one whose page prints more than its own row (joined_page).
+Beside the numbers go the bid, the ask, the hours since a poll last confirmed the price,
+the total before the site scaled the field to 100, and how many options have no price. A
+poor book is exported as it is: staging refuses it by name.
 
 The database does not say what the rules of an option are, or when its bid and ask were
 read. A trade moves the price and its time and leaves those two as they were. So both come
@@ -34,6 +34,12 @@ never opened, and an option the venue has settled as No. A Yes holds the market 
 (graded_option). So does every option that is less clear: paused, disputed, split, closed
 without a result, or impossible to read. The rows file keeps the answers, and a replay
 asks nobody.
+
+Names decide two things. A slot is empty only under a name that nobody can have, so a
+"Team GB" or a "Driver 44" we lack holds the market back. And an option is whoever the
+venue says it is today. An "Other" of ours that is a club there counts as a contender
+without a price, and a price stored under a name the venue does not give today holds the
+market back (option_name_differs).
 
 Both files hold real titles and prices. They are created once, readable by their owner
 only, and never inside a git checkout. The terminal gets counts, and titles with
@@ -87,7 +93,6 @@ from app.services.polymarket_api import PolymarketAPIService
 from app.tasks.polymarket_open_contracts import contract_key
 from app.tasks.venue_poll_pm_clob import CLOB_TOKENS_PER_REQUEST
 from app.utils.busy_db_defer import in_busy_window
-from app.utils.derived_cu_field import option_field_fault
 from app.utils.duplicate_condition_outcomes import drop_duplicate_legs
 from app.utils.event_awards import is_grammy_general_field_market
 from app.utils.futures_dated_trades import TRADE_OUTCOMES, marked_trade_outcome_ids
@@ -122,7 +127,6 @@ from app.utils.market_shape import (
 )
 from app.utils.migration_lock_budget import psycopg2_url
 from app.utils.outcome_display import (
-    is_field_outcome,
     is_placeholder_outcome_name,
     is_unbacked_leg,
 )
@@ -389,25 +393,76 @@ def _rule_of_every_option(
 # --- the venue's list against ours --------------------------------------------------
 
 
-def _is_reserve_name(name: str | None) -> bool:
-    """What a venue calls a slot before anybody fills it: "Player AB", "TBD", "Other".
+#: Everybody else. "No One" and "Another" are not here, because a song can be called that.
+_THE_REST = re.compile(
+    r"(?i:others?|any other|someone else|the field|none of the above)"
+)
+#: What a venue calls a slot nobody has filled. With these words one is enough.
+_NOBODY = re.compile(
+    r"(?i:player|person|candidate|nominee) [A-Z]{1,2}|"
+    r"(?i:tbd|placeholder \w+ - tbd \w+)"
+)
+#: With these words one is not enough, because "Team GB" is somebody. The venue has to have
+#: a row of them, lettered in order.
+_LETTERED = re.compile(
+    r"((?i:participant|team|party|country|company|movie|film|song|artist|actor|actress|"
+    r"director|fighter|goalie|coach|manager|driver)) ([A-Z]{1,2})"
+)
+#: The place of "AA" in such a row. Codes of two letters begin later ("Team CL").
+_AA = 27
 
-    Two letters or a number alone may be somebody's name.
+
+def _plain_name(name: str | None) -> str:
+    return " ".join((name or "").split())
+
+
+def _same_name(option: OptionRow, leg: VenueLeg) -> bool:
+    return _plain_name(option.name).casefold() == _plain_name(leg.name).casefold()
+
+
+def _place(letters: str) -> int:
+    """A is 1, Z is 26 and AB is 28."""
+    place = 0
+    for letter in letters:
+        place = 26 * place + ord(letter) - ord("A") + 1
+    return place
+
+
+def _no_contenders(ours: Iterable[OptionRow], legs: Mapping[str, VenueLeg]) -> set[str]:
+    """The options settled as No, and the reserve slots that never opened. By the owner's
+    ruling neither is a contender, whether we hold it or not.
+
+    A slot is told by its name, so the name has to leave no doubt: one of ``_THE_REST`` or
+    ``_NOBODY``, or a place in an unbroken row of ``_LETTERED`` slots that never opened. Two
+    make a row from A on, and three from a later letter, where the first ones are filled.
+    One that we hold has to have the same name here.
     """
-    return bool(re.search(r"[^\W\d_]{3}", name or "")) and (
-        is_field_outcome(name)
-        or is_placeholder_outcome_name(name)
-        or option_field_fault([name]) == "placeholder_option"
-    )
-
-
-def _no_contender(leg: VenueLeg | None) -> bool:
-    """Settled as No, or a reserve slot that never opened. By the owner's ruling neither is
-    a contender, whether we hold it or not.
-    """
-    if leg is None or leg.state != "never_opened":
-        return leg is not None and leg.state == "lost"
-    return not leg.bid and leg.ask in (None, 0, 1) and _is_reserve_name(leg.name)
+    found = {i for i, leg in legs.items() if leg.state == "lost"}
+    renamed = {
+        o.external_id
+        for o in ours
+        if (leg := legs.get(o.external_id)) and not _same_name(o, leg)
+    }
+    rows: dict[str, dict[int, set[str]]] = defaultdict(lambda: defaultdict(set))
+    for i, leg in legs.items():
+        quoted = leg.bid or leg.ask not in (None, 0, 1)
+        if leg.state != "never_opened" or quoted or i in renamed:
+            continue
+        name = _plain_name(leg.name)
+        if _THE_REST.fullmatch(name) or _NOBODY.fullmatch(name):
+            found.add(i)
+        elif lettered := _LETTERED.fullmatch(name):
+            rows[lettered[1].lower()][_place(lettered[2])].add(i)
+    for row in rows.values():
+        for place, slots in row.items():
+            first = last = place
+            while first - 1 in row:
+                first -= 1
+            while last + 1 in row:
+                last += 1
+            if first <= _AA and last - first >= (1 if first == 1 else 2):
+                found |= slots
+    return found
 
 
 def _conditions(market: MarketRow) -> list[OptionRow]:
@@ -415,7 +470,7 @@ def _conditions(market: MarketRow) -> list[OptionRow]:
     return drop_duplicate_legs(market.outcomes, lambda o: o.external_id)
 
 
-def _check_field(market: MarketRow, venue: VenueAnswer) -> None:
+def _check_field(market: MarketRow, venue: VenueAnswer, no_contender: set[str]) -> None:
     """We hold every contender the venue lists, and none of them has won."""
     if any(leg.state == "won" for leg in venue.legs.values()):
         raise Excluded("graded_option")
@@ -426,7 +481,7 @@ def _check_field(market: MarketRow, venue: VenueAnswer) -> None:
     if (
         venue.unread
         or len(_conditions(market)) + len(lacking) < listed
-        or not all(_no_contender(venue.legs[i]) for i in lacking)
+        or lacking - no_contender
     ):
         raise Excluded("partial_field")
 
@@ -567,31 +622,43 @@ def _option(row: dict[str, Any], stored: OptionRow, as_of: datetime) -> dict[str
     return {**told, "quote_age_hours": age}
 
 
-def _book(row: dict[str, Any], stored: OptionRow, venue: VenueAnswer) -> dict[str, Any]:
+def _by_the_venue(
+    row: dict[str, Any], stored: OptionRow, venue: VenueAnswer
+) -> dict[str, Any]:
     """The bid and the ask the venue itself gave, after the price was recorded.
 
     The row's own two have no time. A trade moves the price and its time and leaves them
     as they were, so a new price can stand beside a book from the day before.
+
+    Our name has no time either. An option without a price keeps its first one, so here it
+    goes by the venue's. A price stored under another name waits for the next poll.
     """
     leg = venue.legs[stored.external_id]
-    if row["probability"] is not None:
-        if leg.bid is None and leg.ask is None:
-            raise Excluded("no_book")
-        if venue.read_at < stored.last_updated:
-            raise Excluded("book_behind_price")
-    return {"bid": leg.bid, "ask": leg.ask}
+    told = {"bid": leg.bid, "ask": leg.ask}
+    renamed = not _same_name(stored, leg)
+    if row["probability"] is None:
+        name = _plain_name(leg.name) if renamed else ""
+        return {**told, "name": name or row["name"]}
+    if renamed:
+        raise Excluded("option_name_differs")
+    if leg.bid is None and leg.ask is None:
+        raise Excluded("no_book")
+    if venue.read_at < stored.last_updated:
+        raise Excluded("book_behind_price")
+    return told
 
 
 def _empty_slot(row: dict[str, Any], stored: OptionRow, leg: VenueLeg | None) -> bool:
     """An "Other" nobody has priced or bid on: flagged, and never listed as a contender.
 
-    One whose price the page hides is not empty. It stays listed, and counts as unpriced.
+    The venue has to call it that too, or it is the contender the venue names. One whose
+    price the page hides is not empty. It stays listed, and counts as unpriced.
     """
     return (
-        is_field_outcome(row["name"])
+        _THE_REST.fullmatch(_plain_name(row["name"])) is not None
         and (stored.current_probability is None or bool(row.get("kalshi_no_bid")))
         and not stored.current_yes_bid
-        and not (leg and leg.bid)
+        and (leg is None or (_same_name(stored, leg) and not leg.bid))
     )
 
 
@@ -606,9 +673,10 @@ def build_market(row: Mapping[str, Any], *, as_of: datetime) -> dict[str, Any]:
     held = market.outcomes
     if held is None or len({o.id for o in held}) != len(held):
         raise Excluded("unusable_row")
-    if market.venue:
-        _check_field(market, market.venue)
     legs = market.venue.legs if market.venue else {}
+    no_contender = _no_contenders(held, legs)
+    if market.venue:
+        _check_field(market, market.venue, no_contender)
 
     # Also those the page replaces with a live one of the same name. The venue may still
     # have them open.
@@ -657,16 +725,14 @@ def build_market(row: Mapping[str, Any], *, as_of: datetime) -> dict[str, Any]:
     _age_hours(market.venue.read_at, as_of)  # refuses an answer from after this moment
     listed = {r["id"] for r in shown}
     counted = [
-        o
-        for o in options
-        if o.id in listed or not _no_contender(legs.get(o.external_id))
+        o for o in options if o.id in listed or o.external_id not in no_contender
     ]
     shared = _rule_of_every_option(counted, legs)
     if any(legs[o.external_id].state != "open" for o in counted):
         raise Excluded("option_not_open")
     slots = [o for o in counted if o.id not in stored]
     for option in outcomes:
-        option.update(_book(option, stored[option["id"]], market.venue))
+        option.update(_by_the_venue(option, stored[option["id"]], market.venue))
     return {
         "id": market.id,
         "name": market.name,
@@ -977,6 +1043,14 @@ def _kalshi_state(raw: Mapping[str, Any]) -> str:
     return "unclear"
 
 
+def _side_name(raw: Mapping[str, Any], sides: Sequence[Any], side: int) -> str | None:
+    """Who one side of a condition is. "Yes" is the option itself, and its "No" is nobody."""
+    own = _first_text(*sides[side : side + 1])
+    if own and own.strip().lower() not in ("yes", "no"):
+        return own
+    return None if side else _first_text(raw.get("groupItemTitle"), raw.get("question"))
+
+
 async def _ask_polymarket(
     api: PolymarketAPIService, rows: Mapping[str, dict[str, Any]]
 ) -> dict[str, dict[str, Any]]:
@@ -992,8 +1066,7 @@ async def _ask_polymarket(
             continue
         held = defaultdict(list)
         for option in rows[event_id]["outcomes"]:
-            if key := contract_key(option["external_id"]):
-                held[key[0]].append((option["external_id"], key[1]))
+            held[contract_key(option["external_id"])].append(option["external_id"])
         legs: dict[str, dict[str, Any]] = {}
         read: set[str] = set()
         listed = event.get("markets") or ()
@@ -1002,26 +1075,26 @@ async def _ask_polymarket(
             if not isinstance(condition, str):
                 continue
             read.add(condition)
-            tokens = api._parse_json_string_array(market.get("clobTokenIds"))
-            told = {
-                "name": _first_text(
-                    market.get("groupItemTitle"), market.get("question")
-                ),
-                "state": _polymarket_state(event, market),
-                "rules": _rules_text(
-                    market.get("description"), event.get("description")
-                ),
-                "bid": None,
-                "ask": None,
-            }
-            for leg_id, side in held.get(condition, [(condition, 0)]):
-                legs[leg_id] = dict(told)
-                if side:
-                    legs[leg_id]["state"] = _OTHER_SIDE.get(
-                        told["state"], told["state"]
-                    )
-                for token in tokens[side : side + 1]:
-                    of_token[token].append(legs[leg_id])
+            tokens, sides = (
+                api._parse_json_string_array(market.get(key))
+                for key in ("clobTokenIds", "outcomes")
+            )
+            state = _polymarket_state(event, market)
+            rules = _rules_text(market.get("description"), event.get("description"))
+            for side, suffix in enumerate(("", "_side1")):
+                name = _side_name(market, sides, side)
+                # A side we do not hold is an option all the same, when it is somebody.
+                lacking = [condition + suffix] if name or not side else []
+                for leg_id in held.get((condition, side), lacking):
+                    legs[leg_id] = {
+                        "name": name,
+                        "state": _OTHER_SIDE.get(state, state) if side else state,
+                        "rules": rules,
+                        "bid": None,
+                        "ask": None,
+                    }
+                    for token in tokens[side : side + 1]:
+                        of_token[token].append(legs[leg_id])
         answers[event_id] = {"legs": legs, "unread": len(listed) - len(read)}
     tokens = list(of_token)
     for start in range(0, len(tokens), CLOB_TOKENS_PER_REQUEST):
