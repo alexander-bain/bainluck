@@ -367,6 +367,53 @@ describe("#15273: the crowd is the rival after card 10", () => {
     for (const test of [AFTER_FIVE_TEST, RIVALS_TEST, TOMORROW_TEST]) expect(countedTests()).not.toContain(test);
   }, 15_000);
 
+  const LEFT_BEFORE_SCORE: [string, string, number][] = [
+    ["a plain link", "/guess", 0],
+    ["a plain link", "/guess", 0.9],
+    ["another ad", AD, 0],
+    ["another ad", AD, 0.9],
+  ];
+  test.each(LEFT_BEFORE_SCORE)(
+    "a game begun from that ad, left between card 5 and its score and picked up from %s, stays out of the tests (%s, draw %s)",
+    async (_name, second, draw) => {
+      bots = threeBots();
+      window.sessionStorage.clear();
+      jest.spyOn(Math, "random").mockReturnValue(draw);
+      await open(BOTS_AD);
+      for (let i = 0; i < 5; i++) {
+        await click("tap-0");
+        if (find("lock-button")) await click("lock-button");
+        if (i < 4) await click("next-button");
+      }
+
+      await reopen(second);
+      if (find("carry-on")) await click("carry-on");
+      // The names are here before the score opens, which is when a version would be drawn.
+      await settle(() => calls("/api/guess/bots").length > 1);
+      await settle(() => false);
+      await click("next-button");
+      await settle(() => find("five-card-bots") !== null);
+      expect(text("five-card-bots")).toBe(BOTS_LINE);
+      expect(find("five-card-next-bots")).toBeNull();
+      for (const name of ["Fable", "Astra", "Gemini"]) expect(host.textContent?.split(name)).toHaveLength(2);
+
+      await click("round-button");
+      for (let i = 5; i < 10; i++) {
+        await click("tap-0");
+        if (find("lock-button")) await click("lock-button");
+        await click("next-button");
+      }
+      // The crowd after card 10 too, as in the tab it was begun in.
+      await settle(() => find("crowd-next-rival") !== null);
+      expect(text("crowd-next-rival")).toBe("Can you beat the AI bots? See after card 15.");
+      await playToTheEnd(10);
+      await settle(() => find("bots-headline") !== null);
+      expect(find("bots-headline")).not.toBeNull();
+      for (const test of [AFTER_FIVE_TEST, RIVALS_TEST, TOMORROW_TEST]) expect(countedTests()).not.toContain(test);
+    },
+    15_000,
+  );
+
   test("a finished game still has the bots in a new tab", async () => {
     bots = [{ key: "fable", name: "Fable", answers: PACK.cards.map((card) => fullGuess(card)), reasons: PACK.cards.map(() => "") }];
     jest.spyOn(Math, "random").mockReturnValue(0.9);

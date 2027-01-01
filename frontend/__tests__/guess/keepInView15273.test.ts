@@ -140,6 +140,22 @@ describe("#15273: what part of the screen is clear, measured on the page", () =>
     expect(move()).toBe(0);
   });
 
+  it("shows all of a line of text, where a button may be covered in part", () => {
+    phone();
+    const score = put('<h2 data-testid="five-card-score"></h2>');
+    const line = put('<p data-testid="five-card-bots"></p>');
+    at(score, 200, 240);
+    const move = () => scrollToShowOnPage(document, 553, '[data-testid="five-card-bots"]', '[data-testid="five-card-score"]');
+    // Three lines of it: two show over the bars at 446, and the last is behind them.
+    at(line, 400, 460);
+    expect(move()).toBe(460 + VIEW_MARGIN_PX - 446);
+    at(line, 386, 446);
+    expect(move()).toBe(0);
+    // The score never leaves the screen for it.
+    at(line, 600, 660);
+    expect(move()).toBe(200 - 57);
+  });
+
   it("says whether something shows clear of the bars now", () => {
     const { banner } = phone();
     const line = put("<a>Get the app</a>");

@@ -2305,6 +2305,9 @@ export function useDailyGame({
     const savedAdGame = saved.betCheckBeforeCardTwo === true;
     setAdGame(savedAdGame);
     setPickedInAd(savedAdGame && saved.cardOnePickedInAd === true);
+    // A game begun from the ad that promised the bots keeps the promise in a new tab, on any link and from
+    // any card, and stays out of the tests. Here, because it can be left between card 5 and its score.
+    if (savedAdGame && metBots && saved.phase !== "results") showPromisedBots(pack.id);
     const savedFriendGame = saved.fromFriendQuestion === true || (fromFriend && !savedAdGame);
     setFriendGame(savedFriendGame);
     if (!savedAdGame && !savedFriendGame && saved.phase === "play" && saved.index === 0 && !hasAnsweredBetCheck()) {
@@ -2315,7 +2318,7 @@ export function useDailyGame({
     }
     setGame({ phase: saved.phase, index: saved.index, turn: saved.turn, here: saved.here, link: saved.link });
     setSaved(null);
-  }, [saved, packVersion, isLegacyPack, groupCode, loadBoard, effectiveReturnStage, markPackChanged, fromFriend]);
+  }, [saved, packVersion, isLegacyPack, groupCode, loadBoard, effectiveReturnStage, markPackChanged, fromFriend, metBots, pack.id]);
 
   const startOver = useCallback(() => {
     submitGenRef.current += 1;
@@ -2502,7 +2505,7 @@ export function useDailyGame({
           void import("@/lib/metaSignal").then((m) => m.tellMetaCardFivePlayed()).catch(() => {});
         }
         // Drawn here, because the button under this card's result already says where it leads.
-        // A game begun from the ad that promised the bots keeps the promise in a new tab, on any link.
+        // Someone the bots were shown to today is named them here, so they are in no test either.
         if (adFiveCards && metBots) showPromisedBots(pack.id);
         if (adFiveCards) drawVersion(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, pack.id);
         if (adFiveCards && !toldOfBots && !keepsRecord) drawVersion(RIVALS_TEST, RIVALS_VERSIONS, pack.id);

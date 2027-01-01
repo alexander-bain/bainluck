@@ -448,7 +448,7 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     const tapCard = PACK.cards[0];
     const sliderCard = PACK.cards[10];
     const game = { phase: "play" as const, index: 0, turn: 0, here: [you], link: [] };
-    const ad = { adGame: true, adFiveCards: false, game, card: tapCard };
+    const ad = { adGame: true, adFiveCards: false, game, card: tapCard, promisedBots: [] as string[] };
     const words = '[data-testid="card1-intro-box"], [data-testid="five-card-bar"], [data-testid="card"] [data-testid="prompt"]';
     // The first card is the screen the ad opens on: it is never moved.
     expect(adScreenToFit(ad)).toBeNull();
@@ -463,6 +463,10 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
       anchor: words,
     });
     expect(adScreenToFit({ ...ad, adFiveCards: true, game: { ...game, index: 4, phase: "round" } })?.key).toBe("five");
+    // The bots' names can come after the score does. The page is then measured again, with their line.
+    const named = adScreenToFit({ ...ad, adFiveCards: true, game: { ...game, index: 4, phase: "round" }, promisedBots: ["Fable"] });
+    expect(named?.key).toBe("five:bots");
+    expect(named?.targets).toContain('[data-testid="five-card-bots"]');
     // Not an ad visitor's game, a phone being passed round, an answer, a step's end that is not the five-card score.
     const second = { ...ad, game: { ...game, index: 1 } };
     expect(adScreenToFit(second)).not.toBeNull();
