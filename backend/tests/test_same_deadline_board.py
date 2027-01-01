@@ -25,6 +25,16 @@ from app.utils.roundup_containers import (
     serve_roundup,
 )
 from app.utils.same_deadline_board import (
+    EXCLUDED_CLASSES,
+    PRODUCER_KIND_SAME_DEADLINE_BOARD,
+    build_same_deadline_board_producer,
+    load_same_deadline_board_definition,
+    produce_same_deadline_board,
+    same_deadline_board_enabled,
+    select_same_deadline_board,
+    strip_deadline_framing,
+)
+from tests.finished_cards import (
     BY_DECEMBER_31_DEFINITION,
     BY_DECEMBER_31_DEFINITION_PATH,
     BY_DECEMBER_31_PRODUCER,
@@ -33,16 +43,6 @@ from app.utils.same_deadline_board import (
     BY_NOVEMBER_30_DEFINITION_PATH,
     BY_NOVEMBER_30_PRODUCER,
     BY_NOVEMBER_30_SLUG,
-    EXCLUDED_CLASSES,
-    PRODUCER_KIND_SAME_DEADLINE_BOARD,
-    build_same_deadline_board_producer,
-    by_december_31_enabled,
-    by_november_30_enabled,
-    load_same_deadline_board_definition,
-    produce_same_deadline_board,
-    same_deadline_board_enabled,
-    select_same_deadline_board,
-    strip_deadline_framing,
 )
 
 FIXED_NOW = datetime(2026, 11, 3, 23, 0, 0, tzinfo=timezone.utc)
@@ -261,9 +261,9 @@ class TestStoredDefinitionsAndRegistry:
         assert nov30["rule"]["deadline"] == "2026-11-30"
         assert nov30["rule"]["deadline_phrase"] == "by November 30"
 
-    def test_registered_in_roundup_producers(self) -> None:
-        assert ROUNDUP_PRODUCERS.get(BY_NOVEMBER_30_SLUG) is BY_NOVEMBER_30_PRODUCER
-        assert ROUNDUP_PRODUCERS.get(BY_DECEMBER_31_SLUG) is BY_DECEMBER_31_PRODUCER
+    def test_finished_boards_keep_their_form_and_are_not_served(self) -> None:
+        assert BY_NOVEMBER_30_SLUG not in ROUNDUP_PRODUCERS
+        assert BY_DECEMBER_31_SLUG not in ROUNDUP_PRODUCERS
         assert BY_DECEMBER_31_PRODUCER.kicker == "SAME DEADLINE"
         assert BY_DECEMBER_31_PRODUCER.tag == ""
         assert BY_NOVEMBER_30_PRODUCER.kicker == "SAME DEADLINE"
@@ -279,15 +279,8 @@ class TestStoredDefinitionsAndRegistry:
 
     def test_feature_flags(self, monkeypatch: pytest.MonkeyPatch) -> None:
         assert same_deadline_board_enabled() is True
-        assert by_november_30_enabled() is True
-        assert by_december_31_enabled() is True
-
-        monkeypatch.setenv("BY_NOVEMBER_30_ENABLED", "false")
-        assert by_november_30_enabled() is False
-        assert by_december_31_enabled() is True
-
         monkeypatch.setenv("SAME_DEADLINE_BOARD_ENABLED", "0")
-        assert by_december_31_enabled() is False
+        assert same_deadline_board_enabled() is False
 
 
 class TestDeadlineFramingAndMemberRule:
@@ -857,6 +850,7 @@ class TestRouteAndDiscoverFeedIntegration:
             "app.utils.roundup_containers.serve_roundup", _serve_roundup_at_now
         )
 
+        monkeypatch.setitem(ROUNDUP_PRODUCERS, BY_DECEMBER_31_SLUG, BY_DECEMBER_31_PRODUCER)
         # Serving with live December 31 markets
         served = await get_container(
             slug=BY_DECEMBER_31_SLUG,

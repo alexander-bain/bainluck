@@ -10,10 +10,10 @@
   ],
   "level": "member",
   "kicker": "TECH · AI MODELS",
-  "name": "2026 AI Model Leaderboard",
+  "name": "AI Model Leaderboard",
   "category": "tech",
   "tag": "TECH",
-  "section_title": "Year-End Model Rankings",
+  "section_title": "Model Rankings & Releases",
   "footer": "",
   "rule": {
     "producer": "container_machinery",
@@ -36,14 +36,14 @@
     "sections": [
       {
         "key": "ai_model_leaderboard_2026",
-        "title": "Year-End Model Rankings",
+        "title": "Model Rankings & Releases",
         "item_noun": "models",
-        "note": "Leading coding models, Text Arena milestones, and next flagship AI model release dates.",
+        "note": "The leading AI lab, the top coding model, and the next flagship AI model release dates.",
         "atom_query": {
           "kind": "markets",
           "fun_sub_tag": "batch5-ai-model-leaderboard-2026",
           "shape": "any",
-          "order_by": "lead_prob_desc",
+          "order_by": "closeness_to_50",
           "min_items": 3,
           "max_items": 10,
           "max_outcomes": 1,

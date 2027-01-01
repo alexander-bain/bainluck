@@ -1,4 +1,4 @@
-"""Reusable ``same_deadline_board`` producer kind and the ``by-november-30`` and ``by-december-31`` definitions (``docs/discover/grouping-types-2026-11.md`` §1.6).
+"""Reusable ``same_deadline_board`` producer kind (``docs/discover/grouping-types-2026-11.md`` §1.6).
 
 PILLAR: DISCOVER / TRUTH · SHIP: the cross-topic grouping type "Same deadline,
 different worlds" — unrelated binary markets from at least three categories
@@ -38,23 +38,9 @@ def _rc() -> Any:
 
 
 __all__ = [
-    "BY_DECEMBER_31_DEFINITION",
-    "BY_DECEMBER_31_DEFINITION_PATH",
-    "BY_DECEMBER_31_ID",
-    "BY_DECEMBER_31_PRODUCER",
-    "BY_DECEMBER_31_SLUG",
-    "BY_NOVEMBER_30_DEFINITION",
-    "BY_NOVEMBER_30_DEFINITION_PATH",
-    "BY_NOVEMBER_30_ID",
-    "BY_NOVEMBER_30_PRODUCER",
-    "BY_NOVEMBER_30_SLUG",
     "EXCLUDED_CLASSES",
     "PRODUCER_KIND_SAME_DEADLINE_BOARD",
     "build_same_deadline_board_producer",
-    "by_december_31",
-    "by_december_31_enabled",
-    "by_november_30",
-    "by_november_30_enabled",
     "load_same_deadline_board_definition",
     "produce_same_deadline_board",
     "same_deadline_board_enabled",
@@ -63,24 +49,6 @@ __all__ = [
 ]
 
 PRODUCER_KIND_SAME_DEADLINE_BOARD = "same_deadline_board"
-
-BY_NOVEMBER_30_SLUG = "by-november-30"
-BY_NOVEMBER_30_ID = "roundup:by-november-30"
-BY_NOVEMBER_30_DEFINITION_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "data"
-    / "containers"
-    / f"{BY_NOVEMBER_30_SLUG}.json"
-)
-
-BY_DECEMBER_31_SLUG = "by-december-31"
-BY_DECEMBER_31_ID = "roundup:by-december-31"
-BY_DECEMBER_31_DEFINITION_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "data"
-    / "containers"
-    / f"{BY_DECEMBER_31_SLUG}.json"
-)
 
 EXCLUDED_CLASSES: tuple[str, ...] = (
     "mention",
@@ -273,30 +241,6 @@ _PREDICATE_STOPWORDS = _STOPWORDS | frozenset(
 def same_deadline_board_enabled() -> bool:
     """Global toggle for ``same_deadline_board`` round-ups."""
     return os.getenv("SAME_DEADLINE_BOARD_ENABLED", "true").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-
-
-def by_november_30_enabled() -> bool:
-    """Toggle for the ``by-november-30`` round-up card and container."""
-    if not same_deadline_board_enabled():
-        return False
-    return os.getenv("BY_NOVEMBER_30_ENABLED", "true").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-
-
-def by_december_31_enabled() -> bool:
-    """Toggle for the ``by-december-31`` round-up card and container."""
-    if not same_deadline_board_enabled():
-        return False
-    return os.getenv("BY_DECEMBER_31_ENABLED", "true").strip().lower() in (
         "1",
         "true",
         "yes",
@@ -1437,35 +1381,5 @@ def build_same_deadline_board_producer(
     )
 
 
-BY_NOVEMBER_30_DEFINITION: dict[str, Any] = load_same_deadline_board_definition(
-    BY_NOVEMBER_30_DEFINITION_PATH
-)
-BY_NOVEMBER_30_PRODUCER: Any = build_same_deadline_board_producer(
-    BY_NOVEMBER_30_DEFINITION,
-    enabled=by_november_30_enabled,
-)
-_rc().register_roundup_producer(BY_NOVEMBER_30_PRODUCER)
-
-BY_DECEMBER_31_DEFINITION: dict[str, Any] = load_same_deadline_board_definition(
-    BY_DECEMBER_31_DEFINITION_PATH
-)
-BY_DECEMBER_31_PRODUCER: Any = build_same_deadline_board_producer(
-    BY_DECEMBER_31_DEFINITION,
-    enabled=by_december_31_enabled,
-)
-_rc().register_roundup_producer(BY_DECEMBER_31_PRODUCER)
+# A definition that loads first may have waited for this module to finish.
 _rc()._register_builtin_producers()
-
-
-async def by_november_30(
-    db: Any,
-) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:
-    """Evaluate ``BY_NOVEMBER_30_PRODUCER`` once and return ``(feed_item, container_payload)``."""
-    return await _rc().evaluate_roundup_producer(BY_NOVEMBER_30_PRODUCER, db)
-
-
-async def by_december_31(
-    db: Any,
-) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:
-    """Evaluate ``BY_DECEMBER_31_PRODUCER`` once and return ``(feed_item, container_payload)``."""
-    return await _rc().evaluate_roundup_producer(BY_DECEMBER_31_PRODUCER, db)

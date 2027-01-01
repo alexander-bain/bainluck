@@ -8032,6 +8032,32 @@ async def get_feed(
                     _timings, _started_at, _previous_at, "daily_rotation_error"
                 )
 
+            # Taste order and the politics limit for page one. Last, so the rotation above
+            # can't undo it, and on the whole deck before the edition token and the page
+            # slice, so page two never repeats or loses a card. Pure and in memory.
+            from app.utils.discover_taste_mix import apply_discover_taste_mix
+
+            feed_items, _taste_meta = apply_discover_taste_mix(
+                feed_items,
+                now=now,
+                yesterday_snapshot=_yesterday_snapshot,
+                defer_odd_from_first_three=_defer_odd_for_new_reader,
+            )
+            if _capture is not None and _taste_meta["applied"]:
+                # The offline replay has no such step, so it must not claim this page.
+                _capture.abandon("discover_taste_mix")
+            if _base_feed_items_without_machinery is not None:
+                # The list this build saves for readers who don't ask for grouped cards.
+                _base_feed_items_without_machinery, _ = apply_discover_taste_mix(
+                    _base_feed_items_without_machinery,
+                    now=now,
+                    yesterday_snapshot=_yesterday_snapshot,
+                    defer_odd_from_first_three=_defer_odd_for_new_reader,
+                )
+            _previous_at = _record_feed_timing(
+                _timings, _started_at, _previous_at, "taste_mix"
+            )
+
         # T4-B2 / #5102: the pin, on the BUILD path. Applied to ``feed_items``
         # before the slice below, which is the only placement that works —
         # reordering after the window has been taken would reorder twenty cards

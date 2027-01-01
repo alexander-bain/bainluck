@@ -46,6 +46,10 @@ from app.utils.sibling_family import (
     RT_SCORES_THIS_WEEK_DEFINITION,
     rt_scores_this_week,
 )
+from tests.finished_cards import (
+    BY_DECEMBER_31_DEFINITION,
+    FOR_SCALE_SNOW_IN_DC_DEFINITION,
+)
 
 NOW_NOV_8 = datetime(2026, 11, 8, 18, 0, 0, tzinfo=timezone.utc)
 OBS_NOV_8 = "2026-11-08T17:30:00Z"
@@ -177,7 +181,8 @@ class TestOneDefinitionPathFolderRegistration:
     def test_every_producer_kind_in_containers_dir_builds_via_unified_builder(self) -> None:
         """Every producer kind in the folder builds through the shared factory."""
         defs = load_roundup_definitions_from_dir(CONTAINERS_DATA_DIR)
-        assert len(defs) >= 18
+        assert len(defs) >= 16
+        defs += [BY_DECEMBER_31_DEFINITION, FOR_SCALE_SNOW_IN_DC_DEFINITION]
         seen_kinds: set[str] = set()
         for defn in defs:
             producer = build_roundup_producer_from_definition(defn)
@@ -207,7 +212,7 @@ class TestRelationAndPermissionValidation:
 
     def test_all_files_in_containers_dir_declare_valid_relations_and_level(self) -> None:
         files = sorted(CONTAINERS_DATA_DIR.glob("*.json"))
-        assert len(files) >= 18
+        assert len(files) >= 16
         for path in files:
             raw = json.loads(path.read_text(encoding="utf-8"))
             # Must be explicitly declared in the JSON file itself, not merely defaulted

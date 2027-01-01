@@ -46,6 +46,15 @@ def _pre_190_game_admission(monkeypatch):
     The 190 rule is guarded in `test_discover_game_reason_190.py`."""
     monkeypatch.setenv("DISCOVER_GAME_NEEDS_REASON", "false")
 
+
+@pytest.fixture(autouse=True)
+def _before_the_taste_order(monkeypatch):
+    """The replay has no taste order, so a build it reorders refuses to be captured
+    (`test_a_build_in_taste_order_is_never_a_capture`). Everything else here is about
+    the chain, and runs without it."""
+    monkeypatch.setenv("DISCOVER_TASTE_MIX_ENABLED", "0")
+
+
 BACKEND = Path(__file__).resolve().parents[1]
 _POOL_FUTURES = 320
 _AWARD_ID = 99001
@@ -712,6 +721,22 @@ async def test_an_oversized_capture_is_refused_not_truncated(harness):
         capture.artifact()
     assert exc.value.code == ddr.INCOMPLETE
     assert "refused rather than truncated" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_a_build_in_taste_order_is_never_a_capture(harness, monkeypatch):
+    plain = (await harness.get("/api/feed?limit=20")).json()["items"]
+    harness.reset_process_caches()
+    monkeypatch.setenv("DISCOVER_TASTE_MIX_ENABLED", "1")
+    capture = ddr.DiscoverDisplayCapture(origin="synthetic")
+    response = await harness.get("/api/feed?limit=20", capture=capture)
+    assert response.status_code == 200
+    ordered = response.json()["items"]
+    assert len(ordered) == 20 and ordered != plain
+    with pytest.raises(ddr.DisplayReplayError) as exc:
+        capture.artifact()
+    assert exc.value.code == ddr.INCOMPLETE
+    assert "discover_taste_mix" in exc.value.detail
 
 
 def test_an_abandoned_build_is_incomplete():

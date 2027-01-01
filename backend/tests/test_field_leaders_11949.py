@@ -25,10 +25,9 @@ from app.utils.roundup_containers import (
 )
 from app.utils.sibling_family import (
     RT_SCORES_THIS_WEEK_SLUG,
-    WHO_ANNOUNCES_BEFORE_2027_SLUG,
     rt_scores_this_week,
-    who_announces_before_2027,
 )
+from tests.finished_cards import who_announces_before_2027
 
 NOW_UTC = datetime(2026, 11, 5, 18, 0, 0, tzinfo=timezone.utc)
 
@@ -71,7 +70,6 @@ def test_roundup_producers_registered():
         OPENING_WEEKEND_SLUG,
         THIS_WEEKS_ECONOMIC_DATA_SLUG,
         RT_SCORES_THIS_WEEK_SLUG,
-        WHO_ANNOUNCES_BEFORE_2027_SLUG,
     ):
         assert slug in ROUNDUP_PRODUCERS
 

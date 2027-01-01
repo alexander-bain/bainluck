@@ -10,7 +10,6 @@ import pytest
 from app.utils import container_machinery, machinery_auto_promote
 from app.utils.container_machinery import (
     build_container_machinery_producer,
-    discover_machinery_candidate_paths,
     load_machinery_definition,
     produce_container_machinery,
 )
@@ -21,6 +20,7 @@ from app.utils.roundup_containers import (
     compose_roundup_container,
     compose_roundup_feed_item,
 )
+from tests.finished_cards import machinery_paths_with_finished
 
 
 class _FrozenDateTime(datetime):
@@ -52,7 +52,7 @@ def _freeze_clock(monkeypatch):
 
 
 def read_definition(slug):
-    paths = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths = {p.stem: p for p in machinery_paths_with_finished()}
     assert slug in paths, f"Missing candidate {slug}"
     return load_machinery_definition(paths[slug])
 

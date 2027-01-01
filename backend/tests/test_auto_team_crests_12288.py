@@ -18,6 +18,7 @@ from app.utils.container_machinery import (
     load_machinery_definition,
     produce_container_machinery,
 )
+from tests.finished_cards import FINISHED_CARDS_DIR
 
 NOW = datetime(2026, 11, 21, 18, 0, tzinfo=timezone.utc)
 
@@ -310,7 +311,7 @@ async def test_public_sports_card_logs_missing_subject_when_row_pictures_dropped
 async def test_culture_card_never_uses_teams_table_and_does_not_emit_sports_warning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    defn = load_machinery_definition(_CANDIDATES_DIR / "machinery-2026-summed-up.json")
+    defn = load_machinery_definition(FINISHED_CARDS_DIR / "machinery-2026-summed-up.json")
     markets = [
         {
             "id": 27467306,
@@ -503,7 +504,7 @@ def test_pure_teams_table_resolution_with_empty_static_catalog_and_wncaab_borrow
 
 
 def test_super_bowl_halftime_show_is_not_sports_and_suppresses_static_team_logos() -> None:
-    culture_def = load_machinery_definition(_CANDIDATES_DIR / "machinery-2026-summed-up.json")
+    culture_def = load_machinery_definition(FINISHED_CARDS_DIR / "machinery-2026-summed-up.json")
     halftime_market = {
         "id": 999001,
         "name": "Super Bowl Halftime Show Performer",
@@ -611,7 +612,10 @@ async def test_three_culture_cards_keep_card_image_and_verified_people_row_pictu
 
     with caplog.at_level(logging.WARNING, logger="app.utils.container_machinery"):
         for filename, rows_spec in culture_fixtures:
-            defn = load_machinery_definition(_CANDIDATES_DIR / filename)
+            finished = FINISHED_CARDS_DIR / filename
+            defn = load_machinery_definition(
+                finished if finished.exists() else _CANDIDATES_DIR / filename
+            )
             assert not defn["rule"].get("hide_row_art")
             markets = [
                 {

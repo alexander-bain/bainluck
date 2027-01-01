@@ -64,7 +64,7 @@ async def test_batch1_three_fun_groupings_build_cleanly_with_full_parity_and_twi
     db = {"events": [], "markets": _sample_markets(), "paired_sets": {}, "market_histories": {}}
 
     # 1. White Christmas (promoted to public under Ruling 316: A after Fable's FLIP line)
-    wc_def = load_machinery_definition("data/groupings/candidates/machinery-white-christmas.json")
+    wc_def = load_machinery_definition("tests/fixtures/finished_cards/machinery-white-christmas.json")
     assert wc_def["stage"] == "public"
     assert wc_def["look"] == "map"
     assert "weather" in (_category_llm_pool_for_definition(wc_def) or ())
@@ -109,7 +109,7 @@ async def test_batch1_three_fun_groupings_build_cleanly_with_full_parity_and_twi
     eg_def = load_machinery_definition("data/groupings/candidates/machinery-who-gets-engaged.json")
     assert eg_def["stage"] == "public"
     assert eg_def["look"] == "faces"
-    assert eg_def["rule"]["sections"][0]["note"] == "Chance each couple is engaged by Dec 31, 2026."
+    assert eg_def["rule"]["sections"][0]["note"] == "Chance each couple is engaged by the date its market ends."
     assert "politics" in (_category_llm_pool_for_definition(eg_def) or ())
     eg_prod = build_container_machinery_producer(eg_def)
     assert eg_prod.stage == "public" and eg_prod.look == "faces"
@@ -177,7 +177,7 @@ async def test_preview_stage_hidden_from_public_machinery_feed_and_search_but_se
     assert len({k_none, k_pub, k_prev}) == 3
 
     wc_def = {
-        **load_machinery_definition("data/groupings/candidates/machinery-white-christmas.json"),
+        **load_machinery_definition("tests/fixtures/finished_cards/machinery-white-christmas.json"),
         "stage": "preview",
     }
     wc_prod = build_container_machinery_producer(wc_def, enabled=lambda: True)
@@ -376,7 +376,7 @@ async def test_white_christmas_and_who_gets_engaged_suppress_unverified_card_pho
             )
     db = {"events": [], "markets": markets, "paired_sets": {}, "market_histories": {}}
 
-    wc_def = load_machinery_definition("data/groupings/candidates/machinery-white-christmas.json")
+    wc_def = load_machinery_definition("tests/fixtures/finished_cards/machinery-white-christmas.json")
     wc_prod = build_container_machinery_producer(wc_def)
     wc_res = await produce_container_machinery(db, wc_def, now=NOW)
     assert wc_res.machinery_card.get("suppress_card_photo") is True

@@ -17,6 +17,14 @@ from app.utils.roundup_containers import (
     reset_roundup_cache_for_tests,
 )
 from app.utils.yardstick_pair import (
+    MAX_YARDSTICK_PERCENT,
+    MIN_YARDSTICK_PERCENT,
+    PRODUCER_KIND_YARDSTICK_PAIR,
+    build_yardstick_pair_producer,
+    produce_yardstick_pair,
+    select_yardstick_pair,
+)
+from tests.finished_cards import (
     FOR_SCALE_SNOW_IN_BUFFALO_DEFINITION,
     FOR_SCALE_SNOW_IN_BUFFALO_SLUG,
     FOR_SCALE_SNOW_IN_DC_DEFINITION,
@@ -25,14 +33,8 @@ from app.utils.yardstick_pair import (
     FOR_SCALE_US_RECESSION_2026_DEFINITION,
     FOR_SCALE_US_RECESSION_2026_PRODUCER,
     FOR_SCALE_US_RECESSION_2026_SLUG,
-    MAX_YARDSTICK_PERCENT,
-    MIN_YARDSTICK_PERCENT,
-    PRODUCER_KIND_YARDSTICK_PAIR,
-    build_yardstick_pair_producer,
     for_scale_snow_in_buffalo,
     for_scale_us_recession_2026,
-    produce_yardstick_pair,
-    select_yardstick_pair,
 )
 
 NOW_NOV_4 = datetime(2026, 11, 4, 21, 0, 0, tzinfo=timezone.utc)
@@ -727,9 +729,9 @@ class TestYardstickPairRefusals:
         self,
     ) -> None:
         reset_roundup_cache_for_tests()
-        assert FOR_SCALE_SNOW_IN_DC_SLUG in ROUNDUP_PRODUCERS
-        assert FOR_SCALE_SNOW_IN_BUFFALO_SLUG in ROUNDUP_PRODUCERS
-        assert FOR_SCALE_US_RECESSION_2026_SLUG in ROUNDUP_PRODUCERS
+        assert FOR_SCALE_SNOW_IN_DC_SLUG not in ROUNDUP_PRODUCERS
+        assert FOR_SCALE_SNOW_IN_BUFFALO_SLUG not in ROUNDUP_PRODUCERS
+        assert FOR_SCALE_US_RECESSION_2026_SLUG not in ROUNDUP_PRODUCERS
         assert (
             FOR_SCALE_SNOW_IN_BUFFALO_DEFINITION["rule"]["producer"]
             == PRODUCER_KIND_YARDSTICK_PAIR

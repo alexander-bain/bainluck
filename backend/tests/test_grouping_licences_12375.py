@@ -203,9 +203,9 @@ class TestExit1LicensedProposalBecomesLiveCardThroughReviewedPath:
         assert sib_outcome.promoted is False
         assert sib_outcome.reason == "kind_not_licensed:held"
 
-        # Under Decide 117-A and Rules 1-3 (#12374), sibling_family is PASS and the 2 clean
-        # verified families (liga-profesional-relegation-2026 and nhl-playoffs-2026-27) are
-        # promoted into backend/data/containers/, while the 3 families with stale quotes or
+        # Under Decide 117-A and Rules 1-3 (#12374), sibling_family is PASS and the clean
+        # verified family (nhl-playoffs-2026-27) is promoted into backend/data/containers/
+        # (a second one, liga-profesional-relegation-2026, finished with its season), while the 3 families with stale quotes or
         # unnumbered top-K contenders (nhl-players-100-points-2026-27, uecl-top-8-2026-27,
         # uecl-playoff-places-2026-27) and the thin off-season mlb-world-series-pennant-2027
         # family remain held out.
@@ -217,10 +217,6 @@ class TestExit1LicensedProposalBecomesLiveCardThroughReviewedPath:
         ):
             assert not (DEFAULT_CONTAINERS_DIR / f"{held_slug}.json").exists()
         for promoted_slug, expected_proposal_id in (
-            (
-                "liga-profesional-relegation-2026",
-                "proposed-polymarket-will-contenders-be-relegated-from-the-2026-liga",
-            ),
             (
                 "nhl-playoffs-2026-27",
                 "proposed-polymarket-will-the-contenders-make-the-2026-27-nhl-playoff",

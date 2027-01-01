@@ -122,6 +122,9 @@ def _harness(monkeypatch):
         return [], "unavailable"
 
     monkeypatch.setattr(golf_base, "get_golf_base", _no_golf)
+    # Every deck here goes in, in a stated order. The taste order runs just before the
+    # seating; ``test_the_taste_order_holds_across_pages_and_a_start`` turns it on.
+    monkeypatch.setenv("DISCOVER_TASTE_MIX_ENABLED", "0")
     yield
     for coro in _SCHEDULED:
         coro.close()
@@ -772,6 +775,46 @@ async def test_the_build_caller_retires_the_pin_at_the_request_clock(
     assert resp.headers["X-Feed-Cache"] == "miss"
     assert body["edition_status"] == "expired"
     assert _ids(body["items"]) == CROSSED[20:40]
+
+
+async def test_the_taste_order_holds_across_pages_and_a_start(client, monkeypatch, seated):
+    """With the taste order on: page two keeps to page one's order, and when a
+    tournament starts in between, the new order covers the deck once, keeps the live
+    tournament out of the first ten and lets no third politics card in."""
+    monkeypatch.setenv("DISCOVER_TASTE_MIX_ENABLED", "1")
+
+    def politics(i):
+        card = {**fut(i), "score": 95, "_rank_score": 95.0}
+        card["data"]["llm_sport_category"] = "politics"
+        return card
+
+    deck = [politics(i) for i in range(900, 906)] + [tourney("t-open")]
+    deck += [fut(i) for i in range(16)] + [politics(i) for i in range(906, 923)]
+
+    def count(ids):
+        return sum(i in F(*range(900, 923)) for i in ids)
+
+    fake = _install(monkeypatch, _DictRedis())
+    _plant(monkeypatch, deck)
+    seated.now = T0
+    _, one = await _get(client, offset=0)
+    await _drain()
+    _, two = await _get(client, offset=20, edition=one["edition"])
+    first = _ids(one["items"])
+    assert two["edition_status"] == "pinned"
+    assert sorted(first + _ids(two["items"])) == sorted(_ids(deck))
+    assert "tournament:t-open" in first[:10] and count(first[:10]) == 2
+
+    _drop_base(fake)
+    seated.now = T1
+    _, late = await _get(client, offset=20, edition=one["edition"])
+    await _drain()
+    assert late["edition_status"] == "expired"
+    _, again = await _get(client, offset=0)
+    assert again["edition"] == late["edition"]
+    first = _ids(again["items"])
+    assert sorted(first + _ids(late["items"])) == sorted(_ids(deck))
+    assert "tournament:t-open" not in first[:10] and count(first[:10]) == 2
 
 
 async def test_last_good_cannot_certify_it_either(client, monkeypatch, seated):

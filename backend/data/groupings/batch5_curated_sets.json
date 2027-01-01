@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Curated preview grouping sets for Batch 5 (#12288, Fable Item 3 / Sat Nov 21): March Madness 2027, 2026 AI Model Leaderboard, Big Tech Deals & Hardware, and NHL 100-Point Club.",
+  "description": "Curated preview grouping sets for Batch 5 (#12288, Fable Item 3 / Sat Nov 21): March Madness 2027, AI Model Leaderboard, Big Tech Deals & Hardware, and NHL 100-Point Club.",
   "sets": {
     "batch5-march-madness-2027": {
       "entries": [
@@ -77,40 +77,52 @@
     "batch5-ai-model-leaderboard-2026": {
       "entries": [
         {
-          "id": 109596,
-          "short_label": "Best AI at year-end",
-          "headline_phrase": "{answer} finishing 2026 as the top AI model",
-          "headline_with_phrase": "{answer} finishing 2026 as the top AI model"
+          "id": 72416522,
+          "short_label": "Best AI lab at the end of January",
+          "headline_phrase": "{answer} ending January as the best AI lab",
+          "headline_with_phrase": "{answer} ending January as the best AI lab"
         },
         {
-          "id": 62134324,
+          "id": 75333050,
+          "short_label": "Best AI lab at the end of February",
+          "headline_phrase": "{answer} ending February as the best AI lab",
+          "headline_with_phrase": "{answer} ending February as the best AI lab"
+        },
+        {
+          "id": 72416520,
+          "short_label": "Best coding AI at the end of January",
+          "headline_phrase": "{answer} ending January with the best coding AI",
+          "headline_with_phrase": "{answer} ending January with the best coding AI"
+        },
+        {
+          "id": 68626852,
+          "short_label": "Best AI agent at the end of January",
+          "headline_phrase": "{answer} ending January with the best AI agent",
+          "headline_with_phrase": "{answer} ending January with the best AI agent"
+        },
+        {
+          "id": 80373680,
           "short_label": "Next Claude Opus arrives",
           "headline_phrase": "A new Claude Opus arriving {answer}",
           "headline_with_phrase": "a new Claude Opus arriving {answer}"
         },
         {
-          "id": 109623,
-          "short_label": "Best coding AI at year-end",
-          "headline_phrase": "{answer} finishing 2026 with the top coding model",
-          "headline_with_phrase": "{answer} finishing 2026 with the top coding model"
+          "id": 61461524,
+          "short_label": "Anthropic releases Claude 6",
+          "headline_phrase": "Anthropic releasing Claude 6 {answer}",
+          "headline_with_phrase": "Anthropic releasing Claude 6 {answer}"
         },
         {
-          "id": 109322,
-          "short_label": "First AI to hit 1550 on Text Arena",
-          "headline_phrase": "{answer} reaching 1550 on Text Arena first",
-          "headline_with_phrase": "{answer} first to reach 1550 on Text Arena"
+          "id": 62368075,
+          "short_label": "OpenAI releases GPT-7",
+          "headline_phrase": "OpenAI releasing GPT-7 {answer}",
+          "headline_with_phrase": "OpenAI releasing GPT-7 {answer}"
         },
         {
-          "id": 22737639,
-          "short_label": "Next Gemini Pro Arena debut",
-          "headline_phrase": "Next Gemini Pro opening at {answer} on Text Arena",
-          "headline_with_phrase": "next Gemini Pro debuting at {answer}"
-        },
-        {
-          "id": 30692108,
-          "short_label": "Next Gemini Pro arrives",
-          "headline_phrase": "Next Gemini Pro arriving {answer}",
-          "headline_with_phrase": "next Gemini Pro arriving {answer}"
+          "id": 109360,
+          "short_label": "xAI releases Grok 5",
+          "headline_phrase": "xAI releasing Grok 5 {answer}",
+          "headline_with_phrase": "xAI releasing Grok 5 {answer}"
         },
         {
           "id": 11269760,

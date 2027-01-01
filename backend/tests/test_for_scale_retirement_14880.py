@@ -15,12 +15,14 @@ from app.utils.roundup_containers import (
     reset_roundup_cache_for_tests,
 )
 from app.utils.yardstick_pair import (
+    build_yardstick_pair_producer,
+)
+from tests.finished_cards import (
     FOR_SCALE_SNOW_IN_BUFFALO_DEFINITION,
     FOR_SCALE_SNOW_IN_BUFFALO_PRODUCER,
     FOR_SCALE_SNOW_IN_DC_PRODUCER,
     FOR_SCALE_US_RECESSION_2026_DEFINITION,
     FOR_SCALE_US_RECESSION_2026_PRODUCER,
-    build_yardstick_pair_producer,
 )
 
 NOW_DEC_5 = datetime(2026, 12, 5, 17, 0, tzinfo=timezone.utc)

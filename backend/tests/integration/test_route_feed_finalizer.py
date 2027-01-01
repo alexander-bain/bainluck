@@ -446,6 +446,8 @@ async def _wait_on(client, monkeypatch, leader_result):
 async def test_seated_waiter_admits_its_leaders_genuine_payload(
     client, monkeypatch, opening_seating_on
 ):
+    # This is about the handed-over payload, stated in the order the deck goes in.
+    monkeypatch.setenv("DISCOVER_TASTE_MIX_ENABLED", "0")
     _reset_rc()
     monkeypatch.setattr(_rc, "get_shared_async_redis", lambda: _async(_FakeRedis("miss")))
     clock = {"now": _T0}

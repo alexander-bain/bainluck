@@ -7295,14 +7295,6 @@ _BUILTIN_SLUG_TO_MODULE_ATTR: dict[str, tuple[str, str]] = {
         "app.utils.field_band",
         "CFP_PICTURE_PRODUCER",
     ),
-    "by-november-30": (
-        "app.utils.same_deadline_board",
-        "BY_NOVEMBER_30_PRODUCER",
-    ),
-    "by-december-31": (
-        "app.utils.same_deadline_board",
-        "BY_DECEMBER_31_PRODUCER",
-    ),
     "roundup-closest-games-tonight": (
         "app.utils.window_events_closest",
         "CLOSEST_GAMES_TONIGHT_PRODUCER",
@@ -7311,25 +7303,13 @@ _BUILTIN_SLUG_TO_MODULE_ATTR: dict[str, tuple[str, str]] = {
         "app.utils.register_closest",
         "CLOSEST_RACES_PRODUCER",
     ),
-    "roundup-golden-globes-best-picture": (
-        "app.utils.awards_category_roundup",
-        "GOLDEN_GLOBES_BEST_PICTURE_PRODUCER",
-    ),
     "gta-vi-album-features": (
         "app.utils.sibling_family",
         "GTA_VI_ALBUM_FEATURES_PRODUCER",
     ),
-    "snow-first-flakes-2026": (
-        "app.utils.sibling_family",
-        "SNOW_FIRST_FLAKES_2026_PRODUCER",
-    ),
     "rt-scores-this-week": (
         "app.utils.sibling_family",
         "RT_SCORES_THIS_WEEK_PRODUCER",
-    ),
-    "who-announces-before-2027": (
-        "app.utils.sibling_family",
-        "WHO_ANNOUNCES_BEFORE_2027_PRODUCER",
     ),
     "alcaraz-sinner-two-majors-2027": (
         "app.utils.sibling_family",
@@ -7355,25 +7335,9 @@ _BUILTIN_SLUG_TO_MODULE_ATTR: dict[str, tuple[str, str]] = {
         "app.utils.field_leaders",
         "THIS_WEEKS_ECONOMIC_DATA_PRODUCER",
     ),
-    "for-scale-snow-in-dc": (
-        "app.utils.yardstick_pair",
-        "FOR_SCALE_SNOW_IN_DC_PRODUCER",
-    ),
-    "for-scale-snow-in-buffalo": (
-        "app.utils.yardstick_pair",
-        "FOR_SCALE_SNOW_IN_BUFFALO_PRODUCER",
-    ),
-    "for-scale-us-recession-2026": (
-        "app.utils.yardstick_pair",
-        "FOR_SCALE_US_RECESSION_2026_PRODUCER",
-    ),
     "celtics-next-3-games": (
         "app.utils.subject_sequence",
         "CELTICS_NEXT_3_GAMES_PRODUCER",
-    ),
-    "mlb-2026-alwc-bos-nyy": (
-        "app.utils.series_hub",
-        "MLB_2026_ALWC_BOS_NYY_PRODUCER",
     ),
     "biggest-movers-today": (
         "app.utils.biggest_movers",
@@ -7396,7 +7360,7 @@ def _yardstick_blocked_by_initializing_deadline_board() -> bool:
     sdb_mod = sys.modules.get("app.utils.same_deadline_board")
     return (
         sdb_mod is not None
-        and getattr(sdb_mod, "BY_DECEMBER_31_PRODUCER", None) is None
+        and getattr(sdb_mod, "build_same_deadline_board_producer", None) is None
     )
 
 

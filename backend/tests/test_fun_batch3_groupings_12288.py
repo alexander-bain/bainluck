@@ -15,7 +15,6 @@ import pytest
 from app.utils.container_machinery import (
     _compute_member_number_parity,
     build_container_machinery_producer,
-    discover_machinery_candidate_paths,
     load_machinery_definition,
     produce_container_machinery,
 )
@@ -25,6 +24,7 @@ from app.utils.roundup_containers import (
     compose_roundup_container,
     compose_roundup_feed_item,
 )
+from tests.finished_cards import machinery_paths_with_finished
 
 NOW = datetime(2026, 11, 21, 14, 45, tzinfo=timezone.utc)
 
@@ -87,7 +87,7 @@ def _sample_batch3_markets() -> list[dict]:
 def test_batch3_definitions_are_public_with_verified_pd_or_cc0_art_and_no_venue_names() -> None:
     import json
 
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     expected_counts = {
         "machinery-2026-summed-up": 9,
         "machinery-cast-delayed-cancelled": 9,
@@ -125,7 +125,7 @@ def test_batch3_definitions_are_public_with_verified_pd_or_cc0_art_and_no_venue_
 @pytest.mark.asyncio
 async def test_batch3_four_public_sets_build_with_parity_non_race_headlines_and_exclusions() -> None:
     db = {"events": [], "markets": _sample_batch3_markets(), "paired_sets": {}, "market_histories": {}}
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
 
     # 1. How 2026 gets summed up
     s1_def = load_machinery_definition(paths_by_slug["machinery-2026-summed-up"])
@@ -202,7 +202,7 @@ async def test_batch3_four_public_sets_build_with_parity_non_race_headlines_and_
 async def test_musk_set_every_row_has_explicit_with_phrase_keeping_proper_nouns_capitalized() -> None:
     from app.utils.discover_fun_tags import fun_market_headline_with_phrase
 
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     s4_def = load_machinery_definition(paths_by_slug["machinery-elon-musk-side-quests"])
     expected_with_phrases = {
         108218: "visiting Mars in his lifetime",

@@ -25,6 +25,7 @@ from app.utils.container_machinery import (
     serve_machinery_candidate_preview,
 )
 from tests.test_container_machinery_slice1_12288 import FIXED_NOW, _sample_snapshot
+from tests.finished_cards import machinery_paths_with_finished
 
 CORE_FOUR_SLUGS = [
     "machinery-nfl-week",
@@ -561,6 +562,7 @@ async def test_dated_candidate_past_window_says_dates_passed_not_error_15580(
 
     from app.utils import container_machinery as cm
 
+    monkeypatch.setattr(cm, "discover_machinery_candidate_paths", machinery_paths_with_finished)
     after_window_dt = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
     monkeypatch.setattr(cm.time, "time", lambda: after_window_dt.timestamp())
     monkeypatch.setattr(time, "time", lambda: after_window_dt.timestamp())

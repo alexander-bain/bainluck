@@ -32,13 +32,13 @@
     "card_image_author": "Rawpixel (CC0 public domain contributor)",
     "card_image_license": "CC0 1.0 Public Domain",
     "card_image_source_page": "https://www.rawpixel.com/image/5906428/ring-free-public-domain-cc0-photo",
-    "headline_predicate": "are the likeliest to get engaged before the year ends",
+    "headline_predicate": "are the likeliest to get engaged",
     "sections": [
       {
         "key": "engaged_couples",
         "title": "Couples to Watch",
         "item_noun": "couples",
-        "note": "Chance each couple is engaged by Dec 31, 2026.",
+        "note": "Chance each couple is engaged by the date its market ends.",
         "atom_query": {
           "kind": "markets",
           "title_all_tokens": [
@@ -71,6 +71,7 @@
           ],
           "shape": "binary",
           "order_by": "lead_prob_desc",
+          "one_row_per_group": true,
           "min_items": 3,
           "max_items": 20,
           "max_outcomes": 1,
@@ -78,6 +79,6 @@
         }
       }
     ],
-    "card_subtitle": "Ring shopping before New Year's Eve — famous couples fans keep watching."
+    "card_subtitle": "Ring shopping season for the famous couples fans keep watching."
   }
 }

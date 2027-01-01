@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from app.utils.container_presentation import normalize_container_asset_url
+from tests.finished_cards import FINISHED_CARDS_DIR
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SUBJECT_ART_PATH = REPO_ROOT / "backend" / "data" / "groupings" / "machinery_subject_art.json"
@@ -101,7 +102,7 @@ def test_every_candidate_cover_image_has_full_credit_and_credits_list_entry() ->
             f"{path.name} cover source_page blank in credits list"
         )
 
-    assert found_covers >= 37
+    assert found_covers >= 30
 
 
 def test_five_scoped_attribution_records_match_source_pages_and_cover() -> None:
@@ -131,7 +132,7 @@ def test_five_scoped_attribution_records_match_source_pages_and_cover() -> None:
     assert "finished map: bain luck" in wc_map["license"].lower()
 
     wc_candidate = json.loads(
-        (GROUPINGS_DIR / "candidates" / "machinery-white-christmas.json").read_text(encoding="utf-8")
+        (FINISHED_CARDS_DIR / "machinery-white-christmas.json").read_text(encoding="utf-8")
     )
     assert wc_candidate["rule"]["card_image_license"] == expected_licenses["public-white-christmas-map"]
     assert wc_candidate["rule"]["card_image_credit"] == wc_map["credit"]

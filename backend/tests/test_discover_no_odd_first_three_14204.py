@@ -812,6 +812,9 @@ async def test_get_feed_phone_query_prewarmed_page_base_new_guest_vs_follower_bo
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Change 1 + Done-when 3 on the prewarmed page-base path (no `mode`, `limit=50&offset=0&event_pct=0.15`)."""
+    # The follower half pins "the Odd deferral leaves this reader's order alone", so the
+    # later taste order is off here. It has its own tests.
+    monkeypatch.setenv("DISCOVER_TASTE_MIX_ENABLED", "0")
     monkeypatch.setattr(
         "app.routes.feed.apply_discover_display_chain",
         lambda items, **kw: (items, {"reviewed_filtered_count": 0}),

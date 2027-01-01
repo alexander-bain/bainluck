@@ -23,6 +23,7 @@ from app.utils.event_awards import (
     parse_awards_slug,
     prefer_grammy_nominee_fields,
 )
+from tests.finished_cards import machinery_paths_with_finished
 
 
 class TestParseAwardsSlug:
@@ -804,14 +805,13 @@ async def test_game_awards_lead_award_first_and_blends_both_venues_with_six_cate
     from app.utils.container_machinery import (
         _compute_member_number_parity,
         build_container_machinery_producer,
-        discover_machinery_candidate_paths,
         load_machinery_definition,
         produce_container_machinery,
     )
     from app.utils.discover_image_policy import sanitize_discover_feed_item
     from app.utils.roundup_containers import compose_roundup_container, compose_roundup_feed_item
 
-    paths = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths = {p.stem: p for p in machinery_paths_with_finished()}
     defn = load_machinery_definition(paths["machinery-game-awards-2026"])
     now = datetime(2026, 12, 9, 17, 5, tzinfo=timezone.utc)
 
@@ -872,7 +872,6 @@ async def test_game_awards_year_or_title_only_listing_does_not_join_ruling_048()
     from datetime import datetime, timezone
 
     from app.utils.container_machinery import (
-        discover_machinery_candidate_paths,
         load_machinery_definition,
         produce_container_machinery,
     )
@@ -916,7 +915,7 @@ async def test_game_awards_year_or_title_only_listing_does_not_join_ruling_048()
     assert resolve_awards_edition_listing(wrong_edition_lead, ceremony="game-awards", edition=2026) is None
     assert resolve_awards_edition_listing(made_up_cat, ceremony="game-awards", edition=2026) is None
 
-    paths = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths = {p.stem: p for p in machinery_paths_with_finished()}
     defn = load_machinery_definition(paths["machinery-game-awards-2026"])
     now = datetime(2026, 12, 9, 17, 5, tzinfo=timezone.utc)
 

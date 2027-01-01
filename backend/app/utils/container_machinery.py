@@ -45,6 +45,11 @@ from app.utils.draw_priced_winner import printable_away
 from app.utils.event_taxonomy import compute_event_tags
 from app.utils.graded_card import rendered_card_percents, rendered_duel_percents, rendered_percent
 from app.utils.graded_out_field_legs import TERMINAL_LOSER_CEILING
+from app.utils.grouped_card_deadlines import (
+    CardExpiryWarning,
+    card_expiry_warning,
+    keep_furthest_deadline_per_group,
+)
 from app.utils.lopsided_group_guard import ALL_CALL_217_TRAITS, repair_lopsided_group
 from app.utils.nfl_division_register import NFL_DIVISION_REGISTER, DivisionClub, DivisionPair
 from app.utils.resolution_authority import AUTHORITATIVE_SOURCES
@@ -1734,7 +1739,7 @@ def _clean_section_market_label(name: str) -> str:
             return role[0].upper() + role[1:]
 
     m = re.match(
-        r"^(?:will\s+)?(.+?)(?:\s*:\s*|\s+(?:get\s+|be\s+)?)engaged(?:\s+(?:in\s+\d{4}|this\s+year|before\s+\d{4}|by\s+end\s+of\s+\d{4}))?\??$",
+        r"^(?:will\s+)?(.+?)(?:\s*:\s*|\s+(?:get\s+|be\s+)?)engaged(?:\s+(?:in\s+\d{4}|this\s+year|before\s+\d{4}|by\s+end\s+of\s+\d{4}|by\s+[a-z]+\s+\d{1,2},?\s+\d{4}))?\??$",
         cleaned,
         re.IGNORECASE,
     )
@@ -1742,6 +1747,27 @@ def _clean_section_market_label(name: str) -> str:
         couple = re.sub(r"\s+and\s+", " & ", m.group(1).strip(), flags=re.IGNORECASE)
         if couple:
             return couple
+
+    m = re.match(
+        r"^where\s+will\s+(.+?['\u2019]s)\s+wedding\s+(?:occur|be|happen|take\s+place)\??$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m:
+        return f"{m.group(1)} wedding"
+
+    m = re.match(r"^(.+?)\s*:\s*marriage\s+date\??$", cleaned, re.IGNORECASE)
+    if m:
+        return f"{m.group(1)} marry"
+
+    # A row is a label, not an interrogative: "Will A and B divorce by ...?" reads "A and B divorce by ...".
+    m = re.match(
+        r"^will\s+(.+?\s+(?:divorce|split\s+up|break\s+up|get\s+(?:divorced|married)|marry)\b.*)$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m:
+        cleaned = m.group(1)
 
     # ── Sports / Awards / General cleanup ────────────────────────────────
     is_oscar_nom = bool(re.match(r"^oscar\s+nominees?:", cleaned, re.IGNORECASE))
@@ -1783,7 +1809,10 @@ def _clean_section_market_label(name: str) -> str:
     cleaned = re.sub(r"\?\s*\(\d{4}\)\s*$", "", cleaned)
     cleaned = re.sub(r"\s*\(\d{4}\)\s*$", "", cleaned)
     cleaned = re.sub(r"\s*\?\s*$", "", cleaned)
-    cleaned = re.sub(r"\s+2028$", "", cleaned)
+    # "... before 2028" is a deadline, not a trailing election year: dropping it leaves "before".
+    cleaned = re.sub(
+        r"(?<!\bbefore)(?<!\bby)(?<!\bin)(?<!\bof)(?<!\buntil)\s+2028$", "", cleaned, flags=re.IGNORECASE
+    )
     cleaned = re.sub(r"^(?:what\s+will\s+(?:the\s+)?|who\s+will\s+(?:be\s+|win\s+)?)", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s+winner$", " Winner", cleaned)
     cleaned = cleaned.strip()
@@ -2658,6 +2687,7 @@ def _hydrate_market_visual_item(
     content_kind: Optional[str] = None,
     use_fun_short_label: bool = False,
     fun_sub_tag: Optional[str] = None,
+    name_lead_answer: bool = False,
     sport_key: Optional[str] = None,
     allow_team_lookup: Optional[bool] = None,
     now_dt: Optional[datetime] = None,
@@ -3079,7 +3109,12 @@ def _hydrate_market_visual_item(
     # On single-number fun strips (`fun_sub_tag` + `max_outcomes == 1`), a
     # non-Yes/No ("when"/"which") market's row and headline must name its
     # leading answer cleanly alongside the number (Item 5 / #13224).
-    if use_fun_short_label and max_outcomes == 1 and not shape_is_yes and outcomes_out:
+    if (
+        (use_fun_short_label or name_lead_answer)
+        and max_outcomes == 1
+        and not shape_is_yes
+        and outcomes_out
+    ):
         lead_ans = str(outcomes_out[0].get("name") or "").strip()
         display_title, is_date_timing_row = _format_fun_lead_answer_label(
             display_title, lead_ans, fallback_base_title=plain_base_title
@@ -5768,6 +5803,20 @@ def _unify_grouping_diacritic_names(sections: Sequence[Mapping[str, Any]]) -> No
                         s["name"] = preferred_by_fold[fk]
 
 
+_card_expiry_warned_on: dict[tuple[str, str], date] = {}
+
+
+def _warn_before_card_runs_out(warning: Optional[CardExpiryWarning], now_dt: datetime) -> None:
+    """Log a card's week-ahead warning once a day per worker, not on every two-minute build."""
+    if warning is None:
+        return
+    key = (warning.slug, warning.section)
+    if _card_expiry_warned_on.get(key) == now_dt.date():
+        return
+    _card_expiry_warned_on[key] = now_dt.date()
+    logger.warning(warning.sentence())
+
+
 async def produce_container_machinery(
     db: Any,
     definition: Mapping[str, Any],
@@ -6441,6 +6490,10 @@ async def produce_container_machinery(
                 if (MEMBER_MARKET, int(m["id"])) not in seen_member_keys
                 and _market_matches_query(m, aq, now_dt=now_dt)
             ]
+        if aq.get("one_row_per_group"):
+            raw_section_markets = keep_furthest_deadline_per_group(
+                raw_section_markets, parse_date=_parse_iso_dt_utc
+            )
 
         matched = [
             _hydrate_market_visual_item(
@@ -6450,6 +6503,7 @@ async def produce_container_machinery(
                 content_kind=explicit_ck,
                 use_fun_short_label=use_fun_short,
                 fun_sub_tag=fun_sub_tag_val,
+                name_lead_answer=bool(aq.get("name_lead_answer")),
                 sport_key=_infer_sports_key_for_market(m, definition),
                 allow_team_lookup=_is_sports_context(m, definition),
                 now_dt=now_dt,
@@ -6460,6 +6514,19 @@ async def produce_container_machinery(
             for m in raw_section_markets
         ]
         matched = _filter_unseen_twins(_dedupe_twin_markets(matched))
+        deadline_by_id = {
+            int(m["id"]): _parse_iso_dt_utc(m.get("resolution_date")) for m in raw_section_markets
+        }
+        _warn_before_card_runs_out(
+            card_expiry_warning(
+                slug=str(definition.get("slug") or ""),
+                section=sec_key,
+                deadlines=[deadline_by_id.get(int(it["market_id"])) for it in matched],
+                needed=min_items,
+                now=now_dt,
+            ),
+            now_dt,
+        )
         order_by = str(aq.get("order_by") or "lead_prob_desc")
         if order_by == "closeness_to_50":
             matched.sort(key=lambda x: (x["closeness_to_50"], -x["lead_prob"]))

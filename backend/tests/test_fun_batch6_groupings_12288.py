@@ -19,7 +19,6 @@ from app.services.paired_metric_register import load_paired_metric_register
 from app.utils.container_machinery import (
     _compute_member_number_parity,
     build_container_machinery_producer,
-    discover_machinery_candidate_paths,
     load_machinery_definition,
     produce_container_machinery,
 )
@@ -30,6 +29,7 @@ from app.utils.discover_opening_mix import (
     classify_discover_opening_topic,
 )
 from app.utils.roundup_containers import compose_roundup_container, compose_roundup_feed_item
+from tests.finished_cards import machinery_paths_with_finished
 
 BATCH6_SLUGS: tuple[str, ...] = (
     "machinery-google-year-in-search-2026",
@@ -106,7 +106,7 @@ def _sample_batch6_markets(*, elon_prob: float = 0.35) -> list[dict]:
 
 
 def test_batch6_candidates_are_public_with_verified_art() -> None:
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     backend_art_text = _REGISTER_PATH.read_text(encoding="utf-8")
     verified_urls = {
         str(e.get("url") or "").strip()
@@ -134,7 +134,7 @@ def test_batch6_candidates_are_public_with_verified_art() -> None:
 async def test_batch6_builds_clean_headlines_google_card_split_and_no_elon_lead(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     markets = _sample_batch6_markets(elon_prob=0.35)
     paired_sets = load_paired_metric_register().get("sets") or {}
 
@@ -220,7 +220,7 @@ async def test_batch6_builds_clean_headlines_google_card_split_and_no_elon_lead(
 
 @pytest.mark.asyncio
 async def test_pop_culture_oddities_never_leads_with_elon_even_at_99_percent() -> None:
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     defn = load_machinery_definition(paths_by_slug["machinery-pop-culture-oddities"])
     markets = _sample_batch6_markets(elon_prob=0.99)
     res = await produce_container_machinery({"markets": markets, "teams": []}, defn, now=NOW)
@@ -232,7 +232,7 @@ async def test_pop_culture_oddities_never_leads_with_elon_even_at_99_percent() -
 
 @pytest.mark.asyncio
 async def test_pop_culture_oddities_rank_slot_formats_top_and_spots() -> None:
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     defn = load_machinery_definition(paths_by_slug["machinery-pop-culture-oddities"])
     markets = _sample_batch6_markets(elon_prob=0.35)
     for m in markets:
@@ -255,7 +255,7 @@ async def test_pop_culture_oddities_rank_slot_falls_back_to_plain_row_and_headli
     non_range_answer: str,
 ) -> None:
     """Non-'Rank N to M' outcomes fall back cleanly to the plain row and plain headline."""
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     defn = load_machinery_definition(paths_by_slug["machinery-pop-culture-oddities"])
     markets = _sample_batch6_markets(elon_prob=0.35)
     for m in markets:
