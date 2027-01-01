@@ -179,6 +179,16 @@ describe("worker fields that did not come", () => {
     expect(html).toContain("curling_cup");
   });
 
+  it("jobs that last ran yesterday: no green anywhere, and the same words everywhere", () => {
+    const idle = { task: "poll_curling", health: "no_data", successes_24h: 0, failures_24h: 0 };
+    const html = render({ data: { ...counted, worker: { ...healthy, tasks: [idle, { ...idle, task: "b" }] } } });
+    const [verdict, words] = section(html, "Are all workers healthy?");
+    expect(verdict).toBe("warning");
+    expect(words).toContain("No background job has run in the last day.");
+    expect(html.split("No background job has run in the last day.").length - 1).toBe(3); // tile, takeaways, section
+    expect(text(html)).not.toMatch(/on time|ran in the last day is healthy/);
+  });
+
   it("an unread job is marked so in the table, without invented counts", () => {
     const html = render({ data: { ...counted, worker: { ...late, tasks: [good, unread] } } });
     expect(text(html)).toMatch(/poll_curling NOT READ - - - - poll_darts OK 3 0 - -/);

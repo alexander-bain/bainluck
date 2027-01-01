@@ -126,14 +126,19 @@ export interface Workers {
   tasks: TaskMetric[];
   /** Said once, in words, when some record could not be read. */
   unread: string | null;
+  /** Said when every record was read and none shows a run in the last day. */
+  quiet: string | null;
 }
 
 export function readWorkers(worker: WorkerSection | null | undefined): Workers {
   const tasks = list(worker?.tasks);
   const unread = tasks.filter(isUnread).length;
+  const said = worker?.overall_health ?? "unknown";
+  // Rows are kept longer than the day they count, so rows alone are not healthy jobs.
+  const overall = said === "healthy" && tasks.length > 0 && !tasks.some((t) => t.health === "healthy") ? "no_data" : said;
   return {
     status: worker?.worker_status ?? null,
-    overall: worker?.overall_health ?? "unknown",
+    overall,
     checkedInSecondsAgo: number(worker?.heartbeat_age_seconds),
     critical: list(worker?.critical_tasks),
     degraded: list(worker?.degraded_tasks),
@@ -147,6 +152,12 @@ export function readWorkers(worker: WorkerSection | null | undefined): Workers {
         : unread > 1
           ? `The records for ${unread} jobs could not be read.`
           : null),
+    quiet:
+      overall !== "no_data"
+        ? null
+        : tasks.length > 0
+          ? "No background job has run in the last day."
+          : "No job has reported yet.",
   };
 }
 

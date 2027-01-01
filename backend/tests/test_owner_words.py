@@ -105,8 +105,44 @@ def test_times_in_a_row(count, said):
         ({"consecutive_failures": 1}, "has failed once"),
         # The latest run was cut off. One failure before it is not the news.
         (
-            {"consecutive_failures": 1, "incompletes_24h": 1},
+            {
+                "consecutive_failures": 1,
+                "incompletes_24h": 1,
+                "last_verdict": "partial",
+            },
             "stopped before it was done last time",
+        ),
+        (
+            {"consecutive_failures": 3, "last_verdict": "partial"},
+            "stopped before it was done last time, after failing 3 times",
+        ),
+        # The latest run failed. A cut-off run before it is not the news.
+        (
+            {"consecutive_failures": 1, "incompletes_24h": 4, "last_verdict": "failed"},
+            "has failed once",
+        ),
+        (
+            {
+                "consecutive_failures": 2,
+                "last_verdict": "thrown",
+                "last_incomplete_at": "2026-01-05T12:00:00+00:00",
+            },
+            "has failed 2 times since its last good run",
+        ),
+        # No verdict was saved, and the times still say which came last.
+        (
+            {
+                "consecutive_failures": 1,
+                "incompletes_24h": 1,
+                "last_failure_at": "2026-01-05T12:00:00+00:00",
+                "last_incomplete_at": "2026-01-05T11:00:00+00:00",
+            },
+            "has failed once",
+        ),
+        # Cut off often enough to be flagged, and the latest run was good.
+        (
+            {"incompletes_24h": 6, "last_verdict": "complete"},
+            "stopped before it was done 6 times in the last day",
         ),
         (
             {"consecutive_failures": 0, "incompletes_24h": 4},

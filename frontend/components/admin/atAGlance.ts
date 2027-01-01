@@ -85,18 +85,18 @@ export const WORKERS_DOWN = "The background workers are not answering, so prices
 export const CHECK_IN_UNREAD = "The workers' last check-in could not be read, so whether they are running is not known.";
 
 export function workersGlance(worker: WorkerSection | null | undefined): Glance {
-  const { status, overall, critical, degraded, criticalWords, degradedWords, unread } = readWorkers(worker);
+  const { status, overall, critical, degraded, criticalWords, degradedWords, unread, quiet } = readWorkers(worker);
   if (!status) return { tone: "wait", headline: "No reading", detail: "The workers were not reported." };
   if (workersDown(status)) return { tone: "bad", headline: "Not running", detail: WORKERS_DOWN };
   if (critical.length > 0) return { tone: "bad", headline: `${critical.length} failing`, detail: `${jobList(criticalWords, critical, 2)}.` };
   if (degraded.length > 0) return { tone: "warn", headline: `${degraded.length} struggling`, detail: `${jobList(degradedWords, degraded, 2)}.` };
   if (status === "error") return { tone: "wait", headline: "No reading", detail: CHECK_IN_UNREAD };
   if (unread) return { tone: "wait", headline: "No reading", detail: unread };
-  if (overall === "no_data") return { tone: "wait", headline: "No reading", detail: "No job has reported yet." };
+  if (quiet) return { tone: "wait", headline: "No reading", detail: quiet };
   if (overall !== "healthy") {
     return { tone: "warn", headline: "Needs a look", detail: `Reported as ${overall}.` };
   }
-  return { tone: "good", headline: "Running", detail: "Every job is reporting on time." };
+  return { tone: "good", headline: "Running", detail: "Every job that ran in the last day is healthy." };
 }
 
 export interface GameDayRow {

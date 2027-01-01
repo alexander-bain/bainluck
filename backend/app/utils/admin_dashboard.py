@@ -537,7 +537,8 @@ def build_worker_section(now: datetime) -> dict[str, Any]:
             else "unknown"
             if not_read or worker_status == "error"
             else "healthy"
-            if tasks
+            if any(t.get("health") == "healthy" for t in tasks)
+            # Records outlive the day they count. Rows alone don't show that a job ran.
             else "no_data"
         ),
         "critical_tasks": [t["task"] for t in critical_tasks],

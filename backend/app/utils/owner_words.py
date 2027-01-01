@@ -262,32 +262,75 @@ def unread(job: dict) -> bool:
     return job.get("status") == "error"
 
 
+def _last_run(job: dict) -> str | None:
+    """How the latest finished run ended: ``good``, ``failed``, ``partial`` or ``unknown``.
+
+    The counts can't say. Each lives for a day from its own first run, so a cut-off run from
+    yesterday is still counted while the run after it failed."""
+    verdict = job.get("last_verdict")
+    if verdict:
+        return {
+            "partial": "partial",
+            "unknown": "unknown",
+            "failed": "failed",
+            "thrown": "failed",
+        }.get(verdict, "good")
+    ended = {
+        "good": job.get("last_success_at"),
+        "failed": job.get("last_failure_at"),
+        "partial": job.get("last_incomplete_at"),
+    }
+    known = {how: at for how, at in ended.items() if at}
+    return max(known, key=lambda how: str(known[how])) if known else None
+
+
 def trouble_words(job: dict) -> str:
     """Why a ``get_task_metrics`` row is not healthy, to follow ``job_words``.
 
-    Only a job that failed is said to fail. ``degraded`` also covers runs that were cut
-    off or did part of their work, and those leave the failure count at zero.
+    It tells of the latest run, whatever came before it. Only a job that failed is said to
+    fail: ``degraded`` also covers runs that were cut off or did part of their work.
+
+    ==============================  ==================================================
+    the record                      the words
+    ==============================  ==================================================
+    started, and nothing ended      started N times in the last day and never finished
+    failed last, 2 or more          has failed N times in a row (or "since its last good
+                                    run", when a run in between was cut off)
+    failed last, once               has failed once
+    cut off last                    stopped before it was done last time, or N times in
+                                    the last day, and "after failing N times"
+    no proof of work last           ran last time without showing that its work was done
+    good last, and still flagged    stopped before it was done N times in the last day
+    ==============================  ==================================================
     """
     failed = _whole(job.get("consecutive_failures"))
-    if failed > 1:
-        return times_in_a_row(failed)
     cut_off = _whole(job.get("incompletes_24h"))
-    finished = _whole(job.get("successes_24h")) + _whole(job.get("failures_24h"))
+    ended = _whole(job.get("successes_24h")) + _whole(job.get("failures_24h")) + cut_off
     started = _whole(job.get("starts_24h"))
-    if job.get("health") == "critical" and started and not (finished or cut_off):
+    last = _last_run(job)
+    if job.get("health") == "critical" and started and not ended:
         return (
             "started once in the last day and never finished"
             if started == 1
             else f"started {started} times in the last day and never finished"
         )
-    if cut_off > 1:
-        return f"stopped before it was done {cut_off} times in the last day"
-    if cut_off or job.get("last_verdict") == "partial":
-        return "stopped before it was done last time"
-    if job.get("last_verdict") == "unknown":
-        return "ran last time without showing that its work was done"
-    if failed:
+    if last is None:  # a record with counts and nothing else
+        last = "failed" if failed else "partial" if cut_off else None
+    if last == "failed":
+        between = str(job.get("last_incomplete_at") or "") > str(
+            job.get("last_success_at") or ""
+        )
+        if failed > 1 and between:
+            return f"has failed {failed} times since its last good run"
         return times_in_a_row(failed)
+    after = f", after failing {failed} times" if failed > 1 else ""
+    if last == "unknown":
+        return f"ran last time without showing that its work was done{after}"
+    if last == "partial" or cut_off:
+        often = f"{cut_off} times in the last day" if cut_off > 1 else "last time"
+        if last == "good" and cut_off == 1:
+            often = "once in the last day"
+        return f"stopped before it was done {often}{after}"
     return "keeps failing" if job.get("health") == "critical" else "needs a look"
 
 

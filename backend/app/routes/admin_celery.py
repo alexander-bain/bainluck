@@ -146,8 +146,8 @@ async def celery_dashboard(
         overall = "degraded"
     elif worker_status == "error" or any(t.get("status") == "error" for t in tasks):
         overall = "unknown"  # a record nobody could read cannot say "healthy"
-    elif not tasks:
-        overall = "no_data"
+    elif not any(t.get("health") == "healthy" for t in tasks):
+        overall = "no_data"  # no job has run in the last day, whatever older records say
     else:
         overall = "healthy"
 

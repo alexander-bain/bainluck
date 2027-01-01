@@ -153,6 +153,10 @@ describe("the other three", () => {
     ],
     // A server that does not count them yet, and called this healthy.
     ["a row with no health", { worker_status: "healthy", overall_health: "healthy", tasks: [{ status: "error" }] }, "wait", "No reading"],
+    // Kept from yesterday. Nothing ran today, whatever the server calls it.
+    ["old rows only", { worker_status: "healthy", overall_health: "no_data", tasks: [{ task: "a", health: "no_data" }] }, "wait", "No reading"],
+    ["old rows only, from a server that said healthy", { worker_status: "healthy", overall_health: "healthy", tasks: [{ task: "a", health: "no_data" }] }, "wait", "No reading"],
+    ["old rows and one job that ran", { worker_status: "healthy", overall_health: "healthy", tasks: [{ task: "a", health: "no_data" }, { task: "b", health: "healthy" }] }, "good", "Running"],
     ["no job has reported", { worker_status: "healthy", overall_health: "no_data", tasks: [] }, "wait", "No reading"],
   ])("workers: %s", (_name, worker, tone, headline) => {
     const glance = workersGlance(worker);

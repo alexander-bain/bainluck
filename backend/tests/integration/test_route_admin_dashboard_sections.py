@@ -20,6 +20,7 @@ GOOD = {"task": "poll_kalshi", "health": "healthy"}
 BAD = {"task": "poll_odds", "health": "critical", "consecutive_failures": "4"}
 SHAKY = {"task": "poll_odds", "health": "degraded", "incompletes_24h": 2}
 UNREAD = {"task": "poll_polymarket", "status": "error", "error": "refused"}
+IDLE = {"task": "poll_futures", "health": "no_data"}
 LISTING = {"status": "error", "error": "refused"}
 
 
@@ -42,6 +43,10 @@ STATES = [
     (30, [GOOD, SHAKY], "degraded"),
     (30, [GOOD, BAD], "critical"),
     (30, [], "no_data"),
+    (30, [IDLE, {**IDLE, "task": "b"}], "no_data"),
+    (30, [IDLE, {**IDLE, "health": "retired"}], "no_data"),
+    (30, [IDLE, GOOD], "healthy"),
+    (30, [IDLE, UNREAD], "unknown"),
     (30, [GOOD, UNREAD], "unknown"),
     (30, [LISTING], "unknown"),
     (30, [BAD, UNREAD], "critical"),

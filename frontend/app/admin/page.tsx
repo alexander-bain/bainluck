@@ -414,8 +414,8 @@ function KeyTakeaways({
   } else if (workers.status !== "healthy") {
     items.push({ icon: "!", text: CHECK_IN_UNREAD, severity: "warn" });
   }
-  if (workers.unread) {
-    items.push({ icon: "!", text: workers.unread, severity: "warn" });
+  for (const missing of [workers.unread, workers.quiet]) {
+    if (missing) items.push({ icon: "!", text: missing, severity: "warn" });
   }
 
   // Source coverage gaps for major sports
@@ -1696,6 +1696,7 @@ export default function AdminDashboard() {
               workersDown(workers.status) ? "Not answering." : null,
               `${workers.critical.length} failing · ${workers.degraded.length} struggling.`,
               workers.unread,
+              workers.quiet,
             ].filter(Boolean).join(" ")}
             ideal="All essential tasks running successfully every cycle."
             action={workers.critical.length > 0
