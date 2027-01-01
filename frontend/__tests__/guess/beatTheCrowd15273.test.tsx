@@ -248,7 +248,7 @@ describe("#15273: the crowd is the rival after card 10", () => {
     await click("next-button");
 
     await reopen(address);
-    await click("carry-on");
+    expect(find("carry-on")).toBeNull();
     expect(text("prompt")).toBe(PACK.cards[6].prompt);
     for (let i = 6; i < 10; i++) {
       await click("tap-0");
