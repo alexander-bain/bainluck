@@ -338,6 +338,40 @@ def test_every_scheduled_day_keeps_the_rules():
     assert day_rule_faults(days["2026-12-03"]) and day_rule_faults(days["2026-11-28"])
 
 
+# "with five games left", "the year has about a month left": true on one day only.
+_COUNTDOWN = re.compile(
+    r"\b(?:days?|weeks?|months?|games?)\s+(?:left|remaining|to go)\b", re.IGNORECASE
+)
+
+
+def _countdowns(text: str) -> list[str]:
+    """Sentences that say how much time is left without the date they were true on."""
+    return [
+        line
+        for line in re.split(r"(?<=[.!?])\s+", text)
+        if _COUNTDOWN.search(line) and not re.search(r"\bas of\b", line, re.IGNORECASE)
+    ]
+
+
+def test_a_stored_card_never_counts_down_the_days():
+    """A stored card is dealt again weeks later, in the Daily and in Rodeo (#15273)."""
+    stale = [
+        (key, card["id"], line)
+        for key, entry in sorted(load_daily_schedule()["days"].items())
+        for bucket in ("step_cards", "spares")
+        for cards in (entry.get(bucket) or {}).values()
+        for card in cards
+        for line in _countdowns(str(card.get("context") or ""))
+    ]
+    assert not stale, f"Stored cards that are wrong on any later day: {stale}"
+    # The check has teeth, and a dated count is fine.
+    assert _countdowns("It snowed in May. The year has about a month left.") == [
+        "The year has about a month left."
+    ]
+    assert _countdowns("The team is 11-1 with five games left.")
+    assert not _countdowns("He had 1,377 yards, as of December 7, with five games left.")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["schedule", "written_draft", "stock_bank"])
 async def test_the_evening_check_counts_the_set_that_will_be_served(

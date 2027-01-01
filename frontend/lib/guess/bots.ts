@@ -7,7 +7,8 @@
  *
  * A signed-in player's record against them comes with their other stats. A browser where one was asked
  * for or shown gets the bots' scores every day from then on, whatever version or link it opens with.
- * That is one mark in this browser and is never sent.
+ * That is one mark in this browser and is never sent. Another holds the last day whose results showed
+ * the bots, so that a finished game reopened in a new tab, which has no version, still shows them.
  */
 
 import { API_URL } from "../api";
@@ -63,6 +64,24 @@ export function keepBotsRecord(): void {
 export function keepsBotsRecord(): boolean {
   try {
     return typeof window !== "undefined" && window.localStorage.getItem(BOTS_RECORD_STORE) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export const BOTS_MET_STORE = "bl_guess_bots_met";
+
+export function keepBotsMet(day: string): void {
+  try {
+    window.localStorage.setItem(BOTS_MET_STORE, day);
+  } catch {
+    // Storage is blocked: only this tab shows them.
+  }
+}
+
+export function metBotsOn(day: string): boolean {
+  try {
+    return typeof window !== "undefined" && window.localStorage.getItem(BOTS_MET_STORE) === day;
   } catch {
     return false;
   }

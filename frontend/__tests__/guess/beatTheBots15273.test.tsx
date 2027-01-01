@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 
 import { BotsResult } from "@/app/guess/BotsResult";
 import * as guessAnalytics from "@/lib/guess/analytics";
-import { botsHeadline, botsRecordLine, keepsBotsRecord, loadBots, type BotGame } from "@/lib/guess/bots";
+import { botsHeadline, botsRecordLine, keepBotsMet, keepsBotsRecord, loadBots, metBotsOn, type BotGame } from "@/lib/guess/bots";
 import { fullGuess, packMax } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import type { GamePack } from "@/lib/guess/types";
@@ -85,6 +85,14 @@ describe("#15273: the AI bots are the rivals after card 15", () => {
     expect(find("bots-reasons")?.textContent).toContain("Reason 15.");
     await act(async () => find("bots-open-astra")?.click());
     expect(find("bots-reasons")).toBeNull();
+  });
+
+  test("bots shown in one day's results are kept for that day alone", () => {
+    expect(metBotsOn(PACK.id)).toBe(false);
+    keepBotsMet(PACK.id);
+    expect(metBotsOn(PACK.id)).toBe(true);
+    expect(metBotsOn("2025-11-19")).toBe(false);
+    expect(keepsBotsRecord()).toBe(false);
   });
 
   test("someone signed out is offered a record, and a sign-in starts from it", async () => {

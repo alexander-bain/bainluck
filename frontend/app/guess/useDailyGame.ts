@@ -10,10 +10,9 @@ import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
 import { dailyFunnelStepCounted, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { isMetaAdVisit } from "@/lib/metaAdVisit";
-import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
 import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
 import { forgetAdPick, keepAdPickWithGame } from "@/lib/guess/adPick";
-import { keepsBotsRecord, loadBots, type BotGame } from "@/lib/guess/bots";
+import { keepBotsMet, keepsBotsRecord, loadBots, metBotsOn, type BotGame } from "@/lib/guess/bots";
 import { addToCrowd, loadCrowd, rightOfFirstTen, type Crowd } from "@/lib/guess/crowd";
 import {
   AFTER_FIVE_TEST,
@@ -1727,7 +1726,9 @@ export function useDailyGame({
   const wantsCrowd = hasRivals && adScoreAfterFive;
   // Someone who keeps a record against the bots has them in the results every day, whatever the version.
   const keepsRecord = useMemo(() => isToday && !isLegacyPack && keepsBotsRecord(), [isToday, isLegacyPack]);
-  const wantsBots = hasRivals || (keepsRecord && game.here.length === 1 && game.phase === "results");
+  // Someone whose results showed them today keeps them in a new tab, where no version is drawn.
+  const metBots = useMemo(() => isToday && !isLegacyPack && metBotsOn(pack.id), [isToday, isLegacyPack, pack.id]);
+  const wantsBots = hasRivals || ((keepsRecord || metBots) && game.here.length === 1 && game.phase === "results");
   const [loadedCrowd, setLoadedCrowd] = useState<{ day: string; crowd: Crowd | null } | null>(null);
   const crowd = wantsCrowd && loadedCrowd?.day === pack.id ? loadedCrowd.crowd : null;
   const [loadedBots, setLoadedBots] = useState<{ pack: GamePack; bots: BotGame[] } | null>(null);
@@ -1752,6 +1753,10 @@ export function useDailyGame({
       current = false;
     };
   }, [wantsBots, pack]);
+  const showsBots = game.phase === "results" && bots.length > 0;
+  useEffect(() => {
+    if (showsBots) keepBotsMet(pack.id);
+  }, [showsBots, pack.id]);
   // From then on, today counts for the streak of whoever is signed in, now or later on (570: A).
   // All fifteen are saved as a finished game instead.
   const adFiveCardsDone =
@@ -2636,9 +2641,6 @@ export function useDailyGame({
         recordFunnelStep("G", "easy_finished", { flushImmediately: true });
       }
       if (adFiveCards && isToday) {
-        // The invitation is on the score's own screen. Someone who gets the bar may never open that,
-        // so they stay out of its count.
-        if (!adScoreInBar) drawVersion(INVITE_TEST, INVITE_VERSIONS, pack.id);
         recordDailyFunnelStep("five_card_result", { roundKey: pack.id });
       }
       if (game.index + 1 >= total) {
