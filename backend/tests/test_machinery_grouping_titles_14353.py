@@ -28,6 +28,7 @@ from app.utils.container_machinery import (
     produce_container_machinery,
 )
 from app.utils.machinery_batch_gate import check_machinery_wording
+from tests.finished_cards import FINISHED_CARDS_DIR
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,9 +36,9 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2025, 6, 15, 20, 0, tzinfo=timezone.utc)
 
 
-def test_all_55_candidate_definitions_follow_title_and_subtitle_rules() -> None:
+def test_all_candidate_definitions_follow_title_and_subtitle_rules() -> None:
     paths = sorted(discover_machinery_candidate_paths())
-    assert len(paths) == 55
+    assert len(paths) == 46
 
     for path in paths:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -124,7 +125,7 @@ async def test_produce_container_machinery_emits_rule4_subtitle_and_rejects_perc
     from tests.test_fun_batch1_groupings_13097 import _sample_markets
 
     defn = load_machinery_definition(
-        BACKEND_ROOT / "data" / "groupings" / "candidates" / "machinery-white-christmas.json"
+        FINISHED_CARDS_DIR / "machinery-white-christmas.json"
     )
     db: dict[str, Any] = {
         "events": [],

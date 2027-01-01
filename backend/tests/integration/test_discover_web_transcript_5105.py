@@ -324,6 +324,13 @@ def _render(scenarios: dict) -> str:
     return json.dumps(doc, indent=2, sort_keys=True) + "\n"
 
 
+@pytest.fixture(autouse=True)
+def _before_the_taste_order(monkeypatch):
+    """These sequences are about the opening rules and the edition pin: the decks go in
+    in a stated order. The taste order is tested in `test_discover_taste_mix.py`."""
+    monkeypatch.setenv("DISCOVER_TASTE_MIX_ENABLED", "0")
+
+
 @pytest.mark.parametrize("name", list(SCENARIOS))
 async def test_each_sequence_is_served_as_the_page_expects(client, monkeypatch, seated, name):
     """Every sequence runs on its own fresh harness and its server-side facts

@@ -24,6 +24,11 @@ from app.utils.sibling_family_exam import (
     score_sibling_family_exam,
     wilson95_interval,
 )
+from tests.finished_cards import (
+    FINISHED_CARDS_DIR,
+    LIGA_RELEGATION_2026_PRODUCER,
+    LIGA_RELEGATION_2026_SLUG,
+)
 
 
 def _graded_dataset(
@@ -533,7 +538,7 @@ class TestEveryGatePassOrFail:
 
         containers_dir = Path(__file__).resolve().parents[1] / "data" / "containers"
         liga_defn = load_roundup_definition(
-            containers_dir / "liga-profesional-relegation-2026.json"
+            FINISHED_CARDS_DIR / "liga-profesional-relegation-2026.json"
         )
         nhl_playoffs_defn = load_roundup_definition(
             containers_dir / "nhl-playoffs-2026-27.json"
@@ -1009,14 +1014,18 @@ class TestEveryGatePassOrFail:
         )
 
     def test_decision_123a_at_most_two_sibling_family_in_first_20_and_no_adjacent_grouped_cards(
-        self,
+        self, monkeypatch
     ) -> None:
         from app.utils.roundup_containers import (
+            ROUNDUP_PRODUCERS,
             _is_roundup_bundle_card,
             _is_sibling_family_bundle,
             insert_roundup_feed_items,
         )
 
+        monkeypatch.setitem(
+            ROUNDUP_PRODUCERS, LIGA_RELEGATION_2026_SLUG, LIGA_RELEGATION_2026_PRODUCER
+        )
         # Build a 25-card Discover deck of ordinary futures/event cards.
         base_deck = [
             {

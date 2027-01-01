@@ -130,6 +130,15 @@ def _base_rank_value(candidate: dict[str, Any]) -> float:
     return 0.0
 
 
+def discover_base_score(candidate: dict[str, Any]) -> float:
+    """Discover's own score for a card, from 0 to 1, read and never changed.
+
+    ``discover_taste_mix`` orders page one on this plus its own signals. The Discover
+    branch of ``score_candidate_for_surface`` stays frozen.
+    """
+    return max(0.0, min(1.0, _base_rank_value(candidate) / 100.0))
+
+
 def _candidate_team_ids(candidate: dict[str, Any]) -> set[int]:
     ids: set[int] = set()
     data = candidate.get("data")

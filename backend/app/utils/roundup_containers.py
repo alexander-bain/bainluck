@@ -43,6 +43,13 @@ from app.utils.container_presentation import (
     market_destination,
     normalize_container_web_href,
 )
+from app.utils.discover_card_topics import (
+    ROUNDUP_PRODUCERS,
+    _CLIENT_SPORT_CATEGORIES,
+    _is_grouped_feed_card,
+    _is_roundup_bundle_card,
+    _roundup_item_slug,
+)
 
 __all__ = [
     "CLOSED_GROUPING_RELATIONS",
@@ -4362,15 +4369,6 @@ def _roundup_covered_market_ids(roundup_item: Mapping[str, Any]) -> set[int]:
     return covered
 
 
-def _is_roundup_bundle_card(card: Any) -> bool:
-    if type(card) is not dict and not isinstance(card, Mapping):
-        return False
-    if card.get("type") != "bundle":
-        return False
-    data = card.get("data")
-    return (type(data) is dict or isinstance(data, Mapping)) and data.get("kind") == "roundup"
-
-
 def _opening_eligible_floor_index(
     items: Sequence[dict[str, Any]],
     seat_floor: int,
@@ -4751,34 +4749,6 @@ def _is_near_identical_sibling_family(
 
 MAX_SIBLING_FAMILY_IN_TOP_20 = 2
 
-_CLIENT_SPORT_CATEGORIES: frozenset[str] = frozenset(
-    {
-        "basketball",
-        "football",
-        "baseball",
-        "hockey",
-        "soccer",
-        "golf",
-        "mma",
-        "boxing",
-        "tennis",
-        "cricket",
-        "motorsports",
-        "americanfootball",
-        "icehockey",
-        "cycling",
-    }
-)
-
-
-def _is_grouped_feed_card(item: Any) -> bool:
-    """Return True when ``item`` is any grouped feed card (bundle, collection, or round-up)."""
-    if type(item) is not dict and not isinstance(item, Mapping):
-        return False
-    if item.get("type") in ("bundle", "collection"):
-        return True
-    return _is_roundup_bundle_card(item)
-
 
 #: The website files a concept card (a fight night, a race weekend) under its
 #: sport: ``conceptDomainToCategory`` in frontend/lib/discoverInteractions.ts.
@@ -5000,21 +4970,6 @@ def _find_non_adjacent_roundup_seat(
         if not any(_spaced_tags_have_adjacent_roundup(deck[:end]) for end in later):
             return pos
     return first_on_its_page if first_on_its_page is not None else first_raw_non_adjacent
-
-
-def _roundup_item_slug(item: Mapping[str, Any]) -> str:
-    data = item.get("data")
-    if not isinstance(data, Mapping):
-        return ""
-    cref = data.get("collection_ref")
-    if isinstance(cref, Mapping):
-        slug = str(cref.get("slug") or "").strip()
-        if slug:
-            return slug
-    raw_id = str(data.get("id") or "").strip()
-    if raw_id.startswith("roundup:"):
-        return raw_id.removeprefix("roundup:")
-    return raw_id
 
 
 def _is_machinery_roundup_item(item: Mapping[str, Any]) -> bool:
@@ -6515,6 +6470,13 @@ def render_machinery_prewarm_bundle(
         spliced_items,
         page_window=DISCOVER_COMPOSITION_WINDOW,
     )
+    # The groups push cards from the saved page's first ten into seats 11 to 20, so the
+    # politics limit there is applied again to the page this build will serve.
+    from app.utils.discover_taste_mix import apply_discover_taste_mix
+
+    spliced_items, _ = apply_discover_taste_mix(
+        spliced_items, now=now_dt, defer_odd_from_first_three=True
+    )
     for item in spliced_items:
         _publish_feed_item(item)
 
@@ -6953,9 +6915,6 @@ def _splice_machinery_in_place(
     return _prune_bundles_below_roundups(result, accepted_ids)
 
 
-ROUNDUP_PRODUCERS: dict[str, RoundupProducer] = {}
-
-
 def register_roundup_producer(producer: RoundupProducer) -> RoundupProducer:
     """Register a ``RoundupProducer`` by its slug."""
     ROUNDUP_PRODUCERS[producer.slug] = producer
@@ -7295,14 +7254,6 @@ _BUILTIN_SLUG_TO_MODULE_ATTR: dict[str, tuple[str, str]] = {
         "app.utils.field_band",
         "CFP_PICTURE_PRODUCER",
     ),
-    "by-november-30": (
-        "app.utils.same_deadline_board",
-        "BY_NOVEMBER_30_PRODUCER",
-    ),
-    "by-december-31": (
-        "app.utils.same_deadline_board",
-        "BY_DECEMBER_31_PRODUCER",
-    ),
     "roundup-closest-games-tonight": (
         "app.utils.window_events_closest",
         "CLOSEST_GAMES_TONIGHT_PRODUCER",
@@ -7311,25 +7262,13 @@ _BUILTIN_SLUG_TO_MODULE_ATTR: dict[str, tuple[str, str]] = {
         "app.utils.register_closest",
         "CLOSEST_RACES_PRODUCER",
     ),
-    "roundup-golden-globes-best-picture": (
-        "app.utils.awards_category_roundup",
-        "GOLDEN_GLOBES_BEST_PICTURE_PRODUCER",
-    ),
     "gta-vi-album-features": (
         "app.utils.sibling_family",
         "GTA_VI_ALBUM_FEATURES_PRODUCER",
     ),
-    "snow-first-flakes-2026": (
-        "app.utils.sibling_family",
-        "SNOW_FIRST_FLAKES_2026_PRODUCER",
-    ),
     "rt-scores-this-week": (
         "app.utils.sibling_family",
         "RT_SCORES_THIS_WEEK_PRODUCER",
-    ),
-    "who-announces-before-2027": (
-        "app.utils.sibling_family",
-        "WHO_ANNOUNCES_BEFORE_2027_PRODUCER",
     ),
     "alcaraz-sinner-two-majors-2027": (
         "app.utils.sibling_family",
@@ -7355,25 +7294,9 @@ _BUILTIN_SLUG_TO_MODULE_ATTR: dict[str, tuple[str, str]] = {
         "app.utils.field_leaders",
         "THIS_WEEKS_ECONOMIC_DATA_PRODUCER",
     ),
-    "for-scale-snow-in-dc": (
-        "app.utils.yardstick_pair",
-        "FOR_SCALE_SNOW_IN_DC_PRODUCER",
-    ),
-    "for-scale-snow-in-buffalo": (
-        "app.utils.yardstick_pair",
-        "FOR_SCALE_SNOW_IN_BUFFALO_PRODUCER",
-    ),
-    "for-scale-us-recession-2026": (
-        "app.utils.yardstick_pair",
-        "FOR_SCALE_US_RECESSION_2026_PRODUCER",
-    ),
     "celtics-next-3-games": (
         "app.utils.subject_sequence",
         "CELTICS_NEXT_3_GAMES_PRODUCER",
-    ),
-    "mlb-2026-alwc-bos-nyy": (
-        "app.utils.series_hub",
-        "MLB_2026_ALWC_BOS_NYY_PRODUCER",
     ),
     "biggest-movers-today": (
         "app.utils.biggest_movers",
@@ -7396,7 +7319,7 @@ def _yardstick_blocked_by_initializing_deadline_board() -> bool:
     sdb_mod = sys.modules.get("app.utils.same_deadline_board")
     return (
         sdb_mod is not None
-        and getattr(sdb_mod, "BY_DECEMBER_31_PRODUCER", None) is None
+        and getattr(sdb_mod, "build_same_deadline_board_producer", None) is None
     )
 
 

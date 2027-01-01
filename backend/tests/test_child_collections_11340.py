@@ -20,6 +20,12 @@ from app.utils.roundup_containers import (
     load_roundup_definition,
     roundup_container_id,
 )
+from tests.finished_cards import (
+    BY_DECEMBER_31_DEFINITION_PATH,
+    BY_DECEMBER_31_PRODUCER,
+    BY_NOVEMBER_30_DEFINITION_PATH,
+    BY_NOVEMBER_30_PRODUCER,
+)
 
 FIXED_NOW = datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc)
 
@@ -131,14 +137,16 @@ async def test_live_published_parent_child_pairs_and_serve_roundup_withholding(
     now = FIXED_NOW
     assert now.year == 2026
 
-    dec_defn = load_roundup_definition(CONTAINERS_DATA_DIR / "by-december-31.json")
-    nov_defn = load_roundup_definition(CONTAINERS_DATA_DIR / "by-november-30.json")
+    dec_defn = load_roundup_definition(BY_DECEMBER_31_DEFINITION_PATH)
+    nov_defn = load_roundup_definition(BY_NOVEMBER_30_DEFINITION_PATH)
     assert [c["slug"] for c in dec_defn["children"]] == ["by-november-30"]
     assert nov_defn["parent_slug"] == "by-december-31"
     assert nov_defn["parent_name"] == "By December 31"
 
     dec_producer = build_roundup_producer_from_definition(dec_defn)
     nov_producer = build_roundup_producer_from_definition(nov_defn)
+    monkeypatch.setitem(rc.ROUNDUP_PRODUCERS, "by-december-31", dec_producer)
+    monkeypatch.setitem(rc.ROUNDUP_PRODUCERS, "by-november-30", nov_producer)
     dec_payload = compose_roundup_container(
         dec_producer,
         RoundupMembers(members=_open_race_section(3)[0]["members"]),
@@ -238,13 +246,11 @@ async def test_live_published_parent_child_pairs_and_serve_roundup_withholding(
 def test_registered_builtin_producers_carry_parent_and_children_metadata() -> None:
     from app.utils.roundup_containers import ROUNDUP_PRODUCERS
 
-    dec_prod = ROUNDUP_PRODUCERS["by-december-31"]
-    nov_prod = ROUNDUP_PRODUCERS["by-november-30"]
     races_prod = ROUNDUP_PRODUCERS["roundup-closest-races"]
 
-    assert [c["slug"] for c in dec_prod.children] == ["by-november-30"]
-    assert nov_prod.parent_slug == "by-december-31"
-    assert nov_prod.parent_name == "By December 31"
+    assert [c["slug"] for c in BY_DECEMBER_31_PRODUCER.children] == ["by-november-30"]
+    assert BY_NOVEMBER_30_PRODUCER.parent_slug == "by-december-31"
+    assert BY_NOVEMBER_30_PRODUCER.parent_name == "By December 31"
     assert races_prod.parent_slug == "midterms-2026"
     assert races_prod.parent_name == "Midterms 2026"
 

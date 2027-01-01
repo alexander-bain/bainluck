@@ -16,7 +16,6 @@ import pytest
 from app.utils.container_machinery import (
     _compute_member_number_parity,
     build_container_machinery_producer,
-    discover_machinery_candidate_paths,
     load_machinery_definition,
     produce_container_machinery,
 )
@@ -26,6 +25,7 @@ from app.utils.roundup_containers import (
     compose_roundup_container,
     compose_roundup_feed_item,
 )
+from tests.finished_cards import machinery_paths_with_finished
 
 NOW = datetime(2026, 11, 21, 18, 0, tzinfo=timezone.utc)
 
@@ -103,7 +103,7 @@ def _sample_batch4_markets() -> list[dict]:
 
 
 def test_batch4_definitions_are_preview_non_politics_with_verified_pd_or_cc0_art() -> None:
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     register_doc = json.loads(_REGISTER_PATH.read_text(encoding="utf-8"))
     verified_urls = {
         str(entry.get("url") or "").strip()
@@ -158,7 +158,7 @@ def test_batch4_definitions_are_preview_non_politics_with_verified_pd_or_cc0_art
 @pytest.mark.asyncio
 async def test_batch4_four_preview_sets_build_with_plain_speech_headlines_and_parity() -> None:
     db = {"events": [], "markets": _sample_batch4_markets(), "paired_sets": {}, "market_histories": {}}
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
 
     expected_titles = {
         "machinery-game-awards-2026": "Game Awards 2026",
@@ -201,7 +201,7 @@ async def test_batch4_four_preview_sets_build_with_plain_speech_headlines_and_pa
 
 @pytest.mark.asyncio
 async def test_championships_barcelona_row_3_keeps_all_three_row_pictures() -> None:
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     defn = load_machinery_definition(paths_by_slug["machinery-big-championships-2027"])
     markets = _sample_batch4_markets()
     for m in markets:
@@ -220,7 +220,7 @@ async def test_championships_barcelona_row_3_keeps_all_three_row_pictures() -> N
 @pytest.mark.asyncio
 async def test_benchmark_strip_drops_partial_row_art_instead_of_leaving_empty_slot() -> None:
     """Decision 387:A (#13605): verified sibling rows keep pictures while missing row falls back to monogram."""
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     defn = load_machinery_definition(paths_by_slug["machinery-big-championships-2027"])
     markets = _sample_batch4_markets()
     for m in markets:

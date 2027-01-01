@@ -25,13 +25,15 @@ from app.utils.sibling_family import (
     GTA_VI_ALBUM_FEATURES_SLUG,
     MEMBERSHIP_SIBLING_FAMILY,
     PRODUCER_KIND_SIBLING_FAMILY,
-    SNOW_FIRST_FLAKES_2026_DEFINITION,
-    SNOW_FIRST_FLAKES_2026_PRODUCER,
-    SNOW_FIRST_FLAKES_2026_SLUG,
     detect_sibling_template_pair,
     fold_template_key,
     gta_vi_album_features,
     select_sibling_family,
+)
+from tests.finished_cards import (
+    SNOW_FIRST_FLAKES_2026_DEFINITION,
+    SNOW_FIRST_FLAKES_2026_PRODUCER,
+    SNOW_FIRST_FLAKES_2026_SLUG,
     snow_first_flakes_2026,
 )
 
@@ -666,7 +668,7 @@ class TestLiveDefinitionsAndDecisionA:
         # ``evaluate_roundup_producer`` threads the clock through to
         # ``produce_sibling_family`` -> ``select_sibling_family`` (#12374).
         reset_roundup_cache_for_tests()
-        assert SNOW_FIRST_FLAKES_2026_SLUG in ROUNDUP_PRODUCERS
+        assert SNOW_FIRST_FLAKES_2026_SLUG not in ROUNDUP_PRODUCERS
         assert GTA_VI_ALBUM_FEATURES_SLUG in ROUNDUP_PRODUCERS
         assert SNOW_FIRST_FLAKES_2026_DEFINITION["membership"] == MEMBERSHIP_SIBLING_FAMILY
         assert GTA_VI_ALBUM_FEATURES_DEFINITION["membership"] == MEMBERSHIP_SIBLING_FAMILY

@@ -8,12 +8,12 @@ import pytest
 
 from app.utils.container_machinery import (
     SubjectArtResolver,
-    discover_machinery_candidate_paths,
     load_machinery_definition,
     produce_container_machinery,
 )
 from app.utils.discover_fun_tags import clear_fun_markets_cache
 from app.utils.nation_flags import flag_url
+from tests.finished_cards import machinery_paths_with_finished
 
 NOW = datetime(2026, 11, 22, 18, 0, tzinfo=timezone.utc)
 
@@ -36,7 +36,7 @@ ROW_ART_HIDDEN_SLUGS = (
 
 
 def test_hide_row_art_turned_off_on_person_film_show_sets_and_kept_off_tech() -> None:
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     for slug in ROW_ART_ENABLED_SLUGS:
         defn = load_machinery_definition(paths_by_slug[slug])
         assert not defn["rule"].get("hide_row_art"), f"{slug} should allow row art"
@@ -107,7 +107,7 @@ def test_tmdb_vetted_portraits_posters_and_country_flags_resolve() -> None:
 @pytest.mark.asyncio
 async def test_complete_card_keeps_pictures_while_partial_section_drops_row_pictures_all_or_nothing() -> None:
     clear_fun_markets_cache()
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     pop_defn = load_machinery_definition(paths_by_slug["machinery-pop-culture-oddities"])
     pop_markets = [
         {
@@ -236,7 +236,7 @@ async def test_complete_card_keeps_pictures_while_partial_section_drops_row_pict
 @pytest.mark.asyncio
 async def test_partial_card_and_section_keep_held_pictures_with_monogram_fallback_387a() -> None:
     clear_fun_markets_cache()
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
 
     space_defn = load_machinery_definition(paths_by_slug["machinery-space-race"])
     space_markets = [
@@ -333,7 +333,7 @@ async def test_taylor_swift_uses_person_portrait_elon_skips_repeat_and_date_row_
     assert ts_song["kind"] == "song"
     assert "coverartarchive.org" in str(ts_song["url"])
 
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     musk_defn = load_machinery_definition(paths_by_slug["machinery-elon-musk-side-quests"])
     musk_markets = [
         {
@@ -444,7 +444,7 @@ async def test_item3_bond_28_contenders_and_engaged_second_partner_fallback() ->
         art = resolver.resolve(person, allow_team_lookup=False)
         assert art["url"], f"Missing vetted portrait/cover for Bond contender {person!r}: {art}"
 
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     engaged_defn = load_machinery_definition(paths_by_slug["machinery-who-gets-engaged"])
     engaged_markets = [
         {
@@ -530,7 +530,7 @@ async def test_nfl_week_2026_mvp_section_draws_all_portraits() -> None:
     from tests.test_container_machinery_slice1_12288 import FIXED_NOW, _sample_snapshot
 
     clear_fun_markets_cache()
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     nfl_defn = load_machinery_definition(paths_by_slug["machinery-nfl-week"])
     snapshot = copy.deepcopy(_sample_snapshot())
     for m in snapshot["markets"]:

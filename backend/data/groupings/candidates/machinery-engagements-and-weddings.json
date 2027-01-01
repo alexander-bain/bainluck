@@ -41,6 +41,8 @@
             "get married",
             "married before",
             "married in",
+            "married by",
+            "marriage date",
             "wedding"
           ],
           "exclude_tokens": [
@@ -71,9 +73,11 @@
             "dead",
             "taylor swift"
           ],
-          "min_lifetime_volume": 5000,
+          "min_lifetime_volume": 500,
           "shape": "any",
           "order_by": "lead_prob_desc",
+          "one_row_per_group": true,
+          "name_lead_answer": true,
           "min_items": 3,
           "max_items": 20,
           "max_outcomes": 1,

@@ -100,7 +100,7 @@ def test_all_registered_and_file_backed_containers_have_unique_clean_public_urls
             data = json.loads(path.read_text())
             slugs.add(str(data.get("slug") or path.stem))
 
-    assert len(slugs) >= 82
+    assert len(slugs) >= 60
     seen_public: dict[str, str] = {}
     for slug in sorted(slugs):
         pub = container_public_slug(slug)

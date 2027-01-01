@@ -47,19 +47,21 @@ from app.utils.series_hub import (
     FAMILY_EXACT_SERIES_SCORE,
     FAMILY_SERIES_TOTAL_GAMES,
     FAMILY_SERIES_WINNER,
-    MLB_2026_ALWC_BOS_NYY_DEFINITION,
-    MLB_2026_ALWC_BOS_NYY_DEFINITION_PATH,
-    MLB_2026_ALWC_BOS_NYY_PRODUCER,
-    MLB_2026_ALWC_BOS_NYY_SLUG,
     PRODUCER_KIND_SERIES_HUB,
     build_event_series_context,
     build_series_advances_to_edge,
     classify_series_market_family,
     compute_series_game_start_movement,
-    mlb_2026_alwc_bos_nyy,
     produce_series_hub,
     series_family_distribution_contract,
     write_series_advances_to_edges,
+)
+from tests.finished_cards import (
+    MLB_2026_ALWC_BOS_NYY_DEFINITION,
+    MLB_2026_ALWC_BOS_NYY_DEFINITION_PATH,
+    MLB_2026_ALWC_BOS_NYY_PRODUCER,
+    MLB_2026_ALWC_BOS_NYY_SLUG,
+    mlb_2026_alwc_bos_nyy,
 )
 
 GAME_1_START = datetime(2026, 9, 30, 0, 0, 0, tzinfo=timezone.utc)
@@ -299,7 +301,7 @@ class TestSeriesHub2026MlbPlayoffPageFromStoredIds:
         assert defn["rule"]["series_market_ids"] == [62383730, 62455755, 62455756]
         assert defn["rule"]["prop_market_ids"] == [63367383, 63398300]
         assert defn["rule"]["path_market_ids"] == []
-        assert MLB_2026_ALWC_BOS_NYY_SLUG in ROUNDUP_PRODUCERS
+        assert MLB_2026_ALWC_BOS_NYY_SLUG not in ROUNDUP_PRODUCERS
 
         rebuilt = build_roundup_producer_from_definition(defn)
         assert rebuilt.slug == MLB_2026_ALWC_BOS_NYY_SLUG
@@ -426,8 +428,11 @@ class TestThreeFamilySeriesContextAndBaselineRules:
     """Exits 2–5: 3-family example, partial inventory, missing baseline, market-open vs game-start separation, and settled preservation."""
 
     def test_three_family_complete_inventory_and_distribution_contracts(
-        self,
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setitem(
+            ROUNDUP_PRODUCERS, MLB_2026_ALWC_BOS_NYY_SLUG, MLB_2026_ALWC_BOS_NYY_PRODUCER
+        )
         fixture = _alwc_bos_nyy_fixture()
         enriched, ctx = build_event_series_context(
             fixture["series_markets"],

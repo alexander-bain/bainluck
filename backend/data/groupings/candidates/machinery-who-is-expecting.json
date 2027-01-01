@@ -14,7 +14,7 @@
   "name": "Who Is Expecting",
   "category": "entertainment",
   "tag": "ENTERTAINMENT",
-  "section_title": "Pregnancy & Baby Odds",
+  "section_title": "Pregnancies & Babies",
   "footer": "",
   "rule": {
     "producer": "container_machinery",
@@ -30,7 +30,7 @@
     "sections": [
       {
         "key": "expecting_markets",
-        "title": "Pregnancy & Baby Odds",
+        "title": "Pregnancies & Babies",
         "item_noun": "markets",
         "note": "Celebrity pregnancy, baby, and birth announcement markets grouped together.",
         "atom_query": {
@@ -65,9 +65,11 @@
             "birth rate",
             "declining birth"
           ],
-          "min_lifetime_volume": 5000,
+          "min_lifetime_volume": 500,
           "shape": "any",
           "order_by": "lead_prob_desc",
+          "one_row_per_group": true,
+          "name_lead_answer": true,
           "min_items": 3,
           "max_items": 20,
           "max_outcomes": 1,
@@ -75,6 +77,6 @@
         }
       }
     ],
-    "card_subtitle": "Celebrity pregnancy and baby markets lined up on the odds board."
+    "card_subtitle": "Celebrity pregnancy and baby markets, side by side."
   }
 }

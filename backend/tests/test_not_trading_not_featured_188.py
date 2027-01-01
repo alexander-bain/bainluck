@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.utils import not_trading as nt
+from tests.finished_cards import FINISHED_CARDS_DIR
 
 NOW = datetime(2026, 11, 15, 23, 0, tzinfo=timezone.utc)
 
@@ -158,7 +159,10 @@ class TestRoundups:
         containers = Path(__file__).resolve().parents[1] / "data" / "containers"
 
         def as_item(filename):
-            defn = json.loads((containers / filename).read_text(encoding="utf-8"))
+            path = containers / filename
+            if not path.exists():
+                path = FINISHED_CARDS_DIR / filename
+            defn = json.loads(path.read_text(encoding="utf-8"))
             return {
                 "type": "bundle",
                 "data": {

@@ -11,22 +11,23 @@ from datetime import timedelta
 
 import pytest
 
-from app.utils.awards_category_roundup import golden_globes_best_picture
 from app.utils.graded_card import rendered_duel_percents, rendered_percent
 from app.utils.outcome_display import normalize_display_probs
 from app.utils.roundup_containers import RoundupMembers
 from app.utils.same_deadline_board import select_same_deadline_board
-from app.utils.sibling_family import rt_scores_this_week, snow_first_flakes_2026
+from app.utils.sibling_family import rt_scores_this_week
 from app.utils.subject_sequence import select_subject_sequence
-from app.utils.yardstick_pair import (
-    FOR_SCALE_SNOW_IN_DC_DEFINITION,
-    build_yardstick_pair_producer,
-)
+from app.utils.yardstick_pair import build_yardstick_pair_producer
 from tests import test_field_leaders_11949 as films_test
 from tests import test_same_deadline_board as by_date
 from tests import test_sibling_family as family
 from tests import test_subject_sequence_12232 as sequence
 from tests import test_yardstick_pair as yardstick
+from tests.finished_cards import (
+    FOR_SCALE_SNOW_IN_DC_DEFINITION,
+    golden_globes_best_picture,
+    snow_first_flakes_2026,
+)
 
 HALVES = [0.355, 0.385, 0.425, 0.505, 0.565, 0.645, 0.795]
 

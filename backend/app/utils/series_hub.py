@@ -72,10 +72,6 @@ __all__ = [
     "FAMILY_SERIES_SPREAD",
     "FAMILY_SERIES_TOTAL_GAMES",
     "FAMILY_SERIES_WINNER",
-    "MLB_2026_ALWC_BOS_NYY_DEFINITION",
-    "MLB_2026_ALWC_BOS_NYY_DEFINITION_PATH",
-    "MLB_2026_ALWC_BOS_NYY_PRODUCER",
-    "MLB_2026_ALWC_BOS_NYY_SLUG",
     "PLAYOFF_SERIES_BEST_OF_BY_SPORT",
     "PRODUCER_KIND_SERIES_HUB",
     "SeriesAdvancementEdge",
@@ -85,7 +81,6 @@ __all__ = [
     "classify_series_market_family",
     "compute_series_game_start_movement",
     "load_series_hub_definition",
-    "mlb_2026_alwc_bos_nyy",
     "produce_series_hub",
     "select_series_hub",
     "series_family_distribution_contract",
@@ -105,14 +100,6 @@ DEFAULT_SERIES_HUB_RELATIONS: tuple[str, ...] = (
     "path",
 )
 DEFAULT_SERIES_HUB_LEVEL = "member"
-
-MLB_2026_ALWC_BOS_NYY_SLUG = "mlb-2026-alwc-bos-nyy"
-MLB_2026_ALWC_BOS_NYY_DEFINITION_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "data"
-    / "containers"
-    / f"{MLB_2026_ALWC_BOS_NYY_SLUG}.json"
-)
 
 FAMILY_SERIES_WINNER = "series_winner"
 FAMILY_EXACT_SERIES_SCORE = "exact_series_score"
@@ -211,11 +198,8 @@ def series_hub_enabled() -> bool:
     Note (#9715 / Decide 63-A): ``series_hub`` in ``backend/data/grouping_licences.json``
     has ``"status": "HELD"`` and ``"mode": "hand_defined"``, which blocks automated
     proposal promotion (``is_kind_licensed_for_promotion``) until the kind passes
-    its grading exam. The hand-authored 2026 MLB proof definition
-    (``mlb-2026-alwc-bos-nyy``) suppresses its Discover card because the series is
-    finished (``suppress_feed_item=True``) while publishing its results collection
-    page at ``/collections/mlb-2026-alwc-bos-nyy``; setting ``SERIES_HUB_ENABLED=false``
-    or transitioning the licence to ``"SUSPENDED"`` halts both immediately.
+    its grading exam. ``SERIES_HUB_ENABLED=false``, or moving the licence to
+    ``"SUSPENDED"``, halts any hand-defined series card and its page together.
     """
     return os.getenv("SERIES_HUB_ENABLED", "true").strip().lower() in (
         "1",
@@ -650,29 +634,8 @@ def _resolve_event_series_hub_metadata(
                     if summary is None:
                         summary = prod.name
                     break
-        except Exception:  # noqa: BLE001 — fallback to builtin definition
+        except Exception:  # noqa: BLE001 — a game page never fails for its series link
             slug = None
-
-        if slug is None:
-            builtin_rule = (
-                MLB_2026_ALWC_BOS_NYY_DEFINITION.get("rule")
-                if isinstance(MLB_2026_ALWC_BOS_NYY_DEFINITION.get("rule"), Mapping)
-                else {}
-            )
-            builtin_eids = [
-                int(eid)
-                for eid in (builtin_rule.get("event_ids") or ())
-                if isinstance(eid, int) or (isinstance(eid, str) and eid.isdigit())
-            ]
-            if event_id in builtin_eids:
-                slug = MLB_2026_ALWC_BOS_NYY_SLUG
-                if href is None:
-                    href = container_public_href(MLB_2026_ALWC_BOS_NYY_SLUG)
-                if summary is None:
-                    summary = str(
-                        MLB_2026_ALWC_BOS_NYY_DEFINITION.get("name")
-                        or "Red Sox vs Yankees: AL Wild Card Series"
-                    )
 
     if slug and href is None:
         href = container_public_href(slug)
@@ -1394,7 +1357,7 @@ def select_series_hub(
         defn.get("footer")
         or f"{state_summary} · Best-of-{best_of} series"
     )
-    slug = str(defn.get("slug") or MLB_2026_ALWC_BOS_NYY_SLUG)
+    slug = str(defn.get("slug") or "series-hub")
     dest_href = normalize_container_web_href(
         rule.get("destination_href") or defn.get("destination_href"),
         slug,
@@ -1727,64 +1690,3 @@ def build_series_hub_producer(
         produce=_produce,
         enabled=enabled if enabled is not None else series_hub_enabled,
     )
-
-
-async def mlb_2026_alwc_bos_nyy(
-    db: Any,
-    *,
-    now: Optional[datetime] = None,
-) -> Any:
-    """Convenience entry point for the ``mlb-2026-alwc-bos-nyy`` series hub producer."""
-    return await produce_series_hub(
-        MLB_2026_ALWC_BOS_NYY_DEFINITION,
-        db,
-        now=now,
-    )
-
-
-MLB_2026_ALWC_BOS_NYY_DEFINITION: dict[str, Any] = (
-    load_series_hub_definition(MLB_2026_ALWC_BOS_NYY_DEFINITION_PATH)
-    if MLB_2026_ALWC_BOS_NYY_DEFINITION_PATH.exists()
-    else {
-        "slug": MLB_2026_ALWC_BOS_NYY_SLUG,
-        "membership": PRODUCER_KIND_SERIES_HUB,
-        "kind": "roundup",
-        "relations": list(DEFAULT_SERIES_HUB_RELATIONS),
-        "level": DEFAULT_SERIES_HUB_LEVEL,
-        "kicker": "AL WILD CARD SERIES",
-        "name": "Red Sox vs Yankees: AL Wild Card Series",
-        "category": "mlb",
-        "tag": "MLB",
-        "section_title": "Series Outlook",
-        "footer": "Series winner and exact score are mutually exclusive; each total-games line stands on its own.",
-        "id_list_reason": "Verified production IDs on api.bainluck.com (#9715): Game 1 event 15319563 (2026-09-30, 0-9) and Game 2 event 15321907 (2026-10-01, 2-9, ESPN 401907963) found via GET /api/events/search?q=Yankees+Red+Sox&days_back=60 (Game 3 not played after 2-0 clinch); series markets 62383730 (Series Winner), 62455755 (Series Exact Score), and 62455756 (Series Total Games) verified via GET /api/futures/{id}; prop markets 63367383 (Payton Tolle Outs Recorded O/U 13.5 from GET /api/events/15319563/game-markets) and 63398300 (Ben Rice Home Runs O/U 0.5 from GET /api/events/15321907/game-markets) verified via GET /api/futures/{id}; path_market_ids empty.",
-        "rule": {
-            "producer": PRODUCER_KIND_SERIES_HUB,
-            "sport": "baseball_mlb",
-            "league": "mlb",
-            "season": 2026,
-            "round": "ALWC",
-            "best_of": 3,
-            "series_code": "26BOSNYYWC",
-            "team_a": "Boston Red Sox",
-            "team_b": "New York Yankees",
-            "event_ids": [15319563, 15321907],
-            "series_market_ids": [62383730, 62455755, 62455756],
-            "prop_market_ids": [63367383, 63398300],
-            "path_market_ids": [],
-            "advances_to": {
-                "to_series_slug": "mlb-2026-alds-yankees-guardians",
-                "from_round": "ALWC",
-                "to_round": "ALDS",
-            },
-            "order": "sequence",
-            "presentation": "series_hub",
-        },
-    }
-)
-
-MLB_2026_ALWC_BOS_NYY_PRODUCER = build_series_hub_producer(
-    MLB_2026_ALWC_BOS_NYY_DEFINITION
-)
-
-_rc().register_roundup_producer(MLB_2026_ALWC_BOS_NYY_PRODUCER)

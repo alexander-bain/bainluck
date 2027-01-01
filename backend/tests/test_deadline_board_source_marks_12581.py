@@ -11,10 +11,8 @@ from app.utils.roundup_containers import (
     evaluate_roundup_producer,
     reset_roundup_cache_for_tests,
 )
-from app.utils.same_deadline_board import (
-    BY_DECEMBER_31_PRODUCER,
-    select_same_deadline_board,
-)
+from app.utils.same_deadline_board import select_same_deadline_board
+from tests.finished_cards import BY_DECEMBER_31_PRODUCER
 from tests.test_same_deadline_board import (
     FIXED_NOW,
     _live_december_31_markets,

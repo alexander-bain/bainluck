@@ -4,10 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from app.utils.awards_category_roundup import (
-    GOLDEN_GLOBES_BEST_PICTURE_SLUG,
-    golden_globes_best_picture,
-)
 from app.utils.register_closest import (
     CLOSEST_RACES_SLUG,
     closest_races,
@@ -17,11 +13,12 @@ from app.utils.roundup_containers import (
     RoundupMembers,
     RoundupRefusal,
 )
+from tests.finished_cards import golden_globes_best_picture
 
 
 def test_orders_5_and_6_registered_in_roundup_producers():
     assert CLOSEST_RACES_SLUG in ROUNDUP_PRODUCERS
-    assert GOLDEN_GLOBES_BEST_PICTURE_SLUG in ROUNDUP_PRODUCERS
+    assert "roundup-oscars-best-picture" in ROUNDUP_PRODUCERS
 
 
 @pytest.mark.asyncio

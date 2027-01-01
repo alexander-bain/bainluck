@@ -28,6 +28,7 @@ from app.utils.white_christmas_map import (
     match_city_key,
     render_white_christmas_map_png,
 )
+from tests.finished_cards import FINISHED_CARDS_DIR
 
 
 def test_us_outline_is_public_domain_natural_earth_with_valid_polygon() -> None:
@@ -89,7 +90,7 @@ def test_all_11_white_christmas_cities_match_and_render_dynamic_shading() -> Non
 
 def test_white_christmas_definition_is_public_and_points_to_map() -> None:
     defn = load_machinery_definition(
-        "data/groupings/candidates/machinery-white-christmas.json"
+        "tests/fixtures/finished_cards/machinery-white-christmas.json"
     )
     assert defn["stage"] == "public"
     assert defn["rule"]["card_image_url"] == WHITE_CHRISTMAS_MAP_URL
@@ -104,6 +105,13 @@ async def test_container_map_png_route_serves_png_and_404s_unknown_slug(
     from app.utils.roundup_containers import ROUNDUP_PRODUCERS
 
     monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "1")
+    monkeypatch.setitem(
+        ROUNDUP_PRODUCERS,
+        "machinery-white-christmas",
+        build_container_machinery_producer(
+            load_machinery_definition(FINISHED_CARDS_DIR / "machinery-white-christmas.json")
+        ),
+    )
     _MAP_PNG_CACHE.clear()
     with pytest.raises(HTTPException) as exc:
         await get_container_map_png(slug="machinery-fed-and-macro", db=AsyncMock())

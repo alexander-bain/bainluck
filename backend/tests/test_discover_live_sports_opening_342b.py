@@ -7,6 +7,9 @@ import copy
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
+import subprocess
+import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from httpx import ASGITransport, AsyncClient
@@ -32,6 +35,11 @@ from app.utils.discover_opening_seating import (
     COMPLIANT,
     OPENING_SEATS,
     seat_opening,
+)
+from app.utils.discover_taste_mix import (
+    OPENING_POLITICS_CAP,
+    apply_discover_taste_mix,
+    is_politics_card,
 )
 from app.utils.feed_cache import (
     FEED_LAST_GOOD_MAX_AGE_LIVE_SECONDS,
@@ -1084,3 +1092,72 @@ def test_346a_grouping_only_gets_120s_while_single_live_event_keeps_60s(
             assert bundle is not None and bundle["stale_ttl"] == 1
         else:
             assert bundle is None
+
+
+@pytest.mark.parametrize("live_games", [0, 1, 4, 12])
+@pytest.mark.parametrize("politics_cards", [0, 8])
+@pytest.mark.parametrize(
+    ("live_counts", "winner"),
+    [
+        ((3, 1, 1), "roundup:machinery-nfl-week"),
+        ((0, 1, 0), "roundup:closest-games-tonight"),
+        ((0, 0, 2), "roundup:machinery-nba-night"),
+    ],
+)
+def test_the_taste_order_keeps_the_live_sports_round_up_in_its_seat(
+    live_counts, winner, politics_cards, live_games
+) -> None:
+    """The feed puts the deck in taste order, adds the groups, then orders the page again."""
+    nfl, closest, nba = live_counts
+    deck = [
+        _event_child(9500 + n, f"Gulls {n} @ Foxes {n}", live=True) for n in range(live_games)
+    ]
+    deck += [
+        _single_future(
+            9600 + n, f"Will council seat {n} change hands?", category="politics", score=97.0
+        )
+        for n in range(politics_cards)
+    ]
+    deck += _nfl_window_deck(nfl_live_count=nfl, closest_live_count=closest, nba_live_count=nba)
+    first, _ = apply_discover_taste_mix(deck, now=NFL_NOW)
+    composed = apply_discover_opening_mix(first, now=NFL_NOW)
+    after, meta = apply_discover_taste_mix(composed, now=NFL_NOW)
+    seated = seat_opening(after, now=NFL_NOW)
+    assert seated.status == COMPLIANT, seated.detail
+
+    def seat_of(cards: list[dict]) -> int:
+        return [(c.get("data") or {}).get("id") for c in cards].index(winner)
+
+    assert meta["opening_already_composed"] is True
+    assert seat_of(composed) < OPENING_SEATS
+    assert seat_of(after) == seat_of(composed) == seat_of(seated.items)
+    assert after[seat_of(after)]["data"][OPENING_MIX_LIVE_SPORTS_FLAG] is True
+    assert sum(is_politics_card(c) for c in after[:OPENING_SEATS]) <= OPENING_POLITICS_CAP
+    # Every live game is still on the page, below the first ten.
+    assert sum(c["type"] == "event" for c in seated.items[OPENING_SEATS:]) == live_games + 1
+
+
+def test_no_module_puts_round_ups_back_after_the_app_has_started() -> None:
+    """A page read can load a module for the first time. That may not change the round-ups.
+
+    One did: it registered every round-up again in the middle of a read. A fresh process is
+    needed, because any other test may already have loaded the module.
+    """
+    script = """
+import importlib, pkgutil
+import app.main, app.utils
+from app.utils.roundup_containers import ROUNDUP_PRODUCERS
+assert ROUNDUP_PRODUCERS
+ROUNDUP_PRODUCERS.clear()
+for module in pkgutil.iter_modules(app.utils.__path__):
+    importlib.import_module(f"app.utils.{module.name}")
+    assert not ROUNDUP_PRODUCERS, module.name
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]

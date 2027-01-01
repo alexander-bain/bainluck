@@ -1,6 +1,6 @@
 """Reusable ``awards_category_roundup`` producer kind (#11949 Order 6).
 
-PILLAR: DISCOVER / FORMATTING / TRUTH · SHIP: ``roundup-golden-globes-best-picture``
+PILLAR: DISCOVER / FORMATTING / TRUTH · SHIP: ``roundup-oscars-best-picture``
 ("Best Picture: who's nominated, who wins") — pairs each nominee's nomination
 binary ("Will <film> be nominated for ...?", independent, sums > 100%) with its
 winner share in the category's mutually-exclusive winner field ("Best ...
@@ -47,17 +47,11 @@ def _rc() -> Any:
 
 
 __all__ = [
-    "GOLDEN_GLOBES_BEST_PICTURE_DEFINITION",
-    "GOLDEN_GLOBES_BEST_PICTURE_DEFINITION_PATH",
-    "GOLDEN_GLOBES_BEST_PICTURE_ID",
-    "GOLDEN_GLOBES_BEST_PICTURE_PRODUCER",
-    "GOLDEN_GLOBES_BEST_PICTURE_SLUG",
     "PRODUCER_KIND_AWARDS_CATEGORY",
     "SPECIALTY_FIELD_MASS_MIN",
     "WIN_EXCEEDS_NOMINATION_TOLERANCE",
     "awards_category_enabled",
     "build_awards_category_producer",
-    "golden_globes_best_picture",
     "load_awards_category_definition",
     "produce_awards_category_roundup",
     "select_awards_category_roundup",
@@ -66,15 +60,6 @@ __all__ = [
 PRODUCER_KIND_AWARDS_CATEGORY = "awards_category_roundup"
 SPECIALTY_FIELD_MASS_MIN = 0.9
 WIN_EXCEEDS_NOMINATION_TOLERANCE = 0.02
-
-GOLDEN_GLOBES_BEST_PICTURE_SLUG = "roundup-golden-globes-best-picture"
-GOLDEN_GLOBES_BEST_PICTURE_ID = "roundup:golden-globes-best-picture"
-GOLDEN_GLOBES_BEST_PICTURE_DEFINITION_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "data"
-    / "containers"
-    / f"{GOLDEN_GLOBES_BEST_PICTURE_SLUG}.json"
-)
 
 _NOMINATION_BINARY_RE = re.compile(
     r"^\s*Will\s+(?P<subject>.+?)\s+be\s+nominated\s+for\s+(?P<category>.+?)\??\s*$",
@@ -950,7 +935,7 @@ async def produce_awards_category_roundup(
 
 
 def load_awards_category_definition(
-    path: Path = GOLDEN_GLOBES_BEST_PICTURE_DEFINITION_PATH,
+    path: Path,
 ) -> dict[str, Any]:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.get("kind") != "roundup":
@@ -1001,25 +986,3 @@ def build_awards_category_producer(
         parent_name=str(definition.get("parent_name") or "") or None,
         enabled=enabled if enabled is not None else awards_category_enabled,
     )
-
-
-GOLDEN_GLOBES_BEST_PICTURE_DEFINITION: dict[str, Any] = load_awards_category_definition(
-    GOLDEN_GLOBES_BEST_PICTURE_DEFINITION_PATH
-)
-
-
-async def golden_globes_best_picture(
-    db: Any, *, now: Optional[datetime] = None
-) -> Any:
-    return await produce_awards_category_roundup(
-        db, GOLDEN_GLOBES_BEST_PICTURE_DEFINITION, now=now
-    )
-
-
-GOLDEN_GLOBES_BEST_PICTURE_PRODUCER = build_awards_category_producer(
-    GOLDEN_GLOBES_BEST_PICTURE_DEFINITION
-)
-# Required when awards_category_roundup is imported before roundup_containers completes initialization.
-_rc().register_roundup_producer(GOLDEN_GLOBES_BEST_PICTURE_PRODUCER)
-
-

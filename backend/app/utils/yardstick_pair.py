@@ -1,4 +1,4 @@
-"""Reusable ``yardstick_pair`` producer kind and the ``for-scale-snow-in-dc``, ``for-scale-snow-in-buffalo``, and ``for-scale-us-recession-2026`` definitions (``docs/discover/grouping-types-2026-11.md`` §1.4).
+"""Reusable ``yardstick_pair`` producer kind (``docs/discover/grouping-types-2026-11.md`` §1.4).
 
 PILLAR: DISCOVER / TRUTH · SHIP: the cross-topic grouping type "The yardstick" —
 an unfamiliar binary market set beside a familiar anchor market from a different
@@ -51,32 +51,11 @@ __all__ = [
     "DEFAULT_MAX_AGE_HOURS",
     "DEFAULT_MIN_HOURS_TO_DECISION",
     "DEFAULT_SAME_BAND_MAX_DIFF",
-    "FOR_SCALE_SNOW_IN_BUFFALO_DEFINITION",
-    "FOR_SCALE_SNOW_IN_BUFFALO_DEFINITION_PATH",
-    "FOR_SCALE_SNOW_IN_BUFFALO_ID",
-    "FOR_SCALE_SNOW_IN_BUFFALO_PRODUCER",
-    "FOR_SCALE_SNOW_IN_BUFFALO_SLUG",
-    "FOR_SCALE_SNOW_IN_DC_DEFINITION",
-    "FOR_SCALE_SNOW_IN_DC_DEFINITION_PATH",
-    "FOR_SCALE_SNOW_IN_DC_ID",
-    "FOR_SCALE_SNOW_IN_DC_PRODUCER",
-    "FOR_SCALE_SNOW_IN_DC_SLUG",
-    "FOR_SCALE_US_RECESSION_2026_DEFINITION",
-    "FOR_SCALE_US_RECESSION_2026_DEFINITION_PATH",
-    "FOR_SCALE_US_RECESSION_2026_ID",
-    "FOR_SCALE_US_RECESSION_2026_PRODUCER",
-    "FOR_SCALE_US_RECESSION_2026_SLUG",
     "MAX_YARDSTICK_PERCENT",
     "MIN_YARDSTICK_PERCENT",
     "PRODUCER_KIND_YARDSTICK_PAIR",
     "build_yardstick_pair_producer",
     "compute_yardstick_sentence",
-    "for_scale_snow_in_buffalo",
-    "for_scale_snow_in_buffalo_enabled",
-    "for_scale_snow_in_dc",
-    "for_scale_snow_in_dc_enabled",
-    "for_scale_us_recession_2026",
-    "for_scale_us_recession_2026_enabled",
     "format_yardstick_labels",
     "load_yardstick_pair_definition",
     "produce_yardstick_pair",
@@ -92,33 +71,6 @@ DEFAULT_SAME_BAND_MAX_DIFF = 2
 DEFAULT_APART_BAND_MIN_DIFF = 10
 DEFAULT_MAX_AGE_HOURS = 48.0
 DEFAULT_MIN_HOURS_TO_DECISION = 48.0
-
-FOR_SCALE_SNOW_IN_DC_SLUG = "for-scale-snow-in-dc"
-FOR_SCALE_SNOW_IN_DC_ID = "roundup:for-scale-snow-in-dc"
-FOR_SCALE_SNOW_IN_DC_DEFINITION_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "data"
-    / "containers"
-    / f"{FOR_SCALE_SNOW_IN_DC_SLUG}.json"
-)
-
-FOR_SCALE_SNOW_IN_BUFFALO_SLUG = "for-scale-snow-in-buffalo"
-FOR_SCALE_SNOW_IN_BUFFALO_ID = "roundup:for-scale-snow-in-buffalo"
-FOR_SCALE_SNOW_IN_BUFFALO_DEFINITION_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "data"
-    / "containers"
-    / f"{FOR_SCALE_SNOW_IN_BUFFALO_SLUG}.json"
-)
-
-FOR_SCALE_US_RECESSION_2026_SLUG = "for-scale-us-recession-2026"
-FOR_SCALE_US_RECESSION_2026_ID = "roundup:for-scale-us-recession-2026"
-FOR_SCALE_US_RECESSION_2026_DEFINITION_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "data"
-    / "containers"
-    / f"{FOR_SCALE_US_RECESSION_2026_SLUG}.json"
-)
 
 _ET_ZONE = ZoneInfo("America/New_York")
 
@@ -151,42 +103,6 @@ _MONTH_LONG_TO_SHORT: tuple[tuple[re.Pattern[str], str], ...] = (
 def yardstick_pair_enabled() -> bool:
     """Global toggle for ``yardstick_pair`` round-ups."""
     return os.getenv("YARDSTICK_PAIR_ENABLED", "true").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-
-
-def for_scale_snow_in_dc_enabled() -> bool:
-    """Toggle for the ``for-scale-snow-in-dc`` round-up card and container."""
-    if not yardstick_pair_enabled():
-        return False
-    return os.getenv("FOR_SCALE_SNOW_IN_DC_ENABLED", "true").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-
-
-def for_scale_snow_in_buffalo_enabled() -> bool:
-    """Toggle for the ``for-scale-snow-in-buffalo`` round-up card and container."""
-    if not yardstick_pair_enabled():
-        return False
-    return os.getenv("FOR_SCALE_SNOW_IN_BUFFALO_ENABLED", "true").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-
-
-def for_scale_us_recession_2026_enabled() -> bool:
-    """Toggle for the ``for-scale-us-recession-2026`` round-up card and container."""
-    if not yardstick_pair_enabled():
-        return False
-    return os.getenv("FOR_SCALE_US_RECESSION_2026_ENABLED", "true").strip().lower() in (
         "1",
         "true",
         "yes",
@@ -1016,52 +932,3 @@ def build_yardstick_pair_producer(
         story_key=f"roundup:{slug.removeprefix('roundup-')}",
         enabled=enabled,
     )
-
-
-FOR_SCALE_SNOW_IN_DC_DEFINITION: dict[str, Any] = load_yardstick_pair_definition(
-    FOR_SCALE_SNOW_IN_DC_DEFINITION_PATH
-)
-FOR_SCALE_SNOW_IN_DC_PRODUCER: Any = build_yardstick_pair_producer(
-    FOR_SCALE_SNOW_IN_DC_DEFINITION,
-    enabled=for_scale_snow_in_dc_enabled,
-)
-_rc().register_roundup_producer(FOR_SCALE_SNOW_IN_DC_PRODUCER)
-
-FOR_SCALE_SNOW_IN_BUFFALO_DEFINITION: dict[str, Any] = load_yardstick_pair_definition(
-    FOR_SCALE_SNOW_IN_BUFFALO_DEFINITION_PATH
-)
-FOR_SCALE_SNOW_IN_BUFFALO_PRODUCER: Any = build_yardstick_pair_producer(
-    FOR_SCALE_SNOW_IN_BUFFALO_DEFINITION,
-    enabled=for_scale_snow_in_buffalo_enabled,
-)
-_rc().register_roundup_producer(FOR_SCALE_SNOW_IN_BUFFALO_PRODUCER)
-
-FOR_SCALE_US_RECESSION_2026_DEFINITION: dict[str, Any] = load_yardstick_pair_definition(
-    FOR_SCALE_US_RECESSION_2026_DEFINITION_PATH
-)
-FOR_SCALE_US_RECESSION_2026_PRODUCER: Any = build_yardstick_pair_producer(
-    FOR_SCALE_US_RECESSION_2026_DEFINITION,
-    enabled=for_scale_us_recession_2026_enabled,
-)
-_rc().register_roundup_producer(FOR_SCALE_US_RECESSION_2026_PRODUCER)
-
-
-async def for_scale_snow_in_dc(
-    db: Any,
-) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:
-    """Evaluate ``FOR_SCALE_SNOW_IN_DC_PRODUCER`` and return ``(feed_item, container_payload)``."""
-    return await _rc().evaluate_roundup_producer(FOR_SCALE_SNOW_IN_DC_PRODUCER, db)
-
-
-async def for_scale_snow_in_buffalo(
-    db: Any,
-) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:
-    """Evaluate ``FOR_SCALE_SNOW_IN_BUFFALO_PRODUCER`` and return ``(feed_item, container_payload)``."""
-    return await _rc().evaluate_roundup_producer(FOR_SCALE_SNOW_IN_BUFFALO_PRODUCER, db)
-
-
-async def for_scale_us_recession_2026(
-    db: Any,
-) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:
-    """Evaluate ``FOR_SCALE_US_RECESSION_2026_PRODUCER`` and return ``(feed_item, container_payload)``."""
-    return await _rc().evaluate_roundup_producer(FOR_SCALE_US_RECESSION_2026_PRODUCER, db)

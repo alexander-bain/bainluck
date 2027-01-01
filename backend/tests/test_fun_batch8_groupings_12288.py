@@ -13,7 +13,6 @@ from app.utils.container_machinery import (
     _build_team_lookup_from_entries,
     _compute_member_number_parity,
     build_container_machinery_producer,
-    discover_machinery_candidate_paths,
     load_machinery_definition,
     produce_container_machinery,
 )
@@ -30,6 +29,7 @@ from app.utils.roundup_containers import (
     compose_roundup_container,
     compose_roundup_feed_item,
 )
+from tests.finished_cards import machinery_paths_with_finished
 
 BATCH8_SLUGS: tuple[str, ...] = (
     "machinery-earth-quakes-and-storms-2026",
@@ -213,7 +213,7 @@ def _sample_batch8_markets() -> list[dict]:
 async def test_batch8_eight_public_groupings_build_and_hit_mix(caplog: pytest.LogCaptureFixture) -> None:
     clear_fun_markets_cache()
     caplog.set_level(logging.WARNING)
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     assert set(BATCH8_SLUGS) <= set(paths_by_slug)
 
     db = {

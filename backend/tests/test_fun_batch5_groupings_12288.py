@@ -1,7 +1,7 @@
 """Batch 5 public sets (#12288, Fable Item 3 / Sat Nov 21; public under Decision 336: A Sun Nov 22):
 
 1. `machinery-march-madness-2027` — March Madness 2027 (10 rows, public, NCAA crests via `teams`)
-2. `machinery-ai-model-leaderboard-2026` — The 2026 AI Model Leaderboard (7 rows, public, tech)
+2. `machinery-ai-model-leaderboard-2026` — AI Model Leaderboard (9 rows, public, tech)
 3. `machinery-big-tech-deals-hardware` — Big Tech Deals & Hardware (8 rows, public, tech/business)
 4. `machinery-nhl-100-point-club` — The NHL 100-Point Club (7 rows, public, ESPN NHL headshots)
 """
@@ -95,14 +95,16 @@ def _sample_batch5_markets() -> list[dict]:
         {"id": 68954775, "name": "Will Houston reach the 2027 NCAA Men's Basketball Final Four?", "status": "open", "source": "polymarket", "category": "basketball", "outcomes": [{"id": 5115, "name": "Yes", "probability": 0.120}, {"id": 5116, "name": "No", "probability": 0.880}]},
         {"id": 68954760, "name": "Will Arizona reach the 2027 NCAA Men's Basketball Final Four?", "status": "open", "source": "polymarket", "category": "basketball", "outcomes": [{"id": 5117, "name": "Yes", "probability": 0.105}, {"id": 5118, "name": "No", "probability": 0.895}]},
         {"id": 3, "name": "NCAAB Championship Winner", "status": "open", "source": "odds_api", "sport": "basketball_ncaab", "category": "basketball", "outcomes": [{"id": 5119, "name": "Florida Gators", "probability": 0.08}, {"id": 5120, "name": "Duke Blue Devils", "probability": 0.07}]},
-        # Set 2: The 2026 AI Model Leaderboard (7 rows)
-        {"id": 109596, "name": "Best AI at the end of 2026?", "status": "open", "source": "kalshi", "category": "tech", "outcomes": [{"id": 5201, "name": "Gemini", "probability": 0.83}, {"id": 5202, "name": "OpenAI", "probability": 0.10}]},
-        {"id": 62134324, "name": "Next Claude Opus (5.6+) released?", "status": "open", "source": "polymarket", "category": "tech", "outcomes": [{"id": 5203, "name": "December 31", "probability": 0.785}]},
-        {"id": 109623, "name": "Which AI company will have the best coding model at the end of 2026?", "status": "open", "source": "kalshi", "category": "tech", "outcomes": [{"id": 5204, "name": "Anthropic", "probability": 0.475}, {"id": 5205, "name": "OpenAI", "probability": 0.30}]},
-        {"id": 109322, "name": "Which AI will be the first to hit 1550 on Text Arena?", "status": "open", "source": "kalshi", "category": "tech", "outcomes": [{"id": 5206, "name": "Gemini", "probability": 0.37}]},
-        {"id": 22737639, "name": "Next Google Gemini Pro Model: Arena Debut?", "status": "open", "source": "polymarket", "category": "tech", "outcomes": [{"id": 5207, "name": "1495+", "probability": 0.095}]},
-        {"id": 30692108, "name": "Next Google Gemini Pro Model released?", "status": "open", "source": "polymarket", "category": "tech", "outcomes": [{"id": 5208, "name": "December 31", "probability": 0.095}]},
-        {"id": 11269760, "name": "When will Anthropic release Mythos?", "status": "open", "source": "kalshi", "category": "tech", "outcomes": [{"id": 5209, "name": "Before Jan 1, 2027", "probability": 0.045}]},
+        # Set 2: AI Model Leaderboard (9 rows, rolled to the new year's markets)
+        {"id": 72416522, "name": "Best AI Lab end of January?", "status": "open", "source": "polymarket", "category": "tech", "outcomes": [{"id": 5201, "name": "Google", "probability": 0.43}, {"id": 5202, "name": "OpenAI", "probability": 0.33}]},
+        {"id": 75333050, "name": "Best AI Lab end of February?", "status": "open", "source": "polymarket", "category": "tech", "outcomes": [{"id": 5211, "name": "Anthropic", "probability": 0.27}, {"id": 5212, "name": "Google", "probability": 0.24}]},
+        {"id": 72416520, "name": "Which company has the best AI model on LiveBench (Coding) end of January?", "status": "open", "source": "polymarket", "category": "tech", "outcomes": [{"id": 5204, "name": "OpenAI", "probability": 0.345}, {"id": 5205, "name": "Anthropic", "probability": 0.26}]},
+        {"id": 68626852, "name": "Which company has the best AI Agent end of January?", "status": "open", "source": "polymarket", "category": "tech", "outcomes": [{"id": 5213, "name": "Anthropic", "probability": 0.83}, {"id": 5214, "name": "OpenAI", "probability": 0.05}]},
+        {"id": 80373680, "name": "Next Claude Opus (5.7+) released?", "status": "open", "source": "polymarket", "category": "tech", "outcomes": [{"id": 5203, "name": "March 31", "probability": 0.86}]},
+        {"id": 61461524, "name": "When will Anthropic release Claude 6?", "status": "open", "source": "kalshi", "category": "tech", "outcomes": [{"id": 5206, "name": "Before Jun 30, 2027", "probability": 0.725}]},
+        {"id": 62368075, "name": "When will OpenAI release GPT-7?", "status": "open", "source": "kalshi", "category": "tech", "outcomes": [{"id": 5207, "name": "Before June, 2027", "probability": 0.57}]},
+        {"id": 109360, "name": "When will xAI release Grok 5?", "status": "open", "source": "kalshi", "category": "tech", "outcomes": [{"id": 5208, "name": "Before May", "probability": 0.975}]},
+        {"id": 11269760, "name": "When will Anthropic release Mythos?", "status": "open", "source": "kalshi", "category": "tech", "outcomes": [{"id": 5209, "name": "Before Jul 1, 2027", "probability": 0.075}]},
         # Set 3: Big Tech Deals & Hardware (8 rows)
         {"id": 115374, "name": "Tesla and SpaceX merger officially announced?", "status": "open", "source": "polymarket", "category": "tech", "outcomes": [{"id": 5301, "name": "December 31, 2027", "probability": 0.855}]},
         {"id": 109349, "name": "When will Apple release the iPhone 18?", "status": "open", "source": "kalshi", "category": "tech", "outcomes": [{"id": 5302, "name": "Before April 2027", "probability": 0.835}]},
@@ -149,7 +151,7 @@ def test_batch5_definitions_are_public_non_politics_with_verified_art_and_zero_n
 
     expected_counts = {
         "machinery-march-madness-2027": 8,
-        "machinery-ai-model-leaderboard-2026": 7,
+        "machinery-ai-model-leaderboard-2026": 9,
         "machinery-big-tech-deals-hardware": 8,
         "machinery-nhl-100-point-club": 7,
     }
@@ -212,7 +214,7 @@ async def test_batch5_four_public_sets_build_with_crests_headshots_wording_and_p
 
     expected_titles = {
         "machinery-march-madness-2027": "March Madness 2027",
-        "machinery-ai-model-leaderboard-2026": "2026 AI Model Leaderboard",
+        "machinery-ai-model-leaderboard-2026": "AI Model Leaderboard",
         "machinery-big-tech-deals-hardware": "Big Tech Deals & Hardware",
         "machinery-nhl-100-point-club": "NHL 100-Point Scorers",
     }

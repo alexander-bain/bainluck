@@ -31,4 +31,5 @@ def test_no_switched_on_container_prints_combined_footer_or_parlay_number():
             assert not SYNTHETIC_PARLAY_RE.search(val), (
                 f"{path.name} field {field!r} contains combined-market figure: {val!r}"
             )
-    assert checked >= 20
+    # Only proves the folder was read. Finished cards are retired, so the count goes down.
+    assert checked >= 5

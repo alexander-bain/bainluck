@@ -19,6 +19,7 @@ from app.utils.container_machinery import (
     load_machinery_definition,
 )
 from app.utils.sibling_family import produce_sibling_family
+from tests.finished_cards import BY_DECEMBER_31_DEFINITION_PATH
 
 
 NOW = datetime(2026, 10, 15, 18, 0, tzinfo=timezone.utc)
@@ -146,7 +147,7 @@ def test_single_comparison_definitions_emit_short_name_on_container_and_ref() ->
 
 
 def test_mixed_or_theme_sets_omit_short_name() -> None:
-    mixed_def = load_roundup_definition(CONTAINERS_DATA_DIR / "by-december-31.json")
+    mixed_def = load_roundup_definition(BY_DECEMBER_31_DEFINITION_PATH)
     assert "short_name" not in mixed_def
     mixed_prod = build_roundup_producer_from_definition(mixed_def)
 

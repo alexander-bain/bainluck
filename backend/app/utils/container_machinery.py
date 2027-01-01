@@ -45,6 +45,15 @@ from app.utils.draw_priced_winner import printable_away
 from app.utils.event_taxonomy import compute_event_tags
 from app.utils.graded_card import rendered_card_percents, rendered_duel_percents, rendered_percent
 from app.utils.graded_out_field_legs import TERMINAL_LOSER_CEILING
+from app.utils.grouped_card_deadlines import (
+    MONTH_PATTERN,
+    CardExpiryWarning,
+    card_expiry_warning,
+    deadline_phrase,
+    keep_furthest_deadline_per_group,
+    label_with_deadline,
+    rows_need_their_deadline,
+)
 from app.utils.lopsided_group_guard import ALL_CALL_217_TRAITS, repair_lopsided_group
 from app.utils.nfl_division_register import NFL_DIVISION_REGISTER, DivisionClub, DivisionPair
 from app.utils.resolution_authority import AUTHORITATIVE_SOURCES
@@ -1575,6 +1584,23 @@ def _expand_month_token(tok: str) -> str:
     return _MONTH_FULL_MAP.get(tok.strip().lower(), tok.strip().capitalize())
 
 
+#: "A and B engaged ...", with any deadline a venue writes after it. The label drops the
+#: deadline, and ``_name_engagement_deadlines`` puts it back on the rows that need it.
+_ENGAGEMENT_TITLE_RE = re.compile(
+    r"^(?:will\s+)?(.+?)(?:\s*:\s*|\s+(?:get\s+|be\s+)?)engaged(?:\s+(?:in\s+\d{4}|this\s+year|before\s+\d{4}|"
+    rf"by\s+(?:the\s+)?end\s+of\s+\d{{4}}|(?:by|before)\s+{MONTH_PATTERN}\.?\s+\d{{1,2}},?\s+\d{{4}}))?\??$",
+    re.IGNORECASE,
+)
+
+
+def _engagement_couple(name: str) -> Optional[str]:
+    """The couple an engagement market is about ("Ana & Ben"), or None for any other market."""
+    m = _ENGAGEMENT_TITLE_RE.match(re.sub(r"\s+", " ", name.strip()))
+    if not m or "hours" in name.lower():
+        return None
+    return re.sub(r"\s+and\s+", " & ", m.group(1).strip(), flags=re.IGNORECASE) or None
+
+
 def _clean_section_market_label(name: str) -> str:
     """Rewrite raw venue strings into clean Bain Luck market titles (Slice 5 Note 5)."""
     cleaned = re.sub(r"\s+", " ", name.strip())
@@ -1733,15 +1759,30 @@ def _clean_section_market_label(name: str) -> str:
         if role:
             return role[0].upper() + role[1:]
 
+    couple = _engagement_couple(cleaned)
+    if couple:
+        return couple
+
     m = re.match(
-        r"^(?:will\s+)?(.+?)(?:\s*:\s*|\s+(?:get\s+|be\s+)?)engaged(?:\s+(?:in\s+\d{4}|this\s+year|before\s+\d{4}|by\s+end\s+of\s+\d{4}))?\??$",
+        r"^where\s+will\s+(.+?['\u2019]s)\s+wedding\s+(?:occur|be|happen|take\s+place)\??$",
         cleaned,
         re.IGNORECASE,
     )
-    if m and "hours" not in cleaned.lower():
-        couple = re.sub(r"\s+and\s+", " & ", m.group(1).strip(), flags=re.IGNORECASE)
-        if couple:
-            return couple
+    if m:
+        return f"{m.group(1)} wedding"
+
+    m = re.match(r"^(.+?)\s*:\s*marriage\s+date\??$", cleaned, re.IGNORECASE)
+    if m:
+        return f"{m.group(1)} marry"
+
+    # A row is a label, not an interrogative: "Will A and B divorce by ...?" reads "A and B divorce by ...".
+    m = re.match(
+        r"^will\s+(.+?\s+(?:divorce|split\s+up|break\s+up|get\s+(?:divorced|married)|marry)\b.*)$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m:
+        cleaned = m.group(1)
 
     # ── Sports / Awards / General cleanup ────────────────────────────────
     is_oscar_nom = bool(re.match(r"^oscar\s+nominees?:", cleaned, re.IGNORECASE))
@@ -1783,7 +1824,10 @@ def _clean_section_market_label(name: str) -> str:
     cleaned = re.sub(r"\?\s*\(\d{4}\)\s*$", "", cleaned)
     cleaned = re.sub(r"\s*\(\d{4}\)\s*$", "", cleaned)
     cleaned = re.sub(r"\s*\?\s*$", "", cleaned)
-    cleaned = re.sub(r"\s+2028$", "", cleaned)
+    # "... before 2028" is a deadline, not a trailing election year: dropping it leaves "before".
+    cleaned = re.sub(
+        r"(?<!\bbefore)(?<!\bby)(?<!\bin)(?<!\bof)(?<!\buntil)\s+2028$", "", cleaned, flags=re.IGNORECASE
+    )
     cleaned = re.sub(r"^(?:what\s+will\s+(?:the\s+)?|who\s+will\s+(?:be\s+|win\s+)?)", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s+winner$", " Winner", cleaned)
     cleaned = cleaned.strip()
@@ -2658,6 +2702,7 @@ def _hydrate_market_visual_item(
     content_kind: Optional[str] = None,
     use_fun_short_label: bool = False,
     fun_sub_tag: Optional[str] = None,
+    name_lead_answer: bool = False,
     sport_key: Optional[str] = None,
     allow_team_lookup: Optional[bool] = None,
     now_dt: Optional[datetime] = None,
@@ -3079,7 +3124,12 @@ def _hydrate_market_visual_item(
     # On single-number fun strips (`fun_sub_tag` + `max_outcomes == 1`), a
     # non-Yes/No ("when"/"which") market's row and headline must name its
     # leading answer cleanly alongside the number (Item 5 / #13224).
-    if use_fun_short_label and max_outcomes == 1 and not shape_is_yes and outcomes_out:
+    if (
+        (use_fun_short_label or name_lead_answer)
+        and max_outcomes == 1
+        and not shape_is_yes
+        and outcomes_out
+    ):
         lead_ans = str(outcomes_out[0].get("name") or "").strip()
         display_title, is_date_timing_row = _format_fun_lead_answer_label(
             display_title, lead_ans, fallback_base_title=plain_base_title
@@ -3270,6 +3320,14 @@ def _hydrate_market_visual_item(
     }
     if unpriced_outcomes_out:
         hydrated["unpriced_outcomes"] = unpriced_outcomes_out
+    couple = _engagement_couple(clean_raw_name)
+    if couple:
+        hydrated["_couple"] = couple
+        hydrated["_engaged_by"] = deadline_phrase(
+            clean_raw_name,
+            resolves_at=_parse_iso_dt_utc(market.get("resolution_date")),
+            now=now_dt or datetime.now(timezone.utc),
+        )
     if market.get("_twin_market_ids"):
         hydrated["_twin_market_ids"] = [
             int(tid)
@@ -5085,6 +5143,38 @@ def _twin_market_key(title: str, *, raw_title: str = "") -> str:
     return _norm_key(cleaned)
 
 
+def _engagement_twin_key(item: Mapping[str, Any]) -> Optional[str]:
+    """One couple and one deadline, however each venue wrote them. None for any other row."""
+    couple = str(item.get("_couple") or "")
+    if not couple:
+        return None
+    return f"{_twin_market_key(couple, raw_title='engaged')}|{item.get('_engaged_by') or ''}"
+
+
+def _name_engagement_deadlines(items: Sequence[dict[str, Any]], *, now_dt: datetime) -> None:
+    """Put each engagement row's deadline in its title when the rows don't share this year's end."""
+    rows = [it for it in items if it.get("_couple")]
+    if not rows_need_their_deadline(
+        [
+            (_twin_market_key(str(it["_couple"]), raw_title="engaged"), str(it.get("_engaged_by") or ""))
+            for it in rows
+        ],
+        now=now_dt,
+    ):
+        return
+    for it in rows:
+        if it.get("_engaged_by") and not re.search(r"\b20\d{2}\b", str(it["title"])):
+            it["title"] = label_with_deadline(str(it["title"]), str(it["_engaged_by"]))
+
+
+def _trades_more(market: Mapping[str, Any], held: Mapping[str, Any]) -> bool:
+    """More money traded, then the newer listing, so one of two twins always wins."""
+    return (float(market.get("_volume") or 0.0), int(market["market_id"])) > (
+        float(held.get("_volume") or 0.0),
+        int(held["market_id"]),
+    )
+
+
 def _dedupe_twin_markets(markets: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep the highest-liquidity canonical market when two venues list the same cleaned title.
 
@@ -5095,9 +5185,19 @@ def _dedupe_twin_markets(markets: Sequence[dict[str, Any]]) -> list[dict[str, An
     by_key: dict[str, dict[str, Any]] = {}
     out: list[dict[str, Any]] = []
     for m in markets:
-        norm_t = _twin_market_key(str(m["title"]), raw_title=str(m.get("raw_title") or ""))
+        norm_t = _engagement_twin_key(m) or _twin_market_key(
+            str(m["title"]), raw_title=str(m.get("raw_title") or "")
+        )
         existing = by_key.get(norm_t)
         if existing is not None:
+            if m.get("_couple") and _trades_more(m, existing):
+                # Two venues' chances can differ, so arrival order must not pick the number.
+                m["_twin_market_ids"] = [
+                    *(m.get("_twin_market_ids") or ()),
+                    *(existing.get("_twin_market_ids") or ()),
+                ]
+                out[out.index(existing)] = by_key[norm_t] = m
+                m, existing = existing, m
             twins = existing.setdefault("_twin_market_ids", [])
             mid = m.get("market_id")
             if isinstance(mid, int) and not isinstance(mid, bool) and mid not in twins:
@@ -5768,6 +5868,20 @@ def _unify_grouping_diacritic_names(sections: Sequence[Mapping[str, Any]]) -> No
                         s["name"] = preferred_by_fold[fk]
 
 
+_card_expiry_warned_on: dict[tuple[str, str], date] = {}
+
+
+def _warn_before_card_runs_out(warning: Optional[CardExpiryWarning], now_dt: datetime) -> None:
+    """Log a card's week-ahead warning once a day per worker, not on every two-minute build."""
+    if warning is None:
+        return
+    key = (warning.slug, warning.section)
+    if _card_expiry_warned_on.get(key) == now_dt.date():
+        return
+    _card_expiry_warned_on[key] = now_dt.date()
+    logger.warning(warning.sentence())
+
+
 async def produce_container_machinery(
     db: Any,
     definition: Mapping[str, Any],
@@ -5807,7 +5921,7 @@ async def produce_container_machinery(
     lead_paired_set: Optional[dict[str, Any]] = None
 
     def _record_covered_twins(item: Mapping[str, Any]) -> None:
-        t_key = _twin_market_key(str(item.get("title") or ""))
+        t_key = _engagement_twin_key(item) or _twin_market_key(str(item.get("title") or ""))
         if t_key:
             seen_twin_keys.add(t_key)
         for twin_mid in item.get("_twin_market_ids") or ():
@@ -5822,7 +5936,7 @@ async def produce_container_machinery(
     def _filter_unseen_twins(items_in: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         kept: list[dict[str, Any]] = []
         for it in items_in:
-            t_key = _twin_market_key(str(it.get("title") or ""))
+            t_key = _engagement_twin_key(it) or _twin_market_key(str(it.get("title") or ""))
             if t_key and t_key in seen_twin_keys:
                 mid = it.get("market_id")
                 if isinstance(mid, int) and not isinstance(mid, bool) and mid not in covered_twin_market_ids:
@@ -6213,6 +6327,7 @@ async def produce_container_machinery(
                 and _market_matches_query(m, aq, now_dt=now_dt)
             ]
             matched_h = _filter_unseen_twins(_dedupe_twin_markets(matched_h))
+            _name_engagement_deadlines(matched_h, now_dt=now_dt)
             order_by = str(aq.get("order_by") or "movement_desc")
             if order_by == "closeness_to_50":
                 matched_h.sort(key=lambda x: (x["closeness_to_50"], -x["lead_prob"]))
@@ -6225,6 +6340,9 @@ async def produce_container_machinery(
                 ci = _build_history_visual_item(hm, market_histories, now_dt=now_dt, hours=hours)
                 if hm.get("_twin_market_ids"):
                     ci["_twin_market_ids"] = list(hm["_twin_market_ids"])
+                if hm.get("_couple"):
+                    ci["_couple"] = hm["_couple"]
+                    ci["_engaged_by"] = hm["_engaged_by"]
                 all_chart_items.append(ci)
             rule_card_sec = str((definition.get("rule") or {}).get("card_section_key") or "").strip()
             is_card_hist_sec = (sec_key == rule_card_sec) if rule_card_sec else (sec_idx == 0)
@@ -6271,7 +6389,11 @@ async def produce_container_machinery(
                         "form_id": form_id,
                         "initial_visible_limit": initial_visible,
                         "items": [
-                            {k: v for k, v in ci.items() if k not in ("card", "_twin_market_ids")}
+                            {
+                                k: v
+                                for k, v in ci.items()
+                                if k not in ("card", "_twin_market_ids", "_couple", "_engaged_by")
+                            }
                             for ci in chart_items
                         ],
                     },
@@ -6351,7 +6473,7 @@ async def produce_container_machinery(
                             {
                                 k: v
                                 for k, v in fm_it.items()
-                                if k not in ("card", "_twin_market_ids", "_volume")
+                                if k not in ("card", "_twin_market_ids", "_volume", "_couple", "_engaged_by")
                             }
                             for fm_it in fallback_matched
                         ],
@@ -6441,6 +6563,10 @@ async def produce_container_machinery(
                 if (MEMBER_MARKET, int(m["id"])) not in seen_member_keys
                 and _market_matches_query(m, aq, now_dt=now_dt)
             ]
+        if aq.get("one_row_per_group"):
+            raw_section_markets = keep_furthest_deadline_per_group(
+                raw_section_markets, parse_date=_parse_iso_dt_utc
+            )
 
         matched = [
             _hydrate_market_visual_item(
@@ -6450,6 +6576,7 @@ async def produce_container_machinery(
                 content_kind=explicit_ck,
                 use_fun_short_label=use_fun_short,
                 fun_sub_tag=fun_sub_tag_val,
+                name_lead_answer=bool(aq.get("name_lead_answer")),
                 sport_key=_infer_sports_key_for_market(m, definition),
                 allow_team_lookup=_is_sports_context(m, definition),
                 now_dt=now_dt,
@@ -6460,6 +6587,20 @@ async def produce_container_machinery(
             for m in raw_section_markets
         ]
         matched = _filter_unseen_twins(_dedupe_twin_markets(matched))
+        _name_engagement_deadlines(matched, now_dt=now_dt)
+        deadline_by_id = {
+            int(m["id"]): _parse_iso_dt_utc(m.get("resolution_date")) for m in raw_section_markets
+        }
+        _warn_before_card_runs_out(
+            card_expiry_warning(
+                slug=str(definition.get("slug") or ""),
+                section=sec_key,
+                deadlines=[deadline_by_id.get(int(it["market_id"])) for it in matched],
+                needed=min_items,
+                now=now_dt,
+            ),
+            now_dt,
+        )
         order_by = str(aq.get("order_by") or "lead_prob_desc")
         if order_by == "closeness_to_50":
             matched.sort(key=lambda x: (x["closeness_to_50"], -x["lead_prob"]))
@@ -6563,14 +6704,17 @@ async def produce_container_machinery(
                 {
                     k: v
                     for k, v in it.items()
-                    if k not in ("card", "_twin_market_ids", "_volume", "_short_label_base")
+                    if k
+                    not in ("card", "_twin_market_ids", "_volume", "_short_label_base", "_couple", "_engaged_by")
                 }
                 for it in matched
             ],
         }
         sec_item_noun = str(sec_cfg.get("item_noun") or "").strip()
         if sec_item_noun:
-            vb_payload["item_noun"] = sec_item_noun
+            # Two deadlines for one couple are two markets but one couple: "See all 4 couples" would be wrong.
+            couples = [_twin_market_key(it["_couple"], raw_title="engaged") for it in matched if it.get("_couple")]
+            vb_payload["item_noun"] = sec_item_noun if len(set(couples)) == len(couples) else "markets"
 
         built_by_idx[sec_idx] = {
             "class": sec_key,

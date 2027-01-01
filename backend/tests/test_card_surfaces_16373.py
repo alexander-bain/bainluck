@@ -186,13 +186,8 @@ def test_only_the_yardsticks_are_kept_from_discover_among_all_stored_collections
             judged += 1
             if not decide_relations(stored["relations"], 3, maker=kind).on_discover:
                 refused.add(path.stem)
-    assert judged > 80
-    assert refused == {
-        "for-scale-snow-in-buffalo",
-        "for-scale-snow-in-dc",
-        "for-scale-us-recession-2026",
-        "roundup-as-likely-as",
-    }
+    assert judged > 60
+    assert refused == {"roundup-as-likely-as"}
 
 
 def test_every_registered_collection_is_judged_the_same_way():

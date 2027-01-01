@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 import pytest
 
 from app.utils.container_machinery import (
-    discover_machinery_candidate_paths,
     load_machinery_definition,
     produce_container_machinery,
 )
@@ -18,6 +17,7 @@ from app.utils.discover_fun_tags import (
     clear_fun_markets_cache,
     load_fun_markets_registry,
 )
+from tests.finished_cards import machinery_paths_with_finished
 
 NOW = datetime(2026, 11, 21, 19, 0, tzinfo=timezone.utc)
 
@@ -106,7 +106,7 @@ def _assert_clean_headline(headline: str, *, slug: str) -> None:
 @pytest.mark.asyncio
 async def test_all_seven_preview_sets_remain_preview_and_every_row_reads_as_sentence() -> None:
     clear_fun_markets_cache()
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     reg = load_fun_markets_registry()
 
     curated_sets: dict[str, list[dict]] = {}
@@ -201,7 +201,7 @@ async def test_all_seven_preview_sets_remain_preview_and_every_row_reads_as_sent
 
 @pytest.mark.asyncio
 async def test_game_awards_never_names_same_game_twice_even_when_all_rows_share_leader() -> None:
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     defn = load_machinery_definition(paths_by_slug["machinery-game-awards-2026"])
 
     all_gta_markets = [
@@ -228,7 +228,7 @@ async def test_game_awards_never_names_same_game_twice_even_when_all_rows_share_
 
 @pytest.mark.asyncio
 async def test_space_race_china_omits_the_article() -> None:
-    paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
+    paths_by_slug = {p.stem: p for p in machinery_paths_with_finished()}
     defn = load_machinery_definition(paths_by_slug["machinery-space-race"])
     markets = [
         _mk_market(108300, "Will Blue Origin land on the moon before SpaceX?", [("Yes", 0.63), ("No", 0.37)]),

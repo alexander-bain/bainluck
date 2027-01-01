@@ -2,8 +2,8 @@
 
 PILLAR: DISCOVER / FORMATTING / TRUTH · SHIP: the fourth round-up producer kind,
 ``sibling_family`` ("Same market, many subjects", the Oct 7 sibling rule),
-instantiated by two stored definitions in ``backend/data/containers/*.json``
-(``gta-vi-album-features`` and ``snow-first-flakes-2026``) with
+instantiated by stored definitions in ``backend/data/containers/*.json``
+(such as ``gta-vi-album-features``) with
 ``membership: "sibling-family"`` (container-catalog decision A).
 
 Rules enforced:
@@ -88,16 +88,6 @@ __all__ = [
     "RT_SCORES_THIS_WEEK_ID",
     "RT_SCORES_THIS_WEEK_PRODUCER",
     "RT_SCORES_THIS_WEEK_SLUG",
-    "SNOW_FIRST_FLAKES_2026_DEFINITION",
-    "SNOW_FIRST_FLAKES_2026_DEFINITION_PATH",
-    "SNOW_FIRST_FLAKES_2026_ID",
-    "SNOW_FIRST_FLAKES_2026_PRODUCER",
-    "SNOW_FIRST_FLAKES_2026_SLUG",
-    "WHO_ANNOUNCES_BEFORE_2027_DEFINITION",
-    "WHO_ANNOUNCES_BEFORE_2027_DEFINITION_PATH",
-    "WHO_ANNOUNCES_BEFORE_2027_ID",
-    "WHO_ANNOUNCES_BEFORE_2027_PRODUCER",
-    "WHO_ANNOUNCES_BEFORE_2027_SLUG",
     "alcaraz_sinner_two_majors_2027",
     "build_sibling_family_producer",
     "detect_sibling_template_pair",
@@ -110,8 +100,6 @@ __all__ = [
     "rt_scores_this_week",
     "select_sibling_family",
     "sibling_family_enabled",
-    "snow_first_flakes_2026",
-    "who_announces_before_2027",
 ]
 
 PRODUCER_KIND_SIBLING_FAMILY = "sibling_family"
@@ -124,12 +112,6 @@ MAX_SUBJECT_RATIO = 1.0
 
 CONTAINERS_DATA_DIR = Path(__file__).resolve().parents[2] / "data" / "containers"
 
-SNOW_FIRST_FLAKES_2026_SLUG = "snow-first-flakes-2026"
-SNOW_FIRST_FLAKES_2026_ID = "roundup:snow-first-flakes-2026"
-SNOW_FIRST_FLAKES_2026_DEFINITION_PATH = (
-    CONTAINERS_DATA_DIR / f"{SNOW_FIRST_FLAKES_2026_SLUG}.json"
-)
-
 GTA_VI_ALBUM_FEATURES_SLUG = "gta-vi-album-features"
 GTA_VI_ALBUM_FEATURES_ID = "roundup:gta-vi-album-features"
 GTA_VI_ALBUM_FEATURES_DEFINITION_PATH = (
@@ -140,12 +122,6 @@ RT_SCORES_THIS_WEEK_SLUG = "rt-scores-this-week"
 RT_SCORES_THIS_WEEK_ID = "roundup:rt-scores-this-week"
 RT_SCORES_THIS_WEEK_DEFINITION_PATH = (
     CONTAINERS_DATA_DIR / f"{RT_SCORES_THIS_WEEK_SLUG}.json"
-)
-
-WHO_ANNOUNCES_BEFORE_2027_SLUG = "who-announces-before-2027"
-WHO_ANNOUNCES_BEFORE_2027_ID = "roundup:who-announces-before-2027"
-WHO_ANNOUNCES_BEFORE_2027_DEFINITION_PATH = (
-    CONTAINERS_DATA_DIR / f"{WHO_ANNOUNCES_BEFORE_2027_SLUG}.json"
 )
 
 ALCARAZ_SINNER_TWO_MAJORS_2027_SLUG = "alcaraz-sinner-two-majors-2027"
@@ -2340,7 +2316,7 @@ async def produce_sibling_family(
 
 
 def load_sibling_family_definition(
-    path: Path = SNOW_FIRST_FLAKES_2026_DEFINITION_PATH,
+    path: Path,
 ) -> dict[str, Any]:
     """Load and validate a stored ``sibling_family`` JSON definition."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -2638,10 +2614,6 @@ def build_sibling_family_producer(
     )
 
 
-SNOW_FIRST_FLAKES_2026_DEFINITION: dict[str, Any] = load_sibling_family_definition(
-    SNOW_FIRST_FLAKES_2026_DEFINITION_PATH
-)
-
 GTA_VI_ALBUM_FEATURES_DEFINITION: dict[str, Any] = load_sibling_family_definition(
     GTA_VI_ALBUM_FEATURES_DEFINITION_PATH
 )
@@ -2650,18 +2622,9 @@ RT_SCORES_THIS_WEEK_DEFINITION: dict[str, Any] = load_sibling_family_definition(
     RT_SCORES_THIS_WEEK_DEFINITION_PATH
 )
 
-WHO_ANNOUNCES_BEFORE_2027_DEFINITION: dict[str, Any] = load_sibling_family_definition(
-    WHO_ANNOUNCES_BEFORE_2027_DEFINITION_PATH
-)
-
 ALCARAZ_SINNER_TWO_MAJORS_2027_DEFINITION: dict[str, Any] = (
     load_sibling_family_definition(ALCARAZ_SINNER_TWO_MAJORS_2027_DEFINITION_PATH)
 )
-
-
-async def snow_first_flakes_2026(db: Any, *, now: Optional[datetime] = None) -> Any:
-    """Produce ``RoundupMembers`` (or ``RoundupRefusal``) for ``snow-first-flakes-2026``."""
-    return await produce_sibling_family(db, SNOW_FIRST_FLAKES_2026_DEFINITION, now=now)
 
 
 async def gta_vi_album_features(db: Any, *, now: Optional[datetime] = None) -> Any:
@@ -2674,13 +2637,6 @@ async def rt_scores_this_week(db: Any, *, now: Optional[datetime] = None) -> Any
     return await produce_sibling_family(db, RT_SCORES_THIS_WEEK_DEFINITION, now=now)
 
 
-async def who_announces_before_2027(db: Any, *, now: Optional[datetime] = None) -> Any:
-    """Produce ``RoundupMembers`` (or ``RoundupRefusal``) for ``who-announces-before-2027``."""
-    return await produce_sibling_family(
-        db, WHO_ANNOUNCES_BEFORE_2027_DEFINITION, now=now
-    )
-
-
 async def alcaraz_sinner_two_majors_2027(
     db: Any, *, now: Optional[datetime] = None
 ) -> Any:
@@ -2690,10 +2646,6 @@ async def alcaraz_sinner_two_majors_2027(
     )
 
 
-SNOW_FIRST_FLAKES_2026_PRODUCER = build_sibling_family_producer(
-    SNOW_FIRST_FLAKES_2026_DEFINITION
-)
-
 GTA_VI_ALBUM_FEATURES_PRODUCER = build_sibling_family_producer(
     GTA_VI_ALBUM_FEATURES_DEFINITION
 )
@@ -2702,19 +2654,13 @@ RT_SCORES_THIS_WEEK_PRODUCER = build_sibling_family_producer(
     RT_SCORES_THIS_WEEK_DEFINITION
 )
 
-WHO_ANNOUNCES_BEFORE_2027_PRODUCER = build_sibling_family_producer(
-    WHO_ANNOUNCES_BEFORE_2027_DEFINITION
-)
-
 ALCARAZ_SINNER_TWO_MAJORS_2027_PRODUCER = build_sibling_family_producer(
     ALCARAZ_SINNER_TWO_MAJORS_2027_DEFINITION
 )
 
 _NAMED_SIBLING_PRODUCERS = {
-    SNOW_FIRST_FLAKES_2026_SLUG: SNOW_FIRST_FLAKES_2026_PRODUCER,
     GTA_VI_ALBUM_FEATURES_SLUG: GTA_VI_ALBUM_FEATURES_PRODUCER,
     RT_SCORES_THIS_WEEK_SLUG: RT_SCORES_THIS_WEEK_PRODUCER,
-    WHO_ANNOUNCES_BEFORE_2027_SLUG: WHO_ANNOUNCES_BEFORE_2027_PRODUCER,
     ALCARAZ_SINNER_TWO_MAJORS_2027_SLUG: ALCARAZ_SINNER_TWO_MAJORS_2027_PRODUCER,
 }
 for _sf_def in load_sibling_family_definitions_from_dir():
