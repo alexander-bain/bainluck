@@ -218,12 +218,12 @@ export function drawVersion(test: string, versions: readonly string[], round: st
   keep();
 }
 
-/** Keeps this tab out of a test for the day, whether or not it had drawn a version of it. */
-export function leaveTest(test: string, round: string): void {
+/** Keeps this tab out of a test for the day, whether or not it had drawn a version of it. `shown` is what it sees from then on. */
+export function leaveTest(test: string, round: string, shown?: string): void {
   if (typeof window === "undefined") return;
   const mine = all();
   const before = mine[test]?.round === round ? mine[test] : { round, version: "a", owed: [], told: [] };
-  mine[test] = { ...before, left: true };
+  mine[test] = { ...before, version: shown ?? before.version, left: true };
   keep();
 }
 

@@ -15,7 +15,7 @@ export function isPaidAdLink(params: URLSearchParams): boolean {
  */
 const BOTS_AD = "rival_ai_bots";
 
-/** Takes the ad's `utm_content`, as the day's counts keep it. */
+/** Takes the link's `utm_content`. */
 export function adPromisesBots(content: string | null | undefined): boolean {
   return content === BOTS_AD;
 }

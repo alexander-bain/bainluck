@@ -8,8 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
-import { adPromisesBots } from "@/lib/guess/adLink";
-import { dailyFunnelStepCounted, getCurrentDailyFunnelAttribution, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { dailyFunnelStepCounted, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { isMetaAdVisit } from "@/lib/metaAdVisit";
 import { isFirstDay, noteFirstDayStage, noteFirstDayTomorrow } from "@/lib/guess/firstDayGroup";
 import { forgetAdPick, keepAdPickWithGame } from "@/lib/guess/adPick";
@@ -22,7 +21,6 @@ import {
   afterFiveVersion,
   countedVersion,
   drawVersion,
-  leaveTest,
   resumeVersions,
   RIVALS_TEST,
   RIVALS_VERSIONS,
@@ -2500,12 +2498,7 @@ export function useDailyGame({
         }
         // Drawn here, because the button under this card's result already says where it leads.
         if (adFiveCards) drawVersion(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, pack.id);
-        if (adFiveCards && !toldOfBots && !keepsRecord) {
-          // An ad that promised the bots shows them to everyone it brings, so that visit counts for neither half.
-          const promised = adPromisesBots(getCurrentDailyFunnelAttribution()?.utm_content);
-          drawVersion(RIVALS_TEST, promised ? ["b"] : RIVALS_VERSIONS, pack.id);
-          if (promised) leaveTest(RIVALS_TEST, pack.id);
-        }
+        if (adFiveCards && !toldOfBots && !keepsRecord) drawVersion(RIVALS_TEST, RIVALS_VERSIONS, pack.id);
       } else if (game.index === 5 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_6", { roundKey: pack.id });
         if (dailyFunnelStepCounted("five_card_result", pack.id)) {

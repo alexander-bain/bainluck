@@ -218,6 +218,69 @@ describe("#15273: the crowd is the rival after card 10", () => {
     expect(counted()).toEqual([]);
   });
 
+  /** This browser's own storage stays, and the version went with the old tab. */
+  async function reopen(address: string): Promise<void> {
+    await act(async () => root?.unmount());
+    window.sessionStorage.clear();
+    resetVersionsForTests();
+    resetDailyFunnelAttributionForTests();
+    await open(address);
+  }
+
+  async function playToTheEnd(from: number): Promise<void> {
+    for (let i = from; i < 15; i++) {
+      if (find("round-button")) await click("round-button");
+      if (find("tap-0")) await click("tap-0");
+      if (find("lock-button")) await click("lock-button");
+      await click("next-button");
+    }
+  }
+
+  test("a game left at card 6 and picked up from that ad in a new tab still has the crowd and the bots", async () => {
+    bots = [{ key: "fable", name: "Fable", answers: PACK.cards.map((card) => fullGuess(card)), reasons: PACK.cards.map(() => "") }];
+    jest.spyOn(Math, "random").mockReturnValue(0);
+    const address = AD.replace("ad_a", "rival_ai_bots");
+    await open(address);
+    await playFive();
+    await click("round-button");
+    await click("tap-0");
+    if (find("lock-button")) await click("lock-button");
+    await click("next-button");
+
+    await reopen(address);
+    await click("carry-on");
+    expect(text("prompt")).toBe(PACK.cards[6].prompt);
+    for (let i = 6; i < 10; i++) {
+      await click("tap-0");
+      if (find("lock-button")) await click("lock-button");
+      await click("next-button");
+    }
+    await settle(() => find("crowd-next-rival") !== null);
+    expect(text("crowd-next-rival")).toBe("Can you beat Fable? See after card 15.");
+    await playToTheEnd(10);
+    await settle(() => find("bots-headline") !== null);
+    expect(text("bots-headline")).toBe("Fable beat you today.");
+    expect(counted()).toEqual([]);
+  }, 15_000);
+
+  test.each([
+    ["that ad, then a plain link", AD.replace("ad_a", "rival_ai_bots"), "/guess"],
+    ["a plain link, then that ad", "/guess?from=start", AD.replace("ad_a", "rival_ai_bots")],
+  ])("a game begun from %s has the bots in its results", async (_name, first, second) => {
+    bots = [{ key: "fable", name: "Fable", answers: PACK.cards.map((card) => fullGuess(card)), reasons: PACK.cards.map(() => "") }];
+    jest.spyOn(Math, "random").mockReturnValue(0);
+    await open(first);
+    await playFive();
+    await click("round-button");
+
+    await reopen(second);
+    await click("carry-on");
+    await playToTheEnd(5);
+    await settle(() => find("bots-headline") !== null);
+    expect(text("bots-headline")).toBe("Fable beat you today.");
+    expect(counted()).toEqual([]);
+  }, 15_000);
+
   test("a finished game still has the bots in a new tab", async () => {
     bots = [{ key: "fable", name: "Fable", answers: PACK.cards.map((card) => fullGuess(card)), reasons: PACK.cards.map(() => "") }];
     jest.spyOn(Math, "random").mockReturnValue(0.9);
