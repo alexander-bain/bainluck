@@ -263,6 +263,76 @@ async def test_precheck_freeze_and_reload_rescue_only_from_prior_days(
     assert len(reads) == 4
 
 
+def _short_step(step):
+    """Five playable cards become four, while every topic keeps at least three (#15273)."""
+    entry, details, card = _draft()
+    details[11]["outcomes"][0]["probability"] = 0.4
+    main = entry["step_cards"][step][1]
+    for template in (main, *entry["spares"][step]):
+        details[template["source"]["market_id"]]["status"] = "closed"
+    kinds = {"easy": "side", "medium": "four"}
+    other = "medium" if step == "easy" else "easy"
+    bank = {
+        step: [
+            dict(card(21, kinds[step]), topic="t1"),
+            dict(card(23, kinds[step]), topic="not today's"),
+        ],
+        other: [dict(card(22, kinds[other]), topic="t1")],
+    }
+    return entry, details, bank, main
+
+
+@pytest.mark.parametrize("step", ["easy", "medium"])
+async def test_a_short_step_borrows_for_itself_and_keeps_the_written_cards(
+    step, monkeypatch
+):
+    entry, details, bank, main = _short_step(step)
+    original = copy.deepcopy(entry)
+    sched = {"days": {"1999-12-19": {"spares": bank}}}
+    reads = []
+
+    async def load(_db, ids):
+        reads.append(set(ids))
+        return {i: details[i] for i in ids}
+
+    monkeypatch.setattr(guess_daily, "load_site_market_details", load)
+    monkeypatch.setattr(guess_daily_precheck, "load_site_market_details", load)
+    db = _db(entry)
+    result = await guess_daily_precheck.precheck_tomorrow_daily_pack(
+        db, target_day=_NOW.date(), now_utc=_NOW, schedule=sched, file_issues=False
+    )
+    assert not result["red"] and result["source"] == "written_draft"
+
+    edition = await guess_daily.get_or_freeze_daily_edition(
+        db, now_utc=_NOW, schedule=sched
+    )
+    assert guess_daily.extract_edition_writer_meta(edition)["draft_used"]
+    written = [c["id"] for cards in original["step_cards"].values() for c in cards]
+    served = [c["id"] for c in edition.pack_json["cards"]]
+    assert [cid for cid in written if cid not in served] == [main["id"]]
+    assert served[0] == written[0] and len(served) == 15
+    borrowed = [p for p in edition.source_snapshot if p.get("swapped_from_slot")]
+    assert [(p["market_id"], p["swapped_from_slot"]) for p in borrowed] == [
+        (21, main["id"])
+    ]
+    # Nothing was read for the other steps, or for a topic that isn't one of the day's.
+    assert all(batch.isdisjoint({22, 23}) for batch in reads)
+    assert entry == original
+
+
+@pytest.mark.parametrize("step", ["easy", "medium"])
+async def test_a_short_step_still_falls_back_when_nothing_fits_it(step):
+    entry, details, bank, _ = _short_step(step)
+    del bank[step][0]
+    with pytest.raises(guess_daily.GuessEditionUnavailableError):
+        await guess_daily.get_or_freeze_daily_edition(
+            _db(entry),
+            now_utc=_NOW,
+            schedule={"days": {"1999-12-19": {"spares": bank}}},
+            market_details=details,
+        )
+
+
 async def test_precheck_counts_the_selected_stock_templates(stock, monkeypatch):
     entry, details = stock
     monkeypatch.setattr(
@@ -348,7 +418,9 @@ def test_stock_uses_entity_metadata_before_spending_a_spare():
     details[2]["ticker"] = "NVDA"
     details[11]["market_metadata"] = {"primary_entity": "Nvidia"}
     entry["spares"]["hard"].append(card(16, "chance"))
-    assert guess_day_rules.day_rule_faults(entry, details) == ["same_subject_twice:s02,s11"]
+    assert guess_day_rules.day_rule_faults(entry, details) == [
+        "same_subject_twice:s02,s11"
+    ]
     chosen = guess_daily.synthesize_daily_schedule_day(
         _NOW.date(), {"days": {"1999-12-31": entry}}, market_details=details
     )
@@ -380,3 +452,70 @@ async def test_market_alias_can_rule_out_an_otherwise_clean_primary_at_freeze():
         None, _NOW.date(), entry, details, _NOW
     )
     assert pack["cards"][0]["id"] == "s16"
+
+
+async def _repair(entry, details, bank, monkeypatch):
+    """Precheck, then freeze, then reload. Return the frozen edition and its borrowed cards."""
+    sched = {"days": {"1999-12-19": {"spares": bank}}}
+
+    async def load(_db, ids):
+        return {i: details[i] for i in ids}
+
+    monkeypatch.setattr(guess_daily, "load_site_market_details", load)
+    monkeypatch.setattr(guess_daily_precheck, "load_site_market_details", load)
+    db = _db(entry)
+    result = await guess_daily_precheck.precheck_tomorrow_daily_pack(
+        db, target_day=_NOW.date(), now_utc=_NOW, schedule=sched, file_issues=False
+    )
+    assert not result["red"] and result["source"] == "written_draft"
+    edition = await guess_daily.get_or_freeze_daily_edition(
+        db, now_utc=_NOW, schedule=sched
+    )
+    assert guess_daily.extract_edition_writer_meta(edition)["draft_used"]
+    reloaded = await guess_daily.get_or_freeze_daily_edition(
+        db, now_utc=_NOW, schedule=sched
+    )
+    assert reloaded.pack_json == edition.pack_json
+    db.commit.assert_awaited_once()
+    return edition, {
+        p["market_id"]: p["swapped_from_slot"]
+        for p in edition.source_snapshot
+        if p.get("swapped_from_slot")
+    }
+
+
+async def test_cards_for_a_short_step_do_not_crowd_out_the_missing_topic(monkeypatch):
+    """The step's other topics have more stored cards than fit; the one that is needed ranks last."""
+    entry, details, card = _draft()
+    details[20]["status"] = "closed"
+    hard = [
+        dict(card(slot, "chance"), topic=("t1", "t2")[slot % 2])
+        for slot in range(41, 81)
+    ]
+    needed = dict(card(38, "chance"), topic="t3")
+    day = _NOW.date().isoformat()
+    fingerprint = guess_daily._template_fingerprint
+    hard.sort(key=lambda c: guess_daily._deterministic_rank(day, fingerprint(c)))
+    last = guess_daily._deterministic_rank(day, fingerprint(needed))
+    ahead = [
+        c for c in hard if guess_daily._deterministic_rank(day, fingerprint(c)) < last
+    ]
+    assert len(ahead) > 15
+    edition, borrowed = await _repair(
+        entry, details, {"hard": [*ahead, needed]}, monkeypatch
+    )
+    assert borrowed == {38: "s11"}
+    assert len(edition.pack_json["cards"]) == 15
+
+
+async def test_a_missing_topic_and_a_short_step_are_covered_together(monkeypatch):
+    entry, details, card = _draft()
+    for slot in (2, 16, 17):
+        details[slot]["status"] = "closed"
+    bank = {
+        "easy": [dict(card(21, "side"), topic="t1")],
+        "hard": [dict(card(22, "chance"), topic="t3")],
+    }
+    edition, borrowed = await _repair(entry, details, bank, monkeypatch)
+    assert borrowed == {21: "s02", 22: "s11"}
+    assert len(edition.pack_json["cards"]) == 15

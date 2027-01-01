@@ -132,6 +132,8 @@ export interface DailyFunnelUtmData {
   paid_flow_since?: string;
   /** How many days of this window are from before that day. */
   days_before_paid_flow?: number;
+  /** The Pacific day the score screen stopped offering a friend link. Its share stops before it. */
+  five_card_share_ended?: string;
   /** The choices this answer was made for. A server from before it leaves it out. */
   applied?: {
     days: number;
@@ -154,9 +156,9 @@ export interface DailyFunnelUtmData {
 
 /**
  * The first whole Pacific day on the paid flow as it is now; the server says the same
- * (#16866 and #16872 on Dec 28, #16895 early on Dec 29).
+ * (#16866 and #16872 on Dec 28, #16895 early on Dec 29, #17055 on Dec 31).
  */
-export const PAID_FLOW_SINCE = "2026-12-30";
+export const PAID_FLOW_SINCE = "2027-01-01";
 
 /** The server reads at most this many days. */
 export const DAILY_FUNNEL_MAX_DAYS = 30;
@@ -969,7 +971,10 @@ export default function DailyFunnelUtmCard({
                       </dd>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <dt className="text-text-secondary-strong">5-Card Share / 5-Card Result</dt>
+                      <dt className="text-text-secondary-strong">
+                        5-Card Share / 5-Card Result
+                        {data.five_card_share_ended && ` (before ${monthDay(data.five_card_share_ended)}, when it ended)`}
+                      </dt>
                       <dd className="font-semibold text-text-primary">
                         {data.checkpoint_bridge.stage_1_five_card.five_card_share_rate == null
                           ? "n/a"
