@@ -331,6 +331,7 @@ async def _run_write_guess_daily_cards_once(
 
     # What this try has passed so far. A try that fails leaves it for the next one.
     passed_cards: dict[str, list[dict[str, Any]]] = {}
+    dropped_card_ids: set[str] = set()
     try:
         # Point 5: read candidates & played claims, close DB session, THEN call model.
         reserved_stories = None
@@ -470,6 +471,7 @@ async def _run_write_guess_daily_cards_once(
             lead_card=lead_card_for_writer(lead_card) if lead_card is not None else None,
             kept_cards=kept_cards,
             passed_cards_out=passed_cards,
+            dropped_card_ids_out=dropped_card_ids,
         )
         if lead_refusal is not None:
             metrics["lead_question_refused"] = lead_refusal
@@ -508,6 +510,7 @@ async def _run_write_guess_daily_cards_once(
                 written_at=now,
                 writer_metrics=timeout_metrics,
                 passed_cards=passed_cards,
+                dropped_card_ids=dropped_card_ids,
             )
         return {
             "terminal": "failed",
@@ -531,6 +534,7 @@ async def _run_write_guess_daily_cards_once(
                 written_at=now,
                 writer_metrics=metrics,
                 passed_cards=passed_cards,
+                dropped_card_ids=dropped_card_ids,
             )
         return {
             "terminal": "failed",

@@ -6531,6 +6531,7 @@ async def write_guess_daily_day(
     recent_clusters: set[str] | frozenset[str] = frozenset(),
     kept_cards: Optional[Mapping[str, Sequence[Mapping[str, Any]]]] = None,
     passed_cards_out: Optional[dict[str, list[dict[str, Any]]]] = None,
+    dropped_card_ids_out: Optional[set[str]] = None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Two-stage daily writer: choose planned markets once, then write step cards on those markets.
 
@@ -6540,6 +6541,7 @@ async def write_guess_daily_day(
     ``kept_cards`` are cards an earlier try for this same day wrote and passed, by step. Each one that
     still passes every check at today's prices counts, so this try only writes what is missing.
     ``passed_cards_out`` holds the passed cards as they come in, for the next try if this one fails.
+    ``dropped_card_ids_out`` collects the cards the whole-day review took out, so no later try keeps them.
     """
     ranking_approved_pairs = frozenset(approved_pairs) if approved_pairs else None
     validation_approved_pairs = approved_pairs if require_owner_pair_approval else None
@@ -6656,12 +6658,13 @@ async def write_guess_daily_day(
     for step_key in ("easy", "medium", "hard"):
         for raw_card in (kept_cards or {}).get(step_key) or ():
             card = copy.deepcopy(dict(raw_card))
+            card["topic"] = str(card.get("topic") or "").strip()
             market_ids = _referenced_market_ids(card)
             is_pair = _cross_market_pair_ids(card) is not None
             pairs_kept = sum(_cross_market_pair_ids(c) is not None for c in validated_by_step["easy"])
             if (
                 len(validated_by_step[step_key]) >= _KEPT_CARDS_PER_STEP
-                or topics_written.get(str(card.get("topic")), 0) >= _KEPT_CARDS_PER_TOPIC
+                or topics_written.get(card["topic"], 0) >= _KEPT_CARDS_PER_TOPIC
                 or not market_ids
                 or any(mid not in candidates_by_id or mid in avoid_main_set for mid in market_ids)
                 or (is_pair and effective_max_daily_pairs is not None and pairs_kept >= effective_max_daily_pairs)
@@ -6687,8 +6690,10 @@ async def write_guess_daily_day(
             accepted_market_ids.update(market_ids)
             accepted_subject_keys.update(_card_subject_keys(card, market_details))
             validated_by_step[step_key].append(card)
-            topics_written[card["topic"]] += 1
+            topics_written[card["topic"]] = topics_written.get(card["topic"], 0) + 1
             kept_count += 1
+            if is_pair and effective_max_daily_pairs is not None and effective_max_daily_pairs <= 1:
+                day_pair_taken = True
             _log_writer_card(target_day, status="kept", step=step_key, card=card)
 
     candidate_pool_per_topic: dict[str, int] = {t: 0 for t in ALLOWED_TOPICS}
@@ -6902,7 +6907,7 @@ async def write_guess_daily_day(
                     for entry in extracted_plan["easy"]
                     if len(set(_plan_entry_market_ids(entry))) < 2
                 ]
-            day_pair_is_settled = lead_card_id is not None or any(
+            day_pair_is_settled = lead_card_id is not None or day_pair_taken or any(
                 tuple(sorted(_cross_market_pair_ids(card) or ())) in (ranking_approved_pairs or ())
                 for card in validated_by_step["easy"]
             )
@@ -6937,6 +6942,80 @@ async def write_guess_daily_day(
                 return None
             return extracted_plan
         return None
+
+    def _review_whole_day(day: dict[str, Any], failure_out: dict[str, str]) -> Optional[dict[str, Any]]:
+        """Ask once per try which cards share a subject, drop the later of each two, and build again."""
+        nonlocal day_subject_overlap_checked, second_look_calls, second_look_refused
+        nonlocal second_look_prompt_tokens, second_look_completion_tokens, second_look_total_tokens
+        nonlocal prompt_tokens, completion_tokens, total_tokens, unknown_cost
+        nonlocal second_look_cost_usd, estimated_cost_usd
+        if not second_look_enabled or second_look_client is None or day_subject_overlap_checked:
+            return day
+        day_subject_overlap_checked = True
+        drafted_pairs: list[tuple[str, dict[str, Any]]] = [
+            (sk, c)
+            for sk in step_cycle
+            for c in (day.get("step_cards", {}).get(sk) or ())
+        ]
+        dup_pairs, (ov_p, ov_c, ov_cost), _ov_err = _run_day_subject_overlap_check(
+            [c for _sk, c in drafted_pairs],
+            market_details=market_details,
+            second_look_client=second_look_client,
+            budget=budget,
+            call_day=call_day,
+            target_day=target_day,
+        )
+        second_look_calls += 1
+        second_look_prompt_tokens += ov_p
+        second_look_completion_tokens += ov_c
+        second_look_total_tokens += ov_p + ov_c
+        prompt_tokens += ov_p
+        completion_tokens += ov_c
+        total_tokens += ov_p + ov_c
+        if ov_cost is None:
+            unknown_cost = True
+        else:
+            second_look_cost_usd += ov_cost
+            estimated_cost_usd += ov_cost
+        if dup_pairs:
+            drop_ids: set[str] = set()
+            for _lo, hi, why in dup_pairs:
+                sk_drop, c_drop = drafted_pairs[hi]
+                cid_drop = str(c_drop.get("id") or "")
+                if cid_drop and cid_drop not in drop_ids:
+                    drop_ids.add(cid_drop)
+                    if dropped_card_ids_out is not None:
+                        dropped_card_ids_out.add(cid_drop)
+                    second_look_refused += 1
+                    rejection_counts["second_look_duplicate_subject"] = (
+                        rejection_counts.get("second_look_duplicate_subject", 0) + 1
+                    )
+                    _record_refused_card(sk_drop, c_drop, f"second_look_duplicate_subject:{why}")
+                    _log_writer_card(
+                        target_day,
+                        status="refused",
+                        step=sk_drop,
+                        card=c_drop,
+                        reason="second_look_duplicate_subject",
+                    )
+            if drop_ids:
+                for sk in step_cycle:
+                    validated_by_step[sk] = [
+                        c for c in validated_by_step[sk] if str(c.get("id") or "") not in drop_ids
+                    ]
+                day = _assemble_day_entry(
+                    validated_by_step,
+                    day_pt=target_day,
+                    market_details=market_details,
+                    reference_time=reference_time,
+                    failure_out=failure_out,
+                    avoid_main_market_ids=avoid_main_set,
+                    max_daily_pairs=effective_max_daily_pairs,
+                    approved_pairs=ranking_approved_pairs,
+                    lead_card_id=lead_card_id,
+                    recent_clusters=recent_clusters,
+                )
+        return day
 
     plan_by_step: dict[str, list[dict[str, Any]]] = {s: [] for s in step_cycle}
     follow_up_choose_used = False
@@ -7322,6 +7401,8 @@ async def write_guess_daily_day(
         pending_batch: list[tuple[str, dict[str, Any], str, str]] = []
         for raw_card in extracted_cards:
             card = _normalize_versus_options_market_id(copy.deepcopy(dict(raw_card)))
+            # Validation reads the topic trimmed, and everything after it counts the topic as stored.
+            card["topic"] = str(card.get("topic") or "").strip()
             kind = str(card.get("kind") or "")
             step_key = (
                 "easy"
@@ -7601,69 +7682,8 @@ async def write_guess_daily_day(
                 lead_card_id=lead_card_id,
                 recent_clusters=recent_clusters,
             )
-            if candidate_day is not None and second_look_enabled and second_look_client is not None and not day_subject_overlap_checked:
-                day_subject_overlap_checked = True
-                drafted_pairs: list[tuple[str, dict[str, Any]]] = [
-                    (sk, c)
-                    for sk in step_cycle
-                    for c in (candidate_day.get("step_cards", {}).get(sk) or ())
-                ]
-                dup_pairs, (ov_p, ov_c, ov_cost), _ov_err = _run_day_subject_overlap_check(
-                    [c for _sk, c in drafted_pairs],
-                    market_details=market_details,
-                    second_look_client=second_look_client,
-                    budget=budget,
-                    call_day=call_day,
-                    target_day=target_day,
-                )
-                second_look_calls += 1
-                second_look_prompt_tokens += ov_p
-                second_look_completion_tokens += ov_c
-                second_look_total_tokens += ov_p + ov_c
-                prompt_tokens += ov_p
-                completion_tokens += ov_c
-                total_tokens += ov_p + ov_c
-                if ov_cost is None:
-                    unknown_cost = True
-                else:
-                    second_look_cost_usd += ov_cost
-                    estimated_cost_usd += ov_cost
-                if dup_pairs:
-                    drop_ids: set[str] = set()
-                    for _lo, hi, why in dup_pairs:
-                        sk_drop, c_drop = drafted_pairs[hi]
-                        cid_drop = str(c_drop.get("id") or "")
-                        if cid_drop and cid_drop not in drop_ids:
-                            drop_ids.add(cid_drop)
-                            second_look_refused += 1
-                            rejection_counts["second_look_duplicate_subject"] = (
-                                rejection_counts.get("second_look_duplicate_subject", 0) + 1
-                            )
-                            _record_refused_card(sk_drop, c_drop, f"second_look_duplicate_subject:{why}")
-                            _log_writer_card(
-                                target_day,
-                                status="refused",
-                                step=sk_drop,
-                                card=c_drop,
-                                reason="second_look_duplicate_subject",
-                            )
-                    if drop_ids:
-                        for sk in step_cycle:
-                            validated_by_step[sk] = [
-                                c for c in validated_by_step[sk] if str(c.get("id") or "") not in drop_ids
-                            ]
-                        candidate_day = _assemble_day_entry(
-                            validated_by_step,
-                            day_pt=target_day,
-                            market_details=market_details,
-                            reference_time=reference_time,
-                            failure_out=failure_info,
-                            avoid_main_market_ids=avoid_main_set,
-                            max_daily_pairs=effective_max_daily_pairs,
-                            approved_pairs=ranking_approved_pairs,
-                            lead_card_id=lead_card_id,
-                            recent_clusters=recent_clusters,
-                        )
+            if candidate_day is not None:
+                candidate_day = _review_whole_day(candidate_day, failure_info)
             if candidate_day is not None:
                 built_day_entry = candidate_day
                 builder_retry_step = None
@@ -7692,6 +7712,13 @@ async def write_guess_daily_day(
         lead_card_id=lead_card_id,
         recent_clusters=recent_clusters,
     )
+    if day_entry is not None and built_day_entry is None and not day_subject_overlap_checked:
+        # Kept cards can make a full day before this try writes anything. No day goes out unreviewed.
+        if second_look_enabled and second_look_client is None:
+            day_entry = None
+            stopped_reason = "second_look_unavailable"
+        else:
+            day_entry = _review_whole_day(day_entry, final_failure)
     if day_entry is None and built_day_entry is not None:
         day_entry = built_day_entry
     if day_entry is not None and stopped_reason == "token_ceiling_reached":
