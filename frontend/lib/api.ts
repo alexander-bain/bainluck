@@ -3335,6 +3335,7 @@ export interface EvalsLiveSummaryResponse {
     total: number;
     working: number;
     overdue: number;
+    reporting?: number;
     stopped?: number;
     unknown?: number;
     items?: EvalsLiveSummaryWatcher[];
@@ -3361,8 +3362,8 @@ export interface EvalsLiveSummaryResponse {
   } | null;
   card_quality?: {
     as_of?: string;
-    writer: { thumbs_up_pct: number; thumbs_up: number; ratings: number };
-    scheduled: { thumbs_up_pct: number; thumbs_up: number; ratings: number };
+    writer?: { thumbs_up_pct: number | null; thumbs_up: number; ratings: number } | null;
+    scheduled?: { thumbs_up_pct: number | null; thumbs_up: number; ratings: number } | null;
   } | null;
 }
 

@@ -358,12 +358,77 @@ const DOT_WORDS: Record<Dot, string> = {
   unknown: COPY.watchersUnknown,
 };
 
+const LIVE_DOT_WORDS: Partial<Record<Dot, string>> = {
+  problems: "neutral had a failed run",
+  fixed: "green completed its last run cleanly",
+};
+
 const dotOf = (verdict: WatcherVerdict | null, now: Date | null): Dot => {
   if (!verdict) return "unknown";
   if (verdict.state === "red_stopped") return "stopped";
   if (isWatcherVerdictStale(verdict, now)) return "overdue";
-  return verdict.state === "red_reporting" ? "problems" : "fixed";
+  if (verdict.state === "red_reporting") {
+    if (verdict.issues.length === 0 && verdict.receipt === null) return "overdue";
+    return "problems";
+  }
+  return "fixed";
 };
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+interface ResolvedWatcherCounts {
+  total: number;
+  working: number;
+  reporting: number;
+  overdue: number;
+  stopped: number;
+  unknown: number;
+  foundProblems: number;
+  foundFixed: number;
+  meta: FigureTruth;
+}
+
+function resolveWatcherCounts(
+  watchers: WatcherList | null,
+  liveSummary: EvalsLiveSummaryResponse | null,
+  now: Date | null,
+): ResolvedWatcherCounts | null {
+  const base = watchers ? watcherHealth(watchers, now) : null;
+  const live = liveSummary?.watchers ?? null;
+  const liveValid =
+    liveSummary !== null &&
+    live !== null &&
+    isFiniteNumber(live.total) &&
+    live.total > 0 &&
+    isFiniteNumber(live.working) &&
+    isFiniteNumber(live.overdue);
+  if (liveValid && live && liveSummary) {
+    const stopped = isFiniteNumber(live.stopped) ? live.stopped : 0;
+    const unknown = isFiniteNumber(live.unknown) ? live.unknown : 0;
+    const reporting = isFiniteNumber(live.reporting)
+      ? live.reporting
+      : Math.max(0, live.total - stopped - unknown);
+    return {
+      total: live.total,
+      working: live.working,
+      reporting,
+      overdue: live.overdue,
+      stopped,
+      unknown,
+      foundProblems: base?.foundProblems ?? 0,
+      foundFixed: base?.foundFixed ?? 0,
+      meta: { kind: "live", asOf: liveSummary.as_of, source: LIVE_SUMMARY_SOURCE },
+    };
+  }
+  if (!watchers || !base) return null;
+  return {
+    ...base,
+    reporting: Math.max(0, base.total - base.stopped - base.unknown),
+    meta: { kind: "reviewed", asOf: watchers.reviewedAt, source: watchers.scheduleSource },
+  };
+}
 
 /** One smoke alarm per watcher, faint where there is no public record: the top screen's picture, and its topic's. */
 export function WatcherAlarms({ list, large = false }: { list: WatcherList; large?: boolean }) {
@@ -391,27 +456,55 @@ export function WatcherAlarms({ list, large = false }: { list: WatcherList; larg
 }
 
 /** "Are our site watchers working?" — one alarm per watcher, marked by what its newest run found. */
-function WatchersCard({ list }: { list: WatcherList }) {
+function WatchersCard({
+  list,
+  liveSummary = null,
+}: {
+  list: WatcherList;
+  liveSummary?: EvalsLiveSummaryResponse | null;
+}) {
   const now = useNow();
-  const health = watcherHealth(list, now);
-  const truth: FigureTruth = { kind: "reviewed", asOf: list.reviewedAt, source: list.scheduleSource };
+  const health = resolveWatcherCounts(list, liveSummary, now)!;
+  const truth: FigureTruth = health.meta;
   const n = (value: number) => (
     <Figure truth={truth} value={String(value)}>
       {String(value)}
     </Figure>
   );
-  const dots = list.watchers.map((w) => ({ id: w.id, dot: dotOf(w.verdict, now) }));
+  const dots = list.watchers.map((w) => ({
+    id: w.id,
+    dot: dotOf(w.verdict, now),
+    hasLinkedIssueOrClosure: Boolean(w.verdict && (w.verdict.issues.length > 0 || w.verdict.closed.length > 0)),
+  }));
   // The sentence names only the kinds of circle the picture has.
   const present = (["problems", "fixed", "overdue", "stopped", "unknown"] as Dot[]).filter((k) => dots.some((d) => d.dot === k));
+  const dotWordFor = (k: Dot) => {
+    const groupDots = dots.filter((d) => d.dot === k);
+    if (truth.kind === "live" && groupDots.length > 0 && groupDots.every((d) => !d.hasLinkedIssueOrClosure)) {
+      return LIVE_DOT_WORDS[k] ?? DOT_WORDS[k];
+    }
+    return DOT_WORDS[k];
+  };
   return (
     <Card id="watchers" title={COPY.watchersTitle} scope={truth.kind} footer={<TruthChip truth={truth} />}>
-      <p className="text-caption text-text-secondary" data-watchers-working={health.working} data-watchers-overdue={health.overdue}>
+      <p
+        className="text-caption text-text-secondary"
+        data-watchers-working={health.working}
+        data-watchers-overdue={health.overdue}
+        data-watchers-reporting={health.reporting}
+      >
         <span className="text-title-3 text-text-primary">{n(health.working)}</span> {COPY.watchersOf}{" "}
         <span className="text-title-3 text-text-primary">{n(health.total)}</span> {COPY.watchersWorkingAfter}
         {health.overdue > 0 && (
           <>
             {" "}
             <span className="text-text-tertiary">({n(health.overdue)} overdue)</span>
+          </>
+        )}
+        {truth.kind === "live" && health.reporting !== health.working && (
+          <>
+            {" "}
+            <span className="text-text-tertiary">· {n(health.reporting)} reporting</span>
           </>
         )}
       </p>
@@ -421,7 +514,7 @@ function WatchersCard({ list }: { list: WatcherList }) {
         {present.map((k, i) => (
           <span key={k}>
             {i > 0 && "; "}
-            {DOT_WORDS[k]}
+            {dotWordFor(k)}
             {k === "unknown" && (
               <>
                 {" "}
@@ -466,10 +559,6 @@ function formatLongOutcomes(outcomes: number): string {
   return compactOutcomeCount(outcomes) ?? String(outcomes);
 }
 
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
 function formatPacificWindowStamp(iso: string): string {
   const day = pacificDayLabel(iso);
   const clock = pacificClockLabel(iso);
@@ -477,12 +566,28 @@ function formatPacificWindowStamp(iso: string): string {
   return day ?? iso;
 }
 
-function isValidCardQualitySlice(
+type CardQualityGroupState =
+  | { status: "rated"; thumbsUpPct: number; thumbsUp: number; ratings: number }
+  | { status: "unrated"; ratings: number };
+
+function isRatedCardQualitySlice(
   slice: unknown,
 ): slice is { thumbs_up_pct: number; thumbs_up: number; ratings: number } {
   if (!slice || typeof slice !== "object") return false;
   const s = slice as Record<string, unknown>;
-  return isFiniteNumber(s.thumbs_up_pct) && isFiniteNumber(s.thumbs_up) && isFiniteNumber(s.ratings);
+  return (
+    isFiniteNumber(s.ratings) &&
+    s.ratings > 0 &&
+    isFiniteNumber(s.thumbs_up) &&
+    isFiniteNumber(s.thumbs_up_pct)
+  );
+}
+
+function isUnratedCardQualitySlice(slice: unknown): slice is { thumbs_up_pct: number | null; thumbs_up: number; ratings: number } {
+  if (!slice || typeof slice !== "object") return false;
+  const s = slice as Record<string, unknown>;
+  if (s.thumbs_up_pct === null && isFiniteNumber(s.ratings)) return true;
+  return isFiniteNumber(s.ratings) && s.ratings === 0;
 }
 
 function ProgramTopSection({
@@ -582,60 +687,56 @@ function ProgramTopSection({
   };
 
   const liveCardQuality = liveSummary?.card_quality ?? null;
-  const writerIsLive = isValidCardQualitySlice(liveCardQuality?.writer);
-  const scheduledIsLive = isValidCardQualitySlice(liveCardQuality?.scheduled);
+  const writerRated = isRatedCardQualitySlice(liveCardQuality?.writer);
+  const writerUnrated = !writerRated && isUnratedCardQualitySlice(liveCardQuality?.writer);
+  const scheduledRated = isRatedCardQualitySlice(liveCardQuality?.scheduled);
+  const scheduledUnrated = !scheduledRated && isUnratedCardQualitySlice(liveCardQuality?.scheduled);
+  const writerHasLive = writerRated || writerUnrated;
+  const scheduledHasLive = scheduledRated || scheduledUnrated;
   const liveCardTruth: FigureTruth | null =
-    liveSummary && (writerIsLive || scheduledIsLive)
+    liveSummary && (writerHasLive || scheduledHasLive)
       ? liveTruth(liveCardQuality?.as_of ?? liveSummary.as_of)
       : null;
   const writerCardTruth: FigureTruth =
-    writerIsLive && liveCardTruth ? liveCardTruth : CARD_QUALITY_14_NIGHTS.truth;
+    writerHasLive && liveCardTruth ? liveCardTruth : CARD_QUALITY_14_NIGHTS.truth;
   const scheduledCardTruth: FigureTruth =
-    scheduledIsLive && liveCardTruth ? liveCardTruth : CARD_QUALITY_14_NIGHTS.truth;
-  const allCardQualityLive = writerIsLive && scheduledIsLive;
-  const anyCardQualityLive = writerIsLive || scheduledIsLive;
-  const cardQuality = {
-    writer: writerIsLive
-      ? {
-          thumbsUpPct: liveCardQuality!.writer.thumbs_up_pct,
-          thumbsUp: liveCardQuality!.writer.thumbs_up,
-          ratings: liveCardQuality!.writer.ratings,
-        }
-      : CARD_QUALITY_14_NIGHTS.writer,
-    scheduled: scheduledIsLive
-      ? {
-          thumbsUpPct: liveCardQuality!.scheduled.thumbs_up_pct,
-          thumbsUp: liveCardQuality!.scheduled.thumbs_up,
-          ratings: liveCardQuality!.scheduled.ratings,
-        }
-      : CARD_QUALITY_14_NIGHTS.scheduled,
-  };
-
-  const liveWatchers = liveSummary?.watchers ?? null;
-  const watchersValid =
-    liveWatchers !== null &&
-    isFiniteNumber(liveWatchers.total) &&
-    liveWatchers.total > 0 &&
-    isFiniteNumber(liveWatchers.working) &&
-    isFiniteNumber(liveWatchers.overdue);
-  const watchMeta: FigureTruth | null = watchersValid
-    ? liveTruth(liveSummary!.as_of)
-    : watchers
-      ? { kind: "reviewed", asOf: watchers.reviewedAt, source: watchers.scheduleSource }
-      : null;
-  const now = useNow();
-  const baseWatchHealth = watchers ? watcherHealth(watchers, now) : null;
-  const watchHealth = watchersValid
+    scheduledHasLive && liveCardTruth ? liveCardTruth : CARD_QUALITY_14_NIGHTS.truth;
+  const allCardQualityLive = writerHasLive && scheduledHasLive;
+  const anyCardQualityLive = writerHasLive || scheduledHasLive;
+  const writerGroup: CardQualityGroupState = writerRated
     ? {
-        total: liveWatchers.total,
-        working: liveWatchers.working,
-        overdue: liveWatchers.overdue,
-        stopped: isFiniteNumber(liveWatchers.stopped) ? liveWatchers.stopped : 0,
-        unknown: isFiniteNumber(liveWatchers.unknown) ? liveWatchers.unknown : 0,
-        foundProblems: baseWatchHealth?.foundProblems ?? 0,
-        foundFixed: baseWatchHealth?.foundFixed ?? 0,
+        status: "rated",
+        thumbsUpPct: liveCardQuality!.writer!.thumbs_up_pct!,
+        thumbsUp: liveCardQuality!.writer!.thumbs_up,
+        ratings: liveCardQuality!.writer!.ratings,
       }
-    : baseWatchHealth;
+    : writerUnrated
+      ? { status: "unrated", ratings: 0 }
+      : {
+          status: "rated",
+          thumbsUpPct: CARD_QUALITY_14_NIGHTS.writer.thumbsUpPct,
+          thumbsUp: CARD_QUALITY_14_NIGHTS.writer.thumbsUp,
+          ratings: CARD_QUALITY_14_NIGHTS.writer.ratings,
+        };
+  const scheduledGroup: CardQualityGroupState = scheduledRated
+    ? {
+        status: "rated",
+        thumbsUpPct: liveCardQuality!.scheduled!.thumbs_up_pct!,
+        thumbsUp: liveCardQuality!.scheduled!.thumbs_up,
+        ratings: liveCardQuality!.scheduled!.ratings,
+      }
+    : scheduledUnrated
+      ? { status: "unrated", ratings: 0 }
+      : {
+          status: "rated",
+          thumbsUpPct: CARD_QUALITY_14_NIGHTS.scheduled.thumbsUpPct,
+          thumbsUp: CARD_QUALITY_14_NIGHTS.scheduled.thumbsUp,
+          ratings: CARD_QUALITY_14_NIGHTS.scheduled.ratings,
+        };
+
+  const now = useNow();
+  const watchHealth = resolveWatcherCounts(watchers, liveSummary, now);
+  const watchMeta: FigureTruth | null = watchHealth ? watchHealth.meta : null;
 
   const studyItems: { id: string; title: string; truth: FigureTruth }[] = [
     ...(cuScorecard?.repeatability
@@ -789,7 +890,9 @@ function ProgramTopSection({
                   <Figure truth={watchMeta} value={String(watchHealth.total)} className="font-semibold text-text-primary">
                     {String(watchHealth.total)}
                   </Figure>{" "}
-                  {PROGRAM_TOP_COPY.codeWatchersAfter}
+                  {watchMeta.kind === "live" && watchHealth.reporting !== watchHealth.working
+                    ? "site watchers working"
+                    : PROGRAM_TOP_COPY.codeWatchersAfter}
                   {watchHealth.overdue > 0 && (
                     <>
                       {" "}
@@ -800,6 +903,15 @@ function ProgramTopSection({
                         </Figure>{" "}
                         overdue)
                       </span>
+                    </>
+                  )}
+                  {watchMeta.kind === "live" && watchHealth.reporting !== watchHealth.working && (
+                    <>
+                      {" · "}
+                      <Figure truth={watchMeta} value={String(watchHealth.reporting)} className="font-semibold text-text-primary">
+                        {String(watchHealth.reporting)}
+                      </Figure>{" "}
+                      reporting
                     </>
                   )}
                 </span>
@@ -944,18 +1056,26 @@ function ProgramTopSection({
           </div>
           <p className="text-caption text-text-secondary">
             {PROGRAM_TOP_COPY.cardQualityLead}{" "}
-            <Figure truth={writerCardTruth} value={String(cardQuality.writer.thumbsUpPct)} className="font-semibold text-text-primary">
-              {`${cardQuality.writer.thumbsUpPct.toFixed(1)}%`}
-            </Figure>{" "}
-            {PROGRAM_TOP_COPY.cardQualityWriterLabel} (
-            <Figure truth={writerCardTruth} value={String(cardQuality.writer.thumbsUp)}>
-              {String(cardQuality.writer.thumbsUp)}
-            </Figure>{" "}
-            {PROGRAM_TOP_COPY.codeOf}{" "}
-            <Figure truth={writerCardTruth} value={String(cardQuality.writer.ratings)}>
-              {String(cardQuality.writer.ratings)}
-            </Figure>
-            )
+            {writerGroup.status === "rated" ? (
+              <>
+                <Figure truth={writerCardTruth} value={String(writerGroup.thumbsUpPct)} className="font-semibold text-text-primary">
+                  {`${writerGroup.thumbsUpPct.toFixed(1)}%`}
+                </Figure>{" "}
+                {PROGRAM_TOP_COPY.cardQualityWriterLabel} (
+                <Figure truth={writerCardTruth} value={String(writerGroup.thumbsUp)}>
+                  {String(writerGroup.thumbsUp)}
+                </Figure>{" "}
+                {PROGRAM_TOP_COPY.codeOf}{" "}
+                <Figure truth={writerCardTruth} value={String(writerGroup.ratings)}>
+                  {String(writerGroup.ratings)}
+                </Figure>
+                )
+              </>
+            ) : (
+              <span data-card-quality-unrated="writer">
+                {PROGRAM_TOP_COPY.cardQualityWriterLabel} unrated (0 ratings)
+              </span>
+            )}
             {anyCardQualityLive && !allCardQualityLive && (
               <>
                 {" "}
@@ -963,18 +1083,26 @@ function ProgramTopSection({
               </>
             )}
             ,{" "}
-            <Figure truth={scheduledCardTruth} value={String(cardQuality.scheduled.thumbsUpPct)} className="font-semibold text-text-primary">
-              {`${cardQuality.scheduled.thumbsUpPct.toFixed(1)}%`}
-            </Figure>{" "}
-            {PROGRAM_TOP_COPY.cardQualityScheduledLabel} (
-            <Figure truth={scheduledCardTruth} value={String(cardQuality.scheduled.thumbsUp)}>
-              {String(cardQuality.scheduled.thumbsUp)}
-            </Figure>{" "}
-            {PROGRAM_TOP_COPY.codeOf}{" "}
-            <Figure truth={scheduledCardTruth} value={String(cardQuality.scheduled.ratings)}>
-              {String(cardQuality.scheduled.ratings)}
-            </Figure>
-            )
+            {scheduledGroup.status === "rated" ? (
+              <>
+                <Figure truth={scheduledCardTruth} value={String(scheduledGroup.thumbsUpPct)} className="font-semibold text-text-primary">
+                  {`${scheduledGroup.thumbsUpPct.toFixed(1)}%`}
+                </Figure>{" "}
+                {PROGRAM_TOP_COPY.cardQualityScheduledLabel} (
+                <Figure truth={scheduledCardTruth} value={String(scheduledGroup.thumbsUp)}>
+                  {String(scheduledGroup.thumbsUp)}
+                </Figure>{" "}
+                {PROGRAM_TOP_COPY.codeOf}{" "}
+                <Figure truth={scheduledCardTruth} value={String(scheduledGroup.ratings)}>
+                  {String(scheduledGroup.ratings)}
+                </Figure>
+                )
+              </>
+            ) : (
+              <span data-card-quality-unrated="scheduled">
+                {PROGRAM_TOP_COPY.cardQualityScheduledLabel} unrated (0 ratings)
+              </span>
+            )}
             {anyCardQualityLive && !allCardQualityLive && (
               <>
                 {" "}
@@ -1185,7 +1313,7 @@ export default function TopScreen({
       <div className="grid gap-3 md:grid-cols-3">
         <TruthCard state={forward} />
         {results && study && <ReviewerCard results={results} study={study} />}
-        {watchers && <WatchersCard list={watchers} />}
+        {watchers && <WatchersCard list={watchers} liveSummary={liveSummary} />}
       </div>
       <RigorStrip />
       <ProgramTopSection

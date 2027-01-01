@@ -127,7 +127,7 @@ describe("every verdict is the watcher's own posts on GitHub", () => {
       expect({ id: w.id, runAt: v.runAt }).toEqual({ id: w.id, runAt: VERDICTS[w.id].run.posted_at });
       expect(Math.min(...times)).toBe(Date.parse(v.runAt));
       expect(Math.max(...times) - Math.min(...times)).toBeLessThanOrEqual(20 * 60 * 1000);
-      expect(v.receipt.href).toBe(VERDICTS[w.id].run.from);
+      expect(v.receipt?.href).toBe(VERDICTS[w.id].run.from);
     }
   });
 
@@ -190,7 +190,7 @@ describe("every verdict is the watcher's own posts on GitHub", () => {
   it("every verdict's receipt, and every stop it quotes, is a source the page lists", () => {
     const listed = EVALS_SOURCES.map((s) => s.href);
     for (const w of withVerdict) {
-      expect(listed).toContain(w.verdict?.receipt.href);
+      expect(listed).toContain(w.verdict?.receipt?.href);
       for (const slot of CONTEXT_SLOTS) if (VERDICTS[w.id][slot]) expect(listed).toContain(VERDICTS[w.id][slot].from);
     }
     expect(listed).toContain(RAW.schedule_source.href);
@@ -272,7 +272,7 @@ describe("watcher freshness and overdue health (Call 572)", () => {
     expect(isWatcherVerdictStale(gridWatcher.verdict!, lateNow)).toBe(false);
     expect(gridWatcher.verdict!.state).toBe("red_reporting");
     expect(gridWatcher.verdict!.runAt).toBe("2026-12-23T07:28:47Z");
-    expect(gridWatcher.verdict!.receipt.href).toBe(
+    expect(gridWatcher.verdict!.receipt?.href).toBe(
       "https://github.com/alexander-bain/bainluck/issues/16422"
     );
     expect(gridWatcher.verdict!.issues).toEqual([16422]);
@@ -280,20 +280,20 @@ describe("watcher freshness and overdue health (Call 572)", () => {
     const watchdog = list.watchers.find((w) => w.id === "data-quality-watchdog")!;
     expect(isWatcherVerdictStale(watchdog.verdict!, lateNow)).toBe(false);
     expect(watchdog.verdict!.runAt).toBe("2026-12-23T07:03:10Z");
-    expect(watchdog.verdict!.receipt.href).toBe(
+    expect(watchdog.verdict!.receipt?.href).toBe(
       "https://github.com/alexander-bain/bainluck/issues/1132#issuecomment-7983174620"
     );
     expect(watchdog.verdict!.issues).toEqual([1132]);
     const matching = list.watchers.find((w) => w.id === "matching-reconciliation")!;
     expect(isWatcherVerdictStale(matching.verdict!, lateNow)).toBe(false);
     expect(matching.verdict!.runAt).toBe("2026-12-23T15:12:06Z");
-    expect(matching.verdict!.receipt.href).toBe(
+    expect(matching.verdict!.receipt?.href).toBe(
       "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7997716988"
     );
     const anchor = list.watchers.find((w) => w.id === "anchor-schedule-sentinel-daily")!;
     expect(isWatcherVerdictStale(anchor.verdict!, lateNow)).toBe(false);
     expect(anchor.verdict!.runAt).toBe("2026-12-23T06:42:33Z");
-    expect(anchor.verdict!.receipt.href).toBe(
+    expect(anchor.verdict!.receipt?.href).toBe(
       "https://github.com/alexander-bain/bainluck/issues/2978#issuecomment-7982624163"
     );
     const flow = list.watchers.find((w) => w.id === "flow-sentinel-daily")!;

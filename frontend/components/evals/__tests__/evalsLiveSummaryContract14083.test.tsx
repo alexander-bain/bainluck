@@ -189,8 +189,9 @@ describe("Unmocked GET /api/evals/live-summary reader-to-UI contract (#14083 / #
     expect(cardRow?.textContent).toContain("88.0%");
 
     const codeRow = page.querySelector('[data-evals-program-row="code-checks"]');
-    expect(codeRow?.textContent).toContain("11 of 12 site watchers reporting");
+    expect(codeRow?.textContent).toContain("11 of 12 site watchers working");
     expect(codeRow?.textContent).toContain("(1 overdue)");
+    expect(codeRow?.textContent).toContain("12 reporting");
 
     // Watcher list inside the record fold receives the merged item verdict.
     const mergedRow = page.querySelector('[data-watcher-id="grid-sentinel-daily"]');
@@ -300,5 +301,95 @@ describe("Unmocked GET /api/evals/live-summary reader-to-UI contract (#14083 / #
     expect(speedRow?.querySelector("[data-evals-figure]")?.getAttribute("data-source")).toBe(
       STATIC_SPEED_SOURCE_HREF,
     );
+  });
+
+  it("reconciles 12 reporting / 11 working / 1 overdue across header and Code row, drops stale receipts, and avoids issue claims without evidence", async () => {
+    const watcherIds = (watchersBase?.watchers ?? []).map((w) => w.id);
+    expect(watcherIds).toHaveLength(12);
+    const items = watcherIds.map((id, idx) => ({
+      id,
+      state: idx === 0 ? ("red_reporting" as const) : ("closed_fixed" as const),
+      run_at: idx === 0 ? "2024-07-15T18:59:00Z" : "2024-07-15T18:55:00Z",
+      issues: [],
+      closed: [],
+    }));
+    const payload: EvalsLiveSummaryResponse = {
+      as_of: "2024-07-15T19:00:00Z",
+      watchers: {
+        total: 12,
+        reporting: 12,
+        working: 11,
+        overdue: 1,
+        stopped: 0,
+        unknown: 0,
+        items,
+      },
+    };
+    stubHttpFetch(() => jsonResponse(payload, 200));
+
+    const page = await mountUnmockedPage();
+
+    // Header WatchersCard and Code row agree: 11 working, 1 overdue, 12 reporting.
+    const headerCard = page.querySelector('[data-evals-top-card="watchers"]');
+    const headerCount = headerCard?.querySelector("[data-watchers-working]");
+    expect(headerCount?.getAttribute("data-watchers-working")).toBe("11");
+    expect(headerCount?.getAttribute("data-watchers-overdue")).toBe("1");
+    expect(headerCount?.getAttribute("data-watchers-reporting")).toBe("12");
+    expect(headerCard?.textContent).toContain("1 overdue");
+    expect(headerCard?.textContent).toContain("12 reporting");
+    // No unbacked issue filing/closing wording on live health observations without issues/closures.
+    expect(headerCard?.textContent).not.toContain("found problems and filed them");
+    expect(headerCard?.textContent).not.toContain("found its problem fixed");
+
+    const codeRow = page.querySelector('[data-evals-program-row="code-checks"]');
+    expect(codeRow?.textContent).toContain("11 of 12");
+    expect(codeRow?.textContent).toContain("1 overdue");
+    expect(codeRow?.textContent).toContain("12 reporting");
+
+    // Stale static receipt links are cleared when live observations carry none.
+    expect(page.querySelectorAll("[data-verdict-receipt]")).toHaveLength(0);
+    // Empty issue/closure arrays render honest task-health labels, never "0 issues ()".
+    const watcherRows = Array.from(page.querySelectorAll("[data-watcher]"));
+    expect(watcherRows.length).toBe(12);
+    expect(page.querySelectorAll("[data-verdict-filed-count]")).toHaveLength(0);
+    expect(page.textContent).toContain("Recent run failed");
+    expect(page.textContent).toContain("Recent run healthy");
+    expect(page.textContent).not.toContain("Found problems and filed them");
+    expect(page.textContent).not.toContain("Found its problem fixed");
+  });
+
+  it.each([
+    {
+      name: "writer rated, scheduled 0/0",
+      writer: { thumbs_up_pct: 66.7, thumbs_up: 28, ratings: 42 },
+      scheduled: { thumbs_up_pct: 0, thumbs_up: 0, ratings: 0 },
+      ratedPct: "66.7%",
+      unratedKey: "scheduled",
+    },
+    {
+      name: "scheduled rated, writer 0/0",
+      writer: { thumbs_up_pct: 0, thumbs_up: 0, ratings: 0 },
+      scheduled: { thumbs_up_pct: 75.0, thumbs_up: 15, ratings: 20 },
+      ratedPct: "75.0%",
+      unratedKey: "writer",
+    },
+  ])("renders unrated rather than 0.0% for empty card-quality bucket ($name)", async ({ writer, scheduled, ratedPct, unratedKey }) => {
+    const payload: EvalsLiveSummaryResponse = {
+      as_of: "2024-07-15T19:00:00Z",
+      card_quality: {
+        as_of: "2024-07-15T18:50:00Z",
+        writer,
+        scheduled,
+      },
+    };
+    stubHttpFetch(() => jsonResponse(payload, 200));
+
+    const page = await mountUnmockedPage();
+    const cardRow = page.querySelector('[data-evals-program-row="card-quality"]');
+    expect(cardRow?.getAttribute("data-truth-scope")).toBe("live");
+    expect(cardRow?.textContent).toContain(ratedPct);
+    expect(cardRow?.textContent).not.toContain("0.0%");
+    const unrated = cardRow?.querySelector(`[data-card-quality-unrated="${unratedKey}"]`);
+    expect(unrated?.textContent).toContain("unrated (0 ratings)");
   });
 });

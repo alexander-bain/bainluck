@@ -56,13 +56,14 @@ export function mergeWatchersWithLiveSummary(
     if (typeof incoming.run_at !== "string" || Number.isNaN(Date.parse(incoming.run_at))) {
       return w;
     }
+    // Never carry stale static receipt links or issue/closure evidence onto a fresh live observation.
     const receipt =
       incoming.receipt &&
       typeof incoming.receipt.label === "string" &&
       typeof incoming.receipt.href === "string" &&
       incoming.receipt.href.startsWith("https://")
         ? incoming.receipt
-        : w.verdict?.receipt ?? LIVE_SUMMARY_SOURCE;
+        : null;
     changed = true;
     return {
       ...w,
@@ -70,10 +71,10 @@ export function mergeWatchersWithLiveSummary(
         state: incoming.state,
         runAt: incoming.run_at,
         receipt,
-        issues: Array.isArray(incoming.issues) ? incoming.issues : w.verdict?.issues ?? [],
-        closed: Array.isArray(incoming.closed) ? incoming.closed : w.verdict?.closed ?? [],
-        fix: w.verdict?.fix ?? null,
-        earlier: w.verdict?.earlier ?? null,
+        issues: Array.isArray(incoming.issues) ? incoming.issues : [],
+        closed: Array.isArray(incoming.closed) ? incoming.closed : [],
+        fix: null,
+        earlier: null,
       },
     };
   });

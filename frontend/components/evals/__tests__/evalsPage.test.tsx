@@ -1164,7 +1164,7 @@ describe("S5: checks that run on their own", () => {
       expect(r?.querySelector("[data-truth-chip]")?.textContent?.startsWith(`LAST RUN · ${day}`)).toBe(true);
       const context = [v.earlier, v.fix].filter((n): n is number => n !== null);
       expect(refs(r)).toEqual([...v.issues, ...v.closed, ...context].map((n) => `#${n}`));
-      expect(r?.querySelector("a[data-verdict-receipt]")?.getAttribute("href")).toBe(v.receipt.href);
+      expect(r?.querySelector("a[data-verdict-receipt]")?.getAttribute("href")).toBe(v.receipt?.href);
     }
   });
 
