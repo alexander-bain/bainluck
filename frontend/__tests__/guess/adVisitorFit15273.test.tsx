@@ -31,7 +31,7 @@ import { VIEW_MARGIN_PX } from "@/lib/guess/keepInView";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
-import { resetVersionsForTests } from "@/lib/guess/versions";
+import { AFTER_FIVE_TEST, resetVersionsForTests, VERSIONS_STORE } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -124,6 +124,11 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     window.sessionStorage.clear();
     resetDailyFunnelAttributionForTests();
     resetVersionsForTests();
+    // The five-card score on its own screen, to measure it. `afterFiveVersions15273` has the bar above card 6.
+    window.sessionStorage.setItem(
+      VERSIONS_STORE,
+      JSON.stringify({ [AFTER_FIVE_TEST]: { round: DAY, version: "a", owed: [], told: [] } }),
+    );
     saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
     scrollBy = jest.fn();

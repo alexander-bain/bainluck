@@ -16,8 +16,6 @@ import { keepBotsMet, keepsBotsRecord, loadBots, metBotsOn, type BotGame } from 
 import { nextBotsLine, wasToldOfBots } from "@/lib/guess/nextBots";
 import { addToCrowd, loadCrowd, rightOfFirstTen, type Crowd } from "@/lib/guess/crowd";
 import {
-  AFTER_FIVE_TEST,
-  AFTER_FIVE_VERSIONS,
   afterFiveVersion,
   countedVersion,
   drawVersion,
@@ -1718,7 +1716,8 @@ export function useDailyGame({
     total > pack.perRound &&
     stepIsTaps(pack, 0);
   const adFiveCards = adScoreAfterFive && game.index + 1 === pack.perRound;
-  // Half of them get that score in a bar above card 6 and play straight on (`lib/guess/versions.ts`).
+  // They get that score in a bar above card 6 and play straight on. The ad that promised the bots names
+  // them on the score's own screen instead (`lib/guess/versions.ts`).
   const adScoreInBar = adScoreAfterFive && isToday && afterFiveVersion(pack.id) === "b";
   const adScoreBarUp = adScoreInBar && game.phase === "play" && game.index === pack.perRound;
   // The version with rivals. The crowd is asked for with card 5, so it is there with the score.
@@ -2504,10 +2503,9 @@ export function useDailyGame({
         if (firstTime && isMetaAdVisit()) {
           void import("@/lib/metaSignal").then((m) => m.tellMetaCardFivePlayed()).catch(() => {});
         }
-        // Drawn here, because the button under this card's result already says where it leads.
+        // Drawn here, so that the crowd is asked for before anything after this card needs it.
         // Someone the bots were shown to today is named them here, so they are in no test either.
         if (adFiveCards && metBots) showPromisedBots(pack.id);
-        if (adFiveCards) drawVersion(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, pack.id);
         if (adFiveCards && !toldOfBots && !keepsRecord) drawVersion(RIVALS_TEST, RIVALS_VERSIONS, pack.id);
       } else if (game.index === 5 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_6", { roundKey: pack.id });
