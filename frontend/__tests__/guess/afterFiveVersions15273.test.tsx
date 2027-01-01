@@ -121,9 +121,11 @@ describe("#15273: an ad visitor's five-card score is in a bar above card 6, and 
       .map(([, init]) => JSON.parse(String(init?.body)).step);
 
   it("a tab that drew a before the test ended keeps the score's own screen, and is counted on", async () => {
+    // It was drawn with the fifth answer, so the test never counted a step before that.
+    const before = ["landing", "card_1", "card_2", "card_3", "card_4", "card_5"];
     window.sessionStorage.setItem(
       VERSIONS_STORE,
-      JSON.stringify({ [AFTER_FIVE_TEST]: { round: DAY, version: "a", owed: [], told: [] } }),
+      JSON.stringify({ [AFTER_FIVE_TEST]: { round: DAY, version: "a", owed: [], told: before } }),
     );
     // A roll of b: nobody is drawn again.
     jest.spyOn(Math, "random").mockReturnValue(0.9);
