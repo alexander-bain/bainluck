@@ -311,8 +311,6 @@ describe("component integration", () => {
         eventStatus="live"
         homeTeam="Home Hawks"
         awayTeam="Away Wolves"
-        homeScore={54}
-        awayScore={52}
         sportKey="basketball_nba"
       />,
     );
@@ -358,8 +356,6 @@ describe("component integration", () => {
         eventStatus="live"
         homeTeam="Home Hawks"
         awayTeam="Away Wolves"
-        homeScore={54}
-        awayScore={52}
         sportKey="basketball_nba"
       />,
     );
