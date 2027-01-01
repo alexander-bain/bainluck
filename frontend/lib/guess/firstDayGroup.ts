@@ -213,12 +213,15 @@ export function isFirstDay(now: Date = new Date()): boolean {
   }
 }
 
-/** Keeps which five-card score this browser had on its first day, so that a return can say so. */
-export function noteFirstDayTomorrow(version: string | null, now: Date = new Date()): void {
-  if (typeof window === "undefined" || (version !== "a" && version !== "b")) return;
+/**
+ * Keeps which five-card score this browser had on its first day, so that a return can say so. Null when
+ * the server refused to count that score: a return may only be set against a score that was counted.
+ */
+export function noteFirstDayTomorrow(day: string, version: string | null): void {
+  if (typeof window === "undefined") return;
   try {
     const group = readGroup();
-    if (group && group.day === pacificTodayString(now)) keep({ ...group, tomorrow: version });
+    if (group?.day === day) keep({ ...group, tomorrow: version === "a" || version === "b" ? version : undefined });
   } catch {
     // Storage is blocked: this browser is in no group.
   }

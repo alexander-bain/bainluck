@@ -39,6 +39,8 @@ describe("#15273: the AI bots as a reason to come back", () => {
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot> | null = null;
   let bots: unknown[];
+  /** The server stores no version's steps. */
+  let refused: boolean;
   const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
   /** Where the five-card score shows: a, on its own screen; b, in the bar above card 6. */
   const scoreShows = (version: "a" | "b") =>
@@ -115,8 +117,12 @@ describe("#15273: the AI bots as a reason to come back", () => {
     saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
     bots = [bot("fable", "Fable"), bot("astra", "Astra")];
+    refused = false;
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (refused && url.includes("/api/guess/versions/step")) {
+        return { ok: false, status: 409, json: async () => ({}) } as unknown as Response;
+      }
       const body = url.includes("/api/guess/today")
         ? { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack: PACK }
         : url.includes("/api/guess/bots")
@@ -158,6 +164,26 @@ describe("#15273: the AI bots as a reason to come back", () => {
     resetFirstDayGroupForTests();
     noteGameOpened(new Date(`${NEXT}T19:00:00Z`));
     expect(firstDay().at(-1)).toMatchObject({ returned: true, tomorrow: version });
+  });
+
+  test("a return says which score it had only if that score was counted", async () => {
+    refused = true;
+    jest.spyOn(Math, "random").mockReturnValue(0.9);
+    await open(AD);
+    await playFive();
+    expect(line()).toBe(LINE);
+    const kept = () => JSON.parse(window.localStorage.getItem(FIRST_DAY_GROUP_STORE) ?? "{}");
+    await settle(() => !("tomorrow" in kept()));
+    expect(kept()).toMatchObject({ day: DAY, reached: "card_5" });
+    expect(kept()).not.toHaveProperty("tomorrow");
+
+    // The refused step goes out again with the next card, and then the score counts.
+    refused = false;
+    await click("round-button");
+    await click("tap-0");
+    if (find("lock-button")) await click("lock-button");
+    await settle(() => "tomorrow" in kept());
+    expect(kept().tomorrow).toBe("b");
   });
 
   test("on a day no bot played, nothing is said and nobody is counted", async () => {

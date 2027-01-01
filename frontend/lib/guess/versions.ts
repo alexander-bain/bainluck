@@ -12,6 +12,7 @@
  */
 
 import { isPaidAdLink } from "./adLink";
+import { noteFirstDayTomorrow } from "./firstDayGroup";
 
 /**
  * Card 1, for both kinds a day can open on: one question to put above or below 50%, and the more
@@ -299,6 +300,10 @@ function tell(test: string, one: Drawn): void {
   keep();
   const settle = (nothingStored: boolean) => {
     busy.delete(test);
+    // The next day's return is set against this score, so it says which one only while the score counts.
+    if (test === TOMORROW_TEST && steps.includes("five_card_result")) {
+      noteFirstDayTomorrow(one.round, nothingStored ? null : one.version);
+    }
     if (nothingStored) {
       // A refused step goes out again with the next one. After any other failure it may have been
       // stored, so it isn't sent twice. Both happen to every version alike.

@@ -2664,7 +2664,8 @@ export function useDailyGame({
         // score screens are what its returns are divided by.
         if (!adScoreInBar && isFirstDay() && nextBotsLine(pack.id, nextBots, total) !== null) {
           drawVersion(TOMORROW_TEST, TOMORROW_VERSIONS, pack.id);
-          noteFirstDayTomorrow(countedVersion(TOMORROW_TEST, pack.id));
+          const shown = countedVersion(TOMORROW_TEST, pack.id);
+          if (shown !== null) noteFirstDayTomorrow(pack.id, shown);
         }
         recordDailyFunnelStep("five_card_result", { roundKey: pack.id });
       }
