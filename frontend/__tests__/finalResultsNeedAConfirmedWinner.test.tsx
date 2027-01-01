@@ -10,6 +10,7 @@
  * link preview and the real share picture, and twice: as the server answers now, and as
  * an older server answers, because the website is deployed before the server.
  */
+import { JSDOM } from "jsdom";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -155,24 +156,23 @@ function draw(market: Served, opts: { query?: string; history?: unknown } = {}):
 
 /* ─────────────────────────────── reading the page ─────────────────────────────── */
 
+const { DOMParser, NodeFilter } = new JSDOM("").window;
+
+/** The page as a browser reads it. */
+const parse = (html: string): Document => new DOMParser().parseFromString(html, "text/html");
+
 /** The words on the page in reading order, without tags, attributes or styling. */
 function read(html: string): string {
-  let out = "";
-  let inTag = false;
-  for (const ch of html) {
-    if (ch === "<") {
-      inTag = true;
-      out += " ";
-    } else if (ch === ">") inTag = false;
-    else if (!inTag) out += ch;
-  }
-  return out.replace(/&amp;/g, "&").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
+  const page = parse(html);
+  const texts = page.createTreeWalker(page.body, NodeFilter.SHOW_TEXT);
+  const found: string[] = [];
+  while (texts.nextNode()) found.push(texts.currentNode.textContent ?? "");
+  return found.join(" ").replace(/\s+/g, " ").trim();
 }
 
 /** The words in the first element with this test id, or null when it is not drawn. */
 function words(html: string, id: string): string | null {
-  const m = new RegExp(`data-testid="${id}"[^>]*>([^<]*)<`).exec(html);
-  return m ? m[1].trim() : null;
+  return parse(html).querySelector(`[data-testid="${id}"]`)?.textContent?.trim() ?? null;
 }
 
 /** The title over the options: every section title that names them, in order. */

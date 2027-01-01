@@ -271,9 +271,14 @@ class TestFuturesMarketDetail:
             "category_page",
             "sport_page_key",
             "source_breakdown",
+            # What kind of closed a closed market is. Always present, and null while
+            # the market is open, as this one is: a probe must be able to tell "still
+            # open" from "this build cannot say who won".
+            "result_state",
         }
         assert set(body) == expected_keys
         assert body["edition_year"] is None
+        assert body["result_state"] is None
         assert body["id"] == 42
         assert body["bookmakers"] == ["Kalshi", "Polymarket"]
         assert body["outcome_count"] == 1
