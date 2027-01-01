@@ -42,7 +42,9 @@ import {
   CARD_ONE_NUDGE_TEST,
   CARD_ONE_NUDGE_VERSIONS,
   CARD_ONE_TEST,
-  CARD_ONE_VERSIONS,
+  CARD_ONE_DRAWN,
+  CLOVER_FIRST_TEST,
+  CLOVER_FIRST_VERSIONS,
   drawVersion,
   leaveTest,
   resumeVersions,
@@ -222,7 +224,8 @@ export default function GuessPage({
         drawVersion(CARD_ONE_NUDGE_TEST, CARD_ONE_NUDGE_VERSIONS, resp.pack.id);
       }
       if (newAdGame && !params.has("opener") && !sideTapped && resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0])) {
-        drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, resp.pack.id);
+        drawVersion(CARD_ONE_TEST, CARD_ONE_DRAWN, resp.pack.id);
+        drawVersion(CLOVER_FIRST_TEST, CLOVER_FIRST_VERSIONS, resp.pack.id);
       } else if (fromPaidAd) {
         resumeVersions();
       }

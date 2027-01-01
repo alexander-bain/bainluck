@@ -15,6 +15,7 @@ import { hasShortQuestion } from "@/lib/guess/shortQuestion";
 import { loadGame } from "@/lib/guess/storage";
 import type { GamePack, SideCard, VersusCard } from "@/lib/guess/types";
 import {
+  CARD_ONE_DRAWN,
   CARD_ONE_TEST,
   CARD_ONE_VERSIONS,
   CARD_ONE_WORDS_TEST,
@@ -46,7 +47,7 @@ function sentByAll(): { test: string; version: string; steps: string[]; [key: st
 }
 /** What one test counted. A visit is in both of card 1's tests. */
 const sent = (test: string = CARD_ONE_TEST) => sentByAll().filter((message) => message.test === test);
-/** 0 draws a, 0.4 draws b, 0.6 draws c, 0.9 draws d. */
+/** Of all four, 0 draws a, 0.4 draws b, 0.6 draws c and 0.9 draws d. The page draws of two: 0.4 is a there, and 0.9 is c. */
 const draw = (roll: number) => jest.spyOn(Math, "random").mockReturnValue(roll);
 
 beforeEach(() => {
@@ -195,7 +196,7 @@ describe("#15273: versions of a screen", () => {
   });
 });
 
-describe("#15273: four versions of an ad visitor's card 1", () => {
+describe("#15273: the versions of an ad visitor's card 1", () => {
   const versus = GUESS_PACK.cards.find((card) => card.kind === "versus");
   if (!versus || versus.kind !== "versus") throw new Error("The set has no card of two");
   const others = GUESS_PACK.cards.filter((card) => card !== versus);
@@ -255,8 +256,7 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
   });
 
   it("b drops the small text and makes the answers bigger", async () => {
-    draw(0.4);
-    await open(`/guess${AD}`);
+    await open(`/guess${AD}&look=b`);
     expect(find("ad-visitor-identity")).not.toBeNull();
     expect(find("prompt")?.textContent).toBe(versus.prompt);
     expect(find("context")).toBeNull();
@@ -266,7 +266,7 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
     // What the small text said is still there once they have answered.
     expect(find("reveal")).not.toBeNull();
     expect(find("context")?.textContent).toBeTruthy();
-    expect(sent().map((message) => [message.version, ...message.steps])).toEqual([["b", "landing"], ["b", "card_1"]]);
+    expect(sentByAll()).toEqual([]);
   });
 
   it("c is the ad's split screen, where each half is an answer", async () => {
@@ -274,7 +274,6 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
     await open(`/guess${AD}`);
     expect(find("ad-visitor-identity")).not.toBeNull();
     expect(find("prompt")?.textContent).toBe(`${versus.prompt} Tap one.`);
-    expect(find("between-halves")?.textContent).toBe("OR");
     expect(find("identity-row-guessing-game")?.textContent).toBe("5 quick guesses, then your score");
     expect(find("card-one-split")?.querySelectorAll("button")).toHaveLength(2);
     expect(find("tap-0")?.getAttribute("aria-label")).toBe(versus.options[0].label);
@@ -295,8 +294,7 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
   });
 
   it("d is the split screen with the ad's clover to beat on it", async () => {
-    draw(0.9);
-    await open(`/guess${AD}`);
+    await open(`/guess${AD}&look=d`);
     expect(find("ad-visitor-identity")).not.toBeNull();
     expect(find("identity-row-guessing-game")?.textContent).toBe("Beat this clover in 5 guesses");
     expect(find("prompt")?.textContent).toBe(`${versus.prompt} Tap one.`);
@@ -306,12 +304,11 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
     jest.setSystemTime(Date.now() + 1000);
     await tap(1);
     expect(find("reveal")).not.toBeNull();
-    expect(sent().map((message) => [message.version, ...message.steps])).toEqual([["d", "landing"], ["d", "card_1"]]);
+    expect(sentByAll()).toEqual([]);
   });
 
-  it("runs all four versions on a day that opens on one question, and counts each", async () => {
-    PACK = QUESTION;
-    for (const [roll, version] of [[0, "a"], [0.4, "b"], [0.6, "c"], [0.9, "d"]] as const) {
+  it("draws only the two that are still compared, and counts each", async () => {
+    for (const [roll, version] of [[0, "a"], [0.4, "a"], [0.6, "c"], [0.9, "c"]] as const) {
       window.localStorage.clear();
       window.sessionStorage.clear();
       resetVersionsForTests();
@@ -319,6 +316,37 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
       jest.mocked(globalThis.fetch).mockClear();
       draw(roll);
       await open(`/guess${AD}`);
+      expect(find("card-one-split") !== null).toBe(version === "c");
+      jest.setSystemTime(Date.now() + 1000);
+      await tap(1);
+      expect(sent().map((message) => [message.version, ...message.steps])).toEqual([[version, "landing"], [version, "card_1"]]);
+      await act(async () => root?.unmount());
+      root = null;
+    }
+    expect(CARD_ONE_DRAWN).toEqual(["a", "c"]);
+  });
+
+  it("keeps the version a tab drew before the other two were dropped", async () => {
+    window.sessionStorage.setItem(
+      VERSIONS_STORE,
+      JSON.stringify({ [CARD_ONE_TEST]: { round: DAY, version: "d", owed: [], told: ["landing"], tags: TAGS } }),
+    );
+    draw(0);
+    await open(`/guess${AD}`);
+    expect(find("identity-row-guessing-game")?.textContent).toBe("Beat this clover in 5 guesses");
+    jest.setSystemTime(Date.now() + 1000);
+    await tap(1);
+    expect(sent()).toEqual([{ test: CARD_ONE_TEST, version: "d", steps: ["card_1"], ...TAGS }]);
+  });
+
+  it("shows all four on a day that opens on one question, each by its link", async () => {
+    PACK = QUESTION;
+    for (const version of CARD_ONE_VERSIONS) {
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      resetVersionsForTests();
+      resetDailyFunnelAttributionForTests();
+      await open(`/guess${AD}&look=${version}`);
       const split = find("card-one-split");
       expect(find("card")?.dataset.kind).toBe("side");
       expect(split !== null).toBe(version === "c" || version === "d");
@@ -331,13 +359,14 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
           ["tap-0", "⬇️Less likely than notBelow 50%"],
         ]);
         expect(find("between-halves")?.querySelector("[data-pose]") !== null).toBe(version === "d");
+        if (version === "c") expect(find("between-halves")?.textContent).toBe("OR");
       } else {
         expect(find("tap-1")?.className).toContain(version === "b" ? "min-h-[112px]" : "min-h-[64px]");
       }
       jest.setSystemTime(Date.now() + 1000);
       await tap(1);
       expect(find("reveal")).not.toBeNull();
-      expect(sent().map((message) => [message.version, ...message.steps])).toEqual([[version, "landing"], [version, "card_1"]]);
+      expect(sentByAll()).toEqual([]);
       expect(loadGame(PACK)?.here[0].guesses[0]).toBe(1);
       await act(async () => root?.unmount());
       root = null;
@@ -360,7 +389,7 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
     jest.setSystemTime(Date.now() + 1000);
     await tap(0);
     if (find("lock-button")) await act(async () => find("lock-button")?.click());
-    expect(sent().slice(2)).toEqual([{ test: CARD_ONE_TEST, version: "b", steps: ["card_2"], ...TAGS }]);
+    expect(sent().slice(2)).toEqual([{ test: CARD_ONE_TEST, version: "a", steps: ["card_2"], ...TAGS }]);
   });
 
   it("leaves everyone who didn't come from an ad on the card as it was, with nothing kept or read", async () => {

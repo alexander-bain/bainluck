@@ -22,6 +22,7 @@ import { duoParts, isValidGuess, packDuo, startGuess } from "@/lib/guess/engine"
 import type { ChanceCard, CountCard, DuoCard, FourCard, LeaderCard, PackCard, SideCard, VersusCard } from "@/lib/guess/types";
 
 import { nudgeClass } from "./useCardOneNudge";
+import { CloverPicks, type CloverPick } from "./useCloverFirst";
 
 export interface TopicTint {
   panel: string;
@@ -51,6 +52,8 @@ interface FaceProps {
   short?: boolean;
   /** Nothing tapped for a while on a card with two answers: they move a little, in turn. */
   nudged?: boolean;
+  /** The clover picked first on a card with two answers. The nudge takes its place. */
+  cloverPick?: CloverPick | null;
 }
 
 // ---- tap cards --------------------------------------------------------------
@@ -103,6 +106,16 @@ function TapYourGuess() {
   );
 }
 
+/** As tall as the nudge, and in its place, so the answers never move. */
+function BetweenAnswers({ nudged, cloverPick }: { nudged: boolean; cloverPick: CloverPick | null }) {
+  if (nudged || !cloverPick) return <TapYourGuess />;
+  return (
+    <span className="relative z-10 inline-flex h-7 align-top items-center gap-1.5 rounded-full border-2 border-surface-border bg-surface-card px-3 text-sm font-black normal-case leading-5 tracking-normal text-text-primary">
+      <CloverPicks pick={cloverPick} />
+    </span>
+  );
+}
+
 /** The subject, drawn large, as on a plain slider card. */
 function SubjectPicture({ topic, emoji, extras }: { topic: string; emoji: string; extras: string[] }) {
   const tint = tintFor(topic);
@@ -121,21 +134,23 @@ function SideFace({
   onChange,
   big,
   nudged = false,
+  cloverPick = null,
 }: {
   card: SideCard;
   value: number | null;
   onChange: (value: number) => void;
   big?: boolean;
   nudged?: boolean;
+  cloverPick?: CloverPick | null;
 }) {
   return (
     <div className="space-y-2">
       <SubjectPicture topic={card.topic} emoji={card.emoji} extras={card.extras} />
       <div className="relative grid grid-cols-2 gap-2">
         {/* In the gap over the two answers: 28px, of which 14 on the picture's edge and 6 on theirs. */}
-        {nudged && (
+        {(nudged || cloverPick) && (
           <div className="absolute -top-[22px] left-1/2 z-10 flex -translate-x-1/2 whitespace-nowrap" aria-hidden="true">
-            <TapYourGuess />
+            <BetweenAnswers nudged={nudged} cloverPick={cloverPick} />
           </div>
         )}
         <Tap place={0} value={value} onChange={onChange} label="Below 50 percent" center tall={big} move={nudgeClass(nudged, false)}>
@@ -164,6 +179,7 @@ function VersusFace({
   big,
   short,
   nudged = false,
+  cloverPick = null,
 }: {
   card: VersusCard;
   value: number | null;
@@ -171,6 +187,7 @@ function VersusFace({
   big?: boolean;
   short?: boolean;
   nudged?: boolean;
+  cloverPick?: CloverPick | null;
 }) {
   return (
     <div className="space-y-1.5">
@@ -179,7 +196,7 @@ function VersusFace({
           {i === 1 && (
             <div className="py-0.5 text-center text-sm font-black uppercase tracking-wide text-text-secondary" aria-hidden="true">
               {/* As tall as "or", so neither answer moves for it. */}
-              {nudged ? <span className="-my-1 inline-block"><TapYourGuess /></span> : "or"}
+              {nudged || cloverPick ? <span className="-my-1 inline-block"><BetweenAnswers nudged={nudged} cloverPick={cloverPick} /></span> : "or"}
             </div>
           )}
           <Tap place={i} value={value} onChange={onChange} label={short ? `${option.short}. ${option.label}` : option.label} tall={big} move={nudgeClass(nudged, i === 1)}>
@@ -466,14 +483,14 @@ function DuoFace({ card, value, onChange }: { card: DuoCard; value: number; onCh
   );
 }
 
-export default function CardFace({ card, value, onChange, big, short, nudged }: FaceProps) {
+export default function CardFace({ card, value, onChange, big, short, nudged, cloverPick }: FaceProps) {
   // A guess left over from another card never reaches this one.
   const safe = isValidGuess(card, value) ? value : startGuess(card);
   switch (card.kind) {
     case "side":
-      return <SideFace card={card} value={safe} onChange={onChange} big={big} nudged={nudged} />;
+      return <SideFace card={card} value={safe} onChange={onChange} big={big} nudged={nudged} cloverPick={cloverPick} />;
     case "versus":
-      return <VersusFace card={card} value={safe} onChange={onChange} big={big} short={short} nudged={nudged} />;
+      return <VersusFace card={card} value={safe} onChange={onChange} big={big} short={short} nudged={nudged} cloverPick={cloverPick} />;
     case "four":
       return <FourFace card={card} value={safe} onChange={onChange} />;
     case "leader":
