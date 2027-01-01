@@ -199,6 +199,25 @@ describe("#15273: the crowd is the rival after card 10", () => {
     expect(saved).toHaveLength(1);
   });
 
+  test("the ad that promises the bots shows them to the half that would not get them, and counts in neither", async () => {
+    bots = [{ key: "fable", name: "Fable", answers: PACK.cards.map((card) => fullGuess(card)), reasons: PACK.cards.map(() => "") }];
+    jest.spyOn(Math, "random").mockReturnValue(0);
+    await open(AD.replace("ad_a", "rival_ai_bots"));
+    await playFive();
+    await settle(() => find("five-card-next-rival") !== null);
+    await click("round-button");
+    await playFive();
+    expect(text("crowd-next-rival")).toBe("Can you beat Fable? See after card 15.");
+    await click("round-button");
+    for (let i = 0; i < 5; i++) {
+      await click("lock-button");
+      await click("next-button");
+    }
+    await settle(() => find("bots-headline") !== null);
+    expect(text("bots-headline")).toBe("Fable beat you today.");
+    expect(counted()).toEqual([]);
+  });
+
   test("a finished game still has the bots in a new tab", async () => {
     bots = [{ key: "fable", name: "Fable", answers: PACK.cards.map((card) => fullGuess(card)), reasons: PACK.cards.map(() => "") }];
     jest.spyOn(Math, "random").mockReturnValue(0.9);
