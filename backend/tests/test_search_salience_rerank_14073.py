@@ -346,23 +346,64 @@ def test_a_tied_title_rises_over_a_side_market_and_an_option_tie_does_not_pass_a
     assert order("fed", [Row("Will the chair say 'inflation' at the hearing?"), rows[2]])[0] == rows[2].title
 
 
+# The Checker's matrix at c69a93fdc6. Three kinds of thing, each with a three-letter registry
+# name that is the tail of a longer word of its own name; a board tied in its title and a board
+# tied only in its options; an empty page and a page of three rows.
+THINGS = [
+    ("a team", "ers", "Harbor Rovers season outlook", "rov", "rovers"),
+    ("a person", "low", "Tessa Marlow: next film role", "mar", "marlow"),
+    ("a company", "abs", "Tarn Labs quarterly revenue", "lab", "labs"),
+]
+OPTION_BOARD = "League award: who takes it?"
+
+
+def _tied_page(held, title, title_tie, option_tie):
+    page = [Row(f"Kestrel Valley board {n}", name_match=True) for n in range(held)]
+    return page, [Row(title, entity_match=title_tie), Row(OPTION_BOARD, entity_match=option_tie)]
+
+
+@pytest.mark.parametrize("held", [0, 3], ids=["an empty page", "three rows on the page"])
+@pytest.mark.parametrize("title_tie", [TITLE_MATCH, TITLE_ENTITY_MATCH])
+@pytest.mark.parametrize("option_tie", [OPTION_ENTITY_MATCH, OPTION_WORD_MATCH])
+@pytest.mark.parametrize("kind, tail, title, prefix, literal", THINGS, ids=[thing[0] for thing in THINGS])
+def test_a_tied_title_stays_over_a_board_that_only_lists_it(held, title_tie, option_tie, kind, tail, title, prefix, literal):
+    page, tied = _tied_page(held, title, title_tie, option_tie)
+    assert tail in title.lower() and tail not in salience.words(title)  # only the tail of a longer word
+    for name in (tail, prefix, literal, "qzx"):  # the finding, and its prefix, literal and other-spelling controls
+        out = order(name, [*page, *tied])
+        assert out == [row.title for row in (*page, *tied)], (name, out)  # first on an empty page, fourth of five
+        read = score(name, tied[0], now=NOW)
+        assert read.entity == 1.0 and not read.sunk, name
+        assert score(name, tied[1], now=NOW).entity == 0.5, name
+
+
+@pytest.mark.parametrize("held", [0, 3])
+@pytest.mark.parametrize("kind, tail, title, prefix, literal", THINGS, ids=[thing[0] for thing in THINGS])
+def test_the_same_title_with_no_tie_is_still_a_false_friend_for_its_tail(held, kind, tail, title, prefix, literal):
+    """An incidental run of letters inside a word, with nothing verified behind it, names nothing."""
+    page = [Row(f"Kestrel Valley board {n}", name_match=True) for n in range(held)]
+    untied, board = Row(title), Row(OPTION_BOARD, entity_match=OPTION_ENTITY_MATCH)
+    assert score(tail, untied, now=NOW).entity == 0.0 and score(tail, untied, now=NOW).sunk
+    assert score(tail, Row(title, name_match=True), now=NOW).entity == 0.0  # the page's substring verdict is no tie
+    assert order(tail, [*page, untied, board]) == [*(row.title for row in page), OPTION_BOARD, title]
+    for name in (prefix, literal):  # and its prefix and its own word are held as before
+        assert score(name, untied, now=NOW).entity == 1.0
+        assert order(name, [*page, untied, board]) == [*(row.title for row in page), title, OPTION_BOARD]
+
+
 @pytest.mark.parametrize("held", [0, 3])
 @pytest.mark.parametrize("title_tie", [TITLE_MATCH, TITLE_ENTITY_MATCH])
 @pytest.mark.parametrize("option_tie", [OPTION_ENTITY_MATCH, OPTION_WORD_MATCH])
-@pytest.mark.parametrize("name, title", [
-    ("ers", "Harbor Rovers season outlook"),  # the name is the tail of a longer word of the title
-    ("rov", "Harbor Rovers season outlook"),  # a prefix
-    ("rovers", "Harbor Rovers season outlook"),  # the word itself
-    ("hrv", "Harbor Rovers season outlook"),  # spelled another way: only the tie knows
-])
-def test_a_tied_title_stays_over_a_board_that_only_lists_it(held, title_tie, option_tie, name, title):
-    """The Checker's finding at c69a93fdc6, with its three kinds of control."""
-    page = [Row(f"Tarn Kestrels board {n} for {name}", name_match=True) for n in range(held)]
-    tied = [Row(title, entity_match=title_tie), Row("League award: who takes it?", entity_match=option_tie)]
-    out = order(name, [*page, *tied])
-    assert out.index(title) < out.index("League award: who takes it?")
-    assert out == [row.title for row in (*page, *tied)]  # nothing here is sunk, so nothing moves
-    assert not score(name, tied[0], now=NOW).sunk and score(name, tied[0], now=NOW).entity == 1.0
+def test_a_tie_does_not_lift_the_wrong_league(held, title_tie, option_tie):
+    """The veto comes before the tie: a WNBA board tied in its title is not the answer to "nba"."""
+    page = [Row(f"Kestrel Valley board {n} for the nba", name_match=True) for n in range(held)]
+    womens = Row("WNBA: Harbor Rovers season outlook", entity_match=title_tie)
+    board = Row(OPTION_BOARD, entity_match=option_tie)
+    for name in ("nba ers", "nba rovers", "nba"):
+        read = score(name, womens, now=NOW)
+        assert read.entity == 0.0 and read.sunk and "another league" in read.reasons
+        assert order(name, [*page, womens, board]) == [*(row.title for row in page), OPTION_BOARD, womens.title]
+    assert order("wnba ers", [*page, womens, board]) == [*(row.title for row in page), womens.title, OPTION_BOARD]
 
 
 def test_the_route_keeps_a_tied_title_over_an_option_tie_when_the_name_is_inside_a_word():
