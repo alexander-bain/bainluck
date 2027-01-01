@@ -125,6 +125,13 @@ def _hours_since(dt: datetime | None) -> float | None:
     return round((datetime.now(timezone.utc) - dt).total_seconds() / 3600.0, 1)
 
 
+def _as_int(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _parse_iso(value) -> datetime | None:
     if not value:
         return None
@@ -243,10 +250,16 @@ def _autopilot_tile(beat: dict, metrics: dict) -> dict:
     fresh = beat["fresh_hours"]
     stale = beat["stale_hours"]
     words = job_words(label)
+    # A job with no finished run on record may still be running every day and failing.
+    failures = _as_int(metrics.get("consecutive_failures"))
+    failed = bool(failures) or bool(_parse_iso(metrics.get("last_failure_at")))
+    tried = failed or any(
+        _parse_iso(metrics.get(stamp)) for stamp in ("last_started_at", "last_incomplete_at")
+    )
 
     # Pre-first-fire: a beat scheduled to begin later isn't broken — it's pending.
     first_fire = _parse_iso(beat.get("first_fire"))
-    if last_dt is None and first_fire is not None and first_fire > datetime.now(timezone.utc):
+    if last_dt is None and not tried and first_fire is not None and first_fire > datetime.now(timezone.utc):
         return {
             "key": key,
             "label": beat["display"],
@@ -281,8 +294,13 @@ def _autopilot_tile(beat: dict, metrics: dict) -> dict:
         detail_bits.append(f"{rescued} {beat.get('count_words') or 'done'}")
 
     plain = None
-    if hrs is None:
-        plain = f"{words} has never finished."
+    never = "never ran"
+    if hrs is None and failed:
+        never, plain = "Failing", f"{words} {times_in_a_row(failures)}."
+    elif hrs is None and tried:
+        never, plain = "Not finished", f"{words} has started, but it has not finished yet."
+    elif hrs is None:
+        plain = f"{words} has never run."
     elif hrs > fresh:
         plain = f"{words} last finished {hrs} hours ago. It should run {_cadence(expected)}."
     elif below_cadence:
@@ -294,7 +312,7 @@ def _autopilot_tile(beat: dict, metrics: dict) -> dict:
     return {
         "key": key,
         "label": beat["display"],
-        "value": f"{hrs}h ago" if hrs is not None else "never ran",
+        "value": f"{hrs}h ago" if hrs is not None else never,
         "numeric": hrs,
         "status": status,
         "detail": " · ".join(detail_bits),
@@ -885,10 +903,7 @@ def _celery_health_tile() -> dict:
     degraded = [t for t in tasks if t.get("health") == "degraded"]
 
     def _count(t: dict) -> int | None:
-        try:
-            return int(t.get("consecutive_failures"))
-        except (TypeError, ValueError):
-            return None
+        return _as_int(t.get("consecutive_failures"))
 
     def _sentences(failing: list[dict]) -> str:
         """The worst three in words, then how many more."""

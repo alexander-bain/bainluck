@@ -291,6 +291,29 @@ class TestAutopilotTile:
         tile = _autopilot_tile(_CAL_BEAT, {"status": "no_data"})
         assert tile["status"] == "red"
         assert tile["value"] == "never ran"
+        assert tile["plain"].endswith("has never run.")
+
+    @pytest.mark.parametrize(
+        "record, value, said",
+        [
+            ({"consecutive_failures": "4", "last_failure_at": 1}, "Failing", "has failed 4 times in a row."),
+            ({"consecutive_failures": 1}, "Failing", "has failed once."),
+            ({"last_failure_at": 1}, "Failing", "keeps failing."),
+            ({"last_started_at": 1}, "Not finished", "has started, but it has not finished yet."),
+            ({"last_incomplete_at": 1}, "Not finished", "has started, but it has not finished yet."),
+        ],
+    )
+    @pytest.mark.parametrize("due_tomorrow", [False, True])
+    def test_a_job_that_runs_and_never_succeeds_did_not_never_run(
+        self, record, value, said, due_tomorrow
+    ):
+        beat = dict(_COMBAT_BEAT)
+        if due_tomorrow:  # the record proves it ran, whatever the plan says
+            beat["first_fire"] = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+        stamps = {k: _iso_hours_ago(v) if k.endswith("_at") else v for k, v in record.items()}
+        tile = _autopilot_tile(beat, stamps)
+        assert (tile["status"], tile["value"]) == ("red", value)
+        assert tile["plain"].endswith(said)
 
     def test_approaching_stale_is_amber(self):
         # 7h since the last run: past its own 6.5h, not yet past 8h → amber warning.
