@@ -5,14 +5,15 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 import { recordSurpriseForVersions } from "@/lib/guess/dailyFunnelAttribution";
-import { fullGuess } from "@/lib/guess/engine";
+import { fullGuess, isTap } from "@/lib/guess/engine";
 import { comparePicks, ONE_QUESTION_TAG, pickInWords, questionInWords } from "@/lib/guess/oneQuestion";
 import type { GamePack, PackCard } from "@/lib/guess/types";
 import { buildOutgoingShareUrl, shareContent } from "@/lib/share";
 
 import { ManualChallengeLink } from "./BackTomorrowChecklist";
 import { FirstMomentShield } from "./FirstMomentShield";
-import { GAME_STICKY_CTA_CLASS, QUIET } from "./playStyles";
+import { PinnedNext } from "./PinnedNext";
+import { QUIET } from "./playStyles";
 
 /**
  * The link holds the day, the answer tapped and, past card 1, which card it was. Nothing else about
@@ -79,31 +80,30 @@ export function AskAFriend({ label = "Ask a friend this one", ...sending }: Send
   );
 }
 
-const ROW_LABEL = { "": "Ask a friend", sent: "Sent", copied: "Copied. Paste it", failed: "Ask a friend" } as const;
-
 /**
- * The same send, right after an answer that surprised the player. It shares the pinned row with the
- * button for the next card, so it adds no height and moves nothing on the way to card 5.
+ * The same send, right after an answer that surprised the player, or after an ad's own question. It
+ * shares the pinned row with the button that goes on, so it adds no height and moves nothing on the
+ * way to card 5.
  */
-export function SurpriseSendRow({ next, ...sending }: Sending & { next: ReactNode }) {
+export function SendRow({ next, label = "Ask a friend", ...sending }: Sending & { next: ReactNode; label?: string }) {
   const { state, send } = useSendToFriend(sending);
   return (
     <>
-      <div className={`${GAME_STICKY_CTA_CLASS} flex gap-2`} data-testid="next-button-sticky">
+      <PinnedNext className="flex gap-2" testId="next-button-sticky">
         {/* It comes up where an answer was just tapped, so a double tap must not press it. */}
         <FirstMomentShield className="flex w-[38%] shrink-0">
           <button
             type="button"
             className={`${QUIET} min-h-[52px] w-full px-2 text-sm leading-tight shadow-lg`}
             onClick={send}
-            data-testid="surprise-send"
+            data-testid="send-row-button"
           >
-            {ROW_LABEL[state]}
+            {state === "sent" ? "Sent" : state === "copied" ? "Copied. Paste it" : label}
           </button>
         </FirstMomentShield>
         <div className="min-w-0 flex-1">{next}</div>
-      </div>
-      <div role="status" data-testid="surprise-send-status">
+      </PinnedNext>
+      <div role="status" data-testid="send-row-status">
         {state === "failed" && <SharingBlocked url={sending.url} />}
       </div>
     </>
@@ -123,7 +123,9 @@ export function FriendAsk({ card, pick }: { card: PackCard; pick: number }) {
       <p className="text-lg font-black leading-tight text-text-primary">
         Your friend said {pickInWords(card, pick)} What do you think?
       </p>
-      <p className="mt-0.5 text-sm leading-tight text-text-primary">Tap your answer. It&apos;s a free daily guessing game.</p>
+      <p className="mt-0.5 text-sm leading-tight text-text-primary">
+        {isTap(card) ? "Tap your answer." : "Pick your chance."} It&apos;s a free daily guessing game.
+      </p>
     </div>
   );
 }
@@ -143,7 +145,7 @@ export function AlreadyAnswered({ card, mine, theirs }: { card: PackCard; mine: 
       <p className="mt-1 text-sm text-text-primary">
         Your friend said {pickInWords(card, theirs)} You said {pickInWords(card, mine)}
       </p>
-      <p className="mt-1 text-base font-black text-text-primary">{comparePicks(mine, theirs, fullGuess(card))}</p>
+      <p className="mt-1 text-base font-black text-text-primary">{comparePicks(mine, theirs, fullGuess(card), card)}</p>
     </div>
   );
 }

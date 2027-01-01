@@ -131,21 +131,21 @@ describe("#15273: sending a card right after a surprise", () => {
     await answer(WRONG[0]);
     expect(find("tap-note")?.textContent).toBe("Not this time. Would a friend get it?");
     // One pinned row holds both, so the way to the next card stays where it was.
-    expect(find("next-button-sticky")?.contains(find("surprise-send"))).toBe(true);
+    expect(find("next-button-sticky")?.contains(find("send-row-button"))).toBe(true);
     expect(find("next-button-sticky")?.contains(find("next-button"))).toBe(true);
     expect(find("ask-a-friend")).toBeNull();
 
     await click("next-button");
     for (let i = 1; i < LATER; i++) {
       await answer(RIGHT[i]);
-      expect(find("surprise-send")).toBeNull();
+      expect(find("send-row-button")).toBeNull();
       expect(find("tap-note")?.textContent).toBe("You got it.");
       await click("next-button");
     }
     await answer(WRONG[LATER]);
-    await click("surprise-send");
-    await settle(() => find("surprise-send")?.textContent === "Sent");
-    expect(find("surprise-send")?.textContent).toBe("Sent");
+    await click("send-row-button");
+    await settle(() => find("send-row-button")?.textContent === "Sent");
+    expect(find("send-row-button")?.textContent).toBe("Sent");
     const { text, url } = share.mock.calls[0][0];
     expect(text).toBe(questionShareText(FIVE[LATER], WRONG[LATER]));
     const link = new URL(url).searchParams;
@@ -161,13 +161,14 @@ describe("#15273: sending a card right after a surprise", () => {
     for (const sent of others) for (const step of ["surprise", "question_share"]) expect(sent.steps).not.toContain(step);
   });
 
-  it("leaves the other half as it was, and counts their surprise too", async () => {
+  it("gives the other half the next card alone, and counts their surprise too", async () => {
     jest.spyOn(Math, "random").mockReturnValue(0);
     await open(AD);
     await answer(WRONG[0]);
-    expect(find("surprise-send")).toBeNull();
+    expect(find("send-row-button")).toBeNull();
     expect(find("tap-note")?.textContent).toBe("Not this time.");
-    expect(find("ask-a-friend-send")).not.toBeNull();
+    expect(find("ask-a-friend")).toBeNull();
+    expect(find("next-button")).not.toBeNull();
     await settle(() => versionSteps(SURPRISE_SEND_TEST).includes("surprise"));
     expect(versionSteps(SURPRISE_SEND_TEST)).toContain("surprise");
   });
@@ -176,9 +177,9 @@ describe("#15273: sending a card right after a surprise", () => {
     jest.spyOn(Math, "random").mockReturnValue(0.9);
     await open(AD);
     await answer(WRONG[0]);
-    await click("surprise-send", 100);
+    await click("send-row-button", 100);
     expect(share).not.toHaveBeenCalled();
-    await click("surprise-send", 1000);
+    await click("send-row-button", 1000);
     expect(share).toHaveBeenCalledTimes(1);
   });
 
@@ -187,10 +188,10 @@ describe("#15273: sending a card right after a surprise", () => {
     share.mockRejectedValue(new Error("blocked"));
     await open(AD);
     await answer(WRONG[0]);
-    await click("surprise-send");
-    await settle(() => (find("surprise-send-status")?.textContent ?? "") !== "");
-    expect(find("surprise-send-status")?.textContent).toContain("Sharing is blocked here.");
-    expect(find("surprise-send-status")?.querySelector("input")?.value).toContain("utm_content=card_surprise");
+    await click("send-row-button");
+    await settle(() => (find("send-row-status")?.textContent ?? "") !== "");
+    expect(find("send-row-status")?.textContent).toContain("Sharing is blocked here.");
+    expect(find("send-row-status")?.querySelector("input")?.value).toContain("utm_content=card_surprise");
     expect(find("next-button")).not.toBeNull();
   });
 
@@ -198,14 +199,14 @@ describe("#15273: sending a card right after a surprise", () => {
     await open(FROM_A_FRIEND);
     await click(`tap-${WRONG[0]}`);
     expect(find("friend-compare")).not.toBeNull();
-    expect(find("surprise-send")).toBeNull();
+    expect(find("send-row-button")).toBeNull();
     await click(find("friend-card-play") ? "friend-card-play" : "next-button");
     for (let i = 1; i < LATER; i++) {
       await answer(RIGHT[i]);
       await click("next-button");
     }
     await answer(WRONG[LATER]);
-    await click("surprise-send");
+    await click("send-row-button");
     const link = new URL(share.mock.calls[0][0].url).searchParams;
     expect(link.get("utm_content")).toBe("one_question_passed_on");
     expect(friendQuestionFrom(link, PACK)).toEqual({ index: LATER, pick: WRONG[LATER] });
@@ -217,7 +218,7 @@ describe("#15273: sending a card right after a surprise", () => {
     await open("/guess?from=start");
     await answer(WRONG[0]);
     expect(find("reveal")).not.toBeNull();
-    expect(find("surprise-send")).toBeNull();
+    expect(find("send-row-button")).toBeNull();
     expect(find("tap-note")?.textContent).toBe("Not this time.");
   });
 });

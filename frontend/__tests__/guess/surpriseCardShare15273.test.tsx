@@ -13,15 +13,14 @@ jest.mock("@/hooks", () => ({
 import GuessPageClient from "@/app/guess/GuessPageClient";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
-import { INVITE_TEST } from "@/lib/guess/fiveCardInvite";
 import { saveFriendAnswer } from "@/lib/guess/friendAnswers";
 import { friendQuestionFrom, pickInWords, questionInWords } from "@/lib/guess/oneQuestion";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { buildGuessShareMetadata } from "@/lib/guess/sharePreview";
 import { loadGame, saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
-import { cardToSend, tapGap } from "@/lib/guess/surprise";
+import { tapGap } from "@/lib/guess/surprise";
 import type { GamePack, TapCard } from "@/lib/guess/types";
-import { resetVersionsForTests, VERSIONS_STORE } from "@/lib/guess/versions";
+import { resetVersionsForTests } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -29,7 +28,6 @@ const DAY = "2025-11-18";
 const EARLIER_DAY = "2025-11-17";
 const PACK: GamePack = { ...GUESS_PACK, id: DAY, code: "p15273surp" };
 const EARLIER_PACK: GamePack = { ...PACK, id: EARLIER_DAY, code: "p15273old" };
-const AD = "/guess?utm_source=meta&utm_medium=paid_social&utm_campaign=made_up&utm_content=card_1";
 const TAGS = "utm_content=five_card_surprise&utm_source=share&utm_medium=web&utm_campaign=game";
 const RIGHT = PACK.cards.slice(0, 5).map(fullGuess);
 const WRONG = RIGHT.map((guess) => 1 - guess);
@@ -42,23 +40,14 @@ function reply(status: number, body: unknown): Response {
   return { ok: status >= 200 && status < 300, status, json: async () => body } as unknown as Response;
 }
 
-describe("#15273: which of the five cards is offered", () => {
+describe("#15273: how far off an answer is", () => {
   it("measures a card by the numbers it already carries", () => {
     expect(PACK.cards.slice(0, 5).map((card, i) => tapGap(card as TapCard, WRONG[i]))).toEqual(GAPS);
     expect(PACK.cards.slice(0, 5).map((card, i) => tapGap(card as TapCard, RIGHT[i]))).toEqual(GAPS);
   });
-
-  it("offers the biggest miss, else the closest call, and the earlier card on a tie", () => {
-    expect(cardToSend(PACK, WRONG)).toEqual({ index: 1, why: "miss" });
-    expect(cardToSend(PACK, [RIGHT[0], RIGHT[1], WRONG[2], RIGHT[3], WRONG[4]])).toEqual({ index: 2, why: "miss" });
-    expect(cardToSend(PACK, RIGHT)).toEqual({ index: 4, why: "close" });
-    const twins = { ...PACK, cards: PACK.cards.map((card, i) => (i < 5 ? PACK.cards[0] : card)) };
-    expect(cardToSend(twins, Array(5).fill(WRONG[0]))).toEqual({ index: 0, why: "miss" });
-    expect(cardToSend(PACK, [])).toBeNull();
-  });
 });
 
-describe("#15273: sending it, and the friend who opens it", () => {
+describe("#15273: a friend who opens one of the five cards", () => {
   const realFetch = globalThis.fetch;
   const realScrollTo = window.scrollTo;
   const realShare = (navigator as { share?: unknown }).share;
@@ -118,12 +107,7 @@ describe("#15273: sending it, and the friend who opens it", () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     resetDailyFunnelAttributionForTests();
-    // This file is about version a of the invitation. `fiveCardInviteVersions15273` has the other two.
     resetVersionsForTests();
-    window.sessionStorage.setItem(
-      VERSIONS_STORE,
-      JSON.stringify({ [INVITE_TEST]: { round: DAY, version: "a", owed: [], told: [] } }),
-    );
     window.scrollTo = jest.fn();
     share = jest.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "share", { configurable: true, value: share });
@@ -150,33 +134,6 @@ describe("#15273: sending it, and the friend who opens it", () => {
     window.sessionStorage.clear();
     window.history.replaceState(null, "", "/");
     jest.useRealTimers();
-  });
-
-  it("keeps the other four behind one button, and sends the one that is picked", async () => {
-    await open(AD);
-    for (let i = 0; i < 5; i++) {
-      await answer(RIGHT[i]);
-      await click(find("next-button"));
-    }
-    // However long a card's name is, a short phone keeps the button clear of the privacy banner.
-    expect(find("five-card-ask-line")?.className).toContain("[@media(max-height:599px)]:line-clamp-2");
-    expect(find("five-card-ask-line")?.textContent).toBe(
-      "The closest call: Kelce catches seven touchdowns. Would a friend get it?",
-    );
-    expect(find("five-card-others")).toBeNull();
-
-    await click(find("five-card-other"));
-    expect(host.querySelectorAll('[data-testid="five-card-others"] li')).toHaveLength(4);
-    await click(find("five-card-other-1"));
-    expect(find("five-card-others")).toBeNull();
-    expect(find("five-card-ask-line")?.textContent).toBe("Card 1: Harry Potter series tops 75. Would a friend get it?");
-
-    await click(find("ask-a-friend-send"));
-    await settle(() => steps().includes("five_card_share"));
-    const link = new URL((share.mock.calls[0][0] as { url: string }).url);
-    // A link for card 1 is the one friends have been sent all along.
-    expect(link.searchParams.get("card")).toBeNull();
-    expect(friendQuestionFrom(link.searchParams, PACK)).toEqual({ index: 0, pick: RIGHT[0] });
   });
 
   it("opens a friend on that card, then plays the day's game with their answer kept", async () => {
@@ -383,10 +340,25 @@ describe("#15273: sending it, and the friend who opens it", () => {
     expect(counted()).toEqual([expect.objectContaining({ step: "landing", utm_content: "one_question_back" })]);
   });
 
-  test.each(["0", "6", "15", "x", "2.5"])("a link with card %s opens the usual first screen", async (card) => {
+  test.each(["0", "16", "x", "2.5"])("a link with card %s opens the usual first screen", async (card) => {
     await open(`/guess?c=invite&day=${DAY}&ask=0&card=${card}&${TAGS}`);
     expect(find("guess-home-container")).not.toBeNull();
     expect(find("friend-card")).toBeNull();
+  });
+
+  it("opens FriendCard for a shareable card past card 5, and falls back to home for unsupported kinds", async () => {
+    const chanceIdx = PACK.cards.findIndex((c, i) => i >= 5 && c.kind === "chance");
+    if (chanceIdx >= 0) {
+      await open(friendLink(chanceIdx + 1, 55));
+      expect(find("friend-card")).not.toBeNull();
+      expect(find("friend-card-lock")).not.toBeNull();
+    }
+    const unsupportedIdx = PACK.cards.findIndex((c, i) => i >= 5 && (c.kind === "count" || c.kind === "duo"));
+    if (unsupportedIdx >= 0) {
+      await open(friendLink(unsupportedIdx + 1, 1));
+      expect(find("guess-home-container")).not.toBeNull();
+      expect(find("friend-card")).toBeNull();
+    }
   });
 
   it("previews that card, in words and in its picture, without the answer", () => {

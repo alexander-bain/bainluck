@@ -40,8 +40,8 @@ from app.models.models import (
 )
 from app.routes import guess_sync as guess_sync_routes
 from app.services.database import get_db, get_db_rw
+from app.services.guess_markets import markets_behind
 from app.utils import guess_served_cards as served
-from app.utils import probability_radar as radar
 
 DAY = date(2031, 3, 4)
 SAVE = "/api/guess/me/games"
@@ -413,12 +413,17 @@ async def test_the_bank_is_read_once_and_only_when_there_is_a_served_card(world,
 @pytest.mark.parametrize("kind", ["rodeo", "showdown"])
 async def test_the_radars_reader_finds_the_same_market_in_an_old_row_and_a_new_one(world, kind):
     await _save(kind, [_answer(0, "srv-4501", 4501), _answer(1, "srv-4503", None)])
-    new_rows = [
-        {"card_id": card, "market_id": market} for card, (market, _o) in _stored(world).items()
-    ]
+    saved = {card: market for card, (market, _o) in _stored(world).items()}
+    assert saved == {"srv-4501": 80001, "srv-4503": 80002}
     # The same two answers as they were saved before this change: the card number.
-    old_rows = [{"card_id": "srv-4501", "market_id": 4501}, {"card_id": "srv-4503", "market_id": 4503}]
-    bank = {4501: 80001, 4503: 80002}
-    for rows in (new_rows, old_rows):
-        refs = radar.played_refs(rows)
-        assert sorted(radar.played_markets(refs, bank)) == [80001, 80002]
+    before = {"srv-4501": 4501, "srv-4503": 4503}
+    for rows in (saved, before):
+        answers = [
+            {"card_id": card, "market_id": market, "game_kind": kind, "day_pt": DAY}
+            for card, market in rows.items()
+        ]
+        # A card that has left the bank names no market, whatever its row says.
+        answers.append(
+            {"card_id": "srv-4999", "market_id": 4999, "game_kind": kind, "day_pt": DAY}
+        )
+        assert await markets_behind(_Session(world), answers) == [(80001,), (80002,), ()]

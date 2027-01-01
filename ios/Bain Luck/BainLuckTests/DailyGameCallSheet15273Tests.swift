@@ -1623,6 +1623,265 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
         }
     }
 
+    func testPlayTabHostPostAnswerFriendLinkTransitionMatrix() async throws {
+        let edition = try makeFifteenCardEditionWithLaterTap()
+        let yesterday = "2026-12-19"
+        let card7URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=7&ask=3"))
+        let card13URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=13&ask=90"))
+        let groupURL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?group=crew15273&day=\(edition.day)"))
+        let yesterdayCard7URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(yesterday)&card=7&ask=3"))
+
+        // Helper: open standalone card A, lock in answer, wait for reveal comparison & pending link consumption.
+        func openAndAnswerStandalone(
+            url: URL,
+            expectedIndex: Int,
+            isSlider: Bool,
+            betCheckAnswered: Bool,
+            tag: String
+        ) async throws -> (NavigationCoordinator, AuthManager, DailyGameViewModel12619, HostedWindow, UserDefaults, String) {
+            let coordinator = NavigationCoordinator()
+            coordinator.dailyGameEnabledForTabRouting = true
+            let auth = AuthManager()
+            XCTAssertTrue(coordinator.handleURL(url))
+            let (defaults, suite) = makeDefaults(tag)
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            if betCheckAnswered {
+                tracker.recordBetCheckAnswered()
+            }
+            let vm = DailyGameViewModel12619(
+                loader: { edition },
+                tracker: tracker,
+                runClockLoop: false,
+                todayDayPT: edition.day
+            )
+            let hosted = mount(
+                DailyGameTabHost12619(
+                    vm: vm,
+                    initialNotificationAuthorizationStatus: .notDetermined,
+                    notificationAuthStatusReader: { .notDetermined }
+                )
+                .environmentObject(auth)
+                .environmentObject(coordinator),
+                size: .large,
+                height: 1100
+            )
+            let landed = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == expectedIndex
+            }
+            XCTAssertTrue(landed, "[\(tag)] Expected standalone card index \(expectedIndex)")
+            if isSlider {
+                vm.updateSliderGuess(30)
+            } else {
+                vm.selectTapOption(2)
+            }
+            vm.lockInCurrentAnswer()
+            let revealed = await pumpUntil(hosted) {
+                if case .revealedCard(let rev) = vm.phase {
+                    return rev.cardIndex == expectedIndex
+                        && rectsById(in: hosted.host.view)["dailyGame12619.friendCardComparison"] != nil
+                        && coordinator.pendingDailyFriendCardLink15273 == nil
+                }
+                return false
+            }
+            XCTAssertTrue(revealed, "[\(tag)] Reveal comparison must appear and consume link A")
+            XCTAssertTrue(vm.answers.isEmpty, "[\(tag)] Standalone answer must not populate regular answers")
+            return (coordinator, auth, vm, hosted, defaults, suite)
+        }
+
+        // 1a. Answered card=13 slider -> Back -> link B (card=7 tap) -> interactive card 7 + comparison on answer.
+        do {
+            let (coord, _, vm, hosted, defaults, suite) = try await openAndAnswerStandalone(
+                url: card13URL, expectedIndex: 12, isSlider: true, betCheckAnswered: false, tag: "Matrix1a_13Back7"
+            )
+            defer { hosted.tearDown(); defaults.removePersistentDomain(forName: suite) }
+            coord.playDoorPath = []
+            let backCleared = await pumpUntil(hosted) {
+                vm.activeFriendCardTargetIndex15273 == nil && vm.currentIndex == 0 && vm.phase == .betCheckGate
+            }
+            XCTAssertTrue(backCleared, "Back from answered standalone reveal must reset to opening prompt")
+
+            XCTAssertTrue(coord.handleURL(card7URL))
+            let onCard7 = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == 6
+                    && rectsById(in: hosted.host.view)["dailyGame12619.friendCardHeader"] != nil
+            }
+            XCTAssertTrue(onCard7, "Opening link B (card=7) after Back from answered card=13 must open interactive card 7")
+            vm.selectTapOption(2)
+            vm.lockInCurrentAnswer()
+            let revealed7 = await pumpUntil(hosted) {
+                rectsById(in: hosted.host.view)["dailyGame12619.friendCardComparison"] != nil
+                    && coord.pendingDailyFriendCardLink15273 == nil
+            }
+            XCTAssertTrue(revealed7, "Card 7 reveal must show its comparison and consume link B")
+            let text7 = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hosted.host).joined(separator: " | ")
+            XCTAssertTrue(text7.contains("Friend said 85%. You got it. Your friend didn't."), "Got: \(text7)")
+        }
+
+        // 1b. Reversed: answered card=7 tap -> Back -> link B (card=13 slider).
+        do {
+            let (coord, _, vm, hosted, defaults, suite) = try await openAndAnswerStandalone(
+                url: card7URL, expectedIndex: 6, isSlider: false, betCheckAnswered: true, tag: "Matrix1b_7Back13"
+            )
+            defer { hosted.tearDown(); defaults.removePersistentDomain(forName: suite) }
+            coord.playDoorPath = []
+            let backCleared = await pumpUntil(hosted) {
+                vm.activeFriendCardTargetIndex15273 == nil && vm.currentIndex == 0 && vm.phase == .playingCard
+            }
+            XCTAssertTrue(backCleared)
+            XCTAssertTrue(coord.handleURL(card13URL))
+            let onCard13 = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == 12
+                    && rectsById(in: hosted.host.view)["dailyGame12619.chanceSlider"] != nil
+            }
+            XCTAssertTrue(onCard13, "Opening card=13 slider after Back from answered card=7 must open interactive card 13")
+        }
+
+        // 2a. Answered card=13 slider -> DIRECT link B (card=7 tap) WITHOUT Back.
+        do {
+            let (coord, _, vm, hosted, defaults, suite) = try await openAndAnswerStandalone(
+                url: card13URL, expectedIndex: 12, isSlider: true, betCheckAnswered: false, tag: "Matrix2a_13Direct7"
+            )
+            defer { hosted.tearDown(); defaults.removePersistentDomain(forName: suite) }
+            XCTAssertTrue(coord.handleURL(card7URL))
+            let onCard7 = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == 6
+                    && rectsById(in: hosted.host.view)["dailyGame12619.friendCardHeader"] != nil
+            }
+            XCTAssertTrue(onCard7, "Direct link B (card=7) from answered card=13 reveal must open card 7 immediately")
+            vm.selectTapOption(2)
+            vm.lockInCurrentAnswer()
+            let revealed7 = await pumpUntil(hosted) {
+                rectsById(in: hosted.host.view)["dailyGame12619.friendCardComparison"] != nil
+                    && coord.pendingDailyFriendCardLink15273 == nil
+            }
+            XCTAssertTrue(revealed7)
+            let text7 = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hosted.host).joined(separator: " | ")
+            XCTAssertTrue(text7.contains("Friend said 85%. You got it. Your friend didn't."), "Got: \(text7)")
+        }
+
+        // 2b. Reversed: answered card=7 tap -> DIRECT link B (card=13 slider) WITHOUT Back.
+        do {
+            let (coord, _, vm, hosted, defaults, suite) = try await openAndAnswerStandalone(
+                url: card7URL, expectedIndex: 6, isSlider: false, betCheckAnswered: true, tag: "Matrix2b_7Direct13"
+            )
+            defer { hosted.tearDown(); defaults.removePersistentDomain(forName: suite) }
+            XCTAssertTrue(coord.handleURL(card13URL))
+            let onCard13 = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == 12
+                    && rectsById(in: hosted.host.view)["dailyGame12619.chanceSlider"] != nil
+            }
+            XCTAssertTrue(onCard13, "Direct link B (card=13) from answered card=7 reveal must open card 13 immediately")
+            vm.updateSliderGuess(30)
+            vm.lockInCurrentAnswer()
+            let revealed13 = await pumpUntil(hosted) {
+                rectsById(in: hosted.host.view)["dailyGame12619.friendCardComparison"] != nil
+                    && coord.pendingDailyFriendCardLink15273 == nil
+            }
+            XCTAssertTrue(revealed13)
+            let text13 = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hosted.host).joined(separator: " | ")
+            XCTAssertTrue(text13.contains("Friend said 90%. You were closer."), "Got: \(text13)")
+        }
+
+        // 3. Answered standalone A -> Back -> "Play today's game" -> normal Card 1 (or opening prompt).
+        do {
+            let (coord, _, vm, hosted, defaults, suite) = try await openAndAnswerStandalone(
+                url: card13URL, expectedIndex: 12, isSlider: true, betCheckAnswered: false, tag: "Matrix3_BackPlayToday"
+            )
+            defer { hosted.tearDown(); defaults.removePersistentDomain(forName: suite) }
+            coord.playDoorPath = []
+            let atDoor = await pumpUntil(hosted) {
+                findButton(id: "playDoor14973.playToday", in: hosted.host.view) != nil
+                    && vm.activeFriendCardTargetIndex15273 == nil
+            }
+            XCTAssertTrue(atDoor)
+            let btn = try XCTUnwrap(findButton(id: "playDoor14973.playToday", in: hosted.host.view))
+            XCTAssertTrue(btn.accessibilityActivate())
+            let openedNormal = await pumpUntil(hosted) {
+                coord.playDoorPath == [.daily] && vm.phase == .betCheckGate && vm.currentIndex == 0
+            }
+            XCTAssertTrue(openedNormal, "Play today's game after answered standalone reveal + Back must open normal opening prompt")
+        }
+
+        // 4. Answered standalone A -> Back -> group invite -> normal group Card 1 (and direct without Back).
+        do {
+            let (coord, _, vm, hosted, defaults, suite) = try await openAndAnswerStandalone(
+                url: card7URL, expectedIndex: 6, isSlider: false, betCheckAnswered: true, tag: "Matrix4a_BackGroup"
+            )
+            defer { hosted.tearDown(); defaults.removePersistentDomain(forName: suite) }
+            coord.playDoorPath = []
+            let backCleared = await pumpUntil(hosted) {
+                vm.activeFriendCardTargetIndex15273 == nil && vm.currentIndex == 0 && vm.phase == .playingCard
+            }
+            XCTAssertTrue(backCleared)
+            XCTAssertTrue(coord.handleURL(groupURL))
+            let onGroupCard1 = await pumpUntil(hosted) {
+                coord.activeDailyGameGroupCode == "crew15273"
+                    && vm.activeFriendCardTargetIndex15273 == nil
+                    && vm.currentIndex == 0
+                    && vm.phase == .playingCard
+            }
+            XCTAssertTrue(onGroupCard1)
+        }
+        do {
+            let (coord, _, vm, hosted, defaults, suite) = try await openAndAnswerStandalone(
+                url: card13URL, expectedIndex: 12, isSlider: true, betCheckAnswered: true, tag: "Matrix4b_DirectGroup"
+            )
+            defer { hosted.tearDown(); defaults.removePersistentDomain(forName: suite) }
+            XCTAssertTrue(coord.handleURL(groupURL))
+            let onGroupCard1 = await pumpUntil(hosted) {
+                coord.activeDailyGameGroupCode == "crew15273"
+                    && vm.activeFriendCardTargetIndex15273 == nil
+                    && vm.currentIndex == 0
+                    && vm.phase == .playingCard
+            }
+            XCTAssertTrue(onGroupCard1, "Direct group invite from answered standalone reveal must reset to normal group Card 1")
+        }
+
+        // 5. Answered standalone A -> Back -> yesterday/invalid link -> normal Card 1, zero comparison.
+        do {
+            let (coord, _, vm, hosted, defaults, suite) = try await openAndAnswerStandalone(
+                url: card13URL, expectedIndex: 12, isSlider: true, betCheckAnswered: true, tag: "Matrix5_BackYesterday"
+            )
+            defer { hosted.tearDown(); defaults.removePersistentDomain(forName: suite) }
+            coord.playDoorPath = []
+            let backCleared = await pumpUntil(hosted) {
+                vm.activeFriendCardTargetIndex15273 == nil && vm.currentIndex == 0 && vm.phase == .playingCard
+            }
+            XCTAssertTrue(backCleared)
+            XCTAssertTrue(coord.handleURL(yesterdayCard7URL))
+            let onCard1 = await pumpUntil(hosted) {
+                vm.activeFriendCardTargetIndex15273 == nil && vm.currentIndex == 0 && vm.phase == .playingCard
+            }
+            XCTAssertTrue(onCard1)
+            vm.selectTapOption(0)
+            vm.lockInCurrentAnswer()
+            await hosted.layout(loops: 4)
+            XCTAssertNil(rectsById(in: hosted.host.view)["dailyGame12619.friendCardComparison"])
+        }
+
+        // 6. Real saved in-progress and finished 15-card runs remain completely protected.
+        do {
+            let link7 = DailyFriendCardLink15273(day: edition.day, cardNumber: 7, cardIndex: 6, ask: 3)
+            let link13 = DailyFriendCardLink15273(day: edition.day, cardNumber: 13, cardIndex: 12, ask: 90)
+            let (defaults, suite) = makeDefaults("Matrix6_SavedProtection")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let vmInProg = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            vmInProg.seedForTesting(edition, startAtIndex: 2, answers: [1, 0], phase: .playingCard, betCheckCompletedOnDevice: true)
+            XCTAssertFalse(vmInProg.resetStandaloneFriendCardToStart15273())
+            XCTAssertFalse(vmInProg.routeToFriendCardIfEligible15273(link7))
+            XCTAssertFalse(vmInProg.routeToFriendCardIfEligible15273(link13))
+            XCTAssertEqual(vmInProg.currentIndex, 2)
+            XCTAssertEqual(vmInProg.answers, [1, 0])
+
+            let vmDone = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            vmDone.seedForTesting(edition, startAtIndex: 14, answers: Array(repeating: 0, count: 15), phase: .finished, betCheckCompletedOnDevice: true)
+            XCTAssertFalse(vmDone.resetStandaloneFriendCardToStart15273())
+            XCTAssertFalse(vmDone.routeToFriendCardIfEligible15273(link7))
+            XCTAssertEqual(vmDone.phase, .finished)
+        }
+    }
+
     // MARK: - Simulator UI tests (390pt default + AX5)
 
     func testHeroRankPillHoldsStillAndCallSheetDualShareKeepsSoloLeaderboardExpanded() async throws {

@@ -38,6 +38,12 @@ struct DailyGameView12619: View {
     private let initialMorningReminderEnabled: Bool?
     private let friendCardLink15273: DailyFriendCardLink15273?
     private let onConsumeFriendCardLink15273: ((DailyFriendCardLink15273) -> Void)?
+    private let rivalsService15273: DailyGameRivalsServiceProtocol15273
+    private let crowdSender15273: DailyGameCrowdSender15273
+    private let preloadedCrowd15273: Bool
+    private let preloadedBots15273: Bool
+    private let preloadedLivePulse15273: Bool
+    private let preloadedDay15273: String?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.followManager295A) private var followManager
@@ -81,6 +87,13 @@ struct DailyGameView12619: View {
     @State private var comeBackAskDismissed15642: Bool
     @State private var comeBackAskAcceptedInSession15642 = false
     @State private var selectedMarketId15642: Int?
+    @State private var selectedEventId15273: Int?
+    @State private var crowd15273: DailyGameCrowd15273?
+    @State private var bots15273: [DailyGameBotGame15273]
+    @State private var livePulse15273: DailyGameLivePulseResponse15273?
+    @State private var crowdDay15273: String?
+    @State private var botsDay15273: String?
+    @State private var livePulseDay15273: String?
     @State private var isLoadingStatsSlot15642 = false
     @State private var sendNameAsked15642: Bool
     @State private var sendNameAskOrigin15642: SendNameAskOrigin15642?
@@ -174,7 +187,12 @@ struct DailyGameView12619: View {
         initialYourCardsExpanded15642: Bool = false,
         initialComeBackReminderDismissed15642: Bool? = nil,
         friendCardLink15273: DailyFriendCardLink15273? = nil,
-        onConsumeFriendCardLink15273: ((DailyFriendCardLink15273) -> Void)? = nil
+        onConsumeFriendCardLink15273: ((DailyFriendCardLink15273) -> Void)? = nil,
+        rivalsService15273: DailyGameRivalsServiceProtocol15273 = APIClient.shared,
+        crowdSender15273: DailyGameCrowdSender15273? = nil,
+        initialCrowd15273: DailyGameCrowd15273? = nil,
+        initialBots15273: [DailyGameBotGame15273]? = nil,
+        initialLivePulse15273: DailyGameLivePulseResponse15273? = nil
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -207,6 +225,19 @@ struct DailyGameView12619: View {
         self.initialMorningReminderEnabled = initialMorningReminderEnabled
         self.friendCardLink15273 = friendCardLink15273
         self.onConsumeFriendCardLink15273 = onConsumeFriendCardLink15273
+        self.rivalsService15273 = rivalsService15273
+        self.crowdSender15273 = crowdSender15273 ?? DailyGameCrowdSender15273()
+        let initialRivalsDay = vm.pack?.id ?? vm.edition?.day
+        self.preloadedCrowd15273 = initialCrowd15273 != nil
+        self.preloadedBots15273 = initialBots15273 != nil
+        self.preloadedLivePulse15273 = initialLivePulse15273 != nil
+        self.preloadedDay15273 = initialRivalsDay
+        self._crowd15273 = State(initialValue: initialCrowd15273)
+        self._bots15273 = State(initialValue: initialBots15273 ?? [])
+        self._livePulse15273 = State(initialValue: initialLivePulse15273)
+        self._crowdDay15273 = State(initialValue: initialCrowd15273 != nil ? initialRivalsDay : nil)
+        self._botsDay15273 = State(initialValue: initialBots15273 != nil ? initialRivalsDay : nil)
+        self._livePulseDay15273 = State(initialValue: initialLivePulse15273 != nil ? (initialLivePulse15273?.day ?? initialRivalsDay) : nil)
         self._notificationsAuthorizedState = State(initialValue: initialNotificationsAuthorized ?? false)
         self._morningReminderEnabledState = State(initialValue: initialMorningReminderEnabled ?? morningReminder.isEnabled)
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
@@ -318,6 +349,18 @@ struct DailyGameView12619: View {
                             cardRevealSection(card: card, pack: pack, reveal: reveal)
                         }
                     }
+                    .task(id: "\(pack.id)|crowdSend10|\(reveal.cardIndex)|\(vm.isPracticeReplay)") {
+                        guard !vm.isPracticeReplay,
+                              reveal.cardIndex == DailyGameCrowd15273.cardCount - 1,
+                              let rightFirstTen = DailyGameCrowd15273.rightOfFirstTen(pack: pack, answers: vm.answers) else {
+                            return
+                        }
+                        await crowdSender15273.sendIfNeeded(
+                            day: pack.id,
+                            right: rightFirstTen,
+                            service: rivalsService15273
+                        )
+                    }
                 }
 
             case .stepComplete(let stepIndex):
@@ -389,6 +432,8 @@ struct DailyGameView12619: View {
                         .frame(maxWidth: .infinity)
                 }
                 .background(DS.surface)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("dailyGame.lockInFooter")
             }
         }
         .confirmationDialog("Leave this unfinished game?", isPresented: $confirmLeaveOlderDaily) {
@@ -408,6 +453,9 @@ struct DailyGameView12619: View {
         .navigationDestination(item: $selectedMarketId15642) { marketId in
             FuturesDetailView(marketId: marketId)
         }
+        .navigationDestination(item: $selectedEventId15273) { eventId in
+            EventDetailView(eventId: eventId)
+        }
         .onAppear {
             gameOnScreen = true
             vm.setGameVisible(scenePhase == .active)
@@ -418,8 +466,10 @@ struct DailyGameView12619: View {
                 latestRouteGroupCode548 = incoming
                 groupStore.saveKeptGroupCode(incoming)
                 keptGroupCodeState = incoming
+                vm.resetStandaloneFriendCardToStart15273()
+            } else {
+                vm.routeToFriendCardIfEligible15273(friendCardLink15273)
             }
-            vm.routeToFriendCardIfEligible15273(validGroup == nil ? friendCardLink15273 : nil)
         }
         .onDisappear {
             gameOnScreen = false
@@ -466,8 +516,10 @@ struct DailyGameView12619: View {
             if let incoming = validIncoming {
                 groupStore.saveKeptGroupCode(incoming)
                 keptGroupCodeState = incoming
+                vm.resetStandaloneFriendCardToStart15273()
+            } else {
+                vm.routeToFriendCardIfEligible15273(friendCardLink15273)
             }
-            vm.routeToFriendCardIfEligible15273(validIncoming == nil ? friendCardLink15273 : nil)
         }
         .onChange(of: vm.isPlayedToday) { played in
             guard played else { return }
@@ -479,6 +531,12 @@ struct DailyGameView12619: View {
                     await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: streak)
                 }
             }
+        }
+        .onChange(of: vm.pack?.id) { _, newDay in
+            resetRivalsIfDayChanged15273(to: newDay)
+        }
+        .onChange(of: vm.edition?.day) { _, _ in
+            resetRivalsIfDayChanged15273(to: vm.pack?.id ?? vm.edition?.day)
         }
         .onChange(of: vm.currentIndex) { _, _ in
             displayedFriendCardLink15273 = nil
@@ -1096,7 +1154,10 @@ struct DailyGameView12619: View {
             .background(DS.greenReadable.opacity(0.12))
             .clipShape(RoundedRectangle(cornerRadius: dynamicTypeSize.isAccessibilitySize ? 12 : 999, style: .continuous))
 
-        return VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 12 : 10) {
+        let isCompactMultiLeader = !dynamicTypeSize.isAccessibilitySize
+            && card.kind == .leader
+            && card.tapOptions.count > 2
+        return VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 12 : (isCompactMultiLeader ? 6 : 10)) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
                     topicChip
@@ -1139,7 +1200,8 @@ struct DailyGameView12619: View {
 
             answerControls(card: card)
         }
-        .padding(dynamicTypeSize.isAccessibilitySize ? 14 : 12)
+        .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 14 : 12)
+        .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 14 : (isCompactMultiLeader ? 10 : 12))
         .background(DS.cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
@@ -1170,17 +1232,20 @@ struct DailyGameView12619: View {
     }
 
     private func emojiStage(card: DailyGameCard12619) -> some View {
-        HStack(spacing: 18) {
+        let compactMultiOptionLeader = !dynamicTypeSize.isAccessibilitySize
+            && card.kind == .leader
+            && card.tapOptions.count > 2
+        return HStack(spacing: 18) {
             if card.extras.indices.contains(0) {
-                Text(card.extras[0]).font(dynamicTypeSize.isAccessibilitySize ? .title2 : .title3)
+                Text(card.extras[0]).font(dynamicTypeSize.isAccessibilitySize ? .title2 : (compactMultiOptionLeader ? .body : .title3))
             }
-            Text(card.emoji).font(.system(size: dynamicTypeSize.isAccessibilitySize ? 38 : 30))
+            Text(card.emoji).font(.system(size: dynamicTypeSize.isAccessibilitySize ? 38 : (compactMultiOptionLeader ? 20 : 30)))
             if card.extras.indices.contains(1) {
-                Text(card.extras[1]).font(dynamicTypeSize.isAccessibilitySize ? .title2 : .title3)
+                Text(card.extras[1]).font(dynamicTypeSize.isAccessibilitySize ? .title2 : (compactMultiOptionLeader ? .body : .title3))
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: dynamicTypeSize.isAccessibilitySize ? 76 : 48)
+        .frame(height: dynamicTypeSize.isAccessibilitySize ? 76 : (compactMultiOptionLeader ? 28 : 48))
         .background(DS.trackBg)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityHidden(true)
@@ -1236,14 +1301,44 @@ struct DailyGameView12619: View {
             }
 
         case .leader:
-            VStack(alignment: .leading, spacing: 8) {
-                Text(DailyGameCopy12619.leaderQuestionHint)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DS.textSecondaryReadable)
+            let hasMoreThanTwo = card.tapOptions.count > 2
+            let compactMulti = hasMoreThanTwo && !dynamicTypeSize.isAccessibilitySize
+            VStack(alignment: .leading, spacing: compactMulti ? 5 : 8) {
+                if hasMoreThanTwo {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(DailyGameCopy12619.leaderQuestionHint)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(DailyGameCopy12619.leaderOptionsCountLabel(card.tapOptions.count))
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(DS.blueReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("dailyGame12619.leaderOptionsCount")
+                        }
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(DailyGameCopy12619.leaderQuestionHint)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                            Spacer(minLength: 4)
+                            Text(DailyGameCopy12619.leaderOptionsCountLabel(card.tapOptions.count))
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(DS.blueReadable)
+                                .accessibilityIdentifier("dailyGame12619.leaderOptionsCount")
+                        }
+                    }
+                } else {
+                    Text(DailyGameCopy12619.leaderQuestionHint)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
                 ForEach(Array(card.tapOptions.enumerated()), id: \.offset) { idx, opt in
                     choiceRowButton(
                         title: "\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces),
-                        index: idx
+                        index: idx,
+                        compact: compactMulti
                     )
                 }
             }
@@ -1376,7 +1471,7 @@ struct DailyGameView12619: View {
         .buttonStyle(.plain)
     }
 
-    private func choiceRowButton(title: String, index: Int) -> some View {
+    private func choiceRowButton(title: String, index: Int, compact: Bool = false) -> some View {
         let selected = vm.draftGuess == index
         return Button {
             vm.selectTapOption(index)
@@ -1392,7 +1487,8 @@ struct DailyGameView12619: View {
                         .foregroundStyle(DS.textOnAccent)
                 }
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, compact ? 9 : 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(selected ? DS.blueReadable : DS.trackBg)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1880,6 +1976,44 @@ struct DailyGameView12619: View {
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("dailyGame12619.stepComplete.cardByCard")
+            }
+
+            if stepIndex == 1,
+               completedCards == DailyGameCrowd15273.cardCount,
+               let rightFirstTen = DailyGameCrowd15273.rightOfFirstTen(pack: pack, answers: vm.answers) {
+                let activeCrowd = (crowdDay15273 == pack.id) ? crowd15273 : nil
+                let activeBots = (botsDay15273 == pack.id) ? bots15273 : []
+                if let crowd = activeCrowd {
+                    DailyGameCrowdCard15273(
+                        right: rightFirstTen,
+                        totalCards: pack.cards.count,
+                        crowd: crowd,
+                        bots: activeBots
+                    )
+                }
+                Color.clear
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+                    .task(id: "\(pack.id)|crowd15273|\(rightFirstTen)") {
+                        let requestedDay = pack.id
+                        resetRivalsIfDayChanged15273(to: requestedDay)
+                        let skipPreloadedCrowd = preloadedCrowd15273 && preloadedDay15273 == requestedDay
+                        if !skipPreloadedCrowd {
+                            let loadedCrowd = await rivalsService15273.fetchCrowd(day: requestedDay)
+                            if !Task.isCancelled, vm.pack?.id == requestedDay {
+                                crowd15273 = loadedCrowd
+                                crowdDay15273 = requestedDay
+                            }
+                        }
+                        let skipPreloadedBots = preloadedBots15273 && preloadedDay15273 == requestedDay
+                        if !skipPreloadedBots && (botsDay15273 != requestedDay || bots15273.isEmpty) {
+                            let loadedBots = await rivalsService15273.fetchBots(pack: pack)
+                            if !Task.isCancelled, vm.pack?.id == requestedDay {
+                                bots15273 = loadedBots
+                                botsDay15273 = requestedDay
+                            }
+                        }
+                    }
             }
 
             DailyGameResultGraphsViewCall213(
@@ -2426,11 +2560,65 @@ struct DailyGameView12619: View {
                 winnerCrownOfferCard640A
             }
 
+            let activeFinishedBots = (botsDay15273 == pack.id) ? bots15273 : []
+            if !activeFinishedBots.isEmpty {
+                DailyGameBotsCard15273(
+                    pack: pack,
+                    mine: vm.totalPoints,
+                    bots: activeFinishedBots
+                )
+                .id(pack.id)
+            }
+
             // 4. Your 15 cards (`#15642` Slice 2: 3 visible + Show all 15 + thumbs + market tap-through).
             yourCardsSection15642(pack: pack)
 
             // 4b. You, over time (`#15642` Slice 5: fixed-height slot when signed in; signed-out ask below Your 15 cards).
             statsSlotSlot15642(pack: pack)
+
+            // 4c. Watch your live calls tomorrow (Beat 4 live-pulse, #15273).
+            if let pulse = livePulse15273,
+               livePulseDay15273 == pack.id,
+               pulse.day == pack.id,
+               !pulse.displayItems.isEmpty {
+                DailyGameLiveCallsPulseCard15273(pulse: pulse) { destination in
+                    switch destination {
+                    case .market(let marketId):
+                        selectedMarketId15642 = marketId
+                    case .event(let eventId):
+                        selectedEventId15273 = eventId
+                    }
+                }
+            }
+
+            Color.clear
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+                .task(id: "\(pack.id)|bots15273") {
+                    let requestedDay = pack.id
+                    resetRivalsIfDayChanged15273(to: requestedDay)
+                    let skipPreloadedBots = preloadedBots15273 && preloadedDay15273 == requestedDay
+                    if !skipPreloadedBots {
+                        let loadedBots = await rivalsService15273.fetchBots(pack: pack)
+                        if !Task.isCancelled, vm.pack?.id == requestedDay {
+                            bots15273 = loadedBots
+                            botsDay15273 = requestedDay
+                        }
+                    }
+                }
+                .task(id: "\(pack.id)|pulse15273") {
+                    let requestedDay = pack.id
+                    resetRivalsIfDayChanged15273(to: requestedDay)
+                    let skipPreloadedPulse = preloadedLivePulse15273 && preloadedDay15273 == requestedDay
+                    if !skipPreloadedPulse {
+                        let loadedPulse = await rivalsService15273.fetchLivePulse(dayPt: requestedDay)
+                        if !Task.isCancelled, vm.pack?.id == requestedDay {
+                            let validPulse = loadedPulse?.day == requestedDay ? loadedPulse : nil
+                            livePulse15273 = validPulse
+                            livePulseDay15273 = requestedDay
+                        }
+                    }
+                }
 
             // 5. Come-back reminder ask (`#15642` Slice 3), middle asks, More to play, What Bain Luck is.
             if shouldShowComeBackReminderAsk15642 {
@@ -4734,6 +4922,21 @@ struct DailyGameView12619: View {
         return nil
     }
 
+    private func resetRivalsIfDayChanged15273(to newDay: String?) {
+        if let crowdDay15273, crowdDay15273 != newDay {
+            crowd15273 = nil
+            self.crowdDay15273 = nil
+        }
+        if let botsDay15273, botsDay15273 != newDay {
+            bots15273 = []
+            self.botsDay15273 = nil
+        }
+        if let livePulseDay15273, livePulseDay15273 != newDay {
+            livePulse15273 = nil
+            self.livePulseDay15273 = nil
+        }
+    }
+
     private func triggerComeBackReminderOptIn15642() {
         guard !isReminderBusy else { return }
         isReminderBusy = true
@@ -6670,7 +6873,7 @@ struct DailyGameTabHost12619: View {
         if let abandoned = navCoordinator.pendingDailyFriendCardLink15273 {
             navCoordinator.consumeDailyFriendCardLink15273(abandoned)
         }
-        vm.routeToFriendCardIfEligible15273(nil)
+        vm.resetStandaloneFriendCardToStart15273()
     }
 
     @MainActor

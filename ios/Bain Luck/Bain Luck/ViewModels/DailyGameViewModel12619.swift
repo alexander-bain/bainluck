@@ -892,13 +892,63 @@ final class DailyGameViewModel12619: ObservableObject {
         return currentIndex == target
     }
 
+    private var isOnStandaloneReveal15273: Bool {
+        guard case .revealedCard(let reveal) = phase,
+              let activeTarget = activeFriendCardTargetIndex15273,
+              activeTarget > 0,
+              answers.isEmpty,
+              !isPracticeReplay,
+              restoredAccountGame == nil else {
+            return false
+        }
+        return reveal.cardIndex == activeTarget
+    }
+
+    /// Resets either an unanswered standalone friend card or an answered standalone reveal
+    /// (with no real saved answers yet) back to normal card-1 entry (including bet-check if due).
+    @discardableResult
+    func resetStandaloneFriendCardToStart15273() -> Bool {
+        guard let pack,
+              answers.isEmpty,
+              !isPracticeReplay,
+              restoredAccountGame == nil else {
+            return false
+        }
+        let isOnUnanswered: Bool = {
+            guard phase == .playingCard, let activeTarget = activeFriendCardTargetIndex15273 else {
+                return false
+            }
+            return currentIndex == activeTarget
+        }()
+        guard isOnUnanswered || isOnStandaloneReveal15273 else {
+            return false
+        }
+        if case .revealedCard = phase, let activeLink = activeFriendCardLink15273 {
+            handledFriendCardLinks15273.insert(activeLink)
+        }
+        activeFriendCardTargetIndex15273 = nil
+        activeFriendCardLink15273 = nil
+        currentIndex = 0
+        betCheckChoice = nil
+        betCheckBannerChoice = nil
+        betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
+        if !betCheckCompletedOnDevice {
+            phase = .betCheckGate
+        } else {
+            prepareCurrentCard()
+        }
+        return true
+    }
+
     /// Ruling 914: route a fresh recipient opening a valid single-card friend link straight to
     /// that target card without the intro banner or betting prompt, while preserving ordinary links
     /// and any saved or in-progress play.
     ///
     /// Also allows an **unanswered** standalone friend-card session (no real saved answers yet) to
     /// retarget cleanly to a new incoming valid friend-card link — or return to normal card-1 start
-    /// when an ordinary Daily link (`nil`) arrives — on the same surviving view-model instance.
+    /// when an ordinary Daily link (`nil`) arrives — and allows an **answered standalone reveal**
+    /// to open a different valid incoming friend link directly without wiping its comparison when
+    /// the original link is consumed (`nil`).
     @discardableResult
     func routeToFriendCardIfEligible15273(_ link: DailyFriendCardLink15273?) -> Bool {
         guard let pack,
@@ -924,28 +974,14 @@ final class DailyGameViewModel12619: ObservableObject {
             }
             return currentIndex == activeTarget
         }()
-
-        @discardableResult
-        func resetUnansweredStandaloneToStart() -> Bool {
-            guard isOnUnansweredStandalone else { return false }
-            activeFriendCardTargetIndex15273 = nil
-            activeFriendCardLink15273 = nil
-            currentIndex = 0
-            betCheckChoice = nil
-            betCheckBannerChoice = nil
-            betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
-            if !betCheckCompletedOnDevice {
-                phase = .betCheckGate
-            } else {
-                prepareCurrentCard()
-            }
-            return true
-        }
+        let isOnAnsweredStandalone = isOnStandaloneReveal15273
 
         // Ordinary link (`nil`) arriving while an unanswered standalone friend card is active
-        // returns the fresh recipient to normal Daily start (never affecting reveals or saved play).
+        // returns the fresh recipient to normal Daily start. Never reset an answered reveal on `nil`,
+        // because consuming the original link on reveal sets pending link to `nil`.
         guard let link else {
-            return resetUnansweredStandaloneToStart()
+            guard isOnUnansweredStandalone else { return false }
+            return resetStandaloneFriendCardToStart15273()
         }
 
         // Ignore redundant re-delivery of the already-active link without disturbing it.
@@ -955,17 +991,18 @@ final class DailyGameViewModel12619: ObservableObject {
 
         // Any other incoming link that fails eligibility checks (wrong day, already handled,
         // out-of-range card index, unsupported card kind, or invalid ask) resets an abandoned
-        // unanswered standalone session cleanly to normal Daily start (including bet-check if due).
+        // unanswered standalone session or answered standalone reveal cleanly to normal Daily start
+        // (including bet-check if due).
         guard !handledFriendCardLinks15273.contains(link),
-              isAtFreshStart || isOnUnansweredStandalone,
+              isAtFreshStart || isOnUnansweredStandalone || isOnAnsweredStandalone,
               link.day == (edition?.day ?? pack.id),
               pack.cards.indices.contains(link.cardIndex) else {
-            return resetUnansweredStandaloneToStart()
+            return resetStandaloneFriendCardToStart15273()
         }
         let targetCard = pack.cards[link.cardIndex]
         guard DailyGameCallHighlights.isSingleCardShareSupported(card: targetCard, cardIndex: link.cardIndex),
               DailyGameScoring12619.isValidGuess(targetCard, guess: link.ask) else {
-            return resetUnansweredStandaloneToStart()
+            return resetStandaloneFriendCardToStart15273()
         }
         activeFriendCardLink15273 = link
         activeFriendCardTargetIndex15273 = link.cardIndex

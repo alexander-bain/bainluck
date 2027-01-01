@@ -2704,3 +2704,90 @@ extension APIClient: ShowdownLinkRoundServiceProtocol15350 {
         return try await postEncodable("/api/admin/taste-arena/owner/mark-paid", body: body)
     }
 }
+
+// MARK: - Daily Rivals & Live Pulse (#15273, Ruling 925)
+
+extension APIClient: DailyGameRivalsServiceProtocol15273 {
+    private static let isoDayPattern15273 = #"\A\d{4}-\d{2}-\d{2}\z"#
+
+    private func anonymousJSONRequest15273(
+        url: URL,
+        method: String = "GET",
+        body: Data? = nil,
+        reload: Bool = false
+    ) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.httpShouldHandleCookies = false
+        if reload {
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+        }
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
+        return request
+    }
+
+    func fetchCrowd(day: String) async -> DailyGameCrowd15273? {
+        guard day.range(of: Self.isoDayPattern15273, options: .regularExpression) != nil,
+              var components = URLComponents(string: baseURL + "/api/guess/crowd") else {
+            return nil
+        }
+        components.queryItems = [URLQueryItem(name: "day", value: day)]
+        guard let url = components.url else { return nil }
+        let request = anonymousJSONRequest15273(url: url)
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode) else {
+            return nil
+        }
+        return DailyGameCrowd15273.decode(from: data)
+    }
+
+    func postCrowdCount(day: String, right: Int) async {
+        guard day.range(of: Self.isoDayPattern15273, options: .regularExpression) != nil,
+              (0...DailyGameCrowd15273.cardCount).contains(right),
+              let url = URL(string: baseURL + "/api/guess/crowd"),
+              let body = try? JSONSerialization.data(withJSONObject: [
+                  "day": day,
+                  "cards": DailyGameCrowd15273.cardCount,
+                  "right": right,
+              ]) else {
+            return
+        }
+        let request = anonymousJSONRequest15273(url: url, method: "POST", body: body)
+        _ = try? await session.data(for: request)
+    }
+
+    func fetchBots(pack: DailyGamePack12619) async -> [DailyGameBotGame15273] {
+        guard pack.id.range(of: Self.isoDayPattern15273, options: .regularExpression) != nil,
+              var components = URLComponents(string: baseURL + "/api/guess/bots") else {
+            return []
+        }
+        components.queryItems = [URLQueryItem(name: "day", value: pack.id)]
+        guard let url = components.url else { return [] }
+        let request = anonymousJSONRequest15273(url: url)
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode) else {
+            return []
+        }
+        return DailyGameBotGame15273.decodeList(from: data, pack: pack)
+    }
+
+    func fetchLivePulse(dayPt: String) async -> DailyGameLivePulseResponse15273? {
+        guard dayPt.range(of: Self.isoDayPattern15273, options: .regularExpression) != nil,
+              let url = URL(string: baseURL + "/api/guess/daily/\(dayPt)/live-pulse") else {
+            return nil
+        }
+        let request = anonymousJSONRequest15273(url: url, reload: true)
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode) else {
+            return nil
+        }
+        return DailyGameLivePulseResponse15273.decode(from: data, fallbackDay: dayPt)
+    }
+}

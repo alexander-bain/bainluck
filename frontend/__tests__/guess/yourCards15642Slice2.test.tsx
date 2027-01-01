@@ -217,17 +217,20 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
     expect(panel).not.toBeNull();
     expect(host.querySelector('[data-testid="your-cards-heading"]')?.textContent).toBe("Your 15 cards");
 
-    // Placement: directly below "Your group" (`step-table`) and above return-forecast / daily check-in / details
-    const board = host.querySelector('[data-testid="step-table"]') as HTMLElement;
+    // Placement (solo Beat 3): directly below inline public board (step-table folded inside details)
+    // and above return-forecast / daily check-in / details.
+    const publicBoard = host.querySelector('[data-testid="public-board"]') as HTMLElement;
+    const stepTable = host.querySelector('[data-testid="step-table"]') as HTMLElement;
     const returnCard = host.querySelector(
       '[data-testid="return-forecast-card"], [data-testid="return-self-forecast"]',
     ) as HTMLElement;
     const checkIn = host.querySelector('[data-testid="daily-check-in"]') as HTMLElement;
     const details = host.querySelector('[data-testid="results-more-details"]') as HTMLElement;
-    expect(board.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(publicBoard.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(panel.compareDocumentPosition(returnCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(panel.compareDocumentPosition(checkIn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(panel.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(details.contains(stepTable)).toBe(true);
 
     // First 3 rows visible initially
     expect(host.querySelectorAll('[data-testid^="your-card-row-"]')).toHaveLength(3);

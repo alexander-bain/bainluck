@@ -57,7 +57,7 @@ describe("the committed scoreboard", () => {
     const members = RAW.families.reduce((s, f) => s + f.members.length, 0);
     expect(board?.families).toHaveLength(11);
     expect(board?.registry.registered).toBe(114);
-    expect(board?.registry.unregistered).toBe(10);
+    expect(board?.registry.unregistered).toBe(11);
     expect(board?.registry.registered).toBe(members);
     const guess = RAW.families.find((f) => f.canonical === "guess_card_quality")!;
     expect(familyView(guess)).toMatchObject({
@@ -89,7 +89,7 @@ describe("the committed scoreboard", () => {
       asOf: "2026-12-30",
       source: sourceLink("scoreboard-unregistered"),
     });
-    expect(unreg.source.href).toContain("/tree/ae8ec70d14/backend/scripts/evals");
+    expect(unreg.source.href).toContain("/tree/4787697247/backend/scripts/evals");
     expect(unreg.source.href).not.toBe(inv.source.href);
   });
 });

@@ -8,6 +8,7 @@ import sqlite3
 import sys
 from contextlib import closing
 from dataclasses import replace
+from itertools import combinations
 from pathlib import Path
 
 import pytest
@@ -647,3 +648,1135 @@ def test_ordinary_bonus_changes_only_final_rank_score(db):
     full = {f"extra-{i}": 0.60 for i in range(150)}
     assert score({**full, left: 0.59, right: 0.59}).ordinary_ingredients == 1
     assert score({**full, left: 0.60, right: 0.59}).ordinary_ingredients == 0
+
+
+_CLUBS = ("Maple Harbor Falcons", "Valley Owls")
+_PRICES = ((0.32, 0.40), (0.40, 0.32), (0.60, 0.68), (0.68, 0.60))
+_WINS = ("championship_winner", 1)
+_PLAYOFFS = ("playoff_qualification", 1)
+_COACH = ("ceo_or_coach_exit", -1)
+
+
+def _club_atoms(db, rows, *, reverse=False, prices=(0.32, 0.40, 0.48), kind="team", domains=("sports",) * 3, option=()):
+    """Rows are (title, primary, (predicate, polarity)), read as Tier 1 reads them.
+
+    A title in `option` is a field's option, "Option — the field's title", as the atomizer writes it.
+    """
+    from tools.research_loop.atomize import _make_alias_subject_id
+    from tools.research_loop.gemini_adapter import _ground_frame
+
+    kinds = kind if isinstance(kind, tuple) else (kind,) * 3
+    priced = list(zip(rows, prices, domains, kinds))
+    for (title, primary, (pred, polarity)), p, domain, kind in priced[::-1] if reverse else priced:
+        frame = _ground_frame(
+            title,
+            {
+                "index": 0,
+                "primary_entity": primary,
+                "primary_entity_type": kind,
+                "secondary_entity": None,
+                "geo_anchor": None,
+                "geo_state": None,
+                "life_domain": domain,
+                "predicate_family": pred,
+                "polarity": polarity,
+                "salient_number": None,
+                "salient_unit": None,
+            },
+        )
+        assert frame["primary_entity"] == primary
+        key = atom(
+            db,
+            title,
+            primary,
+            pred=frame["predicate_family"],
+            domain=frame["life_domain"],
+            p=p,
+            kind="field_outcome_leg" if title in option else "binary_market",
+        )
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute(
+                "UPDATE market_atoms SET alias_subject_id=? WHERE atom_id=?",
+                (_make_alias_subject_id(title.split(" — ")[-1]), key),
+            )
+            conn.execute(
+                "UPDATE atom_semantics SET primary_entity_type=?, polarity=? WHERE atom_id=?",
+                (frame["primary_entity_type"], frame["polarity"], key),
+            )
+    with closing(sqlite3.connect(db)) as conn:
+        return {a for (a,) in conn.execute("SELECT alias_subject_id FROM market_atoms")}
+
+
+def _assign_real_stories(db):
+    """Group the rows into stories as the atomizer does, not one story a row."""
+    from datetime import UTC, datetime
+
+    from tools.research_loop import atomize
+
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        atoms = [dict(r) for r in conn.execute("SELECT * FROM market_atoms ORDER BY atom_id")]
+        for n, a in enumerate(atoms):
+            a["market_id"] = n
+            a["twin_equivalence_id"] = atomize._make_twin_equivalence_id(a["raw_title"])
+            a["entailment_group_id"] = atomize._make_entailment_group_id(a["raw_title"], None)
+        atomize._assign_stories(atoms, list(range(len(atoms))), atomize._UnionFind(len(atoms)), None, datetime.now(UTC))
+        for a in atoms:
+            conn.execute(
+                "UPDATE market_atoms SET twin_equivalence_id=?,entailment_group_id=?,story_cluster_id=?,"
+                "cv_fold=1,is_sealed_eval=0 WHERE atom_id=?",
+                (a["twin_equivalence_id"], a["entailment_group_id"], a["story_cluster_id"], a["atom_id"]),
+            )
+    return [a["story_cluster_id"] for a in atoms]
+
+
+def _pairs(db, generator):
+    # No require_semantics: Tier 1 must be picked up from the published frames.
+    return [
+        set(c.atom_ids)
+        for c in generate_and_rank_combinations(db)
+        if c.generator == generator
+    ]
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL"])
+def test_league_alias_neither_drops_nor_joins_two_clubs(db, league, reverse, prices):
+    rows = [
+        (f"Will the {club} win the {league} {side} division?", club, _WINS)
+        for club, side in zip(_CLUBS, ("East", "West"))
+    ]
+    assert _club_atoms(db, rows, reverse=reverse, prices=prices) == {league.lower()}
+    assert _pairs(db, "G1_parallel_family") == [{"0", "1"}]
+    # The atomizer puts one league in one story. Two clubs are still two stories on a card.
+    first, second = _assign_real_stories(db)
+    assert first == second
+    assert _pairs(db, "G1_parallel_family") == [{"0", "1"}]
+
+
+def test_the_dense_and_sorted_searches_use_the_same_story_rule():
+    from tools.research_loop.combo_engine import _conflict_runs, _dense_neighbors
+
+    def row(n, primary, alias="nba"):
+        return {"atom_id": str(n), "story_cluster_id": "c", "primary_entity": primary, "alias_subject_id": alias,
+                "predicate_family": str(n), "p_market": 0.3 + n / 100, "raw_title": f"t{n}",
+                "canonical_proposition": f"t{n}", "_vector": [1.0, n / 10], "_norm": (1 + n * n / 100) ** 0.5}
+
+    rows = [row(0, "Pell Owls"), row(1, "Tarn Foxes"), row(2, "Pell Owls"), row(3, "Ash Crows", "river_cup")]
+    near = {(a["atom_id"], b["atom_id"]) for a, b in _dense_neighbors(rows)}
+    assert ("0", "1") in near and ("0", "2") not in near and ("1", "3") in near
+    stories, stops = _conflict_runs("G1_parallel_family", rows[:2] + rows[3:])[0]
+    assert len(set(stories)) == 3 and stops == [1, 2, 3]
+
+
+def test_one_club_in_a_league_story_is_still_one_story(db):
+    from tools.research_loop.combo_engine import _story, forbidden_pair
+
+    rows = [(f"Will the {_CLUBS[0]} reach the NBA playoffs?", _CLUBS[0], _PLAYOFFS),
+            (f"Will the {_CLUBS[0]} change NBA coaches?", _CLUBS[0], _COACH)]
+    _club_atoms(db, rows)
+    first, second = _assign_real_stories(db)
+    assert first == second and not _pairs(db, "G2_persona_crossroads")
+
+    def row(primary, alias="nba", cluster="c", **extra):
+        return {"atom_id": primary, "primary_entity": primary, "alias_subject_id": alias, "story_cluster_id": cluster, **extra}
+
+    assert forbidden_pair(row("Pell Owls"), row("Pell  owls", atom_id="x")) == (True, "same_story_cluster")
+    for one, two in [("Pell Owls", "Unknown"), ("Pell Owls", "NBA"), ("other", "none")]:
+        assert _story(row(two)) == "c" and one
+    # An opponent, a city or a person as the shared alias still means one story.
+    assert forbidden_pair(row("Pell Owls", "buffalo_bills"), row("Tarn Foxes", "buffalo_bills"))[0]
+    # The other grounds are untouched.
+    for key in ("twin_equivalence_id", "entailment_group_id", "parent_group_id"):
+        assert forbidden_pair(row("Pell Owls", **{key: "t"}), row("Tarn Foxes", **{key: "t"}))[0]
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("nickname", ["Comets", "Lanterns", "Otters", "the Comets", "The Lanterns", "the Otters",
+                                      "New Pell", "Maple Harbor", "West Valley", "Cedar Falls"])
+def test_one_nickname_in_two_leagues_is_two_clubs(db, nickname, reverse, prices):
+    rows = [
+        (f"Will {'' if ' ' in nickname else 'the '}{nickname} reach the NBA playoffs?", nickname, _PLAYOFFS),
+        (f"Will {'' if ' ' in nickname else 'the '}{nickname} change NHL coaches?", nickname, _COACH),
+    ]
+    assert _club_atoms(db, rows, reverse=reverse, prices=prices) == {"nba", "nhl"}
+    assert not _pairs(db, "G2_persona_crossroads")
+    _assign_real_stories(db)
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    assert not _pairs(db, "G2_persona_crossroads") and not semantic_shortlist(db)
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL"])
+@pytest.mark.parametrize("pair", [("St. Mary Foxes", "Saint Mary Foxes"), ("Mt Pell Owls", "Mount Pell Owls"),
+                                  ("Pell City Foxes", "Pell Foxes"), ("New Pell", "N.P. Foxes"), ("New Pell", "Pell Foxes"),
+                                  ("New Pell Timberwolves", "NP Wolves"), ("New Pell Mavericks", "NP Mavs"),
+                                  ("New Pell 76ers", "NP Sixers"), ("New Pell Canadiens", "NP Habs"),
+                                  ("New Pell Capitals", "NP Caps"), ("New Pell Jaguars", "NP Jags"),
+                                  ("New Pell Athletics", "NP A's"), ("New Pell Timberwolves", "New Pell Wolves")])
+def test_one_club_spelled_two_ways_is_not_two_contenders(db, league, reverse, prices, pair):
+    """The Checker's case: the league's story split on the spelling of the place."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    rows = [(f"Will the {pair[0]} reach the {league} playoffs?", pair[0], _PLAYOFFS),
+            (f"Can the {pair[1]} qualify for the {league} postseason?", pair[1], _PLAYOFFS)]
+    _club_atoms(db, rows, reverse=reverse, prices=prices)
+    first, second = _assign_real_stories(db)
+    assert first == second
+    assert not _pairs(db, "G1_parallel_family") and not semantic_shortlist(db)
+
+
+@pytest.mark.parametrize(
+    ("one", "two", "kinds", "distinct"),
+    [
+        ("New Pell", "Foxes", ("team", "team"), False),  # a place and a nickname: one club or two
+        ("NP", "Foxes", ("team", "team"), False),
+        ("NP", "New Pell Foxes", ("team", "team"), False),
+        ("NP", "Tarn Valley Foxes", ("team", "team"), True),
+        ("NPF", "New Pell Foxes", ("team", "team"), False),  # the nickname is in the code
+        ("NPF", "New Pell", ("team", "team"), False),
+        ("NPF", "NP Foxes", ("team", "team"), False),
+        ("NPF", "NP", ("team", "team"), False),
+        ("NPF", "Foxes", ("team", "team"), False),
+        ("CDR", "Cedar Owls", ("team", "team"), True),  # on no list, and no letters are guessed
+        ("CO", "Cedar Owls", ("team", "team"), False),
+        ("NAP", "Napa", ("team", "team"), False),
+        ("NAP", "Napa Owls", ("team", "team"), False),  # a word cut short, as Mavs is
+        ("LA", "Las Cruces Owls", ("team", "team"), True),
+        ("DEN", "Dortmund", ("team", "team"), True),
+        ("PHX", "Phoenix Mercury", ("team", "team"), False),  # a club of that city on no list
+        ("NPF", "Tarn Valley Foxes", ("team", "team"), True),
+        ("NPF", "New Tarn Owls", ("team", "team"), True),
+        ("NPF", "TVO", ("team", "team"), True),
+        ("WAS", "WSH", ("team", "team"), False),
+        ("AI", "Ada Ito", (None, None), True),
+        ("New Pell", "Foxes", (None, "team"), True),
+        ("NPO", "Napa Owls", ("team", "team"), True),
+        ("PHX", "Philadelphia 76ers", ("team", "team"), True),  # listed, so its letters are not tried
+        ("PHX", "Phoenix", ("team", "team"), False),
+        ("PHX", "Suns", ("team", "team"), False),
+        ("PHX", "the Lakers", ("team", "team"), True),
+        ("G.S.W.", "Golden State Warriors", ("team", "team"), False),
+        ("PHI", "Philadelphia Eagles", ("team", "team"), False),  # no league named: any of its clubs
+        ("PHI", "Philadelphia Flyers", ("team", "team"), False),
+        ("PHI", "Pittsburgh Steelers", ("team", "team"), True),
+        ("WAS", "Boston Celtics", ("team", "team"), True),
+        ("PHI", "the Flyers", ("team", "team"), False),
+        ("LA", "Los Angeles Dodgers", ("team", "team"), False),  # on two lists, neither of them baseball's
+        ("LA", "the Dodgers", ("team", "team"), False),
+        ("LA", "LAD", ("team", "team"), False),
+        ("LAR", "Los Angeles Dodgers", ("team", "team"), True),
+        ("LAR", "Saints", ("team", "team"), True),  # not "Saint" Louis, where the Rams played
+        ("LAD", "Angels", ("team", "team"), True),  # not Los "Angeles"
+        ("Phila. Eagles", "PHI", ("team", "team"), False),
+        ("Phila. Eagles", "PIT", ("team", "team"), True),
+        ("Okla. City Thunder", "OKC", ("team", "team"), False),
+        ("Minn. Wild", "MIN", ("team", "team"), False),
+        ("Minn. Wild", "Minnesota Vikings", ("team", "team"), True),
+        ("SD", "Los Angeles Dodgers", ("team", "team"), True),
+        ("CHI", "Chicago Cubs", ("team", "team"), False),
+        ("DC", "Washington Wizards", ("team", "team"), False),
+        ("DC", "Boston Celtics", ("team", "team"), True),
+        ("NY Foxes", "New York", ("team", "team"), False),
+        ("NY Foxes", "New Pell", ("team", "team"), True),
+        ("Cincy", "Cincinnati Reds", ("team", "team"), False),
+        ("SAC", "Athletics", ("team", "team"), False),
+        ("POR", "Portugal", ("team", "team"), False),  # the letters still count beside a name on no list
+        ("PHX", "Phoebe Tarn", ("team", None), True),
+        ("DEN", "Denzel Stone", ("team", "actor"), True),
+        ("DEN", "Denim Works", ("team", "company"), True),
+        ("CHI", "Chile", ("country", "country"), False),
+        ("CHI", "Chile", ("team", "team"), False),
+        ("Miami", "the Hurricanes", ("team", "team"), False),  # a college club is on no list
+        ("San Diego Chargers", "LAC", ("team", "team"), False),
+        ("AZ", "AZ Systems", ("company", "company"), False),  # a company is not two baseball clubs
+        ("AZ", "AZ Systems", ("company", "organization"), False),
+        ("AZ", "AZ Systems", ("organization", "company"), False),
+        ("AZ", "AZ Systems", (None, None), False),
+        ("AZ", "Tarn Systems", ("company", "company"), True),
+        ("AZ", "Arizona Foods", ("company", "company"), True),
+        ("AZ", "Arizona Cardinals", ("company", "team"), True),  # the company is not the club its letters spell
+        ("ATL", "Atlanta Labs", ("team", "company"), True),
+        ("Suns", "Phoenix", ("company", "company"), True),
+        ("Suns", "Phoenix", ("team", "team"), False),
+        ("LAL", "LA Clippers", ("team", "team"), True),
+        ("LAC", "LA Clippers", ("team", "team"), False),
+        ("CHI", "White Sox", ("team", "team"), False),
+        ("BOS", "White Sox", ("team", "team"), True),
+        ("PHX", "Philadelphia", ("team", "team"), True),
+        ("CHI", "Chicago Eagles", ("team", "team"), False),  # no such club on the list, but the place is the same
+        ("MIN", "Min Tarn", ("person", "person"), False),
+        ("CHI", "Hawks", ("team", "team"), False),  # the hockey club, not only the first with that code
+        ("NPF", "NPX", ("team", "team"), True),
+        ("NP", "NPF", ("team", "team"), False),  # on no list: one begins the other
+        ("POW", "Napa Owls", ("team", "team"), True),
+        ("OAK", "Sacramento Athletics", ("team", "team"), False),  # the club moved and kept its name
+        ("TWS", "Tarn White Sox", ("team", "team"), False),
+        ("NPF", "New Pell Foxes", ("sports_team", "basketball team"), False),
+        ("New Pell Foxes", "NP Foxes", ("franchise", "city"), False),
+        ("Tessa J. Brooks", "Milo Brooks", ("politician", "elected politician"), True),
+        ("Tessa J. Brooks", "Milo Brooks", ("person", "person"), True),
+        ("Tessa J. Brooks", "Milo Brooks", (None, None), False),  # nobody said they are people
+        ("Tessa J. Brooks", "Milo Brooks", ("person", None), True),
+        ("NP Rockets", "New Pell Rockets", ("company", "company"), True),
+        ("Ada Tarn", "Foxes", ("person", "team"), True),
+        ("AI", "Ada Ito", ("topic", "person"), True),
+        ("New Pell", "Tarn Valley", ("team", "team"), True),
+    ],
+)
+def test_half_a_name_is_compared_with_the_half_that_is_there(one, two, kinds, distinct):
+    from tools.research_loop.combo_engine import _distinct_subjects
+
+    rows = [{"primary_entity": n, "primary_entity_type": k} for n, k in zip((one, two), kinds)]
+    assert _distinct_subjects(rows) is distinct and _distinct_subjects(rows[::-1]) is distinct
+
+
+def _atomize(tmp_path, titles):
+    """Two independent markets through the real atomizer: its aliases, stories and folds."""
+    from tools.research_loop.atomize import atomize_catalog
+
+    catalog, out = tmp_path / "catalog.sqlite", tmp_path / "atoms.sqlite"
+    for path in (catalog, out):
+        path.unlink(missing_ok=True)
+    with closing(sqlite3.connect(catalog)) as conn, conn:
+        conn.execute(
+            "CREATE TABLE markets (market_id INTEGER, source TEXT, market_external_id TEXT, market_title TEXT, category TEXT,"
+            " llm_sport_category TEXT, market_type TEXT, group_id TEXT, mutually_exclusive INTEGER, event_linked INTEGER,"
+            " status TEXT, resolution_date TEXT, volume_24h REAL)")
+        conn.execute(
+            "CREATE TABLE outcomes (market_id INTEGER, outcome_external_id TEXT, outcome_title TEXT, raw_probability REAL)")
+        for n, title in enumerate(titles):
+            conn.execute("INSERT INTO markets VALUES (?,'fixture',?,?,'sports','sports','binary',NULL,0,0,'open',NULL,100)",
+                         (n, f"m{n}", title))
+            for name, p in (("Yes", 0.4), ("No", 0.6)):
+                conn.execute("INSERT INTO outcomes VALUES (?,?,?,?)", (n, f"o{n}{name}", name, p))
+    atomize_catalog(catalog, out)
+    with closing(sqlite3.connect(out)) as conn:
+        return conn.execute(
+            "SELECT alias_subject_id,story_cluster_id,twin_equivalence_id,entailment_group_id FROM market_atoms ORDER BY external_id"
+        ).fetchall()
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_club_and_its_code_are_one_club(db, reverse, prices):
+    """The Checker's case: the full name has the club's alias and the code has the league's."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    clubs = {"GSW": "Golden State Warriors", "NYK": "New York Knicks", "LAL": "Los Angeles Lakers", "SAS": "San Antonio Spurs"}
+    for n, (code, full) in enumerate(clubs.items()):
+        for m, other in enumerate(clubs.values()):
+            path = db.with_name(f"{n}{m}.sqlite")
+            with closing(init_warehouse(path)) as conn, conn:
+                conn.execute("INSERT INTO catalog_snapshots VALUES ('s','t','x',0,0,NULL)")
+            rows = [(f"Will the {other} reach the NBA playoffs?", other, _PLAYOFFS),
+                    (f"Can {code} qualify for the NBA postseason?", code, _PLAYOFFS)]
+            assert "nba" in _club_atoms(path, rows, reverse=reverse, prices=prices)
+            assert bool(_pairs(path, "G1_parallel_family")) is (other != full), (code, other)
+            assert bool(semantic_shortlist(path)) is (other != full), (code, other)
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("league,code,own,other", [
+    ("NBA", "PHX", "Phoenix Suns", "Philadelphia 76ers"),
+    ("NBA", "LAL", "Los Angeles Lakers", "Los Angeles Clippers"),
+    ("NFL", "BAL", "Baltimore Ravens", "Buffalo Bills"),
+    ("NFL", "NO", "New Orleans Saints", "New England Patriots"),
+    ("NFL", "LAR", "Los Angeles Rams", "Los Angeles Chargers"),
+])
+def test_a_code_whose_letters_fit_another_club_still_faces_it(db, league, code, own, other, prices, reverse):
+    """Both ways round: out beside its own club, in beside the club its letters also run through."""
+    from tools.research_loop.club_codes import CLUB_CODES
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    theirs = next(c for c, name in CLUB_CODES[league.lower()].items() if name == other)
+    for club in (own, other, theirs):
+        path = db.with_name(f"{club}.sqlite")
+        with closing(init_warehouse(path)) as conn, conn:
+            conn.execute("INSERT INTO catalog_snapshots VALUES ('s','t','x',0,0,NULL)")
+        rows = [(f"Will {club} reach the {league} playoffs?", club, _PLAYOFFS),
+                (f"Can {code} qualify for the {league} postseason?", code, _PLAYOFFS)]
+        assert league.lower() in _club_atoms(path, rows, reverse=reverse, prices=prices)
+        assert bool(_pairs(path, "G1_parallel_family")) is (club != own)
+        assert bool(semantic_shortlist(path)) is (club != own)
+
+
+@pytest.mark.parametrize("aliases", ["both", "first", "second"])
+@pytest.mark.parametrize("league", ["nba", "nfl", "mlb", "nhl"])
+def test_every_way_to_name_a_club_faces_every_club_but_its_own(league, aliases):
+    """The whole of each league by code, by code and nickname, in full, by nickname and by place.
+
+    Two names may face each other when, and only when, no club answers to both.
+    """
+    from tools.research_loop.club_codes import CLUB_CODES, halves
+    from tools.research_loop.combo_engine import _distinct_subjects, forbidden_pair
+
+    codes = CLUB_CODES[league]
+    clubs = sorted(set(codes.values()))
+    assert len(clubs) == {"nba": 30, "nfl": 32, "mlb": 30, "nhl": 32}[league]
+    means = {}
+    for code, club in codes.items():
+        means[code], means[f"{code} {halves(club)[1]}"] = {club}, {club}
+    for club in clubs:
+        place, nickname = halves(club)
+        means[club] = means[nickname] = {club}
+        if place:
+            means[place] = {other for other in clubs if halves(other)[0] == place}
+    if league == "nfl":
+        means["LA"] = means["Los Angeles"]  # the Rams' code is also the Chargers' city
+
+    def row(name, n, alias):
+        return {"atom_id": n, "primary_entity": name, "primary_entity_type": "team", "alias_subject_id": alias,
+                "story_cluster_id": "league" if alias else f"own {n}"}
+
+    wrong = []
+    for one, two in combinations(means, 2):
+        a = row(one, 1, None if aliases == "second" else league)
+        b = row(two, 2, None if aliases == "first" else league)
+        for pair in ([a, b], [b, a]):
+            if (_distinct_subjects(pair) and not forbidden_pair(*pair)[0]) is bool(means[one] & means[two]):
+                wrong.append((one, two))
+    assert not wrong, (len(wrong), wrong[:10])
+
+
+@pytest.mark.parametrize("league", ["nba", "nfl", "mlb", "nhl"])
+def test_codes_and_full_names_need_no_league(league):
+    from tools.research_loop.club_codes import CLUB_CODES
+    from tools.research_loop.combo_engine import _distinct_subjects
+
+    codes = CLUB_CODES[league]
+    names = [*codes.items(), *((club, club) for club in sorted(set(codes.values())))]
+    # LA can be the Chargers, and beside ANA it can be the Angels.
+    unsure = {frozenset(("LA", "LAC")), frozenset(("LA", "Los Angeles Chargers")), frozenset(("LA", "ANA"))}
+    for (one, club), (two, other) in combinations(names, 2):
+        rows = [{"primary_entity": n, "primary_entity_type": "team"} for n in (one, two)]
+        distinct = club != other and frozenset((one, two)) not in unsure
+        assert _distinct_subjects(rows) is distinct and _distinct_subjects(rows[::-1]) is distinct, (one, two)
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("league, short, code, other", [
+    ("NFL", "San Fran 49ers", "SFO", "LAC"), ("NFL", "Phila. Eagles", "PHI", "LAC"), ("NBA", "Okla. City Thunder", "OKC", "LAL"),
+    ("NFL", "San Fran 49ers", "SF", "LAC"), ("NBA", "Philly 76ers", "PHI", "LAL"), ("NHL", "Vegas Golden Knights", "VGK", "LAK"),
+])
+def test_a_club_with_its_place_cut_short_does_not_face_its_own_code(db, league, short, code, other, prices, reverse):
+    """The Checker's case: "San Fran 49ers" and SFO were shown as two clubs."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    for second in (code, other):
+        path = db.with_name(f"{second}.sqlite")
+        with closing(init_warehouse(path)) as conn, conn:
+            conn.execute("INSERT INTO catalog_snapshots VALUES ('s','t','x',0,0,NULL)")
+        rows = [(f"Will {short} reach the {league} playoffs?", short, _PLAYOFFS),
+                (f"Can {second} qualify for the {league} postseason?", second, _PLAYOFFS)]
+        _club_atoms(path, rows, reverse=reverse, prices=prices)
+        assert bool(_pairs(path, "G1_parallel_family")) is (second == other)
+        assert bool(semantic_shortlist(path)) is (second == other)
+
+
+@pytest.mark.parametrize("league", ["nba", "nfl", "mlb", "nhl"])
+def test_every_place_cut_short_is_still_its_club_and_no_other(league):
+    """Each word of a club's place cut to four letters, with and without a stop."""
+    from tools.research_loop.club_codes import CLUB_CODES, PLACE_CODES, halves
+    from tools.research_loop.combo_engine import _distinct_subjects
+
+    codes = CLUB_CODES[league]
+    seen = 0
+    for club in sorted(set(codes.values())):
+        place, nickname = halves(club)
+        cut = [w[:4] for w in place.split()]
+        if not place or cut == place.split():
+            continue
+        for short in (f"{' '.join(cut)} {nickname}", f"{'. '.join(cut)}. {nickname}"):
+            for code, theirs in codes.items():
+                for alias in (league, None):
+                    rows = [{"primary_entity": short, "primary_entity_type": "team", "alias_subject_id": alias},
+                            {"primary_entity": code, "primary_entity_type": "team", "alias_subject_id": league}]
+                    # A code that is also the club's city, as LA is the Chargers', faces neither.
+                    distinct = theirs != club and place not in PLACE_CODES.get(code, ())
+                    assert _distinct_subjects(rows) is distinct and _distinct_subjects(rows[::-1]) is distinct, (short, code)
+                    seen += 1
+    assert seen > 1000
+
+
+@pytest.mark.parametrize("which", range(4))
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("team, company, distinct", [
+    ("ATL", "Atlanta Labs", True), ("Atlanta Hawks", "Atlanta Labs", True), ("ATL", "Atlantis Labs", True),
+    ("ATL", "ATL Labs", False),
+])
+def test_a_team_code_is_not_its_city_in_a_companys_name(db, team, company, distinct, which, reverse):
+    """The Checker's case: ATL was read as Atlanta, and "Atlanta Labs" was dropped as the same subject."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    prices = ((0.32, 0.34), (0.34, 0.32), (0.62, 0.64), (0.64, 0.62))[which]
+    rows = [(f"Will {team} win the league title?", team, _WINS), (f"Will {company} go public?", company, ("ipo_listing", 1))]
+    _club_atoms(db, rows, reverse=reverse, prices=prices, kind=("team", "company"), domains=("sports", "tech_ai"))
+    assert bool(_pairs(db, "G5a_contested_yardstick")) is distinct
+    assert bool(semantic_shortlist(db)) is distinct
+
+
+def _team(name, title=None, *, kind="team", alias=None):
+    return {"primary_entity": name, "primary_entity_type": kind, "alias_subject_id": alias, "story_cluster_id": "c",
+            "raw_title": title if title is not None else f"Will {name} reach the playoffs?"}
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("league, club, code, other", [
+    ("NFL", "San Francisco 49ers", "SFO", "LAC"), ("NFL", "San Fran 49ers", "SFO", "LAC"), ("NBA", "Oklahoma City Thunder", "OKC", "LAL"),
+    ("NBA", "Okla. City Thunder", "OKC", "LAL"), ("NBA", "Golden State Warriors", "GSW", "LAL"), ("NFL", "Phila. Eagles", "PHI", "LAC"),
+    ("NFL", "New Orleans Saints", "NO", "NE"), ("NHL", "Los Angeles Kings", "LA", "SJ"),
+    ("NBA", "Oklahoma City Thunder", "OKC Thunder", "LA Lakers"), ("NBA", "Thunder", "OKC Thunder", "GS Warriors"),
+])
+def test_a_code_the_frame_put_in_small_letters_is_still_its_club(db, league, club, code, other, prices, reverse):
+    """The Checker's case: the title says SFO, the frame says "sfo", and the 49ers faced themselves."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    for second in (code, other):
+        path = db.with_name(f"{second}.sqlite")
+        with closing(init_warehouse(path)) as conn, conn:
+            conn.execute("INSERT INTO catalog_snapshots VALUES ('s','t','x',0,0,NULL)")
+        rows = [(f"Will {club} reach the {league} playoffs?", club, _PLAYOFFS),
+                (f"Can {second} qualify for the {league} postseason?", second.lower(), _PLAYOFFS)]
+        _club_atoms(path, rows, reverse=reverse, prices=prices)
+        for stories in ("one a row", "as the atomizer groups them"):
+            assert bool(_pairs(path, "G1_parallel_family")) is (second == other), stories
+            assert bool(semantic_shortlist(path)) is (second == other), stories
+            _assign_real_stories(path)
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("club", ["San Fran 49ers", "San Francisco 49ers"])
+@pytest.mark.parametrize("code, frame, apart", [("SFO", "sfo", False), ("SFO", "SFO", False), ("LAC", "lac", True), ("LAC", "LAC", True)])
+def test_a_code_in_the_title_of_a_field_is_read_for_each_of_its_options(db, club, code, frame, apart, prices, reverse):
+    """The Checker's case: an option's own title is the option alone. Its code is in the field's title,
+
+    which is the wording Tier 1 was given, and a frame may have it in small letters there too.
+    """
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    field = f"How will {code} qualify for the NFL playoffs?"
+    options = [f"{name} — {field}" for name in ("Division winner", "Wild card berth", "Miss the playoffs")]
+    rows = [(f"Will {club} reach the NFL playoffs?", club, _PLAYOFFS), *((title, frame, _PLAYOFFS) for title in options)]
+    rest = round((1 - prices[1]) / 2, 2)
+    _club_atoms(db, rows, reverse=reverse, prices=(prices[0], prices[1], rest, rest), kind=("team",) * 4, domains=("sports",) * 4, option=options)
+    with closing(sqlite3.connect(db)) as conn:
+        binary = conn.execute("SELECT atom_id FROM market_atoms WHERE atom_kind='binary_market'").fetchone()[0]
+        assert conn.execute("SELECT DISTINCT raw_title FROM market_atoms WHERE atom_kind='field_outcome_leg' ORDER BY 1").fetchall() == [
+            ("Division winner",), ("Miss the playoffs",), ("Wild card berth",)]
+    assert any(binary in pair for pair in _pairs(db, "G1b_cross_format")) is apart
+    assert any(binary in c.atom_ids for c in semantic_shortlist(db)) is apart
+
+
+@pytest.mark.parametrize("league", ["nba", "nfl", "mlb", "nhl"])
+def test_every_code_in_small_letters_is_read_as_its_title_has_it(league):
+    """Each code as a frame may give it, beside every name, cut-short name and code of its league.
+
+    The answer is the one the code gets in capitals, both ways round, and a club never faces itself.
+    """
+    from tools.research_loop.club_codes import CLUB_CODES, halves
+    from tools.research_loop.combo_engine import _distinct_subjects, _link_keys, _name, _story
+
+    codes = CLUB_CODES[league]
+    clubs = sorted(set(codes.values()))
+    cut = {club: " ".join([*(w[:4] for w in halves(club)[0].split()), halves(club)[1]]) for club in clubs}
+    nicknames = [halves(c)[1] for c in clubs]
+    # Clubs on no list that play in the same places.
+    unlisted = sorted({f"{halves(c)[0]} Foxes" for c in clubs if halves(c)[0]})
+    named = [(o, league) for o in (*clubs, *cut.values(), *nicknames, *codes)]
+    unnamed = [(o, None) for o in (*clubs, *nicknames, *unlisted)]
+    seen = own = differ = 0
+    for code, club in codes.items():
+        nickname = halves(club)[1]
+        assert _name(_team(code.capitalize(), f"Can {code} qualify?")) == code
+        for title_has, beside in ((code, named + unnamed), (f"{code} {nickname}", named + unnamed), (f"{code} Foxes", unnamed)):
+            title = f"Can {title_has} qualify for the postseason?"
+            for alias in (league, None):
+                said, exact = _team(title_has.lower(), title, alias=alias), _team(title_has, title, alias=alias)
+                as_frame = {**said, "raw_title": None}
+                assert _story(said) == _story(exact) and _link_keys(said) == _link_keys(exact), title_has
+                for other, theirs in beside:
+                    row = _team(other, alias=theirs)
+                    want = _distinct_subjects([exact, row])
+                    assert _distinct_subjects([said, row]) is want and _distinct_subjects([row, said]) is want, (title_has, other)
+                    differ += _distinct_subjects([as_frame, row]) is not want
+                    seen += 1
+                if beside is not unnamed:
+                    for mine in (club, cut[club], nickname, code):
+                        assert not _distinct_subjects([said, _team(mine, alias=league)]), (title_has, mine)
+                        own += 1
+    # The title is what made the difference, in many pairs and not in all of them.
+    assert seen > 30000 and own > 500 and seen // 20 < differ < seen
+
+
+@pytest.mark.parametrize("word", ["no", "in", "or", "la", "me", "ne"])
+@pytest.mark.parametrize("kind", ["team", None])
+@pytest.mark.parametrize("title", ["Will there be {} strike before the NFL season?", "{} NFL strike before the season?"])
+def test_a_word_its_title_writes_small_is_never_a_code(word, kind, title):
+    """An ordinary word is no club, even typed as a team: its title does not have it in capitals."""
+    from tools.research_loop.combo_engine import _distinct_subjects, _listed_clubs, _name
+
+    member = _team(word, title.format(word), kind=kind, alias="nfl")
+    started = _team(word, title.format(word.capitalize()), kind=kind, alias="nfl")  # "No NFL strike ..."
+    for row in (member, started):
+        assert _name(row) == word and not _listed_clubs(row)
+        for club in ("New Orleans Saints", "Los Angeles Rams", "New England Patriots", "Indianapolis Colts"):
+            pair = [row, _team(club, alias="nfl")]
+            assert _distinct_subjects(pair) and _distinct_subjects(pair[::-1]), (word, club)
+
+
+@pytest.mark.parametrize("kind", [
+    None, "person", "politician", "actor", "company", "brand", "topic", "league", "team owner", "club executive", "film franchise", "company team",
+])
+def test_a_small_code_is_put_back_only_for_a_team_or_club(kind):
+    """The title has the code in capitals, and the span is not a team's: nothing is changed."""
+    from tools.research_loop.combo_engine import _distinct_subjects, _name, _story
+
+    for code, club in (("NO", "New Orleans Saints"), ("LA", "Los Angeles Rams"), ("NE", "New England Patriots"),
+                       ("DEN", "Denver Broncos"), ("ATL", "Atlanta Falcons"), ("SFO", "San Francisco 49ers")):
+        title = f"Can {code} qualify for the NFL postseason?"
+        member = _team(code.lower(), title, kind=kind, alias="nfl")
+        untitled = {**member, "raw_title": None}
+        assert _name(member) == code.lower() and _story(member) == _story(untitled)
+        for other in (club, code, "Seattle Seahawks"):
+            for pair in ([member, _team(other, alias="nfl")], [_team(other, alias="nfl"), member]):
+                assert _distinct_subjects(pair) is _distinct_subjects([{**m, "raw_title": None} for m in pair]), (kind, code, other)
+    for said in ("team", "sports_team", "NFL team", "club", "football club", "franchise"):
+        assert _name(_team("sfo", "Can SFO qualify?", kind=said)) == "SFO"
+
+
+def test_only_what_the_title_has_in_capitals_is_put_back():
+    from tools.research_loop.combo_engine import _distinct_subjects, _name
+
+    as_read = {
+        ("sfo", "Can SFO qualify?"): "SFO", ("Sfo", "Can SFO qualify?"): "SFO", ("s.f.", "Can S.F. qualify?"): "S.F.",
+        ("okc thunder", "Can OKC Thunder qualify?"): "OKC thunder", ("the la kings", "Will the LA Kings win?"): "the LA kings",
+        ("no", "NO NFL STRIKE IN 2031?"): "NO",  # what a frame that says NO is read as today
+        # The title has a name or a word, not a code.
+        ("cal", "Will Cal win the Big Game?"): "cal", ("utah", "Will Utah win the title?"): "utah", ("den", "Will Den win?"): "den",
+        ("sfo", "can sfo qualify?"): "sfo", ("SFO", "can sfo qualify?"): "SFO", ("sfo", "Can SFO or sfo qualify?"): "sfo",
+        ("sfo", "Can Sfo or SFO qualify?"): "SFO", ("okc thunder", "Can Okc Thunder, the OKC THUNDER, qualify?"): "OKC thunder",
+        # Not a whole word of the title, or not in it.
+        ("sfo", "Can SFOX qualify?"): "sfo", ("sfo", "Can XSFO qualify?"): "sfo", ("sfo", "Can the 49ers qualify?"): "sfo",
+        ("sfo", ""): "sfo", ("", "Can SFO qualify?"): "", ("npf", "Can NPF qualify?"): "npf",
+        ("golden state warriors", "Will the Golden State Warriors win?"): "golden state warriors",
+    }
+    assert {key: _name(_team(*key)) for key in as_read} == as_read
+    assert _name({"primary_entity": "sfo", "primary_entity_type": "team"}) == "sfo"
+    # A field's option: the wording Tier 1 was given has the field's title, and its own title has not.
+    option = {"primary_entity": "sfo", "primary_entity_type": "team", "raw_title": "Division winner"}
+    assert _name({**option, "canonical_proposition": "Division winner — How will SFO qualify?"}) == "SFO"
+    assert _name({**option, "canonical_proposition": "Division winner — How will sfo qualify?"}) == "sfo"
+    assert _name({**option, "raw_title": "SFO", "canonical_proposition": "SFO — Which club will sfo be?"}) == "sfo"
+    assert _name({**option, "raw_title": "SFO", "canonical_proposition": ""}) == "SFO"
+    # "Cal" and "the Bears" may be one college. A code is a pro club's, and the title has no code here.
+    pair = [_team("cal", "Will Cal win the Big Game?"), _team("Bears", "Will the Bears win the Big Game?")]
+    assert not _distinct_subjects(pair) and not _distinct_subjects(pair[::-1])
+
+
+@pytest.mark.parametrize("which", range(4))
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("kinds, domains, frame, rows, distinct", [
+    (("team", "actor"), ("sports", "entertainment"), "G5a_contested_yardstick",
+     [("Will DEN win the NBA title?", "den", _WINS), ("Will Denzel Stone win an Oscar?", "Denzel Stone", ("award_win", 1))], True),
+    (("team", "actor"), ("sports", "entertainment"), "G5a_contested_yardstick",
+     [("Will DEN win the NBA title?", "den", _WINS), ("Will Denzel Stone win an Oscar?", "denzel stone", ("award_win", 1))], True),
+    (("team", "company"), ("sports", "tech_ai"), "G5a_contested_yardstick",
+     [("Will ATL win the league title?", "atl", _WINS), ("Will Atlanta Labs go public?", "Atlanta Labs", ("ipo_listing", 1))], True),
+    (("team", "company"), ("sports", "tech_ai"), "G5a_contested_yardstick",
+     [("Will ATL win the league title?", "atl", _WINS), ("Will Atlanta Labs go public?", "atlanta labs", ("ipo_listing", 1))], True),
+    (("team", "company"), ("sports", "tech_ai"), "G5a_contested_yardstick",
+     [("Will ATL win the league title?", "atl", _WINS), ("Will ATL Labs go public?", "atl labs", ("ipo_listing", 1))], False),
+    (("person", "person"), ("politics", "culture"), "G5a_contested_yardstick",
+     [("Will North Pell senator Tessa J. Brooks launch a presidential campaign?", "tessa j. brooks", ("presidential_campaign_launch", 1)),
+      ("Will Tarn City mayor Milo Brooks publish a memoir?", "milo brooks", ("book_release", 1))], True),
+    (("person", "person"), ("politics", "politics"), "G1_parallel_family",
+     [("Will North Pell senator Tessa J. Brooks launch a presidential campaign?", "tessa j. brooks", ("presidential_campaign_launch", 1)),
+      ("Will Tarn City mayor Milo Brooks announce a run for president?", "milo brooks", ("presidential_campaign_launch", 1))], True),
+])
+def test_small_letters_change_nothing_for_a_person_or_a_company(db, kinds, domains, frame, rows, distinct, which, reverse):
+    """The earlier Checker cases, with the frames in small letters: DEN and an actor, ATL and a company, two people."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    near = ((0.32, 0.34), (0.34, 0.32), (0.62, 0.64), (0.64, 0.62))
+    prices = (near if frame.startswith("G5a") else _PRICES)[which]
+    _club_atoms(db, rows, reverse=reverse, prices=prices, kind=kinds, domains=domains)
+    assert bool(_pairs(db, frame)) is distinct
+    assert bool(semantic_shortlist(db)) is distinct
+
+
+@pytest.mark.parametrize("league, distinct", [("nba", True), (None, False)])
+def test_a_code_in_a_title_that_names_its_league_is_only_that_leagues_club(league, distinct):
+    """CHI in an NBA title is the Bulls. With no league it may be Chile, or a club on no list."""
+    from tools.research_loop.combo_engine import _distinct_subjects
+
+    for other in ("Chile", "Chicago Eagles"):
+        rows = [{"primary_entity": "CHI", "primary_entity_type": "team", "alias_subject_id": league},
+                {"primary_entity": other, "primary_entity_type": "team"}]
+        assert _distinct_subjects(rows) is distinct and _distinct_subjects(rows[::-1]) is distinct
+
+
+def test_the_code_list_agrees_with_the_shirts():
+    from app.utils.kit_v1_set_builder import _SHORT_CODES
+    from tools.research_loop.club_codes import CLUB_CODES, PLACE_CODES, code_of
+    from tools.research_loop.combo_engine import _clubs_meant
+
+    listed = {(name, code) for table in CLUB_CODES.values() for code, name in table.items()}
+    assert {(n, c) for n, c in _SHORT_CODES.items()} <= listed
+    assert code_of("P.H.X.") == "PHX" and not code_of("phx") and not code_of("NPF")
+    assert PLACE_CODES["LA"] == {"Los Angeles"} and not {"LAD", "CHC", "NYK", "SJS"} & set(PLACE_CODES)
+    meant = {
+        ("PHX", "nba"): {"Phoenix Suns"}, ("CHI", "mlb"): {"Chicago Cubs", "Chicago White Sox"},
+        ("CAR", "nfl"): {"Carolina Panthers"}, ("Kings", ""): {"Sacramento Kings", "Los Angeles Kings"},
+        ("Hawks", "nhl"): {"Chicago Blackhawks"}, ("the Sox", "mlb"): {"Boston Red Sox", "Chicago White Sox"},
+        ("Oakland A's", "mlb"): {"Athletics"}, ("St Louis Rams", "nfl"): {"Los Angeles Rams"}, ("L.A. Rams", ""): {"Los Angeles Rams"},
+        ("Philly", "nfl"): {"Philadelphia Eagles"}, ("Chicago Eagles", "nfl"): set(), ("LA Galaxy", ""): set(), ("", ""): set(),
+    }
+    assert {key: set(_clubs_meant(*key)) for key in meant} == meant
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("which", range(4))
+@pytest.mark.parametrize("kind,domains,frame,rows,distinct", [
+    ("team", ("sports", "sports"), "G1_parallel_family",
+     [("Will the Los Angeles Dodgers win their division?", "Los Angeles Dodgers", _WINS), ("Will LA win the NL West?", "LA", _WINS)], False),
+    ("team", ("sports", "sports"), "G1_parallel_family",
+     [("Will the Los Angeles Dodgers win their division?", "Los Angeles Dodgers", _WINS), ("Will SD win the NL West?", "SD", _WINS)], True),
+    *[("team", ("sports", "sports"), "G1_parallel_family",
+       [(f"Will {code} reach the MLB playoffs?", code, _PLAYOFFS), (f"Can {other} qualify for the MLB postseason?", other, _PLAYOFFS)], apart)
+      for code, other, apart in [("ATH", "SF", True), ("OAK", "SF", True), ("SAC", "SF", True), ("ATH", "OAK", False), ("SF", "SFG", False)]],
+    *[("team", ("sports", "sports"), "G1_parallel_family",
+       [("Will the LA Chargers win their division?", "LA Chargers", _WINS), (f"Will {other} win the AFC West?", other, _WINS)], apart)
+      for other, apart in [("LV", True), ("LV Raiders", True), ("LAC", False)]],
+    *[(("team", kind), ("sports", "entertainment"), "G5a_contested_yardstick",
+       [("Will DEN win the NBA title?", "DEN", _WINS), (f"Will {actor} win an Oscar?", actor, ("award_win", 1))], True)
+      for actor, kind in [("Denzel Stone", "actor"), ("Ken Stone", "actor"), ("Denzel Stone", None)]],
+    ("company", ("tech_ai", "tech_ai"), "G1_parallel_family",
+     [("Will software company AZ go public?", "AZ", ("ipo_listing", 1)), ("Will AZ Systems complete an IPO?", "AZ Systems", ("ipo_listing", 1))], False),
+    ("company", ("tech_ai", "tech_ai"), "G1_parallel_family",
+     [("Will software company AZ go public?", "AZ", ("ipo_listing", 1)), ("Will Tarn Systems complete an IPO?", "Tarn Systems", ("ipo_listing", 1))], True),
+    ("company", ("tech_ai", "economy"), "G5a_contested_yardstick",
+     [("Will software company AZ go public?", "AZ", ("ipo_listing", 1)), ("Will AZ Systems buy a smaller company?", "AZ Systems", ("company_acquisition", 1))], False),
+    ("company", ("tech_ai", "economy"), "G5a_contested_yardstick",
+     [("Will software company AZ go public?", "AZ", ("ipo_listing", 1)), ("Will Tarn Systems buy a smaller company?", "Tarn Systems", ("company_acquisition", 1))], True),
+])
+def test_a_code_may_be_the_place_and_is_never_a_companys_club(db, kind, domains, frame, rows, distinct, which, reverse):
+    """The Checker's two cases, each beside a control that differs only in who the other side is."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    near = ((0.32, 0.34), (0.34, 0.32), (0.62, 0.64), (0.64, 0.62))
+    prices = (near if frame.startswith("G5a") else _PRICES)[which]
+    _club_atoms(db, rows, reverse=reverse, prices=prices, kind=kind, domains=domains)
+    assert bool(_pairs(db, frame)) is distinct
+    assert bool(semantic_shortlist(db)) is distinct
+
+
+def test_a_place_code_with_no_league_faces_no_club_of_that_place():
+    """Whichever league's list has the code: CHI is on three lists and the Cubs are on the fourth."""
+    from tools.research_loop.club_codes import CLUB_CODES, PLACE_CODES, homes
+    from tools.research_loop.combo_engine import _distinct_subjects
+
+    clubs = sorted({club for table in CLUB_CODES.values() for club in table.values()})
+    seen = 0
+    for code, places in PLACE_CODES.items():
+        for club in clubs:
+            if places & {homes(club)[0]}:
+                pair = [{"primary_entity": n, "primary_entity_type": "team"} for n in (code, club)]
+                assert not _distinct_subjects(pair) and not _distinct_subjects(pair[::-1]), (code, club)
+                seen += 1
+    assert seen > 150
+
+
+@pytest.mark.parametrize("prices", [(0.32, 0.34), (0.34, 0.32), (0.62, 0.64), (0.64, 0.62)])
+@pytest.mark.parametrize("middle", ["J. ", ""])
+@pytest.mark.parametrize("frame, second", [
+    ("G1_parallel_family", ("Will Tarn City mayor Milo Brooks announce a run for president?", "presidential_campaign_launch", "politics")),
+    ("G5a_contested_yardstick", ("Will Tarn City mayor Milo Brooks publish a memoir?", "book_release", "culture")),
+])
+def test_a_middle_initial_is_not_a_place_code(db, prices, middle, frame, second):
+    """The Checker's case: two people with one surname were read as a club and its code."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    first = (f"Will North Pell senator Tessa {middle}Brooks launch a presidential campaign?", "presidential_campaign_launch", "politics")
+    for (title, pred, domain), name, p in ((first, f"Tessa {middle}Brooks", prices[0]), (second, "Milo Brooks", prices[1])):
+        key = atom(db, title, name, pred=pred, domain=domain, p=p)
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("UPDATE atom_semantics SET primary_entity_type='person', polarity=1 WHERE atom_id=?", (key,))
+    assert _pairs(db, frame) == [{"0", "1"}] and semantic_shortlist(db)
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("full, short", [("Athletics", "A's"), ("Mariners", "M's"), ("Orioles", "O's"), ("Diamondbacks", "D-backs")])
+def test_a_bare_short_name_in_another_story_is_the_same_club(db, tmp_path, full, short, reverse, prices):
+    """The Checker's case: the second title names no league, so the two are in two stories."""
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    def rows(second):
+        return [(f"Will the New Pell {full} reach the MLB playoffs?", f"New Pell {full}", _PLAYOFFS),
+                (f"Can the {second} qualify for baseball's postseason?", second, _PLAYOFFS)]
+
+    stories = _atomize(tmp_path, [r[0] for r in rows(short)])
+    assert [s[0] for s in stories] == ["mlb", None] and stories[0][1] != stories[1][1]
+    _club_atoms(db, rows(short), reverse=reverse, prices=prices)
+    assert not _pairs(db, "G1_parallel_family") and not semantic_shortlist(db)
+    other = db.with_name("other.sqlite")
+    with closing(init_warehouse(other)) as conn, conn:
+        conn.execute("INSERT INTO catalog_snapshots VALUES ('s','t','x',0,0,NULL)")
+    _club_atoms(other, rows("Valley Owls"), reverse=reverse, prices=prices)
+    assert _pairs(other, "G1_parallel_family") == [{"0", "1"}] and semantic_shortlist(other)
+
+
+@pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL"])
+def test_two_clubs_reach_the_shortlist_from_the_real_story(db, league):
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    _club_atoms(db, [(f"Will the {c} win the {league} {s} division?", c, _WINS) for c, s in zip(_CLUBS, ("East", "West"))])
+    _assign_real_stories(db)
+    assert [set(c.atom_ids) for c in semantic_shortlist(db) if c.generator == "G1_parallel_family"] == [{"0", "1"}]
+
+
+@pytest.mark.parametrize(
+    ("one", "two", "same"),
+    [
+        ("Pell Owls", "Tarn Foxes", False),
+        ("Pell Red Sox", "Tarn White Sox", False),
+        ("Pell Red Sox", "Tarn Reds", False),
+        ("Pell Sox", "Tarn White Sox", True),  # either club
+        ("New Pell Sox", "Tarn White Sox", True),
+        ("Pell Vikings", "Tarn Vikes", True),
+        ("Pell Red Sox", "Tarn Red Sox", True),
+        ("Pell Foxes", "The Pell Foxes", True),
+        ("Pell", "Tarn Foxes", True),  # only a place
+        ("New Pell", "Foxes", True),  # a place and a nickname may be one club
+        ("NP Foxes", "New Pell", True),
+        ("N.P. Foxes", "New Pell", True),
+        ("New Pell", "Pell Foxes", True),
+        ("Cedar Falls", "Tarn Foxes", True),  # a place that ends like a nickname
+        ("Pell Heat", "Tarn Magic", False),
+        ("Pell A's", "Tarn Owls", False),
+        ("Athletics", "Tarn Owls", False),  # one word is that club's whole name
+        ("the A's", "Tarn Owls", False),
+        ("New York", "Knicks", True),
+        ("LA", "Clippers", True),
+        ("LA", "Lakers", True),
+        ("LA", "Knicks", False),
+        ("Athletics", "Tarn Athletics", True),
+        ("Pell A\u2019s", "Tarn Athletics", True),
+        ("New Pell Diamondbacks", "Tarn D-backs", True),
+        ("Pell Nets", "Tarn Hornets", False),
+        ("Pell Canucks", "Tarn Nucks", True),
+        ("Pell Bolts", "Tarn Foxes", True),  # slang that names more than one club
+        ("NP Foxes", "Tarn Owls", True),  # initials are not a full name
+        ("New Pell", "New Pell Foxes", True),
+        ("Tarn Foxes", "foxes", True),
+        ("Pell Foxes", "Tarn Fox", True),
+        ("Unknown", "Tarn Foxes", True),
+    ],
+)
+def test_only_two_full_names_split_a_leagues_story(one, two, same):
+    from tools.research_loop.combo_engine import forbidden_pair
+
+    league = "mlb" if one in ("Athletics", "the A's") else "nba"
+    a, b = ({"atom_id": n, "primary_entity": p, "alias_subject_id": league, "story_cluster_id": "c"}
+            for n, p in enumerate((one, two), 1))
+    assert forbidden_pair(a, b)[0] is same and forbidden_pair(b, a)[0] is same
+
+
+def test_a_nickname_links_inside_one_league_and_never_without_one(db):
+    from tools.research_loop.combo_engine import _link_keys
+
+    def keys(alias, kind="team"):
+        return _link_keys({"primary_entity": "Comets", "alias_subject_id": alias, "primary_entity_type": kind})
+
+    assert keys("nba") & keys("nba")
+    assert not _link_keys({"primary_entity": "the Giants", "alias_subject_id": None})
+    assert not keys("nba") & keys("nhl") and not keys("nba") & keys(None) and not keys(None)
+    def place(alias, kind="team"):
+        return _link_keys({"primary_entity": "New Pell", "alias_subject_id": alias, "primary_entity_type": kind})
+
+    assert place("nba") & place("nba") and not place("nba") & place("nhl") and not place(None)
+    assert not place("ent_new_pell") and place("ent_new_pell", "city")
+    listed = {"primary_entity": "Real Madrid", "alias_subject_id": "real_madrid", "primary_entity_type": "team"}
+    assert _link_keys(listed)
+    # A person in a league's title is that person anywhere. So is a club by its full name.
+    assert place("nba", "person") & place(None, "person")
+    full = [{"primary_entity": "New Pell Foxes", "alias_subject_id": x, "primary_entity_type": "team"} for x in ("nba", None)]
+    assert _link_keys(full[0]) & _link_keys(full[1])
+    assert not keys("ent_river_cup") & keys("ent_cedar_cup")
+    # A company's alias is often its topic. One word is its whole name.
+    assert keys(None, "company") & keys("artificial_intelligence", "company")
+    assert keys("nba", None) and not keys("nba", None) & keys("nhl", None)
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL"])
+def test_league_alias_is_not_a_shared_subject(db, league, reverse, prices):
+    rows = [
+        (f"Will the {_CLUBS[0]} reach the {league} playoffs?", _CLUBS[0], _PLAYOFFS),
+        (f"Will the {_CLUBS[1]} change {league} coaches?", _CLUBS[1], _COACH),
+    ]
+    assert _club_atoms(db, rows, reverse=reverse, prices=prices) == {league.lower()}
+    assert not _pairs(db, "G2_persona_crossroads")
+
+
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL", "league"])
+def test_one_club_still_faces_two_outcomes(db, league, reverse, prices):
+    club = _CLUBS[0]
+    rows = [
+        (f"Will the {club} reach the {league} playoffs this season?", club, _PLAYOFFS),
+        (f"Will the {club} change {league} head coaches early?", club, _COACH),
+    ]
+    _club_atoms(db, rows, reverse=reverse, prices=prices)
+    assert _pairs(db, "G2_persona_crossroads") == [{"0", "1"}]
+
+
+@pytest.mark.parametrize(
+    ("alias", "clubs", "ending"),
+    [
+        ("buffalo_bills", _CLUBS, "{} the cup by beating the Buffalo Bills"),
+        ("philadelphia", ("Philadelphia Lanterns", "Philadelphia Otters"), "{} the cup"),
+        ("philadelphia", _CLUBS, "{} the cup in Philadelphia"),
+        ("united_states", _CLUBS, "{} the cup in the United States"),
+        ("united_states", ("United States Rowers", "United States Divers"), "{} the cup"),
+        ("artificial_intelligence", _CLUBS, "{} the cup using AI"),
+        # One-word nicknames are shared by unrelated clubs.
+        ("philadelphia_eagles", ("Maple Harbor Eagles", "Valley Eagles"), "{} the cup"),
+        ("oklahoma_city_thunder", ("Oklahoma City Otters", "Oklahoma City Foxes"), "{} the cup"),
+    ],
+    ids=["opponent", "city", "venue", "country", "national", "topic", "nickname", "long-city"],
+)
+def test_alias_naming_something_else_is_no_identity(db, alias, clubs, ending):
+    wins = [(f"Will the {c} {ending.format('win')}?", c, _WINS) for c in clubs]
+    assert _club_atoms(db, wins) == {alias}
+    assert _pairs(db, "G1_parallel_family") == [{"0", "1"}]
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "UPDATE atom_semantics SET predicate_family='ceo_or_coach_exit',polarity=-1 "
+            "WHERE atom_id='1'"
+        )
+    assert not _pairs(db, "G2_persona_crossroads")
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "linked"),
+    [
+        (("Man Utd", "manchester_united"), ("Manchester United", None), True),
+        (("Paris Saint-Germain", "paris_saint_germain"), ("PSG", "paris_saint_germain"), False),
+        (("U.S.", "united_states"), ("United States", "united_states"), True),
+        (("Fed", "federal_reserve"), ("Federal Reserve", "federal_reserve"), False),
+        # Shortened or extended names keep excluding but never prove a link.
+        (("Lakers", "los_angeles_lakers"), ("Los Angeles Lakers", None), False),
+        (("Donald J. Trump", "donald_trump"), ("Donald Trump", None), False),
+        (("Real Madrid CF", "real_madrid"), ("Real Madrid", None), False),
+        (("North", "ent_will_north_port"), ("North Port", None), False),
+        (("LC", "opaque"), ("Lark Company", "opaque"), False),
+    ],
+)
+def test_own_nickname_is_still_the_same_subject(left, right, linked):
+    from tools.research_loop.combo_engine import (
+        _distinct_subjects,
+        _link_keys,
+        _subject,
+        subject_tokens,
+    )
+
+    a, b = ({"primary_entity": p, "alias_subject_id": x} for p, x in (left, right))
+    assert not _distinct_subjects([a, b])
+    assert bool(_link_keys(a) & _link_keys(b)) == linked
+    # Price runs and the offline pool compare this single key.
+    assert all(_subject(m) in subject_tokens(m) for m in (a, b))
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        (("SWIFT", "taylor_swift"), ("Taylor Swift", "taylor_swift")),
+        (("Chiefs", "kansas_city_chiefs"), ("Kansas City Chiefs", "kansas_city_chiefs")),
+        (("Oklahoma City", "oklahoma_city_thunder"), ("Oklahoma City Thunder", "oklahoma_city_thunder")),
+        (("N/A", None), ("N/A", None)),
+        (("null", "nfl"), ("null", "nfl")),
+        (("various", None), ("Various", None)),
+        (("Giants", None), ("Giants", None)),
+        (("C++", None), ("C#", None)),
+        (("$TARN", None), ("Tarn", None)),
+        (("Wei\u00df", None), ("Weiss", None)),
+        (("company", None), ("Company", None)),
+        (("President", None), ("president", None)),
+        (("Chiefs", "kansas_city_chiefs"), ("Chiefs", "kansas_city_chiefs")),
+        (("C", None), ("C", None)),
+        (("Tarn+", None), ("Tarn", None)),
+    ],
+)
+def test_a_name_two_subjects_carry_never_links_them(left, right):
+    from tools.research_loop.combo_engine import _link_keys
+
+    a, b = ({"primary_entity": p, "alias_subject_id": x} for p, x in (left, right))
+    assert not _link_keys(a) & _link_keys(b)
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "distinct"),
+    [
+        ("Mavericks", "Dallas Mavericks", False),
+        ("Pell Oilers", "Oilers", False),
+        ("Tarn", "Ada Tarn", False),
+        ("Mavs", "Dallas Mavericks", False),
+        ("NP Wolves", "New Pell Timberwolves", False),
+        ("N.P. Mavs", "New Pell Mavericks", False),
+        ("Pell Wolves", "New Pell Timberwolves", False),
+        ("Pell Nucks", "New Pell Canucks", False),
+        ("NP Wolves", "Tarn Valley Timberwolves", False),  # a code cannot say which place
+        ("NP Wolves", "Tarn Valley Owls", True),
+        ("A's", "New Pell Athletics", False),
+        ("the M's", "New Pell Mariners", False),
+        ("O's", "New Pell Orioles", False),
+        ("D-backs", "New Pell Diamondbacks", False),
+        ("Nucks", "New Pell Canucks", False),
+        ("Bolts", "New Pell Lightning", False),
+        ("Bolts", "New Pell Owls", True),
+        ("Sox", "New Pell Red Sox", False),
+        ("A's", "Valley Owls", True),
+        ("Maple Harbor Eagles", "Valley Eagles", True),
+        ("Sixers", "Philadelphia 76ers", False),
+        ("Steph Tarn", "Stephen Tarn", False),
+        ("St. Mary Foxes", "Saint Mary Foxes", False),
+        ("Ft Pell Owls", "Fort Pell Owls", False),
+        ("José Tarn", "Jose Tarn", False),
+        ("Maple Harbor Falcons", "Valley Owls", True),
+        ("Maple Harbor Falcons", "Maple Harbor Owls", True),
+        ("Studio 7 Block 7", "Studio 7 Block 0", True),
+        ("Unknown", "Dallas Mavericks", True),
+    ],
+)
+@pytest.mark.parametrize("league", ["nfl", "nba", None])
+def test_a_short_form_is_not_a_second_contender(left, right, distinct, league):
+    from tools.research_loop.combo_engine import _distinct_subjects
+
+    rows = [{"primary_entity": name, "alias_subject_id": league} for name in (left, right)]
+    if left == "Unknown" and league:
+        distinct = True
+    assert _distinct_subjects(rows) is distinct
+    assert _distinct_subjects(rows[::-1]) is distinct
+
+
+def test_fallback_phrase_excludes_but_never_links(db):
+    """A capitalized city or cup may be a nickname: lose the card, never claim a link."""
+    clubs = ("Dynamo Maple Harbor", "Sporting Maple Harbor")
+    rows = [
+        (f"Playing in Maple Harbor, will {club} {end}?", club, slot)
+        for club, end, slot in zip(
+            clubs, ("reach the playoffs", "change coaches"), (_PLAYOFFS, _COACH)
+        )
+    ]
+    assert _club_atoms(db, rows) == {"ent_maple_harbor"}
+    assert not _pairs(db, "G2_persona_crossroads")
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE atom_semantics SET predicate_family='launch',polarity=1")
+    assert not _pairs(db, "G1_parallel_family")
+
+
+@pytest.mark.parametrize("primary", [None, "", "unknown", "Unknown", "other", "none"])
+@pytest.mark.parametrize("alias", ["nfl", "artificial_intelligence", "buffalo_bills"])
+def test_missing_primary_excludes_but_never_links(db, primary, alias):
+    from tools.research_loop.combo_engine import (
+        _distinct_subjects,
+        _frame_match,
+        _legacy_candidates,
+    )
+
+    atom(db, "Falcons win an Oscar", "x", pred="award_win", secondary="Lark")
+    atom(db, "Owls win a Golden Globe", "y", pred="award_win", secondary="Dawn", p=0.4)
+    atom(db, "Owls change coaches", "z", pred="exit", domain="sports", p=0.45)
+    with closing(init_warehouse(db)) as conn:
+        members = _load_valid_atoms(conn, require_semantics=True)
+    for m in members:
+        m.update(primary_entity=primary, alias_subject_id=alias)
+    assert not _distinct_subjects(members[:2])
+    assert not _frame_match("G1b_multi_honor", members[:2])
+    assert not _frame_match("G2_persona_crossroads", members[1:])
+    for m in members:
+        m["model_version"] = "legacy"
+    cards = _legacy_candidates(members, {m["atom_id"]: m for m in members}, None, None)
+    assert not [c for c in cards if c.generator in ("G1b_multi_honor", "G2_persona_crossroads")]
+
+
+@pytest.mark.parametrize("league", ["NFL", "NBA", "MLB", "NHL"])
+def test_legacy_generators_use_the_same_identity(db, league):
+    clubs = (*_CLUBS, "River Foxes")
+    rows = [(f"Will the {c} win the {league} cup?", c, _WINS) for c in clubs]
+    assert _club_atoms(db, rows) == {league.lower()}
+
+    def legacy(generator):
+        cards = generate_and_rank_combinations(db, require_semantics=False)
+        return [set(c.atom_ids) for c in cards if c.generator == generator]
+
+    assert legacy("G1_parallel_family") == [{"0", "1", "2"}]
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "UPDATE atom_semantics SET predicate_family='ceo_or_coach_exit',polarity=-1 "
+            "WHERE atom_id='1'"
+        )
+    assert not legacy("G2_persona_crossroads")
+    # Two spellings of one club are one subject on this path too.
+    with closing(sqlite3.connect(db)) as conn, conn:
+        for key, title, name in (
+            ("0", "Man Utd wins the cup", "Man Utd"),
+            ("1", "Manchester United changes coaches", "Manchester United"),
+        ):
+            conn.execute(
+                "UPDATE market_atoms SET raw_title=?,canonical_proposition=?,"
+                "alias_subject_id='manchester_united' WHERE atom_id=?",
+                (title, title, key),
+            )
+            conn.execute(
+                "UPDATE atom_semantics SET primary_entity=? WHERE atom_id=?", (name, key)
+            )
+    assert legacy("G2_persona_crossroads") == [{"0", "1"}]
+
+
+def test_exposure_cap_counts_clubs_not_their_league():
+    from tools.research_loop.combo_engine import _dense_conflicts, _retain_parallel
+
+    names = ("Falcons", "Owls", "Foxes", "Otters")
+    a, b, c, d = ({"primary_entity": n, "alias_subject_id": "nfl"} for n in names)
+    pool = {("a", "b"): (3, 1, [a, b]), ("b", "a"): (2, 1, [b, a]), ("c", "d"): (1, 1, [c, d])}
+    assert list(_retain_parallel(pool, 2)) == [("a", "b"), ("c", "d")]
+    assert not set(_dense_conflicts(a)) & set(_dense_conflicts(b))
+
+
+def test_every_atomizer_spelling_names_its_own_alias():
+    """Guards the plain-alternatives reading of the atomizer's alias table."""
+    import re
+
+    from tools.research_loop.atomize import _ALIAS_PATTERNS
+    from tools.research_loop.combo_engine import (
+        _alias_role,
+        _is_ambiguous,
+        _link_keys,
+        _subject_name,
+    )
+
+    for pattern, canon in _ALIAS_PATTERNS:
+        body = re.fullmatch(r"\\b\(\?:([a-z0-9 |-]+)\)\\b", pattern.pattern.replace("\\.", ""))
+        assert body, f"{canon} is no longer a plain list of spellings"
+        for name in (canon.replace("_", " "), *body[1].split("|")):
+            member = {"primary_entity": name, "alias_subject_id": canon}
+            # A bare city or a nickname two leagues use excludes. It never links.
+            shared = _is_ambiguous(name, _subject_name(canon))
+            assert _alias_role(member) == ("clue" if shared else "same")
+            assert (_subject_name(canon) in _link_keys(member)) is not (
+                shared and _subject_name(name) != _subject_name(canon)
+            )
+        assert _alias_role({"primary_entity": "Valley Owls", "alias_subject_id": canon}) is None

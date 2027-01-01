@@ -1334,9 +1334,15 @@ def test_the_background_queue_carries_105_beats_and_45_are_fall_through():
     # #16744: pinned 8 bulk >=360s background tasks (9 beat entries, including
     # both `collapse_snapshots` entries) explicitly to `background` in
     # `task_routes`: explicit 125 -> 134, implicit 37 -> 28, total unchanged 162.
-    assert explicit == 134, f"explicitly-routed background beats moved: {explicit}"
+    # #15273: `play-guess-bots` (08:12, 10:12 & 13:12 UTC on `background`) added
+    # explicitly: explicit 134 -> 135, implicit 28, total 162 -> 163.
+    # #15273: `play-guess-bots` moved off `background` to `scout_nightly`:
+    # explicit 135 -> 134, implicit 28, total 163 -> 162.
+    # #15273: `precheck-tomorrow-guess-daily` followed it:
+    # explicit 134 -> 133, implicit 28, total 162 -> 161.
+    assert explicit == 133, f"explicitly-routed background beats moved: {explicit}"
     assert implicit == 28, f"default-queue fall-through moved: {implicit}"
-    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 162
+    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 161
 
     # ruling 110's two movers are OFF this queue and ON heavy — asserted here
     # too, so a silent revert cannot restore the count without being noticed.

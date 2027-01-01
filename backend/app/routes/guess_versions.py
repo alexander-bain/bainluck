@@ -13,6 +13,10 @@ device, session or address, and no answer (608: A). Any other field is refused.
   the private server log, like ``daily_funnel_count``.
 - Only ``share_2`` counts ``surprise``, a miss by ten points or more on one of the first five
   cards, and ``question_share``, one card sent to a friend before the score.
+- Only ``share_3`` counts ``rival_share``, an ad's own question sent to a friend.
+- Only ``card_one_3`` counts ``nudge_due``: a first card still unanswered after the nudge's wait,
+  in the version that nudges and in the one that doesn't. ``card_1_waited`` is how many of those
+  then answered it.
 """
 
 from __future__ import annotations
@@ -54,6 +58,9 @@ VERSION_STEPS: Tuple[str, ...] = (
     "card_15_finish",
     "surprise",
     "question_share",
+    "rival_share",
+    "nudge_due",
+    "card_1_waited",
 )
 VersionStep = Literal[
     "landing",
@@ -69,6 +76,9 @@ VersionStep = Literal[
     "card_15_finish",
     "surprise",
     "question_share",
+    "rival_share",
+    "nudge_due",
+    "card_1_waited",
 ]
 
 SNAPSHOT_PREFIX = "guess-versions:"
@@ -83,7 +93,7 @@ class VersionStepsIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # A new test takes the next number, so its counts never mix with an earlier one's.
-    test: str = Field(pattern=r"^(card_one|after_five|share)_[1-9][0-9]?$")
+    test: str = Field(pattern=r"^(card_one|after_five|share|tomorrow)_[1-9][0-9]?$")
     version: Literal["a", "b", "c", "d"]
     steps: List[VersionStep] = Field(min_length=1, max_length=len(VERSION_STEPS))
     utm_source: Optional[str] = Field(default=None, max_length=120)

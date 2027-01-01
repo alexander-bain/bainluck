@@ -49,6 +49,8 @@ export interface SavedGame {
   betCheckBeforeCardTwo?: boolean;
   /** Started from one question a friend sent (#15273), so card 2 still owes the no-betting note. */
   fromFriendQuestion?: boolean;
+  /** Card 1 was answered by tapping a side of an ad (#15273), so card 2 is the first answer given here. */
+  cardOnePickedInAd?: boolean;
   groupCode?: string | null;
   joinedGroups?: string[];
   groupEntries?: Record<string, SavedGroupBoardEntry>;
@@ -462,6 +464,24 @@ function readLegacyRaw(packId: string): Record<string, unknown> | null {
   return null;
 }
 
+/** Whether one person alone answered at least the first `count` cards of a day on this browser. */
+export function savedAloneWithFirst(packId: string, count: number): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const text = readSavedSlot(packId);
+    const raw = text ? (JSON.parse(text) as Record<string, unknown>) : readLegacyRaw(packId);
+    if (!raw || raw.packId !== packId || !Array.isArray(raw.here) || raw.here.length !== 1) return false;
+    const guesses = (raw.here[0] as { guesses?: unknown } | null)?.guesses;
+    return (
+      Array.isArray(guesses) &&
+      guesses.length >= count &&
+      guesses.slice(0, count).every((guess) => typeof guess === "number")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function loadGame(pack: GamePack): SavedGame | null {
   try {
     pruneExpiredSavedGames();
@@ -630,6 +650,7 @@ export function loadGame(pack: GamePack): SavedGame | null {
       ...(packChanged ? { packChanged: true } : {}),
       ...(raw.betCheckBeforeCardTwo === true ? { betCheckBeforeCardTwo: true } : {}),
       ...(raw.fromFriendQuestion === true ? { fromFriendQuestion: true } : {}),
+      ...(raw.cardOnePickedInAd === true ? { cardOnePickedInAd: true } : {}),
       groupCode,
       joinedGroups,
       ...(Object.keys(groupEntries).length > 0 ? { groupEntries } : {}),

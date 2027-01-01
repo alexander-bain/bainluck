@@ -214,7 +214,69 @@ def test_each_step_is_set_against_the_one_before_it():
     score = pairs[("card_5", "five_card_result")]
     assert (score["from_count"], score["to_count"]) == (18, 9)
     assert score["retain_pct"] is None and score["comparable"] is False
-    assert pairs[("five_card_result", "five_card_share")]["retain_pct"] == 33.3
+    # The score stopped offering the friend link during this day, so it is given no share.
+    assert pairs[("five_card_result", "five_card_share")] == {
+        "from_step": "five_card_result",
+        "to_step": "five_card_share",
+        "from_count": 0,
+        "to_count": 0,
+        "retain_pct": None,
+        "available": False,
+        "comparable": True,
+        "measured_days": 0,
+        "excluded_days": 1,
+        "ended_on": "2026-12-31",
+    }
+    assert ad["counts"]["five_card_share"] == 3
+
+
+def test_the_friend_link_is_compared_only_on_the_days_it_was_offered(monkeypatch):
+    """The score's friend link was taken out on Dec 31 PT (#17055). A day without it is not a day
+    on which nobody wanted it, and its raw counts are still there."""
+    later = datetime(2027, 1, 2, 20, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(guess_funnel, "_now_utc", lambda: later)
+    score = dict(landing=60, card_5=48, five_card_result=40, five_card_continue=20)
+    score.update(card_6=20, card_10=10)
+    days = {
+        date(2026, 12, 30): {_key("ad_a"): _steps(**score, five_card_share=10)},
+        date(2026, 12, 31): {_key("ad_a"): _steps(**score, five_card_share=4)},
+        date(2027, 1, 1): {_key("ad_a"): _steps(**score, question_share=10)},
+    }
+    client = _client(days)
+
+    def read(**params) -> tuple[dict, dict, dict]:
+        body = client.get(URL, params=params).json()
+        ad = body["creatives"][0]
+        pair = _pairs(ad)[("five_card_result", "five_card_share")]
+        return body, ad, pair
+
+    body, ad, pair = read(days=4)
+    # A quarter sent it while it was offered. The two later days don't water that down.
+    assert (pair["from_count"], pair["to_count"], pair["retain_pct"]) == (40, 10, 25.0)
+    assert (pair["measured_days"], pair["excluded_days"]) == (1, 2)
+    assert pair["ended_on"] == body["five_card_share_ended"] == "2026-12-31"
+    bridge = body["checkpoint_bridge"]["stage_1_five_card"]
+    assert bridge["five_card_share_rate"] == 25.0
+    row_bridge = body["rows"][0]["checkpoint_bridge"]["stage_1_five_card"]
+    assert row_bridge["five_card_share_rate"] == 25.0
+    # Going on to card 6 is still compared on all three days.
+    assert bridge["round_2_continuation_from_five_card_result"] == 50.0
+    assert bridge["measured_days"] == 3
+    # Every count that was stored is still in the totals.
+    assert ad["counts"]["five_card_share"] == 14
+    assert body["summary_totals"]["five_card_share"] == 14
+    by_day = {row["day_pt"]: row for row in body["by_day"]}
+    assert by_day["2026-12-31"]["counts"]["five_card_share"] == 4
+    # Two days with visits are from before the flow as it is now, and both places say so.
+    assert ad["days_before_paid_flow"] == 2
+    assert body["days_before_paid_flow"] == 2
+
+    # The new flow alone: no share at all, not 0%.
+    body, ad, pair = read(days=2)
+    assert pair["available"] is False and pair["retain_pct"] is None
+    bridge = body["checkpoint_bridge"]["stage_1_five_card"]
+    assert bridge["five_card_share_rate"] is None
+    assert body["days_before_paid_flow"] == ad["days_before_paid_flow"] == 0
 
 
 def test_a_pair_uses_only_the_days_that_measured_both_steps():
@@ -430,24 +492,29 @@ def test_the_ads_to_choose_from_are_those_of_the_source_and_campaign_chosen():
 # --- the flow as it is now ----------------------------------------------------------------------
 
 
-def test_the_read_says_since_when_the_paid_flow_is_as_it_is_and_how_much_of_the_window_is_older():
-    assert guess_funnel.PAID_FLOW_SINCE == date(2026, 12, 30)
+def test_the_read_says_since_when_the_paid_flow_is_as_it_is_and_how_much_of_the_window_is_older(
+    monkeypatch,
+):
+    assert guess_funnel.PAID_FLOW_SINCE == date(2027, 1, 1)
+    later = datetime(2027, 1, 2, 20, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(guess_funnel, "_now_utc", lambda: later)
     client = _client({})
     for days, older in ((1, 0), (2, 0), (3, 1), (7, 5), (14, 12)):
         body = client.get(URL, params={"days": days}).json()
-        assert body["paid_flow_since"] == "2026-12-30"
+        assert body["paid_flow_since"] == "2027-01-01"
         assert body["days_before_paid_flow"] == older, days
         assert body["creatives"] == []
     # A window that ended before the change is all older.
     assert (
-        client.get(URL, params={"days": 3, "end_day": "2026-12-29"}).json()[
+        client.get(URL, params={"days": 3, "end_day": "2026-12-31"}).json()[
             "days_before_paid_flow"
         ]
         == 3
     )
 
 
-def test_an_ad_row_says_how_many_of_its_days_are_from_the_older_flow():
+def test_an_ad_row_says_how_many_of_its_days_are_from_the_older_flow(monkeypatch):
+    monkeypatch.setattr(guess_funnel, "PAID_FLOW_SINCE", date(2026, 12, 30))
     client = _client(
         {
             date(2026, 12, 27): {_key("ad_a"): _steps(landing=9)},
@@ -638,9 +705,11 @@ def test_the_same_tag_on_a_paid_link_and_a_social_post_is_two_things():
 
 def test_the_score_has_counts_and_no_share():
     """Card 5 under an ad also counts a game carried on that is never offered the score."""
+    # The last day the score offered the friend link all day.
+    day = date(2026, 12, 30)
     client = _client(
         {
-            TODAY: {
+            day: {
                 # Two games finished card 5 under this ad; one of them began from Play.
                 _key("ad_a"): _steps(
                     landing=2,
@@ -656,7 +725,9 @@ def test_the_score_has_counts_and_no_share():
             }
         }
     )
-    body = client.get(URL, params={"days": 1}).json()
+    body = client.get(
+        URL, params={"days": 1, "end_day": day.isoformat()}
+    ).json()
     pairs = _pairs(body["creatives"][0])
     score = pairs[("card_5", "five_card_result")]
     assert score["available"] is True and score["comparable"] is False

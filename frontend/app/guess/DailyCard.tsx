@@ -38,9 +38,12 @@ import CardRatingBar from "./CardRatingBar";
 import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
 import { DOTS, GameBoardWithGraphs, HOUSE_DOT } from "./DailyBoard";
 import { FirstMomentShield } from "./FirstMomentShield";
+import { FiveCardScoreBar } from "./FiveCardScoreBar";
 import { AdVisitorIdentity } from "./FirstScreenHero";
-import { AskAFriend, CountSurprise, FriendAsk, questionShareUrl, SurpriseSendRow } from "./OneQuestion";
+import { AskAFriend, CountSurprise, FriendAsk, questionShareUrl, SendRow } from "./OneQuestion";
 import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
+import { PickedInAd, QuestionAfterResult } from "./PickedInAd";
+import { PinnedNext } from "./PinnedNext";
 import PureLuckFace from "./PureLuckFace";
 import { ReturnForecastCard } from "./ReturnForecastCard";
 import { SendTodaysGame } from "./SharePanel";
@@ -99,11 +102,14 @@ export function withoutClosingMarket(text: string): string {
     TRADED_MARKET.test(before) ? found : `${before}guess ${closes}`);
 }
 
-/** A card to answer, and the same card once it is answered. */
-export function dailyCard(daily: Daily) {
+/**
+ * A card to answer, and the same card once it is answered. `nudged`: an ad visitor has looked at
+ * card 1 for a while with no tap (`useCardOneNudge.ts`).
+ */
+export function dailyCard(daily: Daily, nudged = false) {
   const {
     pack, isLegacyPack, isToday, betCheckYesPct, isDesktop, game, canShare, groupCode, boardError,
-    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, betCheckAnswer,
+    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, adScoreInBar, adScoreBarUp, betCheckAnswer,
     boardGraphsOpen, setBoardGraphsOpen, handleBetCheck, browserSaved, liveReturnForecast,
     effectiveReturnStage, chooseReturnSelfForecast, retryReturnForecastSync, loadBoard, leaveFailedGroup,
     card, step, ownEntryIdSet, visiblePeople, coinOn, board, done, dotOf, boardSkills, rows, line, draft,
@@ -112,10 +118,14 @@ export function dailyCard(daily: Daily) {
 
   const tint = tintFor(card.topic);
   // Someone who came from an ad, or for one question a friend sent, has not seen the first screen.
-  const { friendPick, friendGame, kept } = daily;
+  const { friendPick, friendGame, pickedInAd } = daily;
+  // What a friend's link asked them. An answer given in an ad came from no friend.
+  const kept = daily.kept.filter((answer) => !(pickedInAd && answer.index === 0));
   const opensOnCard = adGame || friendGame;
   const adFirstCard = game.index === 0 && opensOnCard;
   const askedPick = game.index === 0 ? friendPick : null;
+  // They tapped a side of the ad, so this page opens on the result.
+  const adAnswered = adFirstCard && adGame && pickedInAd;
   // Four versions of an ad visitor's card 1 run at the same time (`lib/guess/versions.ts`).
   const inCardOneTests = adFirstCard && adGame && askedPick === null && answersInOneTap;
   const look = inCardOneTests && hasTwoAnswers(card) ? cardOneVersion(pack.id) : "a";
@@ -135,7 +145,7 @@ export function dailyCard(daily: Daily) {
     <div>
       {!answered && look === "a" && (
         <div
-          className={`mb-2 flex flex-wrap items-center gap-1.5${adFirstCard ? " [@media(max-height:599px)]:hidden" : ""}`}
+          className={`mb-2 flex flex-wrap items-center gap-1.5${adFirstCard || adScoreBarUp ? " [@media(max-height:599px)]:hidden" : ""}`}
           data-testid="card-head-row"
         >
           <span className="shrink-0 whitespace-nowrap rounded-full bg-text-primary px-2.5 py-1 text-xs font-black uppercase tracking-wide text-white">
@@ -179,6 +189,35 @@ export function dailyCard(daily: Daily) {
           : "You're up against Pure Luck, which picks at random. Beat it."}
       </span>
     </p>
+  );
+
+  // The board and its marks, over a card that has been answered.
+  const aboveReveal = (
+    <>
+      <GameBoardWithGraphs
+        rows={rows}
+        pack={pack}
+        people={visiblePeople}
+        board={board}
+        done={done}
+        canToggle={game.index > 0}
+        open={boardGraphsOpen}
+        onToggle={() => setBoardGraphsOpen((open) => !open)}
+        ownEntryIdSet={ownEntryIdSet}
+        boardSkills={boardSkills}
+      />
+      <CardProgressMarks
+        pack={pack}
+        guesses={game.here[0]?.guesses ?? []}
+        currentIndex={game.index}
+        currentPlayed={true}
+        stepLabel={`${game.index + 1} of ${total}`}
+      />
+      {/* An ad visitor's one tap skips past the line under card 1, so Pure Luck is explained beside its first score. */}
+      {adFirstCard && coinOn && askedPick === null && (
+        <div className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3">{pureLuckIntro}</div>
+      )}
+    </>
   );
 
   if (game.phase === "play") {
@@ -284,7 +323,10 @@ export function dailyCard(daily: Daily) {
           {askedPick !== null ? (
             <FriendAsk card={card} pick={askedPick} />
           ) : answersFirst ? (
-            <AdVisitorIdentity scoreAfter={adScoreAfterFive ? pack.perRound : null} clover={cloverOnCard} />
+            <AdVisitorIdentity gameDay={adGame ? pack.id : null} scoreAfter={adScoreAfterFive ? pack.perRound : null} clover={cloverOnCard} />
+          ) : adScoreBarUp ? (
+            // The score in place of the board and the marks, which say the same thing in more room.
+            <FiveCardScoreBar daily={daily} />
           ) : (
             aroundCard
           )}
@@ -298,9 +340,9 @@ export function dailyCard(daily: Daily) {
             )}
             {cardHead(false)}
             {splitScreen && hasTwoAnswers(card) ? (
-              <CardOneSplit card={card} onAnswer={answerInOneTap} clover={cloverOnCard} short={shortWords} />
+              <CardOneSplit card={card} onAnswer={answerInOneTap} clover={cloverOnCard} short={shortWords} nudged={nudged} />
             ) : (
-              <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} big={look === "b"} short={shortWords} />
+              <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} big={look === "b"} short={shortWords} nudged={nudged} />
             )}
           </section>
           {splitScreen ? null : answersInOneTap ? (
@@ -369,7 +411,7 @@ export function dailyCard(daily: Daily) {
     const onToToday = askedPick !== null && !isToday;
     const lastOfGame = game.index + 1 >= total;
     const lastOfRound = (game.index + 1) % pack.perRound === 0;
-    const nextWord = lastOfGame ? `See ${dayPossessive} result` : adFiveCards ? "See your score" : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
+    const nextWord = lastOfGame ? `See ${dayPossessive} result` : adFiveCards ? (adScoreInBar ? "Next card" : "See your score") : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
     const answered = visiblePeople.filter((p) => p.guesses[game.index] !== null);
     const note = isTap(card)
       ? tapNote(
@@ -410,7 +452,8 @@ export function dailyCard(daily: Daily) {
     const sendSurprise = surprised && (!adGame || surpriseSendVersion(pack.id) === "b");
     // The day's lead question is the one worth sending by itself. A friend who was sent it gets this
     // beside how they compared, above the button for the next card, and can pass it on (#15273).
-    const sendCardOne = game.index === 0 && canSendCard && !sendSurprise && (
+    // Not someone from an ad: none of them ever sent it, so they get the next card alone.
+    const sendCardOne = game.index === 0 && canSendCard && !sendSurprise && (!adGame || askedPick !== null) && (
       <AskAFriend
         label={askedPick === null ? undefined : "Ask another friend"}
         text={questionShareText(card, selfGuess)}
@@ -418,6 +461,9 @@ export function dailyCard(daily: Daily) {
         onSent={cardSent}
       />
     );
+    // Someone who opened on a card usually has the privacy notice up for the whole game. On a short
+    // phone their answer goes above the scores and marks, so its percentage and the button both fit.
+    const answerFirst = opensOnCard ? " [@media(max-width:767px)_and_(max-height:700px)]:order-first" : "";
     const nextButton = (
       <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => next(0)} data-testid="next-button">
         {nextWord}
@@ -425,7 +471,7 @@ export function dailyCard(daily: Daily) {
     );
     return (
       <div className="px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4">
-        <div className="mx-auto max-w-md space-y-2">
+        <div className={`mx-auto max-w-md ${answerFirst ? "flex flex-col gap-2" : "space-y-2"}`}>
           {boardError && (
             <BoardErrorBanner
               error={boardError}
@@ -436,36 +482,25 @@ export function dailyCard(daily: Daily) {
               onLeaveGroup={leaveFailedGroup}
             />
           )}
-          <GameBoardWithGraphs
-            rows={rows}
-            pack={pack}
-            people={visiblePeople}
-            board={board}
-            done={done}
-            canToggle={game.index > 0}
-            open={boardGraphsOpen}
-            onToggle={() => setBoardGraphsOpen((open) => !open)}
-            ownEntryIdSet={ownEntryIdSet}
-            boardSkills={boardSkills}
-          />
-          <CardProgressMarks
-            pack={pack}
-            guesses={game.here[0]?.guesses ?? []}
-            currentIndex={game.index}
-            currentPlayed={true}
-            stepLabel={`${game.index + 1} of ${total}`}
-          />
-          {/* An ad visitor's one tap skips past the line under card 1, so Pure Luck is explained beside its first score. */}
-          {adFirstCard && coinOn && askedPick === null && (
-            <div className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3">{pureLuckIntro}</div>
+          {adAnswered ? (
+            <AdVisitorIdentity gameDay={pack.id} scoreAfter={adScoreAfterFive ? pack.perRound : null} answered={1} />
+          ) : (
+            aboveReveal
           )}
-          <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
+          <section className={`${PANEL} space-y-3${answerFirst}${adAnswered ? " [@media(max-width:767px)_and_(max-height:700px)]:space-y-2" : ""}`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
             {keptHere && (
               <p className="text-sm font-semibold text-text-primary" data-testid="kept-answer-note">
                 You already answered this one, from your friend&apos;s link.
               </p>
             )}
-            <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} label={selfVerdictMissLabel} />
+            {/* Nothing was tapped here, so on a short phone the words must be up top too. */}
+            <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} label={adAnswered ? note : selfVerdictMissLabel} />
+            {adAnswered && selfGuess !== null && (
+              <PickedInAd
+                side={guessLabel(card, selfGuess)}
+                next={adScoreAfterFive ? `${pack.perRound - 1} more guesses, then your score.` : null}
+              />
+            )}
             {askedPick !== null && selfGuess !== null && (
               <div className="space-y-2" data-testid="friend-pass-on">
                 <p className="text-center text-base font-black text-text-primary" data-testid="friend-compare">
@@ -475,9 +510,9 @@ export function dailyCard(daily: Daily) {
                 <FirstMomentShield>{sendCardOne}</FirstMomentShield>
               </div>
             )}
-            {cardHead(true)}
-            <CardReveal card={card} slots={slots} />
-            {note && askedPick === null && (
+            {adAnswered ? <div className="[@media(max-width:767px)_and_(max-height:700px)]:hidden">{cardHead(true)}</div> : cardHead(true)}
+            <CardReveal card={card} slots={slots} tight={adAnswered} />
+            {note && askedPick === null && !adAnswered && (
               <p className="text-center text-base font-black text-text-primary" data-testid="tap-note">
                 {sendSurprise ? `${note} Would a friend get it?` : note}
               </p>
@@ -500,14 +535,14 @@ export function dailyCard(daily: Daily) {
             )}
             {surprised && adGame && <CountSurprise round={pack.id} />}
             {sendSurprise ? (
-              <SurpriseSendRow
+              <SendRow
                 next={nextButton}
                 text={questionShareText(card, selfGuess)}
                 url={questionShareUrl(pack, selfGuess, adGame ? CARD_SURPRISE_TAG : ONE_QUESTION_PASSED_ON_TAG, game.index)}
                 onSent={cardSent}
               />
             ) : (
-              <div className={GAME_STICKY_CTA_CLASS} data-testid="next-button-sticky">
+              <PinnedNext testId="next-button-sticky">
                 {onToToday ? (
                   <a className={`${PRIMARY} flex items-center justify-center shadow-lg`} href={todaysGameAfterQuestion()} data-testid="todays-game-link">
                     Play today&apos;s game
@@ -515,8 +550,9 @@ export function dailyCard(daily: Daily) {
                 ) : (
                   nextButton
                 )}
-              </div>
+              </PinnedNext>
             )}
+            {adAnswered && <QuestionAfterResult prompt={card.prompt} context={context} />}
             {askedPick === null && sendCardOne}
             <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
             {!isLegacyPack && browserSaved && game.index === 0 && (
@@ -568,6 +604,8 @@ export function dailyCard(daily: Daily) {
               }}
             />
           </section>
+          {/* The ad's visitor lands here, so the result comes first and the board goes under it. */}
+          {adAnswered && aboveReveal}
           {/* For a friend their own comparison comes first, so Pure Luck is explained under the card. */}
           {askedPick !== null && coinOn && (
             <div className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3">{pureLuckIntro}</div>

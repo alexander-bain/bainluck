@@ -6,6 +6,7 @@ import DailyFunnelUtmCard, {
 } from "@/components/admin/DailyFunnelUtmCard";
 import {
   captureDailyFunnelAttribution,
+  dailyFunnelStepCounted,
   detectDeviceClass,
   parseDailyFunnelUtmFromSearch,
   recordDailyFunnelStep,
@@ -1137,6 +1138,10 @@ describe("board_posted restoration guard (#16804)", () => {
     expect(useDailySource).toMatch(
       /else if \(game\.index === 1 && !isLegacyPack && isToday\) \{\s+recordDailyFunnelStep\("card_2", \{ roundKey: pack\.id \}\);/,
     );
+    expect(useDailySource).toMatch(
+      /else if \(game\.index === 5 && !isLegacyPack && isToday\) \{\s+recordDailyFunnelStep\("card_6", \{ roundKey: pack\.id \}\);\s+if \(dailyFunnelStepCounted\("five_card_result", pack\.id\)\) \{\s+recordDailyFunnelStep\("five_card_continue", \{ roundKey: pack\.id \}\);\s+\}/,
+    );
+    expect(useDailySource).not.toContain("recordCardSixForVersions");
     const shareCalls = resultsSource.match(/recordDailyFunnelStep\("share"/g) ?? [];
     expect(shareCalls).toHaveLength(2);
     expect(resultsSource).not.toContain('recordDailyFunnelStep("board_posted"');
@@ -1144,5 +1149,308 @@ describe("board_posted restoration guard (#16804)", () => {
     expect(cardSource).not.toMatch(/\bdark:/);
     expect(cardSource).not.toMatch(/\bbg-slate-/);
     expect(cardSource).not.toMatch(/#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b/);
+  });
+
+  test("five_card_continue and card_6 emit once per round, and raw tables distinguish untracked (n/a) from measured 0", async () => {
+    resetDailyFunnelAttributionForTests();
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    globalThis.fetch = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return { ok: true, status: 202, json: async () => ({ accepted: true }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+
+    expect(recordDailyFunnelStep("card_6", { roundKey: "2024-12-11", search: "?utm_source=meta&utm_medium=paid_social&utm_campaign=c1", viewportWidth: 390 })).toBe(true);
+    expect(recordDailyFunnelStep("card_6", { roundKey: "2024-12-11" })).toBe(false);
+    expect(recordDailyFunnelStep("five_card_continue", { roundKey: "2024-12-11" })).toBe(true);
+    expect(recordDailyFunnelStep("five_card_continue", { roundKey: "2024-12-11" })).toBe(false);
+
+    expect(calls).toHaveLength(2);
+    for (const c of calls) {
+      expect(c.init?.credentials).toBe("omit");
+      expect(c.init?.keepalive).toBe(true);
+    }
+    expect(JSON.parse(String(calls[0].init?.body)).step).toBe("card_6");
+    expect(JSON.parse(String(calls[1].init?.body)).step).toBe("five_card_continue");
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          <DailyFunnelUtmCard
+            data={{
+              ...SAMPLE_DATA,
+              summary_totals: {
+                ...SAMPLE_DATA.summary_totals,
+                five_card_continue: 0,
+                card_6: 4,
+                results_card_share: null,
+              },
+              tracked_steps: ["landing", "card_1_tap", "card_1", "card_2", "card_5", "five_card_continue", "card_6", "card_10", "card_15_finish", "board_posted", "share"],
+              rows: [
+                {
+                  ...SAMPLE_DATA.rows[0],
+                  counts: {
+                    ...SAMPLE_DATA.rows[0].counts,
+                    five_card_continue: 0,
+                    card_6: 4,
+                    results_card_share: null,
+                  },
+                  tracked_steps: ["landing", "card_1_tap", "card_1", "card_2", "card_5", "five_card_continue", "card_6", "card_10", "card_15_finish", "board_posted", "share"],
+                },
+              ],
+              by_day: [
+                {
+                  day_pt: "2024-12-11",
+                  counts: {
+                    landing: 10,
+                    card_1: 8,
+                    card_5: 5,
+                    five_card_continue: 0,
+                    card_6: 4,
+                    card_10: 2,
+                    card_15_finish: 2,
+                    board_posted: 1,
+                    share: 1,
+                    results_card_share: null,
+                  },
+                  tracked_steps: ["landing", "card_1", "card_5", "five_card_continue", "card_6", "card_10", "card_15_finish", "board_posted", "share"],
+                  capped: false,
+                },
+                {
+                  day_pt: "2024-12-10",
+                  counts: {
+                    landing: 10,
+                    card_1: 8,
+                    card_5: 5,
+                    five_card_continue: 0,
+                    card_6: 0,
+                    card_10: 2,
+                    card_15_finish: 2,
+                    board_posted: 1,
+                    share: 1,
+                    results_card_share: null,
+                  },
+                  // Legacy pre-upgrade day: omits five_card_continue & card_6 from tracked_steps.
+                  tracked_steps: ["landing", "card_1", "card_5", "card_10", "card_15_finish", "board_posted", "share"],
+                  capped: false,
+                },
+              ],
+              checkpoint_bridge: {
+                stage_1_five_card: {
+                  five_card_completion_rate: 52.7,
+                  round_2_continuation_from_five_card_result: 0.0,
+                  round_2_continuation_from_card_5: 50.0,
+                  round_2_survival_rate: null,
+                  five_card_share_rate: 22.2,
+                  measured_days: 1,
+                },
+                stage_2_fifteen_card: {
+                  full_finish_from_card_5: 20.7,
+                  full_finish_from_card_6: 50.0,
+                  results_total_share_rate: null,
+                  measured_days: 1,
+                },
+              },
+            }}
+            loading={false}
+            error={undefined}
+            days={7}
+            onDaysChange={jest.fn()}
+            utmSource=""
+            onUtmSourceChange={jest.fn()}
+            utmCampaign=""
+            onUtmCampaignChange={jest.fn()}
+            deviceClass=""
+            onDeviceClassChange={jest.fn()}
+          />,
+        );
+      });
+      const bridge = host.querySelector('[data-testid="daily-funnel-checkpoint-bridge"]');
+      expect(bridge).not.toBeNull();
+      expect(bridge?.textContent).toContain("5-Card Continue / 5-Card Result");
+      expect(bridge?.textContent).toContain("0.0%");
+      expect(bridge?.textContent).toContain("n/a");
+      expect(bridge?.textContent).not.toMatch(/—|–/);
+
+      // Summary strip: tracked measured 0 renders "0", unwired results_card_share renders "n/a".
+      expect(host.querySelector('[data-testid="daily-funnel-step-five_card_continue"]')?.textContent).toContain("0");
+      expect(host.querySelector('[data-testid="daily-funnel-step-five_card_continue"]')?.textContent).not.toContain("n/a");
+      expect(host.querySelector('[data-testid="daily-funnel-step-results_card_share"]')?.textContent).toContain("n/a");
+
+      // By-Pacific-Day raw table: tracked day shows "0" for measured five_card_continue, legacy day shows "n/a".
+      const tables = host.querySelectorAll("table");
+      const byDayRows = Array.from(tables[tables.length - 1].querySelectorAll("tbody tr"));
+      expect(byDayRows[0].textContent).toContain("2024-12-11");
+      expect(byDayRows[0].textContent).toContain("n/a");
+      expect(byDayRows[1].textContent).toContain("2024-12-10");
+      // Legacy day omits five_card_continue & card_6 -> both cells show "n/a" (more n/a cells than tracked day).
+      const trackedNa = (byDayRows[0].textContent?.match(/n\/a/g) ?? []).length;
+      const legacyNa = (byDayRows[1].textContent?.match(/n\/a/g) ?? []).length;
+      expect(legacyNa).toBeGreaterThan(trackedNa);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
+  });
+
+  test("Checker #8230601431: missing day with tracked_steps=[] shows n/a (not 0), measured stop shows 0, and dailyFunnelStepCounted ties five_card_result to its ad", async () => {
+    resetDailyFunnelAttributionForTests();
+    globalThis.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 202,
+      json: async () => ({ accepted: true }),
+    }) as unknown as Response) as typeof fetch;
+
+    // Ad A earns five_card_result -> counted under Ad A, NOT under Ad B in same tab.
+    recordDailyFunnelStep("five_card_result", {
+      roundKey: "2024-12-11",
+      search: "?utm_source=meta&utm_medium=paid_social&utm_campaign=c1&utm_content=ad_a",
+      viewportWidth: 390,
+    });
+    expect(dailyFunnelStepCounted("five_card_result", "2024-12-11")).toBe(true);
+
+    // Switching the same tab to paid link B updates attribution -> Ad B has NOT earned five_card_result.
+    captureDailyFunnelAttribution(
+      "?utm_source=meta&utm_medium=paid_social&utm_campaign=c1&utm_content=ad_b",
+      390,
+    );
+    expect(dailyFunnelStepCounted("five_card_result", "2024-12-11")).toBe(false);
+
+    // Full reload clears in-memory state too -> Ad B has NOT earned five_card_result.
+    resetDailyFunnelAttributionForTests();
+    captureDailyFunnelAttribution(
+      "?utm_source=meta&utm_medium=paid_social&utm_campaign=c1&utm_content=ad_b",
+      390,
+    );
+    expect(dailyFunnelStepCounted("five_card_result", "2024-12-11")).toBe(false);
+
+    // Render 2-day report: Day 1 measured stop (card_6=0, five_card_continue=0), Day 2 missing (tracked_steps: []).
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          <DailyFunnelUtmCard
+            data={{
+              ...SAMPLE_DATA,
+              window_days: 2,
+              start_day: "2024-12-10",
+              end_day: "2024-12-11",
+              summary_totals: {
+                landing: 1,
+                card_1_tap: 1,
+                card_1: 1,
+                card_2: 1,
+                card_5: 1,
+                five_card_result: 1,
+                five_card_continue: 0,
+                card_6: 0,
+                card_10: 0,
+                card_15_finish: 0,
+                board_posted: 0,
+                share: 0,
+                results_card_share: null,
+              },
+              tracked_steps: [
+                "landing", "card_1_tap", "card_1", "card_2", "card_5",
+                "five_card_result", "five_card_continue", "card_6", "card_10",
+                "card_15_finish", "board_posted", "share",
+              ],
+              rows: [],
+              by_day: [
+                {
+                  day_pt: "2024-12-11",
+                  counts: {
+                    landing: 1,
+                    card_1_tap: 1,
+                    card_1: 1,
+                    card_2: 1,
+                    card_5: 1,
+                    five_card_result: 1,
+                    five_card_continue: 0,
+                    card_6: 0,
+                    card_10: 0,
+                    card_15_finish: 0,
+                    board_posted: 0,
+                    share: 0,
+                    results_card_share: null,
+                  },
+                  tracked_steps: [
+                    "landing", "card_1_tap", "card_1", "card_2", "card_5",
+                    "five_card_result", "five_card_continue", "card_6", "card_10",
+                    "card_15_finish", "board_posted", "share",
+                  ],
+                  capped: false,
+                },
+                {
+                  day_pt: "2024-12-10",
+                  counts: {
+                    landing: 0,
+                    card_1_tap: 0,
+                    card_1: 0,
+                    card_2: 0,
+                    card_5: 0,
+                    five_card_result: 0,
+                    five_card_continue: 0,
+                    card_6: 0,
+                    card_10: 0,
+                    card_15_finish: 0,
+                    board_posted: 0,
+                    share: 0,
+                    results_card_share: null,
+                  },
+                  tracked_steps: [],
+                  capped: false,
+                },
+              ],
+            }}
+            loading={false}
+            error={undefined}
+            days={2}
+            onDaysChange={jest.fn()}
+            utmSource=""
+            onUtmSourceChange={jest.fn()}
+            utmCampaign=""
+            onUtmCampaignChange={jest.fn()}
+            deviceClass=""
+            onDeviceClassChange={jest.fn()}
+          />,
+        );
+      });
+
+      const tables = host.querySelectorAll("table");
+      const byDayTable = tables[tables.length - 1];
+      const headers = Array.from(byDayTable.querySelectorAll("thead th")).map((th) => th.textContent?.trim());
+      const c6Idx = headers.indexOf("C6");
+      const contIdx = headers.indexOf("5C cont.");
+      const resShareIdx = headers.indexOf("Card sh.");
+      expect(c6Idx).toBeGreaterThan(0);
+      expect(contIdx).toBeGreaterThan(0);
+      expect(resShareIdx).toBeGreaterThan(0);
+
+      const rows = Array.from(byDayTable.querySelectorAll("tbody tr"));
+      const measuredCells = Array.from(rows[0].querySelectorAll("td")).map((td) => td.textContent?.trim());
+      const missingCells = Array.from(rows[1].querySelectorAll("td")).map((td) => td.textContent?.trim());
+
+      // Measured stop day shows genuine "0" for C6 and 5C cont., and "n/a" for unwired Card sh.
+      expect(measuredCells[c6Idx]).toBe("0");
+      expect(measuredCells[contIdx]).toBe("0");
+      expect(measuredCells[resShareIdx]).toBe("n/a");
+
+      // Missing day (tracked_steps: []) shows "n/a" for C6, 5C cont., and Card sh.
+      expect(missingCells[c6Idx]).toBe("n/a");
+      expect(missingCells[contIdx]).toBe("n/a");
+      expect(missingCells[resShareIdx]).toBe("n/a");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
   });
 });

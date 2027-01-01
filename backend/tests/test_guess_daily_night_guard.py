@@ -180,14 +180,36 @@ async def test_run_precheck_tomorrow_targets_tomorrow_pt(monkeypatch, now, targe
 
 
 def test_precheck_tomorrow_celery_beat_and_verdict_wiring():
-    from app.tasks import celery_app
+    from app.tasks import SCOUT_NIGHTLY_QUEUE, celery_app
 
     assert "precheck_tomorrow_guess_daily" in ENFORCED_TASKS
     entry = celery_app.conf.beat_schedule["precheck-tomorrow-guess-daily"]
     assert entry["task"] == "app.tasks.precheck_tomorrow_guess_daily"
-    assert entry["options"]["queue"] == "background"
+    # On `background` both runs came hours late, after the day had started (#15273).
+    assert entry["options"]["queue"] == SCOUT_NIGHTLY_QUEUE
+    assert celery_app.conf.task_routes[entry["task"]] == {"queue": SCOUT_NIGHTLY_QUEUE}
     assert entry["schedule"].hour == {3, 5}
     assert entry["schedule"].minute == {25}
+
+
+def test_precheck_never_overlaps_the_other_jobs_on_its_lane():
+    from app.tasks import SCOUT_NIGHTLY_QUEUE, celery_app
+
+    lane = [
+        entry
+        for entry in celery_app.conf.beat_schedule.values()
+        if entry.get("options", {}).get("queue") == SCOUT_NIGHTLY_QUEUE
+    ]
+    assert len(lane) == 3
+
+    slots = sorted(
+        (hour * 60 + minute, celery_app.tasks[entry["task"]].time_limit / 60)
+        for entry in lane
+        for hour in entry["schedule"].hour
+        for minute in entry["schedule"].minute
+    )
+    for (start, longest), (following, _) in zip(slots, slots[1:]):
+        assert start + longest <= following
 
 
 @pytest.mark.asyncio

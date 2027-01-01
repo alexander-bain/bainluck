@@ -12,11 +12,6 @@ import type { GamePack, PackCard } from "./types";
 
 /** Goes on the link, so friends who arrive from it are counted on a row of their own. */
 export const ONE_QUESTION_TAG = "one_question";
-/**
- * One of the five from an ad visitor's score screen, the most surprising unless they pick another.
- * While that screen offered only card 1 its links said `five_card_question`.
- */
-export const FIVE_CARD_SURPRISE_TAG = "five_card_surprise";
 /** One of the first five from an ad visitor, sent from the answer that had just surprised them. */
 export const CARD_SURPRISE_TAG = "card_surprise";
 /** The same, for a friend who opened an earlier day's question and went on to today's game. */
@@ -27,6 +22,9 @@ export const ONE_QUESTION_BACK_TAG = "one_question_back";
 
 /** The same, for someone sent the question by a friend who had been sent it too. */
 export const ONE_QUESTION_PASSED_ON_TAG = "one_question_passed_on";
+
+/** The same, for someone sent a single highlight card from the 15-card results screen. */
+export const RESULTS_HIGHLIGHT_TAG = "results_highlight";
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -87,18 +85,18 @@ export function todaysGameAfterQuestion(): string {
   return `${pathname}${search}`;
 }
 
-/** `ask` as a link carries it: one small whole number, or null for anything else. */
+/** `ask` as a link carries it: a whole number 0 to 100 (no leading zero), or null for anything else. */
 export function readAsk(raw: string | null | undefined): number | null {
-  return typeof raw === "string" && /^\d$/.test(raw) ? Number(raw) : null;
+  return typeof raw === "string" && /^(?:100|[1-9]?\d)$/.test(raw) ? Number(raw) : null;
 }
 
-/** `card` as a link carries it: 1 to 5. A link without one sends card 1. Null for anything else. */
+/** `card` as a link carries it: 1 to 15. A link without one sends card 1. Null for anything else. */
 export function readCardNumber(raw: string | null | undefined): number | null {
   if (raw === null || raw === undefined || raw === "") return 1;
-  return /^[1-5]$/.test(raw) ? Number(raw) : null;
+  return /^(?:[1-9]|1[0-5])$/.test(raw) ? Number(raw) : null;
 }
 
-/** One card of a day's fifteen, by its place from 0, and the answer tapped on it. */
+/** One card of a day's fifteen, by its place from 0, and the answer tapped or dialed on it. */
 export interface FriendQuestion {
   index: number;
   pick: number;
@@ -114,7 +112,9 @@ export function friendQuestionFrom(params: URLSearchParams, pack: GamePack): Fri
   if (number === null) return null;
   const card = pack.cards?.[number - 1];
   const pick = readAsk(params.get("ask"));
-  return card && isTap(card) && isValidGuess(card, pick) ? { index: number - 1, pick } : null;
+  return card && (isTap(card) || card.kind === "chance") && isValidGuess(card, pick)
+    ? { index: number - 1, pick }
+    : null;
 }
 
 /** The link's own tags, moved to the row for friends who had already answered. */
@@ -125,7 +125,18 @@ export function alreadyAnsweredSearch(search: string): string {
 }
 
 /** How the two answers compare, once the friend has given theirs. */
-export function comparePicks(mine: number, theirs: number, right: number): string {
+export function comparePicks(
+  mine: number,
+  theirs: number,
+  right: number,
+  card?: PackCard,
+): string {
+  if (card && !isTap(card)) {
+    const myMiss = Math.abs(mine - right);
+    const theirMiss = Math.abs(theirs - right);
+    if (myMiss === theirMiss) return "You and your friend were tied.";
+    return myMiss < theirMiss ? "You were closer." : "Your friend was closer.";
+  }
   if (mine === theirs) return mine === right ? "You and your friend both got it." : "You and your friend both missed it.";
   if (mine === right) return "You got it. Your friend didn't.";
   if (theirs === right) return "Your friend got this one.";

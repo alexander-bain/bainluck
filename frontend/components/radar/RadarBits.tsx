@@ -46,7 +46,7 @@ export function Takeaway({ takeaway }: { takeaway: RadarTakeaway }) {
                     />
                   )}
                 </span>
-                <span className="w-[5.5rem] shrink-0 text-right">
+                <span className="w-24 shrink-0 whitespace-nowrap text-right">
                   <span className="text-lg font-black tabular-nums">{bar.percent === null ? "?" : `${bar.percent}%`}</span>
                   {bar.percent !== null && ` ${bar.word}`}
                 </span>
