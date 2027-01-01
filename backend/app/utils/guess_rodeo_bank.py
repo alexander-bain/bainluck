@@ -41,6 +41,7 @@ from app.models.models import (
     User,
 )
 from app.services.llm_request import complete_chat_detailed
+from app.utils.behavioral_taste_signals import BehavioralTasteProfile
 from app.utils.daily_label_set import is_placeholder_card_text
 from app.utils.derived_cu_review import rodeo_draft_id
 from app.utils.label_batch_mixing import fold_great_answer
@@ -52,7 +53,13 @@ from app.utils.futures_price_screen import (
     withheld_price_outcome_ids_for_markets,
 )
 from app.utils.graded_card import rendered_percent as graded_rendered_percent
-from app.utils.guess_daily import MAX_OUTCOME_AGE, PT_TZ, SCHEDULE_PATH, _is_draft_edition
+from app.utils.guess_daily import (
+    MAX_OUTCOME_AGE,
+    PT_TZ,
+    SCHEDULE_PATH,
+    _is_draft_edition,
+    card_taste_rank_key,
+)
 from app.utils.guess_daily_writer import _extract_response_text
 from app.utils.guess_rodeo_card_kinds import (
     CardEligibilityError,
@@ -88,6 +95,7 @@ from app.utils.guess_sheet_v3_rules import rodeo_writer_sheet_v3_faults
 from app.utils.guess_story_clusters import story_cluster
 from app.utils.ladder_monotonicity import cumulative_outcome_ladder
 from app.utils.league_classification import is_not_promoted_league
+from app.utils.live_taste_model import is_live_taste_scoring_enabled
 from app.utils.market_team_sport import market_event_slug, market_league_sport_key
 from app.utils.owner_card_ratings import (
     OWNER_CARD_RATINGS_PATH,
@@ -1569,7 +1577,6 @@ async def scan_rodeo_open_markets(
 ) -> list[FuturesMarket]:
     """Scan open non-crypto markets in Rodeo's exact volume/tier order, plus Great-flagged fun markets."""
     from app.utils.fun_flag import load_fun_flagged_market_ids
-    from app.utils.live_taste_model import is_live_taste_scoring_enabled
 
     markets = list(
         (
@@ -3272,6 +3279,44 @@ async def sync_derived_rodeo_cards_for_markets(
     return synced
 
 
+def _rank_rodeo_cards(
+    cards: list[dict[str, Any]],
+    *,
+    limit: int,
+    behavioral_profiles: Mapping[str, BehavioralTasteProfile] | None = None,
+) -> list[dict[str, Any]]:
+    """Rank eligible prompts before truncation, retaining volume/ID order on ties."""
+
+    def rank(card: dict[str, Any]) -> tuple[int, float, float, float]:
+        profile = None
+        if behavioral_profiles is not None:
+            key = rodeo_card_item_key(card["card_id"], card["version"])
+            profile = behavioral_profiles.get(key)
+        return card_taste_rank_key(
+            {**card, "kind": "chance", "context": card["sub"]}, profile
+        )
+
+    ranked = sorted(cards, key=rank)
+    if len(ranked) <= limit or limit < RODEO_MIN_LIVE_CARDS:
+        return ranked[:limit]
+
+    # An oversubscribed deck must keep enough of each topic to remain ready.
+    counts = Counter(card["topic"] for card in ranked)
+    reserved = {t: min(n, RODEO_MIN_PER_TOPIC) for t, n in counts.items()}
+    free = limit - sum(reserved.values())
+    deck = []
+    for card in ranked:
+        topic = card["topic"]
+        if reserved[topic]:
+            reserved[topic] -= 1
+        elif free > 0:
+            free -= 1
+        else:
+            continue
+        deck.append(card)
+    return deck
+
+
 async def load_served_rodeo_cards(
     db: AsyncSession,
     *,
@@ -3282,8 +3327,12 @@ async def load_served_rodeo_cards(
     include_waiting_reasons: bool = False,
     entity_metadata_by_outcome_id: Optional[Mapping[int, Mapping[str, Any]]] = None,
     showdown_recent_ids: Optional[set[int]] = None,
+    behavioral_profiles: Mapping[str, BehavioralTasteProfile] | None = None,
 ) -> dict[str, Any]:
-    """Load active Rodeo cards paired with market-route whole percents and live status."""
+    """Load active Rodeo cards paired with market-route whole percents and live status.
+
+    Optional aggregate profiles use the versioned ``rodeo_card_item_key`` of each card.
+    """
     now = _as_utc(now_utc) or datetime.now(timezone.utc)
     enabled = os.getenv("RODEO_DERIVED_CU_LIVE_ENABLED", "").strip().lower() in {"1", "true"}
     released_ids = OWNER_RELEASED_DERIVED_IDS if enabled else frozenset()
@@ -3545,15 +3594,24 @@ async def load_served_rodeo_cards(
                 entry = floor_grade_entries.get(int(cid))
                 if entry is not None and entry[0] in ("dull", "fix") and cid not in acted_ids:
                     waiting_behind_floor[int(cid)] = entry[0]
-    cards: list[dict[str, Any]] = []
+    cards = [
+        payload for cid, _, payload in candidate_entries if cid not in floor_blocked_ids
+    ]
+    limit = max(1, limit)
+    # Showdown and the review inbox have independent ordering policies.
+    if (
+        is_live_taste_scoring_enabled()
+        and showdown_recent_ids is None
+        and not (include_all or include_grade_retired or include_waiting_reasons)
+    ):
+        cards = _rank_rodeo_cards(
+            cards, limit=limit, behavioral_profiles=behavioral_profiles
+        )
+    else:
+        cards = cards[:limit]
     by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
-    for cid, topic, payload in candidate_entries:
-        if cid in floor_blocked_ids:
-            continue
-        cards.append(payload)
-        by_topic[topic] += 1
-        if len(cards) >= limit:
-            break
+    for card in cards:
+        by_topic[card["topic"]] += 1
 
     if not cards:
         raise RodeoBankUnavailableError("no_live_rodeo_cards")

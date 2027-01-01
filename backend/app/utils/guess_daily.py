@@ -22,6 +22,7 @@ import statistics
 import unicodedata
 from collections import Counter
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import lru_cache
@@ -43,6 +44,7 @@ from app.models.models import (
     GuessUserAnswer,
     GuessUserGame,
 )
+from app.utils.behavioral_taste_signals import BehavioralTasteProfile, rank_taste_adjustment
 from app.utils.graded_card import rendered_percent as site_rendered_percent
 from app.utils.guess_daily_templates import (
     required_template_families,
@@ -61,6 +63,8 @@ from app.utils.guess_day_rules import (
 from app.utils.guess_sheet_v3_pairings import validate_daily_versus_reveal
 from app.utils.guess_story_clusters import story_clusters
 from app.utils.live_taste_model import (
+    _template_text_parts,
+    extract_standalone_features,
     is_live_taste_scoring_enabled,
     score_daily_card_taste,
 )
@@ -2171,28 +2175,61 @@ def _deterministic_rank(day_str: str, fp: str) -> str:
     return hashlib.sha256(f"{day_str}:{fp}".encode("utf-8")).hexdigest()
 
 
-def _daily_taste_bucket(tmpl: Mapping[str, Any]) -> int:
-    """Bucket templates into three natural taste tiers for Daily bank rotation.
+_TasteRank = tuple[int, float, float, float]
+_Profiles = Mapping[str, BehavioralTasteProfile]
 
-    Tier 0 (``>= 0.52``) preserves the broad-appeal pool (observed range
-    0.552..1.000), tier 1 (``0.35..0.52``) holds mild technical/craft cards,
-    and tier 2 (``< 0.35``) holds obscure stat/earnings-call mention props.
-    Placing discrete buckets ahead of ``_deterministic_rank`` keeps day-over-day
-    variety high and Easy <50/>50 balance intact while pushing obscure props
-    below broad-appeal storylines (without hard bans).
+
+def card_taste_rank_key(
+    template: Mapping[str, Any], profile: BehavioralTasteProfile | None = None
+) -> _TasteRank:
+    """Lower sorts first. Callers gate this pure Daily/Rodeo comparison.
+
+    Use the profile's shrunk interest estimate so wording complaints stay
+    craft feedback. The existing confidence and maximum adjustment still apply.
     """
+    taste = score_daily_card_taste(template)
+    if profile is not None:
+        taste += rank_taste_adjustment(replace(profile, taste_score=profile.interest_score))
+    tier = 0 if taste >= 0.52 else 1 if taste >= 0.35 else 2
+    prompt, labels = _template_text_parts(template)
+    probability = template.get("probability", template.get("top_prob"))
+    # Unpriced stock gets the model's neutral suspense. Only a side or
+    # chance answer is a percent, other kinds can carry a choice index.
+    if probability is None and template.get("kind") in ("side", "chance"):
+        answer = template.get("answer")
+        if isinstance(answer, (int, float)) and not isinstance(answer, bool):
+            probability = answer / 100
+    features = extract_standalone_features(
+        prompt,
+        str(template.get("topic") or template.get("category") or ""),
+        top_prob=probability,
+        outcome_labels=labels,
+    )
+    return tier, -taste, -features["familiarity"], -features["suspense"]
+
+
+def _daily_taste_bucket(tmpl: Mapping[str, Any]) -> int:
+    """Keep the original three-tier interface for callers inspecting the bank."""
+    return card_taste_rank_key(tmpl)[0] if is_live_taste_scoring_enabled() else 0
+
+
+def _bank_taste_ranks(
+    pool: Iterable[tuple[str, dict[str, Any]]], profiles: _Profiles | None
+) -> dict[str, _TasteRank]:
+    """Score once per fingerprint for the entire rotation, including spares."""
     if not is_live_taste_scoring_enabled():
-        return 0
-    taste = score_daily_card_taste(tmpl)
-    if taste >= 0.52:
-        return 0
-    if taste >= 0.35:
-        return 1
-    return 2
+        return {}
+    return {
+        fp: card_taste_rank_key(card, profiles.get(fp) if profiles is not None else None)
+        for fp, card in pool
+    }
 
 
 def _promote_best_easy_opener(
     chosen: list[tuple[str, dict[str, Any]]],
+    *,
+    behavioral_profiles: _Profiles | None = None,
+    taste_ranks: Mapping[str, _TasteRank] | None = None,
 ) -> list[tuple[str, dict[str, Any]]]:
     """Ensure Card #1 (slot 0) leads with the highest-taste ``side`` opener in Easy.
 
@@ -2203,8 +2240,9 @@ def _promote_best_easy_opener(
         return chosen
     if len(chosen) < 3 or str(chosen[0][1].get("kind") or "") != "side":
         return chosen
+    if taste_ranks is None:
+        taste_ranks = _bank_taste_ranks(chosen, behavioral_profiles)
     best_idx = 0
-    best_taste = score_daily_card_taste(chosen[0][1])
     for idx in range(1, len(chosen)):
         tmpl = chosen[idx][1]
         if str(tmpl.get("kind") or "") != "side":
@@ -2216,9 +2254,7 @@ def _promote_best_easy_opener(
             for a, b in zip(trial, trial[1:])
         ):
             continue
-        cand_taste = score_daily_card_taste(tmpl)
-        if cand_taste > best_taste + 0.02:
-            best_taste = cand_taste
+        if taste_ranks[chosen[idx][0]] < taste_ranks[chosen[best_idx][0]]:
             best_idx = idx
     if best_idx == 0:
         return chosen
@@ -2285,8 +2321,14 @@ def _pick_step_primaries(
     used_clusters: set[str] | None = None,
     recent_clusters: Collection[str] = (),
     later_clusters: Sequence[Sequence[frozenset[str]]] = (),
+    behavioral_profiles: _Profiles | None = None,
+    taste_ranks: Mapping[str, _TasteRank] | None = None,
 ) -> Optional[list[tuple[str, dict[str, Any]]]]:
     """Select 5 primaries for ``step_key``, preferring non-recent cards and balanced topics."""
+    if not is_live_taste_scoring_enabled():
+        taste_ranks = {}
+    elif taste_ranks is None:
+        taste_ranks = _bank_taste_ranks(pool, behavioral_profiles)
     if used_families is None:
         used_families = set()
     if used_clusters is None:
@@ -2347,7 +2389,7 @@ def _pick_step_primaries(
 
         min_topic_count = min(topic_counts.get(t, 0) for t in topics)
 
-        def _sort_key(item: tuple[str, dict[str, Any]]) -> tuple[int, int, int, int, str]:
+        def _sort_key(item: tuple[str, dict[str, Any]]) -> tuple[int, int, int, _TasteRank | None, str]:
             fp, tmpl = item
             recent_penalty = 1 if fp in recent_fps else 0
             topic = str(tmpl.get("topic") or "")
@@ -2359,7 +2401,7 @@ def _pick_step_primaries(
                 recent_penalty,
                 under_floor,
                 spread_penalty,
-                _daily_taste_bucket(tmpl),
+                taste_ranks.get(fp),
                 _deterministic_rank(day_str, fp),
             )
 
@@ -2437,7 +2479,7 @@ def _pick_step_primaries(
 
     if step_key == "easy":
         chosen = [item for _, item in sorted(zip(positions, chosen))]
-        chosen = _promote_best_easy_opener(chosen)
+        chosen = _promote_best_easy_opener(chosen, taste_ranks=taste_ranks)
     return chosen
 
 
@@ -2450,6 +2492,7 @@ def _fill_short_slots_from_bank(
     per_step_cap: int = 15,
     only_topics: set[str] | None = None,
     only_steps: Collection[str] = (),
+    behavioral_profiles: _Profiles | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Append deduplicated Call 116 bank spares so short steps fill only empty slots (#15843).
 
@@ -2492,12 +2535,13 @@ def _fill_short_slots_from_bank(
                 or (step_key in only_steps and tmpl.get("topic") in day_topics)
             )
         ]
+        taste_ranks = _bank_taste_ranks(pool, behavioral_profiles)
         pool.sort(
             key=lambda item: (
                 0 if item[1].get("topic") in day_topics else 1,
                 not story_clusters(item[1]).isdisjoint(recent_fps),
                 item[0] in recent_fps,
-                _daily_taste_bucket(item[1]),
+                taste_ranks.get(item[0]),
                 _deterministic_rank(day_str, item[0]),
             )
         )
@@ -2524,8 +2568,9 @@ def synthesize_daily_schedule_day(
     extra_recent_fps: Optional[set[str]] = None,
     allow_scheduled_target: bool = False,
     market_details: Mapping[int, Mapping[str, Any]] | None = None,
+    behavioral_profiles: _Profiles | None = None,
 ) -> Optional[dict[str, Any]]:
-    """Deterministically build a day's 15-card + spare bank entry when unscheduled (#14358)."""
+    """Build a 15-card day plus spares. Optional profiles use the original template fingerprint."""
     bank, ref_meta = _extract_schedule_bank(sched, before_day=day_pt)
     # Screen the bank once, before simulating the rotation. Assembly checks
     # again with market aliases and the actual spares used at freeze time.
@@ -2578,6 +2623,7 @@ def synthesize_daily_schedule_day(
     }
     step_clusters = [[clusters_by_fp[fp] for fp, _ in bank[step]] for step in _STEP_KEYS]
     family_by_fp = {fp: rule.family for fp, rule in rules.items()}
+    taste_ranks = _bank_taste_ranks(chain.from_iterable(bank.values()), behavioral_profiles)
     step_families = [[family_by_fp[fp] for fp, _ in bank[step]] for step in _STEP_KEYS]
     last_primaries: Optional[dict[str, list[tuple[str, dict[str, Any]]]]] = None
     last_recent: set[str] = set()
@@ -2616,6 +2662,7 @@ def synthesize_daily_schedule_day(
                 rules=rules,
                 earlier=[rules[fp] for fp in day_fps],
                 reserved_awards=sum(min_awards[s] for s in _STEP_KEYS[step_index + 1 :]),
+                taste_ranks=taste_ranks,
             )
             if chosen is None:
                 return None
@@ -2643,7 +2690,7 @@ def synthesize_daily_schedule_day(
             key=lambda item: (
                 not clusters_by_fp[item[0]].isdisjoint(last_recent),
                 item[0] in last_recent,
-                _daily_taste_bucket(item[1]),
+                taste_ranks.get(item[0]),
                 _deterministic_rank(day_str, item[0]),
             )
         )
@@ -3207,6 +3254,7 @@ async def _repair_written_pack(
     failure: GuessEditionUnavailableError,
     load_missing: bool,
     selected_out: dict[str, list[Mapping[str, Any]]] | None = None,
+    behavioral_profiles: _Profiles | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
     """Try the draft's own repairs first, then borrow from prior days only what is missing.
 
@@ -3272,6 +3320,7 @@ async def _repair_written_pack(
             extra_recent_fps=recent,
             only_topics=threatened,
             only_steps=steps,
+            behavioral_profiles=behavioral_profiles,
         )
         if not added:
             continue
@@ -3300,6 +3349,7 @@ async def _try_freeze_written_draft(
     schedule: Mapping[str, Any],
     fallback_used: bool = False,
     fallback_reason: Optional[str] = None,
+    behavioral_profiles: _Profiles | None = None,
 ) -> tuple[Optional[GuessDailyEdition], Optional[GuessEditionUnavailableError]]:
     """Freeze a written draft (with auto-bank repair if needed) into `existing`."""
     market_ids = _schedule_market_ids(kept_draft_entry)
@@ -3320,6 +3370,7 @@ async def _try_freeze_written_draft(
             now,
             failure=draft_exc,
             load_missing=market_details is None,
+            behavioral_profiles=behavioral_profiles,
         )
         if repaired is None:
             return None, draft_exc
@@ -3349,6 +3400,7 @@ async def get_or_freeze_daily_edition(
     now_utc: Optional[datetime] = None,
     schedule: Optional[Mapping[str, Any]] = None,
     market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
+    behavioral_profiles: _Profiles | None = None,
 ) -> GuessDailyEdition:
     """Return the frozen edition for `requested_day`, freezing today on first read.
 
@@ -3490,6 +3542,7 @@ async def get_or_freeze_daily_edition(
             now,
             writer_metrics,
             schedule=sched,
+            behavioral_profiles=behavioral_profiles,
         )
         if frozen_draft is not None:
             return frozen_draft
@@ -3507,7 +3560,8 @@ async def get_or_freeze_daily_edition(
             db, day, schedule=sched, market_details=market_details
         )
         day_entry = synthesize_daily_schedule_day(
-            day, sched, extra_recent_fps=extra_recent, market_details=market_details
+            day, sched, extra_recent_fps=extra_recent, market_details=market_details,
+            behavioral_profiles=behavioral_profiles,
         )
         if not fallback_used:
             fallback_used = True
@@ -3558,6 +3612,7 @@ async def get_or_freeze_daily_edition(
                     schedule=sched,
                     fallback_used=True,
                     fallback_reason=fallback_reason,
+                    behavioral_profiles=behavioral_profiles,
                 )
                 if frozen_draft is not None:
                     logger.error(
@@ -3596,6 +3651,7 @@ async def get_or_freeze_daily_edition(
                     day_entry,
                     sched,
                     extra_recent_fps=extra_recent,
+                    behavioral_profiles=behavioral_profiles,
                 )
                 if added_spares > 0:
                     if market_details is not None:
@@ -3634,6 +3690,7 @@ async def get_or_freeze_daily_edition(
                     extra_recent_fps=extra_recent,
                     allow_scheduled_target=True,
                     market_details=market_details,
+                    behavioral_profiles=behavioral_profiles,
                 )
                 if not isinstance(bank_entry, Mapping):
                     logger.warning(
