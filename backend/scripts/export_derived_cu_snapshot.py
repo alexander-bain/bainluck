@@ -35,11 +35,14 @@ never opened, and an option the venue has settled as No. A Yes holds the market 
 without a result, or impossible to read. The rows file keeps the answers, and a replay
 asks nobody.
 
-Names decide two things. A slot is empty only under a name that nobody can have, so a
-"Team GB" or a "Driver 44" we lack holds the market back. And an option is whoever the
-venue says it is today. An "Other" of ours that is a club there counts as a contender
-without a price, and a price stored under a name the venue does not give today holds the
-market back (option_name_differs).
+Names decide three things. A condition at Polymarket is one option when its labels are
+"Yes" and "No", and two when they are two names. Under any other labels there can be a
+contender nobody can read, and the market is held back. So it is when Kalshi names a
+contender on a "No" side and nowhere else. A slot is empty only under a name that nobody
+can have, so a "Team GB" or a "Driver 44" we lack holds the market back. And an option is
+whoever the venue says it is today. An "Other" of ours that is a club there counts as a
+contender without a price, and a price stored under a name the venue does not give today
+holds the market back (option_name_differs).
 
 Both files hold real titles and prices. They are created once, readable by their owner
 only, and never inside a git checkout. The terminal gets counts, and titles with
@@ -135,7 +138,7 @@ from app.utils.registered_futures_pairs import get_registered_futures_pair
 from app.utils.superseded_name_twins import drop_superseded_name_twins
 from app.utils.venue_competition import POLYMARKET_EVENT_SLUG_KEY
 
-ROWS_SCHEMA = "derived-cu-rows/3"
+ROWS_SCHEMA = "derived-cu-rows/4"
 _MARKETS_PER_READ = 200
 _POLYMARKET_BATCH = 20
 #: What a refused call raises, and what an answer of some other shape does.
@@ -232,7 +235,8 @@ class VenueAnswer(_Exact):
     read_at: Annotated[AwareDatetime, Field(strict=False)]
     #: Each option the venue lists, by its id there, whether or not we hold it.
     legs: dict[str, VenueLeg]
-    #: Options in its raw list that could not be read, or told apart from another.
+    #: What ``legs`` lacks: options in its raw list that could not be read or told apart,
+    #: and contenders it names only on the other side of an option.
     unread: Annotated[int, Field(ge=0)]
 
 
@@ -416,8 +420,12 @@ def _plain_name(name: str | None) -> str:
     return " ".join((name or "").split())
 
 
+def _folded(name: str | None) -> str:
+    return _plain_name(name).casefold()
+
+
 def _same_name(option: OptionRow, leg: VenueLeg) -> bool:
-    return _plain_name(option.name).casefold() == _plain_name(leg.name).casefold()
+    return _folded(option.name) == _folded(leg.name)
 
 
 def _place(letters: str) -> int:
@@ -1043,12 +1051,21 @@ def _kalshi_state(raw: Mapping[str, Any]) -> str:
     return "unclear"
 
 
-def _side_name(raw: Mapping[str, Any], sides: Sequence[Any], side: int) -> str | None:
-    """Who one side of a condition is. "Yes" is the option itself, and its "No" is nobody."""
-    own = _first_text(*sides[side : side + 1])
-    if own and own.strip().lower() not in ("yes", "no"):
-        return own
-    return None if side else _first_text(raw.get("groupItemTitle"), raw.get("question"))
+def _side_names(
+    raw: Mapping[str, Any], labels: Sequence[str]
+) -> tuple[str | None, str | None] | None:
+    """Who the two sides of a condition are, or ``None`` when its labels do not say.
+
+    "Yes" is the option itself, and its "No" is nobody, also when only that label is lost.
+    Two names are two options. In any other pair there can be a contender nobody can read.
+    """
+    said = [_folded(label) for label in labels]
+    if said[:1] == ["yes"] and said[1:] in ([], [""], ["no"]):
+        return _first_text(raw.get("groupItemTitle"), raw.get("question")), None
+    # A null comes out of the client as "None".
+    if len({*said} - {"", "yes", "no", "none"}) == len(said) == 2:
+        return labels[0], labels[1]
+    return None
 
 
 async def _ask_polymarket(
@@ -1074,15 +1091,18 @@ async def _ask_polymarket(
             condition = market.get("conditionId") if isinstance(market, dict) else None
             if not isinstance(condition, str):
                 continue
-            read.add(condition)
-            tokens, sides = (
+            tokens, labels = (
                 api._parse_json_string_array(market.get(key))
                 for key in ("clobTokenIds", "outcomes")
             )
+            names = _side_names(market, labels)
+            if names is None:
+                continue
+            read.add(condition)
             state = _polymarket_state(event, market)
             rules = _rules_text(market.get("description"), event.get("description"))
             for side, suffix in enumerate(("", "_side1")):
-                name = _side_name(market, sides, side)
+                name = names[side]
                 # A side we do not hold is an option all the same, when it is somebody.
                 lacking = [condition + suffix] if name or not side else []
                 for leg_id in held.get((condition, side), lacking):
@@ -1112,19 +1132,26 @@ async def _ask_kalshi(
     event = await api.get_event(ticker)
     if event is None:
         return {}
+    legs: dict[str, dict[str, Any]] = {}
+    opposite: set[str] = set()
+    for raw in event["markets"]:
+        for market in api.parse_markets([raw]):
+            legs[market.ticker] = {
+                "name": _first_text(raw.get("yes_sub_title"), raw.get("title")),
+                "state": _kalshi_state(raw),
+                "rules": _rules_text(
+                    raw.get("rules_primary"), raw.get("rules_secondary")
+                ),
+                "bid": market.yes_bid,
+                "ask": market.yes_ask,
+            }
+            opposite.add(_folded(_first_text(raw.get("no_sub_title"))))
+    # The "No" side repeats the option's own name. Anybody else there is a contender too,
+    # and has to have an option in the list.
+    opposite -= {"", "no", *(_folded(leg["name"]) for leg in legs.values())}
     # One it cannot parse is dropped there without a word, so the raw list is counted too.
-    legs = {
-        market.ticker: {
-            "name": _first_text(raw.get("yes_sub_title"), raw.get("title")),
-            "state": _kalshi_state(raw),
-            "rules": _rules_text(raw.get("rules_primary"), raw.get("rules_secondary")),
-            "bid": market.yes_bid,
-            "ask": market.yes_ask,
-        }
-        for raw in event["markets"]
-        for market in api.parse_markets([raw])
-    }
-    return {ticker: {"legs": legs, "unread": len(event["markets"]) - len(legs)}}
+    unread = len(event["markets"]) - len(legs) + len(opposite)
+    return {ticker: {"legs": legs, "unread": unread}}
 
 
 async def ask_venues(

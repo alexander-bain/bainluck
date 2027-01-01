@@ -2016,13 +2016,14 @@ def test_an_existing_file_is_never_replaced(tmp_path, flag):
     [
         "[]",
         "not json",
-        '{"schema": "derived-cu-rows/3"}',
-        '{"schema": "derived-cu-rows/2", "markets": []}',
-        '{"schema": "derived-cu-rows/3", "markets": {}}',
-        '{"schema": "derived-cu-rows/3", "markets": [7]}',
-        '{"schema": "derived-cu-rows/3", "markets": [], "notes": "Harbor"}',
-        '{"schema": "derived-cu-rows/3", "markets": [{"id": 1, "id": 2}]}',
-        '{"schema": "derived-cu-rows/3", "markets": [{"id": NaN}]}',
+        '{"schema": "derived-cu-rows/4"}',
+        # Its answers can lack a contender without a word.
+        '{"schema": "derived-cu-rows/3", "markets": []}',
+        '{"schema": "derived-cu-rows/4", "markets": {}}',
+        '{"schema": "derived-cu-rows/4", "markets": [7]}',
+        '{"schema": "derived-cu-rows/4", "markets": [], "notes": "Harbor"}',
+        '{"schema": "derived-cu-rows/4", "markets": [{"id": 1, "id": 2}]}',
+        '{"schema": "derived-cu-rows/4", "markets": [{"id": NaN}]}',
     ],
 )
 def test_a_rows_file_in_another_shape_is_refused(tmp_path, capsys, text):
@@ -2321,11 +2322,16 @@ def test_both_sides_of_one_polymarket_condition_are_read(venues):
     assert _asked([row])[0] == {11: None}
     assert _books(row) == [(0.61, 0.63), (0.37, 0.39)]
     # The venue has the two the other way round, or somebody else on the second side.
-    for sides in (NAMES[1::-1], (NAMES[0], NAMES[3]), (NAMES[0], "No"), ("Yes", "No")):
+    for sides, reason in (
+        (NAMES[1::-1], "option_name_differs"),
+        ((NAMES[0], NAMES[3]), "option_name_differs"),
+        (("Yes", "No"), "option_name_differs"),
+        ((NAMES[0], "No"), "partial_field"),
+    ):
         row["venue"] = None
         venues.lists(row)
         _pair(venues, row, *sides, book=(0.61, 0.63))
-        assert _asked([row])[1] == {"option_name_differs": 1}
+        assert _asked([row])[1] == {reason: 1}
 
 
 def _pair(venues, row, *sides, title="Harbor Cup Final", **more):
@@ -2368,7 +2374,7 @@ def test_a_side_we_lack_is_an_option_we_lack(venues, held):
 
 def test_the_no_of_an_option_is_no_option_of_its_own(venues):
     row = venues.lists(_unasked("polymarket"), *[RULES] * 3)
-    for sides in ('["Yes", "No"]', '["YES", " no "]', '["Yes", ""]', '["Yes"]', None):
+    for sides in ('["Yes", "No"]', '["YES", " no "]', '["Yes", ""]', '["Yes"]'):
         row["venue"] = None
         venues.events["900011"]["raw"] = {
             "markets": [
@@ -2377,6 +2383,126 @@ def test_the_no_of_an_option_is_no_option_of_its_own(venues):
         }
         assert _asked([row])[0] == {11: None}
         assert {leg["name"] for leg in row["venue"]["legs"].values()} == {*NAMES[:3]}
+
+
+def _relabel(venues, row, labels, **raw):
+    """The venue's list for a row of three, with these labels on its first condition."""
+    venues.lists(row, *[RULES] * 3)
+    first = venues.events[row["external_id"]]["legs"][0][3]
+    first.update({"outcomes": json.dumps(labels), **raw})
+
+
+def test_a_condition_is_read_only_when_its_labels_say_who_both_its_sides_are(venues):
+    """Every pair of labels. "Yes" is the option itself and its "No" is nobody, also when
+    only that label is lost. Two names are two options. In any other pair there can be a
+    contender nobody can read.
+    """
+    row = _unasked("polymarket")
+    sides = [
+        f"{row['outcomes'][0]['external_id']}{suffix}" for suffix in ("", "_side1")
+    ]
+    words = (NAMES[0], NAMES[3], "Yes", " YES", "No", "no ", "", " ", "\u00a0", None)
+    told = {}
+    for labels in [(), *((a,) for a in words), *itertools.product(words, words)]:
+        row["venue"] = None
+        _relabel(venues, row, labels)
+        _asked([row])
+        legs = row["venue"]["legs"]
+        told[labels] = [legs[side]["name"] for side in sides if side in legs]
+        assert row["venue"]["unread"] == (0 if told[labels] else 1)
+    expected = {labels: [] for labels in told}
+    for yes in ("Yes", " YES"):
+        expected[(yes,)] = [NAMES[0]]
+        for no in ("No", "no ", "", " ", "\u00a0"):
+            expected[yes, no] = [NAMES[0]]
+    for two in (NAMES[0], NAMES[3]), (NAMES[3], NAMES[0]):
+        expected[two] = [*two]
+    assert told == expected
+
+
+@pytest.mark.parametrize(
+    ("labels", "unread"),
+    [
+        # The venue sends a string that holds a list. A plain list says the same.
+        (["Yes", "No"], 0),
+        (None, 1),
+        ("", 1),
+        ("Yes", 1),
+        ('"Yes"', 1),
+        ('{"Yes": "No"}', 1),
+        ('[["Yes", "No"]]', 1),
+        ('["Yes", "No"', 1),
+        ('["Yes", "No", ""]', 1),
+        ('["Yes", "No", "Draw"]', 1),
+        (json.dumps([NAMES[0], "", NAMES[3]]), 1),
+        (json.dumps([NAMES[0], NAMES[3], "Draw"]), 1),
+    ],
+)
+def test_labels_that_are_no_pair_say_nothing(venues, labels, unread):
+    row = _unasked("polymarket")
+    _relabel(venues, row, (), outcomes=labels)
+    assert _asked([row])[1] == ({"partial_field": 1} if unread else {})
+    assert row["venue"]["unread"] == unread
+
+
+#: A contest between two in which the venue does not say who one of them is, and labels
+#: that say even less.
+IN_DOUBT = [
+    [NAMES[0], ""],
+    [NAMES[0]],
+    [NAMES[0], " "],
+    [NAMES[0], None],
+    [NAMES[0], "No"],
+    [NAMES[0], "Yes"],
+    [NAMES[0], NAMES[0].upper()],
+    [NAMES[0], "", NAMES[3]],
+    ["", NAMES[3]],
+    [None, NAMES[3]],
+    ["No", NAMES[3]],
+    ["Yes", NAMES[3]],
+    ["", "No"],
+    ["No", "Yes"],
+    ["No", "No"],
+    ["Yes", "Yes"],
+    ["", ""],
+    [],
+]
+
+
+@pytest.mark.parametrize("state", STATES)
+def test_a_side_nobody_can_read_holds_a_field_back_in_every_state(venues, state):
+    """Whatever we hold of that condition, with a price or without. When its first side
+    lost, the one nobody can read has won.
+    """
+    whole = set()
+    for holds, priced, labels in itertools.product(
+        ("first", "second", "both", "neither"),
+        (True, False),
+        (["Yes", "No"], *IN_DOUBT),
+    ):
+        row = _unasked("polymarket")
+        _relabel(venues, row, labels, **SENT[state]["polymarket"])
+        first, *others = row["outcomes"]
+        second = option(190, NAMES[3], 0.60, 0.59, 0.61)
+        second["external_id"] = f"{first['external_id']}_side1"
+        sides = {"first": [first], "second": [second], "both": [first, second]}
+        ours = sides.get(holds, [])
+        if not priced:
+            nothing = ("current_probability", "current_yes_bid", "current_yes_ask")
+            ours = [o | dict.fromkeys(nothing) for o in ours]
+        row["outcomes"] = [*ours, *others]
+        exported, excluded, _ = _asked([row])
+        if labels in IN_DOUBT:
+            assert (exported, excluded) == ({}, {"partial_field": 1}), labels
+        elif exported:
+            market = export.build_market(row, as_of=AS_OF)
+            if not market["unpriced_options"]:
+                whole.add((holds, priced))
+    # With "Yes" and "No" it is one option, and where that one stands decides.
+    assert whole == {
+        "open": {("first", True)},
+        "lost": {("first", False), ("neither", True), ("neither", False)},
+    }.get(state, set())
 
 
 def test_kalshi_is_asked_one_event_at_a_time(venues):
@@ -3012,6 +3138,93 @@ def test_a_fourth_option_nobody_can_read_keeps_a_field_out(clubs, venues, source
     assert _reviews(row, clubs, ask=True) == (65, False)
     venues.adds(row, NAMES[3], book=(0.10, 0.12), **raw)
     assert _reviews(row, clubs, ask=True) == "partial_field"
+
+
+#: The two names a contest can go by: its question, and the short one of its first side.
+CONTESTS = (
+    {"groupItemTitle": None, "question": f"{NAMES[0]} vs. {NAMES[3]}"},
+    {"groupItemTitle": NAMES[0], "question": f"{NAMES[0]} vs. {NAMES[3]}"},
+    {"groupItemTitle": NAMES[0], "question": f"Will {NAMES[0]} win?"},
+)
+
+
+@pytest.mark.parametrize("labels", [*IN_DOUBT, [NAMES[0], NAMES[3]]], ids=json.dumps)
+def test_a_contest_keeps_a_field_out_when_we_lack_one_of_the_two(
+    clubs, venues, labels, tmp_path, capsys
+):
+    """It does so when the venue names the other one, and as much when nobody can read
+    who that is. The saved rows say the same.
+    """
+    row = _unasked("polymarket", name=CONTEST)
+    for title in CONTESTS:
+        _relabel(venues, row, labels, **title)
+        assert _reviews(row, clubs, ask=True) == "partial_field"
+    _asked([row])
+    assert _replay(tmp_path, [row], "--as-of", AS_OF.isoformat()) == 1
+    assert json.loads(capsys.readouterr().out)["excluded"] == {"partial_field": 1}
+
+
+@pytest.mark.parametrize(
+    "labels", [["Yes", "No"], ["YES", " no "], ["Yes", ""], ["Yes"]], ids=json.dumps
+)
+def test_an_option_of_its_own_still_reaches_the_inbox(clubs, venues, labels):
+    row = _unasked("polymarket", name=CONTEST)
+    _relabel(venues, row, labels)
+    assert _reviews(row, clubs, ask=True) == (65, False)
+    # A fourth one that is out is no contender, and the "No" that won there is nobody.
+    for sent, outcome in ((OUT, (65, False)), (WON, "graded_option")):
+        venues.lists(row, *[RULES] * 3)
+        more = {"outcomes": json.dumps(labels), **sent["polymarket"]}
+        venues.adds(row, NAMES[3], **more)
+        assert _reviews(row, clubs, ask=True) == outcome
+
+
+@pytest.mark.parametrize(
+    ("no_side", "outcome"),
+    [
+        # Kalshi repeats the option's own name there.
+        (NAMES[0], (65, False)),
+        (f" {NAMES[0].upper()} ", (65, False)),
+        (None, (65, False)),
+        (" ", (65, False)),
+        ("No", (65, False)),
+        # A contender with an option of its own in the same list.
+        (NAMES[1], (65, False)),
+        (NAMES[3], "partial_field"),
+        (f"Not {NAMES[0]}", "partial_field"),
+        ("Yes", "partial_field"),
+    ],
+)
+def test_a_contender_kalshi_names_on_a_no_side_alone_keeps_a_field_out(
+    clubs, venues, no_side, outcome, tmp_path, capsys
+):
+    """One option there can be a contest between two, and we never hold its other side."""
+    row = _unasked("kalshi", name=CONTEST)
+    for place in range(3):
+        venues.lists(row, *[RULES] * 3)
+        legs = venues.events[row["external_id"]]["legs"]
+        legs[place][3].update(no_sub_title=no_side)
+        assert _reviews(row, clubs, ask=True) == outcome
+    _asked([row])
+    found = {"partial_field": 1} if outcome == "partial_field" else {}
+    assert _replay(tmp_path, [row], "--as-of", AS_OF.isoformat()) == len(found)
+    assert json.loads(capsys.readouterr().out)["excluded"] == found
+
+
+@pytest.mark.parametrize("state", STATES)
+def test_the_no_side_of_a_kalshi_option_we_lack_counts_in_every_state(
+    clubs, venues, state
+):
+    """When that option is out, whoever stands on its other side has won."""
+    row = venues.lists(_unasked("kalshi", name=CONTEST), *[RULES] * 3)
+    fourth = SENT[state]["kalshi"]
+    venues.adds(row, NAMES[3], no_sub_title=NAMES[3], **fourth)
+    alone = {"lost": (65, False), "won": "graded_option"}.get(state, "partial_field")
+    assert _reviews(row, clubs, ask=True) == alone
+    venues.events[row["external_id"]]["legs"].pop()
+    venues.adds(row, NAMES[3], no_sub_title=NAMES[4], **fourth)
+    against = "graded_option" if state == "won" else "partial_field"
+    assert _reviews(row, clubs, ask=True) == against
 
 
 @BOTH
