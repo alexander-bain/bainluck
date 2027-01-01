@@ -160,11 +160,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   // The address this list came from. It names the other screens that have work, so when a second
   // try finds more of it, the list in hand is out of date until the next one is here.
   const [listedFrom, setListedFrom] = useState<string>();
-  // These still feed review and historical reports. Keep them available
-  // without asking the owner to clear them to finish today's work.
-  const secondary = (id: string) => canCompare && !!inboxOrder && (
-    id === "label-game-cards-v1" || id === "label-outside-test-100-v1" || id.startsWith("label-triage-daily-")
-  );
+  // Server marks standing/backlog owner sets as optional so today's actionable
+  // work stays first. Fall back to legacy IDs when talking to an older server.
+  const secondary = (slot: { id: string; optional?: boolean }) => {
+    if (!canCompare || !inboxOrder) return false;
+    if (typeof slot.optional === "boolean") return slot.optional;
+    return (
+      slot.id === "label-game-cards-v1" ||
+      slot.id === "label-outside-test-100-v1" ||
+      slot.id.startsWith("label-triage-daily-")
+    );
+  };
   const [pickedBatch, setPickedBatch] = useState("");
   const explicitSelection = useRef("");
   const primaryAction = useRef<HTMLButtonElement>(null);
@@ -733,7 +739,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setPendingFix(false);
         setGuideFromCard(false);
         const guideKey = guideSeenStorageKey(detail.batch_id, cleanName);
-        const alreadySawGuide = isComparison || Boolean(guideSeenMap[guideKey] || (!local && readSeenGuideMap()[guideKey]));
+        const alreadySawGuide = isComparison || canCompare || Boolean(guideSeenMap[guideKey] || (!local && readSeenGuideMap()[guideKey]));
         const hasPracticeExamples = Boolean(detail.examples && detail.examples.length > 0);
         if (targetStage === "batch" && detail.items.length === 0) {
           setStage("summary");
@@ -781,9 +787,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     [isAccountLabeler, accountDisplayName, nameInput, selectedBatchId, secret, clearSecret, guideSeenMap, loadSummary, read, local, canCompare],
   );
 
-  /** Straight into a set, by way of its examples the first time. */
+  /** Straight into a set, by way of its examples the first time (helpers only). */
   const openNow = (set: UnifiedBatchSummaryOption) => {
-    const needsPractice = set.example_count > 0 && !examplesDoneMap[set.batch_id] && set.completed_count === 0;
+    const needsPractice = !canCompare && set.example_count > 0 && !examplesDoneMap[set.batch_id] && set.completed_count === 0;
     void startBatch(needsPractice ? "examples" : "batch", set.batch_id);
   };
 
@@ -1416,13 +1422,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     // Keep the server's order across ordinary sets and independently loaded links.
     // An older server has no marks. Keep its existing rows usable during rollout.
     const order = inboxOrder ?? [
-      ...batches.map(b => ({ id: b.batch_id, record_only: b.record_only, start_here: b.start_here })),
-      ...links.map(row => ({ id: row.id, record_only: false, start_here: false })),
+      ...batches.map(b => ({ id: b.batch_id, record_only: b.record_only, start_here: b.start_here, optional: b.optional })),
+      ...links.map(row => ({ id: row.id, record_only: false, start_here: false, optional: undefined })),
     ];
+    const slotById = new Map(order.map(slot => [slot.id, slot]));
     const visible = order.filter(slot => remaining.has(slot.id));
     const unfinished = visible.filter(slot => !slot.record_only && remaining.get(slot.id) !== 0);
-    const waitingRows = unfinished.filter(slot => !secondary(slot.id));
-    const optionalRows = unfinished.filter(slot => secondary(slot.id));
+    const waitingRows = unfinished.filter(slot => !secondary(slot));
+    const optionalRows = unfinished.filter(slot => secondary(slot));
+    const hasOwnerTeamCard = isOwner && teamClustersAwaiting !== null && teamClustersAwaiting > 0;
+    const hasOwnerCuCard = isOwner && Boolean(cuFactsSummary?.datasetPresent);
+    const totalOptionalCount = optionalRows.length + (hasOwnerTeamCard ? 1 : 0) + (hasOwnerCuCard ? 1 : 0);
     const recordRows = visible.filter(slot => slot.record_only);
     const finishedRows = visible.filter(slot => !slot.record_only && remaining.get(slot.id) === 0);
     const first = waitingRows[0];
@@ -1434,7 +1444,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       selectedBatchMeta.batch_id.startsWith("label-cu-") && selectedBatchMeta.example_count === 0;
     const alreadyDidExamples = Boolean(selectedBatchMeta && examplesDoneMap[selectedBatchMeta.batch_id]);
     const batchHasPractice = Boolean(selectedBatchMeta && selectedBatchMeta.example_count > 0);
-    const optionalSelection = selectedBatchMeta && secondary(selectedBatchMeta.batch_id)
+    const optionalSelection = selectedBatchMeta && secondary(slotById.get(selectedBatchMeta.batch_id) ?? { id: selectedBatchMeta.batch_id })
       && pickedBatch !== selectedBatchMeta.batch_id;
     const linkedStart = startId && !byId.has(startId) && !byId.has(pickedBatch) ? startId : undefined;
     const startMark = (
@@ -1686,9 +1696,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             </p>
           )}
           <div className="mt-4 space-y-2" data-testid="label-inbox-waiting">
+            {isOwner && (
+              <p
+                data-testid="label-inbox-needs-you-heading"
+                className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong"
+              >
+                Needs you now
+              </p>
+            )}
             {waitingRows.map(renderSlot)}
-            <TeamClustersCard awaiting={teamClustersAwaiting} />
-            <CuFactLabelCard summary={cuFactsSummary} />
+            {!isOwner && <TeamClustersCard awaiting={teamClustersAwaiting} />}
+            {!isOwner && <CuFactLabelCard summary={cuFactsSummary} />}
             {heldComparison && (
               <div role="status" data-testid="comparison-unavailable"
                 className="rounded-lg border border-surface-border bg-surface-deep p-3 text-sm text-text-primary">
@@ -1704,7 +1722,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             )}
             {!heldComparison &&
               !waitingRows.length &&
-              !(teamClustersAwaiting && teamClustersAwaiting > 0) &&
+              (isOwner || !(teamClustersAwaiting && teamClustersAwaiting > 0)) &&
               !batchesError &&
               !error &&
               otherGradingFailedCount === 0 &&
@@ -1714,16 +1732,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 data-testid="label-inbox-empty"
                 className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs text-text-secondary-strong"
               >
-                {optionalRows.length ? "You’re caught up. Extra grading is optional." : "Nothing waiting right now."}
+                {totalOptionalCount > 0 ? "You’re caught up. Extra grading is optional." : "Nothing waiting right now."}
               </p>
             )}
           </div>
-          {optionalRows.length > 0 && (
+          {totalOptionalCount > 0 && (
             <details className="mt-3" data-testid="label-inbox-optional">
               <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-text-secondary-strong">
-                Optional grading ({optionalRows.length})
+                {isOwner ? `Optional (${totalOptionalCount})` : `Optional grading (${totalOptionalCount})`}
               </summary>
-              <div className="space-y-2">{optionalRows.map(renderSlot)}</div>
+              <div className="space-y-2">
+                {optionalRows.map(renderSlot)}
+                {isOwner && <TeamClustersCard awaiting={teamClustersAwaiting} />}
+                {isOwner && <CuFactLabelCard summary={cuFactsSummary} />}
+              </div>
             </details>
           )}
           {batchesError && (() => {
@@ -1818,7 +1840,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               selectedBatchMeta && selectedBatchMeta.total_items > 0 && remainingCount === 0,
             );
             const skipExamplesFirst = Boolean(
-              !batchHasPractice ||
+              isOwner ||
+                !batchHasPractice ||
                 alreadyDidExamples ||
                 (selectedBatchMeta && selectedBatchMeta.completed_count > 0),
             );
@@ -2245,17 +2268,35 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               </button>
             )}
           </div>
-          <button
-            type="button"
-            data-testid="label-how-to-answer-link"
-            onClick={() => {
-              setGuideFromCard(true);
-              setStage("guide");
-            }}
-            className="text-xs font-medium text-accent-brand hover:underline"
-          >
-            How to answer
-          </button>
+          <div className="flex items-center gap-3">
+            {canCompare && (
+              <button
+                type="button"
+                data-testid="label-back-to-inbox-link"
+                onClick={() => {
+                  summaryRequest.current += 1;
+                  batchDetailRequest.current += 1;
+                  setLoading(false);
+                  setStage("intro");
+                  void loadBatches(listGrader);
+                }}
+                className="text-xs font-medium text-text-secondary-strong hover:underline"
+              >
+                Back to inbox
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="label-how-to-answer-link"
+              onClick={() => {
+                setGuideFromCard(true);
+                setStage("guide");
+              }}
+              className="text-xs font-medium text-accent-brand hover:underline"
+            >
+              How to answer
+            </button>
+          </div>
         </div>
 
         {lastCheckFeedback?.is_check && lastCheckFeedback.line && (
@@ -2482,7 +2523,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const nextWaitingBatch =
     batches.find(
       (b) =>
-        !b.record_only && !b.unavailable_reason && !secondary(b.batch_id) && b.batch_id !== finishedBatchId &&
+        !b.record_only && !b.unavailable_reason &&
+        !secondary({ id: b.batch_id, optional: inboxOrder?.find(s => s.id === b.batch_id)?.optional ?? b.optional }) &&
+        b.batch_id !== finishedBatchId &&
         b.total_items > b.completed_count,
     ) ?? null;
   const wording = inInbox && (batchDetail?.title ?? currentBatch?.title) === "Search wording";

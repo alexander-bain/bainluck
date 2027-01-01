@@ -336,6 +336,7 @@ nonisolated struct UnifiedBatchSummaryOption14562: Codable, Sendable, Equatable,
     var place: Int? = nil
     var startHere: Bool? = nil
     var recordOnly: Bool? = nil
+    var optional: Bool? = nil
 
     var answerBreakdown: String? {
         guard let answeredCount, let skippedCount,
@@ -474,6 +475,7 @@ nonisolated struct LabelInboxSlot: Codable, Equatable, Sendable {
     let place: Int
     let startHere: Bool
     let recordOnly: Bool
+    var optional: Bool? = nil
     var title: String? = nil
     var finished: Bool? = nil
 }

@@ -69,10 +69,10 @@ afterEach(async () => {
 test("the owner is one tap from the grading inbox, above the round", async () => {
   await open();
   expect(links().map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("aria-current")])).toEqual([
-    ["Grading inbox", "/grade/label", null],
-    ["Friends & family", "/grade", "page"],
+    ["Owner inbox", "/grade/label", null],
+    ["Helper daily round", "/grade", "page"],
   ]);
-  expect(host.innerHTML.indexOf("Grading inbox")).toBeLessThan(host.innerHTML.indexOf("Made-up market 1"));
+  expect(host.innerHTML.indexOf("Owner inbox")).toBeLessThan(host.innerHTML.indexOf("Made-up market 1"));
   // The round was dealt once: the switch did not start it over.
   expect(asked).toEqual(["/api/auth/friends/round"]);
 });

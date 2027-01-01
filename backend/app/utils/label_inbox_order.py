@@ -16,6 +16,7 @@ PAIR = "label-rodeo-pair-v2"
 SEARCHES = "searches"
 DISCOVER = "discover"
 ASSIGNED = "label-cu-"
+NEEDS_YOU_RODEO_CAP = 25
 
 # Only this table sets priorities. Static sets are registered oldest first.
 OWNER = (DRAFTS, FUN_CHOICE, FRESH_PREFIX, IDEAS_PREFIX, PAIR, IN_PLAY, SEARCHES, DISCOVER, *FUN_BATCHES, GAME, DAILY_TRIAGE_PREFIX, ASSIGNED)
@@ -30,6 +31,20 @@ ADMIN_LINKS = (
     "size-pairs",
     *RECORD_ONLY,
 )
+
+
+def _is_optional_owner_slot(key: str, batch: dict[str, Any] | None) -> bool:
+    """Only active ship-blocking owner work appears in 'Needs you now'.
+
+    Standing queues and large backlogs fold into 'Optional' so the owner
+    lands straight on today's actionable decisions.
+    """
+    if key.startswith(DRAFTS) or key == FUN_CHOICE or key.startswith(FRESH_PREFIX):
+        return False
+    if key == IN_PLAY:
+        remaining = (batch["total_items"] - batch["completed_count"]) if batch else 0
+        return remaining >= NEEDS_YOU_RODEO_CAP
+    return True
 
 
 def inbox_list(
@@ -91,9 +106,15 @@ def inbox_list(
         if key == DISCOVER:
             left = not discover_finished
         record_only = key in RECORD_ONLY
-        start = not started and not record_only and left
+        optional = owner and not record_only and _is_optional_owner_slot(key, batch)
+        start = not started and not record_only and not optional and left
         started |= start
-        marks = {"place": place, "start_here": start, "record_only": record_only}
+        marks = {
+            "place": place,
+            "start_here": start,
+            "record_only": record_only,
+            "optional": optional,
+        }
         slot: dict[str, Any] = {"id": key, **marks}
         if key == DISCOVER:
             slot.update(title="Discover cards", finished=discover_finished)

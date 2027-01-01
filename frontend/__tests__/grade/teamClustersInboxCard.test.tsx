@@ -171,7 +171,7 @@ describe("UnifiedLabelPage team-cluster integration", () => {
   }
 
   it.each(["owner", "admin"])(
-    "loads summary and shows card for %s, suppressing empty state when clusters wait",
+    "loads summary and renders card for %s (folded into Optional for owner, waiting for admin)",
     async (level) => {
       mockSession.accessLevel = level;
       readJSON.mockImplementation(async (path: string) => {
@@ -191,7 +191,15 @@ describe("UnifiedLabelPage team-cluster integration", () => {
       expect(card?.getAttribute("href")).toBe("/admin/matching?tab=team-duplicates");
       expect(card?.textContent).toContain("28 waiting");
       expect(card?.textContent).toContain("Answer 4 to clear the Admin Health alert");
-      expect(host.querySelector('[data-testid="label-inbox-empty"]')).toBeNull();
+      if (level === "owner") {
+        const optional = host.querySelector<HTMLDetailsElement>('[data-testid="label-inbox-optional"]');
+        expect(optional?.open).toBe(false);
+        expect(optional?.contains(card)).toBe(true);
+        expect(host.querySelector('[data-testid="label-inbox-empty"]')?.textContent).toContain("optional");
+      } else {
+        expect(host.querySelector('[data-testid="label-inbox-waiting"]')?.contains(card)).toBe(true);
+        expect(host.querySelector('[data-testid="label-inbox-empty"]')).toBeNull();
+      }
     },
   );
 

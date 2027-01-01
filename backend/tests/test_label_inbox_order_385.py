@@ -9,7 +9,7 @@ import pytest
 from app.main import app
 from app.routes.admin_ranking_eval import slate_date_bounds
 from app.services import discover_round
-from app.utils.label_inbox_order import inbox_list
+from app.utils.label_inbox_order import FRESH_PREFIX, FUN_CHOICE, inbox_list
 from tests.test_daily_real_card_label_set_14562 import _install_auth_and_db, _setup_db
 
 PAIR = "label-rodeo-pair-v2"
@@ -39,12 +39,12 @@ def check(data: dict[str, Any], expected: list[str], first: str | None) -> None:
     for batch in data["batches"]:
         slot = ordered[batch["place"] - 1]
         assert slot["id"] == batch["batch_id"]
-        for field in ("start_here", "record_only"):
+        for field in ("start_here", "record_only", "optional"):
             assert batch[field] == slot[field]
 
 
 @pytest.mark.parametrize(
-    "done,first", [((), PAIR), ((PAIR,), PLAY), ((PAIR, PLAY), "searches")]
+    "done,first", [((), PLAY), ((PAIR,), PLAY), ((PAIR, PLAY), None)]
 )
 def test_owner_order_and_first_remaining(done, first):
     rows = sets(DAILY, PLAY, GAME, "older", "newer", PAIR, ASSIGNED, done=done)
@@ -53,6 +53,58 @@ def test_owner_order_and_first_remaining(done, first):
         data, [PAIR, PLAY, "searches", GAME, DAILY, ASSIGNED, "older", "newer"], first
     )
     assert "searches" not in {row["batch_id"] for row in data["batches"]}
+    by_id = {row["id"]: row for row in data["inbox_order"]}
+    assert by_id[PLAY]["optional"] is False
+    for opt_id in (PAIR, "searches", GAME, DAILY, ASSIGNED, "older", "newer"):
+        assert by_id[opt_id]["optional"] is True
+
+
+def test_owner_needs_you_now_vs_optional_classification():
+    fresh_id = f"{FRESH_PREFIX}01"
+    rows = [
+        {"batch_id": "label-drafts-01", "completed_count": 0, "total_items": 5},
+        {"batch_id": FUN_CHOICE, "completed_count": 0, "total_items": 4},
+        {"batch_id": fresh_id, "completed_count": 0, "total_items": 3},
+        {"batch_id": PLAY, "completed_count": 0, "total_items": 24},
+        {"batch_id": GAME, "completed_count": 0, "total_items": 100},
+        {"batch_id": "label-outside-test-100-v1", "completed_count": 0, "total_items": 50},
+        {"batch_id": DAILY, "completed_count": 0, "total_items": 10},
+        {"batch_id": PAIR, "completed_count": 0, "total_items": 8},
+        {"batch_id": ASSIGNED, "completed_count": 0, "total_items": 6},
+    ]
+    data = inbox_list(
+        rows,
+        "owner",
+        discover_finished=False,
+        waiting_links="searches,morning,groupings",
+    )
+    by_id = {row["id"]: row for row in data["inbox_order"]}
+    for required_id in ("label-drafts-01", FUN_CHOICE, fresh_id, PLAY):
+        assert by_id[required_id]["optional"] is False
+    for opt_id in (
+        GAME,
+        "label-outside-test-100-v1",
+        DAILY,
+        PAIR,
+        ASSIGNED,
+        "discover",
+        "searches",
+        "morning",
+        "groupings",
+    ):
+        assert by_id[opt_id]["optional"] is True
+
+    # At 25+ remaining, live Rodeo pruning folds into Optional.
+    rodeo_large = [{"batch_id": PLAY, "completed_count": 0, "total_items": 25}]
+    large_data = inbox_list(rodeo_large, "owner")
+    assert large_data["inbox_order"][0]["optional"] is True
+    assert large_data["inbox_order"][0]["start_here"] is False
+    assert large_data["batches"][0]["optional"] is True
+
+    # Helpers keep optional=False on every visible helper set.
+    helper_data = inbox_list(sets(GAME, DAILY, PAIR), "labeler")
+    assert all(row["optional"] is False for row in helper_data["inbox_order"])
+    assert all(row["optional"] is False for row in helper_data["batches"])
 
 
 def test_helper_column_and_access_even_with_forged_links():
@@ -124,8 +176,10 @@ def test_discover_slot_is_server_only_and_stays_openable(done):
         sets(GAME), "owner", discover_finished=done,
         waiting_links="discover", finished_links="searches,discover",
     )
-    check(data, ["searches", "discover", GAME], GAME if done else "discover")
+    check(data, ["searches", "discover", GAME], None)
     assert data["inbox_order"][1]["finished"] is done
+    assert data["inbox_order"][1]["optional"] is True
+    assert data["inbox_order"][2]["optional"] is True
     assert [b["batch_id"] for b in data["batches"]] == [GAME]
     for access in (None, "admin", "labeler"):
         other = inbox_list(sets("discover"), access, discover_finished=done, waiting_links="discover")

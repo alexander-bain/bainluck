@@ -201,11 +201,13 @@ test("one tap opens a set, even one folded away as optional", async () => {
   expect(opened()).toEqual(["/api/admin/ranking/label/batch/label-game-cards-v1"]);
 });
 
-test("a set with practice starts with its examples the first time", async () => {
+test("the owner skips forced practice and opens real cards directly, keeping the guide reachable", async () => {
   sets = [DRAFTS, { ...IN_PLAY, completed_count: 0, example_count: 1 }, GAME];
   await open();
   await press("Grade Rodeo cards in play", part("label-toward-rodeo")!);
-  expect(text()).toContain("Start practice");
+  expect(text()).not.toContain("Start practice");
+  expect(text()).toContain("Card 1 of 1");
+  expect(text()).toContain("How to answer");
 });
 
 test("one Rodeo card short with only Game cards open: it never says that a Rodeo card is waiting there", async () => {
@@ -506,7 +508,7 @@ test("going into a set and back is a new visit, and shows nothing old while it r
   expect(part("label-toward-checks")).toBeNull();
   let arrive = (_: Awaited<ReturnType<typeof fetchEvalsLadderGrades>>) => {};
   counts.mockReturnValue(new Promise((done) => { arrive = done; }));
-  await press("Back to Labeling");
+  await press("Back to inbox");
   expect(line()).toBe(NEUTRAL);
   expect(part("label-toward-checks")?.textContent).toContain("Loading the counts…");
   expect(row("rodeo")).toBeUndefined();
@@ -530,11 +532,41 @@ test("the line at the top is there from the start, so the list does not move whe
 
 // ── Who sees what ───────────────────────────────────────────────────────────
 
-test("the owner has one tap to the friends page, and the inbox is marked as the page they are on", async () => {
+test("the owner has one tap to the helper daily round, and the inbox is marked as the page they are on", async () => {
   await open();
   const [inbox, friends] = Array.from(host.querySelectorAll('nav[aria-label="Grading pages"] a'));
-  expect([inbox.textContent, inbox.getAttribute("href"), inbox.getAttribute("aria-current")]).toEqual(["Grading inbox", "/grade/label", "page"]);
-  expect([friends.textContent, friends.getAttribute("href"), friends.getAttribute("aria-current")]).toEqual(["Friends & family", "/grade", null]);
+  expect([inbox.textContent, inbox.getAttribute("href"), inbox.getAttribute("aria-current")]).toEqual(["Owner inbox", "/grade/label", "page"]);
+  expect([friends.textContent, friends.getAttribute("href"), friends.getAttribute("aria-current")]).toEqual(["Helper daily round", "/grade", null]);
+  expect(host.querySelector('[data-testid="label-inbox-needs-you-heading"]')?.textContent).toBe("Needs you now");
+});
+
+test("server optional flags partition Needs you now vs collapsed Optional for the owner", async () => {
+  const customRequired = { ...DRAFTS, batch_id: "label-drafts-req", title: "Ship check set" };
+  const customOptional = { ...DRAFTS, batch_id: "label-drafts-backlog", title: "Standing backlog" };
+  sets = [customRequired, customOptional];
+  read.mockImplementation(async (path: string) => {
+    if (path.includes("/label/batches")) {
+      return {
+        batches: [
+          { ...customRequired, optional: false, start_here: true, place: 1 },
+          { ...customOptional, optional: true, start_here: false, place: 2 },
+        ],
+        inbox_order: [
+          { id: customRequired.batch_id, place: 1, start_here: true, record_only: false, optional: false },
+          { id: customOptional.batch_id, place: 2, start_here: false, record_only: false, optional: true },
+        ],
+      };
+    }
+    return { batch_id: customRequired.batch_id, total_items: 4, already_completed: 0, items: [], examples: [] };
+  });
+  await open();
+  expect(part("label-inbox-waiting")?.textContent).toContain("Ship check set");
+  expect(part("label-inbox-waiting")?.textContent).not.toContain("Standing backlog");
+  const optional = part("label-inbox-optional") as HTMLDetailsElement | null;
+  expect(optional).not.toBeNull();
+  expect(optional?.open).toBe(false);
+  expect(optional?.querySelector("summary")?.textContent).toBe("Optional (1)");
+  expect(optional?.textContent).toContain("Standing backlog");
 });
 
 test.each(["labeler", "admin"])("a %s sees their own list, and nothing that is the owner’s", async (level) => {

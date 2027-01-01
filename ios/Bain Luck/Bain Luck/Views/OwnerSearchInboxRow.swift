@@ -87,8 +87,19 @@ struct LabelInboxOrder {
     }
     var recordOnly: [UnifiedBatchSummaryOption14562] { batches.filter { $0.recordOnly == true } }
 
+    private func isOptional(_ id: String) -> Bool {
+        if id == "searches" { return searchSlot?.optional == true }
+        if id == "discover" { return discoverSlot?.optional == true }
+        return batches.first { $0.id == id }?.optional == true
+    }
+
+    var hasOptionalClassification: Bool {
+        batches.contains { $0.optional != nil } || searchSlot?.optional != nil || discoverSlot?.optional != nil
+    }
+
     // A completed set moves immediately. Keep the relative order the server sent.
     private var searchWaiting: Bool { (searchesLeft ?? 0) > 0 }
+    private var searchNeedsYou: Bool { searchWaiting && !isOptional("searches") }
 
     private func orderedIDs(_ sets: [UnifiedBatchSummaryOption14562], done: Bool) -> [String] {
         var ids = sets.map(\.id)
@@ -100,6 +111,8 @@ struct LabelInboxOrder {
     }
 
     var waitingIDs: [String] { orderedIDs(waiting, done: false) }
+    var needsYouIDs: [String] { waitingIDs.filter { !isOptional($0) } }
+    var optionalIDs: [String] { waitingIDs.filter(isOptional) }
     var finishedIDs: [String] { orderedIDs(finished, done: true) }
 
     func precedesSearch(_ id: String) -> Bool {
@@ -109,13 +122,14 @@ struct LabelInboxOrder {
     }
 
     var beforeSearch: [String] {
-        searchWaiting ? waitingIDs.filter(precedesSearch) : waitingIDs
+        searchNeedsYou ? needsYouIDs.filter(precedesSearch) : needsYouIDs
     }
 
     var start: LabelInboxStart? {
-        guard batches.contains(where: { $0.startHere == true }) || searchSlot?.startHere == true ||
-                discoverSlot?.startHere == true else { return nil }
-        guard let id = beforeSearch.first else { return searchWaiting ? .searches : nil }
+        guard batches.contains(where: { $0.startHere == true && $0.optional != true }) ||
+                (searchSlot?.startHere == true && searchSlot?.optional != true) ||
+                (discoverSlot?.startHere == true && discoverSlot?.optional != true) else { return nil }
+        guard let id = beforeSearch.first else { return searchNeedsYou ? .searches : nil }
         if id == "discover", let title = discoverSlot?.title { return .discover(title) }
         return waiting.first { $0.id == id }.map { .batch($0) }
     }
@@ -132,6 +146,7 @@ struct LabelInboxRows<SearchRow: View>: View {
     var openDiscover: (() -> Void)? = nil
     let open: (String) -> Void
     @ViewBuilder let searches: () -> SearchRow
+    @State private var optionalExpanded = false
 
     private var order: LabelInboxOrder {
         LabelInboxOrder(batches: batches, searchesLeft: searchesLeft, searchSlot: searchSlot,
@@ -141,14 +156,25 @@ struct LabelInboxRows<SearchRow: View>: View {
     var finished: [UnifiedBatchSummaryOption14562] { order.finished }
     var recordOnly: [UnifiedBatchSummaryOption14562] { order.recordOnly }
     var waitingIDs: [String] { order.waitingIDs }
+    var needsYouIDs: [String] { order.needsYouIDs }
+    var optionalIDs: [String] { order.optionalIDs }
     var finishedIDs: [String] { order.finishedIDs }
     var beforeSearch: [String] { order.beforeSearch }
     var startId: String? { order.start?.id }
-    var hasWaiting: Bool { !waitingIDs.isEmpty || searchWaiting }
+    private var searchIsOptional: Bool { searchSlot?.optional == true }
+    private var searchWaiting: Bool { (searchesLeft ?? 0) > 0 }
+    private var searchNeedsYou: Bool { searchWaiting && !searchIsOptional }
+    private var searchFinished: Bool { searchesLeft == 0 && !onlyHeldSearches }
+    private var optionalSearchWaiting: Bool { searchWaiting && searchIsOptional }
+    var hasWaiting: Bool { !needsYouIDs.isEmpty || searchNeedsYou }
+    var hasOptional: Bool { !optionalIDs.isEmpty || optionalSearchWaiting }
     var showsEmptyMessage: Bool { countsReady && !hasWaiting }
     var onlyHeldSearches: Bool { searchesLeft == 0 && searchesHeld > 0 }
-    private var searchWaiting: Bool { (searchesLeft ?? 0) > 0 }
-    private var searchFinished: Bool { searchesLeft == 0 && !onlyHeldSearches }
+    private var optionalCount: Int { optionalIDs.count + (optionalSearchWaiting ? 1 : 0) }
+    private var headingText: String { order.hasOptionalClassification ? "Needs you now" : "Waiting for you" }
+    private var emptyMessageText: String {
+        hasOptional ? "You’re caught up. Extra grading is optional." : "Nothing waiting right now."
+    }
     private func precedesSearch(_ id: String) -> Bool { order.precedesSearch(id) }
 
     @ViewBuilder private func slotRow(_ id: String) -> some View {
@@ -169,28 +195,51 @@ struct LabelInboxRows<SearchRow: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Waiting for you").font(.headline).accessibilityAddTraits(.isHeader)
-            if showsEmptyMessage { Text("Nothing waiting right now.").foregroundStyle(DS.textSecondaryReadable) }
+            Text(headingText).font(.headline).accessibilityAddTraits(.isHeader)
+            if showsEmptyMessage { Text(emptyMessageText).foregroundStyle(DS.textSecondaryReadable) }
             ForEach(beforeSearch, id: \.self) { slotRow($0) }
             // Keep the Search sheet at one stable position in the view tree,
             // even as the last answer moves its row into Finished.
-            if searchFinished {
+            if searchFinished && !searchIsOptional {
+                optionalSection
                 recordSection
                 finishedHeading
                 ForEach(finishedIDs.filter(precedesSearch), id: \.self) { slotRow($0) }
-            } else if onlyHeldSearches {
+            } else if onlyHeldSearches && !searchIsOptional {
                 Text("On hold").font(.headline).accessibilityAddTraits(.isHeader)
             }
-            if startId == "searches" { startMark }
-            searches()
-            if searchWaiting {
-                ForEach(waitingIDs.filter { !precedesSearch($0) }, id: \.self) { slotRow($0) }
+            if !searchIsOptional || !searchWaiting {
+                if startId == "searches" { startMark }
+                searches()
             }
-            if !searchFinished {
+            if searchNeedsYou {
+                ForEach(needsYouIDs.filter { !precedesSearch($0) }, id: \.self) { slotRow($0) }
+            }
+            if !searchFinished || searchIsOptional {
+                optionalSection
                 recordSection
                 if !finishedIDs.isEmpty { finishedHeading }
             }
-            ForEach(finishedIDs.filter { !searchFinished || !precedesSearch($0) }, id: \.self) { slotRow($0) }
+            ForEach(finishedIDs.filter { (!searchFinished || searchIsOptional) || !precedesSearch($0) }, id: \.self) { slotRow($0) }
+        }
+    }
+
+    @ViewBuilder private var optionalSection: some View {
+        if hasOptional {
+            DisclosureGroup(isExpanded: $optionalExpanded) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(optionalIDs, id: \.self) { slotRow($0) }
+                    if optionalSearchWaiting {
+                        searches()
+                    }
+                }
+                .padding(.top, 4)
+            } label: {
+                Text("Optional (\(optionalCount))")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DS.textSecondaryReadable)
+            }
+            .accessibilityIdentifier("label-inbox-optional")
         }
     }
 
