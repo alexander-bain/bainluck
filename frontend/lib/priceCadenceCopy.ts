@@ -59,6 +59,9 @@
 /** Settled: never promise an update that cannot come. */
 const SETTLED_CADENCE = `Final — probabilities no longer update`;
 
+/** Closed with no confirmed winner: as still as a settled board, and not final. */
+const CLOSED_CADENCE = `Closed — probabilities no longer update`;
+
 /** The upper bound the retired open-board promise stated (#9567) — still #8135's unit. */
 export const CADENCE_PROMISE_CEILING_MS = 2 * 60 * 60 * 1000;
 
@@ -95,6 +98,8 @@ export interface PriceCadenceOptions {
    * inferred here.
    */
   dormant?: boolean;
+  /** The board is closed and nobody is confirmed to have won it (`futuresResultState`). */
+  unconfirmed?: boolean;
 }
 
 /**
@@ -106,13 +111,13 @@ export interface PriceCadenceOptions {
  */
 export function priceCadenceNote(
   settled: boolean,
-  // #9567: no option changes the answer any more — the settled line is the same
-  // in both lengths, and an open board is silent dormant or not. They stay so
-  // each caller keeps passing what only it knows.
-  _options: PriceCadenceOptions = {}
+  // #9567: `long` and `dormant` no longer change the answer — the settled line is
+  // the same in both lengths, and an open board is silent dormant or not. They stay
+  // so each caller keeps passing what only it knows.
+  options: PriceCadenceOptions = {}
 ): string | null {
   // Settled outranks dormant: "Final — probabilities no longer update" is the stronger
   // and more useful fact, and every settled board goes dormant sooner or later.
-  if (settled) return SETTLED_CADENCE;
+  if (settled) return options.unconfirmed ? CLOSED_CADENCE : SETTLED_CADENCE;
   return null;
 }

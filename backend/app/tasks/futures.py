@@ -1470,13 +1470,22 @@ NO_OPTIONS_GRACE_DAYS = 7
 
 
 async def _mark_resolved_impl(now: Optional[datetime] = None):
-    """Resolve from venue winner evidence, or the legacy non-Kalshi date rule.
+    """Resolve from venue winner evidence, or from a date where no venue is asked.
 
     #11947: a stored date is not a Kalshi result. Leave those markets open,
     awaiting the venue, so the existing price and settlement tasks still reach
     them. The clock writes neither ``resolved`` nor ``settled_at`` for Kalshi.
     The venue-winner statement below can still resolve a graded one-winner
     board. Other sources retain their existing named-reason date transition.
+
+    A DATE ALONE DOES NOT CLOSE A POLYMARKET MARKET EITHER. Its date is a hint
+    written at ingest: a season-long board listed with an end date before its own
+    season was closed here in mid-season, still trading, and its page read "Final
+    Results" with no winner. `_sync_polymarket_resolved_status` asks the venue
+    about every market that is not yet ``resolved`` and writes the winner in the
+    same pass, so closing a row here also took it out of that check. What the
+    date still closes is a market whose own game is over: two witnesses, and no
+    open chance is left standing on a finished match.
 
     #8586 — A DATE NEVER OUTRANKS THE EVENT GRAPH. A market linked to an event
     that is ``live``, or ``scheduled`` with a start still ahead, is not resolved
@@ -1515,6 +1524,7 @@ async def _mark_resolved_impl(now: Optional[datetime] = None):
     from sqlalchemy.dialects.postgresql import JSONB
 
     from app.models import Event, FuturesMarket, FuturesOutcome
+    from app.utils.event_completion import SETTLED_STATUSES
     from app.utils.odds_api_retirement import WITHDRAWN_STATUS
     from app.utils.resolved_write_gate import (
         PROOF_WINNER,
@@ -1546,6 +1556,10 @@ async def _mark_resolved_impl(now: Optional[datetime] = None):
             # #8586: the event graph outranks the date (see docstring).
             _unstarted = and_(Event.status == "scheduled", Event.commence_time > now)
             _in_play_or_ahead = or_(Event.status == "live", _unstarted)
+            _its_game_is_over = exists().where(
+                Event.id == FuturesMarket.event_id,
+                Event.status.in_(SETTLED_STATUSES),
+            )
             _stamp = gate_stamp(
                 task="mark_resolved_futures",
                 reason=REASON_RESOLUTION_DATE_ELAPSED,
@@ -1556,6 +1570,7 @@ async def _mark_resolved_impl(now: Optional[datetime] = None):
                 .where(
                     FuturesMarket.status == "open",
                     FuturesMarket.source != "kalshi",
+                    or_(FuturesMarket.source != "polymarket", _its_game_is_over),
                     FuturesMarket.resolution_date.isnot(None),
                     FuturesMarket.resolution_date < now,
                     ~exists().where(
@@ -1631,8 +1646,9 @@ async def _mark_resolved_impl(now: Optional[datetime] = None):
         stats["errors"].append(f"Error: {str(e)}")
 
     logger.info(
-        "mark_resolved_futures: marked %d markets as resolved, all under the "
-        "recorded reason %r (no winner evidence available to this task)",
+        "mark_resolved_futures: marked %d markets as resolved on a passed date "
+        "(Polymarket: only with its game over), all under the recorded reason %r "
+        "(no winner evidence available to this task)",
         stats["marked_resolved"],
         REASON_RESOLUTION_DATE_ELAPSED,
     )

@@ -292,6 +292,8 @@ export interface FuturesShapeBodyProps {
   marketShape: MarketShape | null;
   mutuallyExclusive?: boolean | null;
   isResolved: boolean;
+  /** Closed, and nobody is confirmed to have won: the last number is not a result. */
+  winnerUnconfirmed?: boolean;
   sourceCount?: number | null;
   hasThresholdGroups?: boolean;
   independenceNote?: string | null;
@@ -311,6 +313,7 @@ export default function FuturesShapeBody({
   marketShape,
   mutuallyExclusive,
   isResolved,
+  winnerUnconfirmed = false,
   sourceCount = 1,
   hasThresholdGroups = false,
   independenceNote = null,
@@ -325,6 +328,8 @@ export default function FuturesShapeBody({
     mutuallyExclusive,
     hasThresholdGroups,
   });
+  const journeyTitle =
+    isResolved && !winnerUnconfirmed ? "Opening → result" : "Opening → recorded";
 
   const orderedOutcomes = useMemo(
     () => (sortedOutcomes.length > 0 ? sortedOutcomes : outcomes),
@@ -454,7 +459,7 @@ export default function FuturesShapeBody({
       >
         <div className="mb-1 flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
-            {isResolved ? "Opening → result" : "Opening → recorded"}
+            {journeyTitle}
           </span>
           {onOpenDetails && (
             <button
@@ -761,9 +766,7 @@ export default function FuturesShapeBody({
         <span className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
           {isQualifier
             ? "Independent qualification chances"
-            : isResolved
-              ? "Opening → result"
-              : "Opening → recorded"}
+            : journeyTitle}
         </span>
         <button
           ref={triggerRef}

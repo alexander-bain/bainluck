@@ -107,7 +107,11 @@ export function createFuturesDetailReconciler(initial: FuturesMarketDetailRespon
       if (preserved && (incoming.source !== held.source || incoming.external_id !== held.external_id || incoming.group_id !== held.group_id ||
         JSON.stringify(incoming.bookmakers) !== JSON.stringify(held.bookmakers))) return held;
       withdrawals = nextWithdrawals;
-      held = preserved ? { ...incoming, outcomes, updated_at: held.updated_at } : incoming;
+      // `result_state` sums up the rows that came with it. With an older row kept among
+      // them it is dropped, and the page works it out from the rows it shows.
+      held = preserved
+        ? { ...incoming, outcomes, updated_at: held.updated_at, result_state: undefined }
+        : incoming;
       return held;
     },
   };

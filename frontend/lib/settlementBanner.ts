@@ -97,9 +97,12 @@
 // ago, so the window floors at 168h either way. Named here so the next reader
 // knows it was measured, not missed.
 
+import type { FuturesResultState } from "@/lib/types";
+
 /** The fields this decision reads. A subset of `FuturesMarket`, so the page can pass the market. */
 export interface SettlementBannerSubject {
   status?: string | null;
+  outcomes?: readonly unknown[];
 }
 
 /**
@@ -115,16 +118,36 @@ export interface SettlementBannerSubject {
 export const WITHDRAWN_BANNER = "This market is no longer offered.";
 
 /**
+ * A closed market nobody is confirmed to have won. `status` alone said "This market
+ * has been settled." over a board with no winner on it, in the middle of its season.
+ */
+export const UNCONFIRMED_BANNER = "This market is closed. No winner has been confirmed.";
+
+const SETTLED_BANNER = "This market has been settled.";
+
+/**
  * The sentence `/futures/[id]` prints above a settled or withdrawn market, or
  * `null` when it must print nothing.
  *
  * A scheduled date — passed, future or absent — never reaches this decision.
+ *
+ * `state` is what kind of closed it is (`futuresResultState`). Without one the words
+ * say only what `status` does. One option that lost is an answer ("no"), so it gets no
+ * second sentence; a field that all lost does, because the winner is not on the page.
  */
 export function settlementBannerText(
   market: SettlementBannerSubject | null | undefined,
+  state?: FuturesResultState | null,
 ): string | null {
   if (!market) return null;
-  if (market.status === "resolved") return "This market has been settled.";
+  if (market.status === "resolved") {
+    if (state === "unconfirmed") return UNCONFIRMED_BANNER;
+    if (state === "voided") return "This market was voided.";
+    if (state === "none_won" && (market.outcomes?.length ?? 0) > 1) {
+      return `${SETTLED_BANNER} None of the listed options won.`;
+    }
+    return SETTLED_BANNER;
+  }
   if (market.status === "withdrawn") return WITHDRAWN_BANNER;
   return null;
 }

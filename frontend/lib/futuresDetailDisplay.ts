@@ -1,7 +1,7 @@
 import { formatShareProbability } from "./share";
 import { ladderInclusionRanks, parseLadderDate } from "./futuresLadder";
 import { isVoided } from "./settledResultDisplay";
-import type { SettlementDisplay } from "./types";
+import type { FuturesResultState, SettlementDisplay } from "./types";
 import { BELOW_ONE_PERCENT } from "./probabilityDisplay";
 // #7906 — the ONE shape measured to hold true peers. Every other shape was read
 // against production and rejected; the tally is in `gradedWinner`'s comment.
@@ -1054,6 +1054,8 @@ export function futuresUnfurlCopy<
   /** `FuturesMarket.mutually_exclusive` (#7906) — only an affirmative `true`
    *  withholds a crown; absent or `false` leaves today's behaviour untouched. */
   mutuallyExclusive?: boolean | null;
+  /** `futuresResultState` — when a caller has it, only a confirmed winner is named. */
+  resultState?: FuturesResultState | null;
 }): FuturesUnfurlCopy {
   const isResolved = opts.status === "resolved";
   // `is_winner === true` is required before the word "won" is printed, mirroring
@@ -1066,13 +1068,16 @@ export function futuresUnfurlCopy<
   // #7906 — the shape and the exclusivity claim travel with the question, so the
   // card declines a crown on exactly the boards the page declines one on, ladders
   // and grouped independent markets excepted in both.
-  const graded = gradedWinner(
-    opts.outcomes,
-    opts.leader,
-    opts.status,
-    opts.marketType,
-    opts.mutuallyExclusive,
-  );
+  const graded =
+    opts.resultState == null || opts.resultState === "winner_confirmed"
+      ? gradedWinner(
+          opts.outcomes,
+          opts.leader,
+          opts.status,
+          opts.marketType,
+          opts.mutuallyExclusive,
+        )
+      : null;
   const settledWon = graded !== null;
   // #6301 — THE NAME GOES WITH THE VERDICT, and until now it did not.
   //

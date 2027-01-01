@@ -16,6 +16,7 @@ Clock: ``_mark_resolved_impl(now=NOW)`` — fixed, offset rather than truncated
 (gotcha #44).
 """
 
+import json
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -96,7 +97,13 @@ async def _event(session, *, status, commence):
 
 
 async def _market(
-    session, *, ext, event_id, resolution_date=PAST_DATE, source="kalshi"
+    session,
+    *,
+    ext,
+    event_id,
+    resolution_date=PAST_DATE,
+    source="kalshi",
+    metadata=None,
 ):
     """`market_metadata` is CAST: an untyped NULL into jsonb fails inference."""
     return (
@@ -115,7 +122,7 @@ async def _market(
                 "ext": ext,
                 "event_id": event_id,
                 "rd": resolution_date,
-                "metadata": None,
+                "metadata": json.dumps(metadata) if metadata else None,
                 "source": source,
             },
         )
@@ -204,7 +211,7 @@ async def test_kalshi_waits_for_venue_evidence_after_the_stored_date(pg_session)
     assert stats["marked_resolved_without_winner_proof"] == 0, stats
 
 
-@pytest.mark.parametrize("source", ["odds_api", "polymarket"])
+@pytest.mark.parametrize("source", ["odds_api", "datagolf"])
 async def test_other_sources_keep_the_existing_date_transition(pg_session, source):
     market_id = await _market(
         pg_session, ext="DATED-CONTROL", event_id=None, source=source
@@ -216,7 +223,7 @@ async def test_other_sources_keep_the_existing_date_transition(pg_session, sourc
     assert stats["marked_resolved"] == 1, stats
 
 
-@pytest.mark.parametrize("source", ["kalshi", "odds_api"])
+@pytest.mark.parametrize("source", ["kalshi", "odds_api", "polymarket"])
 async def test_the_date_screen_is_unchanged(pg_session, source):
     """A future date on a finished event stays open, as before."""
     done = await _event(pg_session, status="completed", commence=PAST_DATE)
@@ -228,3 +235,176 @@ async def test_the_date_screen_is_unchanged(pg_session, source):
     await _run(pg_session)
 
     assert await _status(pg_session, m) == "open"
+
+
+# ---------------------------------------------------------------------------
+# A date alone never closes a Polymarket market.
+#
+# What a reader saw: "Final Results" over a season-long board that was still
+# trading at Polymarket, with no winner on it. The venue had listed the board with
+# an end date a year too early, this job closed it on that date alone, and the job
+# that asks Polymarket for the winner skips every market already marked resolved.
+# ---------------------------------------------------------------------------
+
+
+async def _row(session, market_id):
+    return tuple(
+        (
+            await session.execute(
+                text(
+                    "SELECT status, settled_at, market_metadata "
+                    "FROM futures_markets WHERE id = :id"
+                ),
+                {"id": market_id},
+            )
+        ).one()
+    )
+
+
+async def test_a_date_alone_never_closes_a_polymarket_market(pg_session):
+    """No game, a date long gone, nobody graded: it waits for the venue.
+
+    Another game being over says nothing about it.
+    """
+    await _event(pg_session, status="completed", commence=NOW - timedelta(hours=5))
+    board = await _market(
+        pg_session,
+        ext="harbor-league-passing-leader",
+        event_id=None,
+        resolution_date=NOW - timedelta(days=340),
+        source="polymarket",
+    )
+
+    stats = await _run(pg_session)
+
+    assert await _row(pg_session, board) == ("open", None, None)
+    assert stats["marked_resolved"] == 0, stats
+    assert stats["marked_resolved_without_winner_proof"] == 0, stats
+
+
+@pytest.mark.parametrize(
+    ("status", "start"),
+    [
+        ("live", timedelta(hours=-1)),
+        ("scheduled", timedelta(hours=3)),
+        ("scheduled", timedelta(hours=-3)),
+        ("suspended", timedelta(hours=-3)),
+    ],
+    ids=["in play", "not started", "never marked started", "suspended"],
+)
+async def test_a_game_that_is_not_over_leaves_it_to_the_venue(
+    pg_session, status, start
+):
+    await _event(pg_session, status="completed", commence=NOW - timedelta(hours=5))
+    game = await _event(pg_session, status=status, commence=NOW + start)
+    market = await _market(
+        pg_session, ext="harbor-gulls-v-pine-owls", event_id=game, source="polymarket"
+    )
+
+    stats = await _run(pg_session)
+
+    assert await _row(pg_session, market) == ("open", None, None)
+    assert stats["marked_resolved"] == 0, stats
+
+
+@pytest.mark.parametrize("status", ["completed", "closed"])
+async def test_a_finished_game_and_a_passed_date_still_close_it(pg_session, status):
+    """Two witnesses, as before: no open chance is shown on a match that is over."""
+    game = await _event(pg_session, status=status, commence=NOW - timedelta(hours=5))
+    market = await _market(
+        pg_session,
+        ext="harbor-gulls-v-pine-owls-corners",
+        event_id=game,
+        source="polymarket",
+    )
+
+    stats = await _run(pg_session)
+
+    row_status, settled_at, metadata = await _row(pg_session, market)
+    assert row_status == "resolved"
+    assert settled_at is not None
+    assert (
+        metadata["resolution_gate"]["reason"]
+        == "resolution_date_elapsed_no_venue_result"
+    )
+    assert stats["marked_resolved"] == 1, stats
+
+
+async def test_a_finished_game_without_a_date_is_left_alone(pg_session):
+    game = await _event(
+        pg_session, status="completed", commence=NOW - timedelta(hours=5)
+    )
+    market = await _market(
+        pg_session,
+        ext="harbor-gulls-v-pine-owls-undated",
+        event_id=game,
+        resolution_date=None,
+        source="polymarket",
+    )
+
+    await _run(pg_session)
+
+    assert await _row(pg_session, market) == ("open", None, None)
+
+
+async def test_a_graded_polymarket_board_closes_on_its_winner_not_its_date(pg_session):
+    """Past its date AND graded by the venue: the record names the winner as the reason."""
+    board = await _market(
+        pg_session,
+        ext="harbor-league-champion",
+        event_id=None,
+        source="polymarket",
+        metadata={
+            "shape": {
+                "shape": "field",
+                "evidence": ["mutually_exclusive:true"],
+                "confidence": "high",
+                "expected_winners": 1,
+            }
+        },
+    )
+    await pg_session.execute(
+        text("""
+            INSERT INTO futures_outcomes
+                (market_id, name, external_id, current_probability, is_winner,
+                 resolution_source)
+            VALUES (:m, 'Harbor Gulls', 'gulls', 1, TRUE, 'api_settlement'),
+                   (:m, 'Pine Owls', 'owls', 0, FALSE, 'api_settlement')
+            """),
+        {"m": board},
+    )
+
+    stats = await _run(pg_session)
+
+    status, settled_at, metadata = await _row(pg_session, board)
+    assert status == "resolved"
+    assert settled_at is not None
+    assert metadata["resolution_gate"]["proof_kind"] == "winner"
+    assert stats["marked_resolved"] == 0, stats
+    assert stats["marked_resolved_venue_winner"] == 1, stats
+
+
+async def test_a_market_the_venue_already_closed_is_not_touched(pg_session):
+    """The job only ever reads open rows, so a closed one keeps its stamp and reason."""
+    market = await _market(
+        pg_session,
+        ext="harbor-league-coach",
+        event_id=None,
+        source="polymarket",
+        metadata={"resolution_gate": {"proof_kind": "winner"}},
+    )
+    closed_at = NOW - timedelta(days=2)
+    await pg_session.execute(
+        text(
+            "UPDATE futures_markets SET status = 'resolved', settled_at = :at WHERE id = :id"
+        ),
+        {"at": closed_at, "id": market},
+    )
+
+    await _run(pg_session)
+
+    assert await _row(pg_session, market) == (
+        "resolved",
+        closed_at,
+        {"resolution_gate": {"proof_kind": "winner"}},
+    )

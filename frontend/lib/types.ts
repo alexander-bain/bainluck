@@ -970,6 +970,17 @@ export interface SettlementDisplay {
   basis: string;
 }
 
+/**
+ * What kind of closed a closed futures market is. `status: "resolved"` covers a
+ * market somebody won and a market we merely stopped following, so it cannot say.
+ *
+ * - `winner_confirmed`: somebody is confirmed to have won.
+ * - `none_won`: every listed option is confirmed to have lost.
+ * - `voided`: the venue voided the market, so no side won.
+ * - `unconfirmed`: nobody is confirmed to have won it.
+ */
+export type FuturesResultState = "winner_confirmed" | "none_won" | "voided" | "unconfirmed";
+
 export interface FuturesOutcome {
   rendered_percent?: number | null;
   /** A display-only bound, without a current probability. */
@@ -1071,6 +1082,9 @@ export interface FuturesMarket {
   llm_sport_category: string | null;
   // #1541: "withdrawn" = the provider stopped offering it. Not a settlement.
   status: "open" | "resolved" | "closed" | "withdrawn";
+  /** `/api/futures/{id}` only. Null while the market is not closed; absent from an
+   *  older server. Read it through `futuresResultState`, which covers both. */
+  result_state?: FuturesResultState | null;
   source: string | null;
   external_id: string | null;
   /**

@@ -308,7 +308,8 @@ describe("a settled field with many graded winners crowns nobody", () => {
       "60015154",
     );
     expect(testIdText(html, "hero-resolved-name")).toBeNull();
-    expect(testIdText(html, "hero-resolved-chip")).toBe("Resolved");
+    // Two winners where only one can win confirm neither, so it is closed, not resolved.
+    expect(testIdText(html, "hero-resolved-chip")).toBe("Closed");
   });
 });
 
@@ -631,7 +632,8 @@ describe("a grouped board of independent markets keeps its true crown", () => {
       "19490985",
     );
     expect(testIdText(html, "hero-resolved-name")).toBeNull();
-    expect(testIdText(html, "hero-resolved-chip")).toBe("Resolved");
+    // Two winners where only one can win confirm neither, so it is closed, not resolved.
+    expect(testIdText(html, "hero-resolved-chip")).toBe("Closed");
   });
 
   test("🔴 61821192 — a `field` board grouping one match's markets keeps its winner", () => {

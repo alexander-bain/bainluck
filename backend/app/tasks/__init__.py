@@ -2640,7 +2640,7 @@ def regenerate_tags_task(self, limit: int = 5000, category: str = None):
 
 @celery_app.task(bind=True, name="app.tasks.mark_resolved_futures")
 def mark_resolved_futures(self):
-    """Resolve venue winners; Kalshi never resolves from a stored date alone."""
+    """Resolve venue winners; no Kalshi or Polymarket market closes on a date alone."""
     from app.tasks.futures import _mark_resolved_impl
     return run_async(_mark_resolved_impl())
 

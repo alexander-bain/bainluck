@@ -182,9 +182,9 @@ describe.each<Mode>(["explicit", "absent"])("62134744 (%s contract)", (mode) => 
     }
   });
 
-  it("the hero stays RESOLVED, crowns nobody, prints no live %, and says Result unknown", () => {
+  it("the hero says CLOSED, crowns nobody, prints no live %, and says Result unknown", () => {
     const h = html();
-    expect(testIdText(h, "hero-resolved-chip")).toBe("Resolved");
+    expect(testIdText(h, "hero-resolved-chip")).toBe("Closed");
     expect(testIdText(h, "hero-result-unknown")).toBe("Result unknown");
     expect(h).not.toContain('data-testid="hero-resolved-name"');
     expect(h).not.toContain('data-testid="hero-percent"');
@@ -296,13 +296,13 @@ describe("SYNTHETIC boards", () => {
       ]),
     );
     expect(h).not.toContain('data-testid="hero-resolved-name"');
-    expect(testIdText(h, "hero-resolved-chip")).toBe("Resolved");
+    expect(testIdText(h, "hero-resolved-chip")).toBe("Closed");
     expect(h).not.toContain(">Won<");
     expect(count(h, 'data-testid="outcome-result-unknown"')).toBe(2);
     expect(testIdText(h, "futures-settled-caption")).toBe("Result unknown; chart shows recorded probabilities.");
   });
 
-  it("a mixed board keeps its definite row and says Some results unknown", () => {
+  it("a mixed board keeps its definite row and says no winner is confirmed", () => {
     const h = render(
       synthetic("polymarket", [
         leg(1, "Alpha Side", 0.5, false, "clob_authoritative", UNKNOWN_MID),
@@ -313,7 +313,9 @@ describe("SYNTHETIC boards", () => {
     expect(testIdText(r.get("Beta Side")!, "outcome-verdict")).toBe("Lost");
     expect(testIdText(r.get("Alpha Side")!, "outcome-result-unknown")).toBe("Result unknown");
     expect(h).not.toContain('data-testid="hero-result-unknown"');
-    expect(testIdText(h, "futures-settled-caption")).toBe("Settled. Some results unknown.");
+    expect(testIdText(h, "futures-settled-caption")).toBe(
+      "No winner confirmed; chart shows recorded probabilities.",
+    );
   });
 
   it("a priceless unknown row is listed by name, not folded, with no price", () => {

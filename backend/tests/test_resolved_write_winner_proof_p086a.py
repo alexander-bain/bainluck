@@ -28,11 +28,10 @@ either the winner proof or one of an ENUMERATED set of reasons. "No winner
 available" becomes a recorded fact rather than an absence, and the calibration
 population builder can finally tell the two apart with a query.
 
-Deliberately NOT done here, and flagged for Alex instead: codex's stronger
-fix-sketch, "stop the generic clock task from resolving prediction-market
-sources". That is a coverage change to a live producer during a deploy freeze,
-and it is a ruling, not a repair. The gate makes the class visible and countable
-first; whether to stop writing it is the next decision, now takeable on numbers.
+The stronger fix, "stop the generic clock task from resolving prediction-market
+sources", came later, once this record had made the class countable. Which markets
+a date may still close is tested on a real database in
+`tests/integration/test_mark_resolved_spares_live_events_8586_pg.py`.
 
 These tests EXECUTE both producers (gotcha #152 — a source-string assertion
 proves the text, not the behaviour; codex's coverage note records that the three

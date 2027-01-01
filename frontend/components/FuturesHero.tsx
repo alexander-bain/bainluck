@@ -61,6 +61,9 @@ interface FuturesHeroProps {
   /** #12656 (175: A) — with `resultUnknown`: the venue voided the market, so the
    *  words are "Voided · neither side won". */
   voided?: boolean;
+  /** The market is closed and nobody is confirmed to have won it, so it says
+   *  "Closed" where a settled one says "Resolved" or "Settled". */
+  winnerUnconfirmed?: boolean;
   /** #883 Step F1 — opt into the Nov 3 futures atlas headline (`?atlas=1`). */
   atlas?: boolean;
   /** The outcomes disclosure may supply the missing-probability label. */
@@ -96,6 +99,7 @@ export function FuturesHero({
   resolvedLost = false,
   resultUnknown = false,
   voided = false,
+  winnerUnconfirmed = false,
   atlas = false,
   showMissingProbability = true,
   openingProbability = null,
@@ -126,6 +130,7 @@ export function FuturesHero({
     !resolved && movement != null && Math.abs(movement) >= 0.1
       ? `${movementUp ? "↑" : "↓"} ${Math.abs(movement).toFixed(1)} points`
       : null;
+  const noWinnerChip = winnerUnconfirmed ? "Closed" : "Resolved";
 
   if (atlas) {
     const isMultiVenue =
@@ -144,7 +149,7 @@ export function FuturesHero({
           <div className="flex items-center gap-1.5 text-[12px] font-medium text-text-secondary">
             {categoryLabel && <span>{categoryLabel}</span>}
             {categoryLabel && <span aria-hidden="true">·</span>}
-            <span>{resolved ? "Settled" : "Recorded"}</span>
+            <span>{!resolved ? "Recorded" : winnerUnconfirmed ? "Closed" : "Settled"}</span>
           </div>
           {onOpenDetails && (
             <button
@@ -179,7 +184,7 @@ export function FuturesHero({
                 ? ATLAS_STATE_COPY.wonWithCheck
                 : resolvedLost
                   ? ATLAS_STATE_COPY.lostWithCross
-                  : "Resolved"}
+                  : noWinnerChip}
             </span>
             {outcomeName && (
               <span
@@ -353,7 +358,7 @@ export function FuturesHero({
                   : "bg-text-muted/15 text-text-secondary"
               }`}
             >
-              {resolvedWon ? "Won" : "Resolved"}
+              {resolvedWon ? "Won" : noWinnerChip}
             </span>
             {resultUnknown && !resolvedWon && (
               <span

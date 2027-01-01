@@ -38,11 +38,12 @@ gate would be satisfied by ``"ok"`` and would measure nothing — an escape hatc
 that accepts anything is a rubber stamp, and a control that cannot fail is not a
 control (ruling 050). An unrecognised reason is REFUSED.
 
-Not decided here, and flagged for Alex rather than assumed: codex's stronger
-fix-sketch, *"stop the generic clock task from resolving prediction-market
-sources"*. That is a coverage change to a live producer, and the honest order is
-to make the class countable first and rule on it second — on numbers, not on an
-estimate.
+The stronger fix, *"stop the generic clock task from resolving prediction-market
+sources"*, was held back until this record had made the class countable. It was
+then counted, and the task no longer closes a Kalshi market (#11947) or a
+Polymarket market on a date alone. A Polymarket market whose own game is over is
+still closed here under :data:`REASON_RESOLUTION_DATE_ELAPSED`; every other one
+waits for the venue, which is asked about each market that is not yet resolved.
 
 Pure: no DB, no Redis, no network, no clock injection beyond an optional caller
 timestamp. Safe to import from tasks and tests.
@@ -69,7 +70,8 @@ PROOF_NAMED_REASON = "named_reason"
 # ---------------------------------------------------------------------------
 
 #: The generic clock task: ``resolution_date`` passed and no venue was asked.
-#: This is the single largest source of ungraded ``resolved`` rows.
+#: It was the largest single source of ungraded ``resolved`` rows while it closed
+#: prediction-market rows on the date alone.
 REASON_RESOLUTION_DATE_ELAPSED = "resolution_date_elapsed_no_venue_result"
 
 #: Polymarket reported the event closed, but the price envelope is nonterminal

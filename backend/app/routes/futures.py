@@ -85,6 +85,7 @@ from app.utils.settlement_display import (
     VERDICT_UNKNOWN as SETTLEMENT_VERDICT_UNKNOWN,
     VERDICT_VOID as SETTLEMENT_VERDICT_VOID,
     applies_to_market as settlement_display_applies,
+    market_result_state,
     settlement_display,
     voided_market_display,
 )
@@ -5791,6 +5792,9 @@ async def get_futures_market(
     related_board = await _related_next_team_board(db, market)
     if related_board is not None:
         detail["related_board"] = related_board
+    # Last, because a joined page edits its rows above: the state describes the rows
+    # the reader is sent. Always present, so its absence means an older server.
+    detail["result_state"] = market_result_state(detail)
     return detail
 
 
