@@ -60,6 +60,7 @@ import {
   renderedDuelMovePoints,
   isComplementPair,
 } from "@/lib/renderedPercent";
+import { rankEventProps, type EventPropPhase } from "@/lib/eventPropRanking";
 
 export type PropsState = "script" | "divergence" | "graded";
 
@@ -1079,10 +1080,34 @@ export default function PropsSection({
   // for a person-field domain (golf today). Ladders ("Under 63.5") never do.
   const withAvatars = isPersonFieldDomain(domain);
 
-  // THE DIVERGENCE ranks biggest-mover-first; SCRIPT and WHAT HIT keep the
-  // payload order (the endpoint already orders by prominence). Cards and rows
-  // partition AFTER ranking so both halves keep the movement order.
-  const ranked = activeState === "divergence" ? rankByDivergence(items) : items;
+  // Phase-aware deterministic prop ranking via `lib/eventPropRanking.ts`:
+  // - script  (pregame): headline stat & star salience × competitive tension
+  // - divergence (live): biggest live swing |current - pregame_mark|, fallback pregame score
+  // - graded    (final): settled biggest story/upset first, unsettled separated below
+  const phase: EventPropPhase =
+    activeState === "divergence"
+      ? "live"
+      : activeState === "graded"
+        ? "final"
+        : "pregame";
+  const ranked = rankEventProps(
+    items,
+    (item) => {
+      const family = propFamilyName(item.key);
+      const label =
+        family && !item.label.toLowerCase().includes(family.toLowerCase())
+          ? `${family}: ${item.label}`
+          : item.label;
+      return {
+        label,
+        current: item.current,
+        pregame_mark: item.pregame_mark,
+        graded_result: item.graded_result ?? null,
+        settled: item.settled ?? null,
+      };
+    },
+    { phase, scale: "01" },
+  );
   const cards = ranked.filter(isCardMark);
   const rows = ranked.filter((item) => !isCardMark(item));
 

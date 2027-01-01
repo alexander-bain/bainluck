@@ -597,6 +597,7 @@ export default function EventConceptPage() {
         title={hasPropsScript ? "Other markets" : undefined}
         anchorId={hasPropsScript ? "other-markets" : undefined}
         domain={event.domain}
+        eventStatus={event.status}
       />}
 
       {/* L2-135: Scoring & Records — the Under-N families as QuantityGroup ladders,

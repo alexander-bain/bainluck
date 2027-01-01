@@ -15,6 +15,7 @@ import {
   isPersonFieldDomain,
 } from "@/lib/eventConceptDisplay";
 import EntityImage from "@/components/EntityImage";
+import { eventPhaseFromStatus, rankEventProps } from "@/lib/eventPropRanking";
 
 const PROP_GROUPS: { key: string; label: string }[] = [
   { key: "method", label: "Method of victory" },
@@ -216,6 +217,8 @@ interface EventPropsProps {
   /** L2-175 Item 2c: event domain — person-field domains (cycling, mma, …) render
    *  a Wikipedia headshot on each prop outcome/winner. Absent → text-only. */
   domain?: string | null;
+  /** Optional event status ("scheduled" | "live" | "completed" ...) for phase-aware prop ranking. */
+  eventStatus?: string | null;
 }
 
 export default function EventProps({
@@ -224,13 +227,34 @@ export default function EventProps({
   title = "Props",
   anchorId = "props",
   domain = null,
+  eventStatus = null,
 }: EventPropsProps) {
   if (!items || items.length === 0) return null;
 
-  const groups =
+  const phase = eventPhaseFromStatus(eventStatus);
+  const rankGroup = (props: EventConceptChild[]) =>
+    rankEventProps(
+      props,
+      (child) => {
+        const top = topOutcomes(child)[0];
+        const winner = stageGradedWinner(child);
+        return {
+          label: child.market_name || child.name || "Prop",
+          prop_type: child.prop_type ?? null,
+          probability: top?.probability ?? null,
+          current: top?.probability ?? null,
+          settled: child.settled === true || winner != null,
+          graded_result: winner != null ? "hit" : null,
+        };
+      },
+      { phase, scale: "01" },
+    );
+
+  const rawGroups =
     sections && sections.length > 0
       ? groupBySections(items, sections)
       : groupByPropType(items);
+  const groups = rawGroups.map((g) => ({ ...g, props: rankGroup(g.props) }));
 
   return (
     <section id={anchorId} className="bg-surface-card rounded-card shadow-card p-6">

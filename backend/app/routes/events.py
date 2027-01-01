@@ -25337,6 +25337,101 @@ async def _related_futures_withheld_ids(
 _DEFAULT_RELATED_FUTURES_WITHHELD_IDS = _related_futures_withheld_ids
 
 
+_STAKES_CONFERENCE_RE = re.compile(
+    r"\b(?:afc|nfc|al|nl|american\s+league|national\s+league|"
+    r"eastern\s+conference|western\s+conference|conference|pennant|"
+    r"playoffs?|qualifiers?|postseason|"
+    r"wild\s+card|finals\s+appearance|to\s+reach\s+the\s+finals)\b",
+    re.I,
+)
+_STAKES_DIVISION_RE = re.compile(
+    r"\b(?:division|afc\s+(?:north|south|east|west)|nfc\s+(?:north|south|east|west)|"
+    r"al\s+(?:east|central|west)|nl\s+(?:east|central|west)|"
+    r"(?:atlantic|central|southeast|northwest|pacific|southwest|metropolitan)\s+division)\b",
+    re.I,
+)
+_STAKES_AWARD_RE = re.compile(
+    r"\b(?:mvp|most\s+valuable|cy\s+young|rookie\s+of\s+the\s+year|\broy\b|\boroy\b|\bdroy\b|"
+    r"dpoy|opoy|defensive\s+player|offensive\s+player|coach\s+of\s+the\s+year|"
+    r"sixth\s+man|comeback\s+player|most\s+improved|heisman|all[- ]?pro|"
+    r"golden\s+boot|ballon\s+d['’]or|hart\s+trophy|vezina|norris|calder|scoring\s+title|"
+    r"passing\s+leader|rushing\s+leader|receiving\s+leader|home\s+run\s+leader)\b",
+    re.I,
+)
+_STAKES_CHAMPIONSHIP_RE = re.compile(
+    r"\b(?:championship|champion|super\s+bowl|world\s+series|nba\s+finals|stanley\s+cup|"
+    r"world\s+cup|mls\s+cup|national\s+title|win\s+the\s+title|league\s+title|"
+    r"champions\s+league|premier\s+league\s+winner|march\s+madness)\b",
+    re.I,
+)
+
+
+def _related_futures_stakes_rank(entry: dict) -> int:
+    """Deterministic stakes hierarchy for game-page related futures.
+
+    Order: Championship (0) -> Conference / Playoff berth (1) -> Division (2)
+    -> Major Individual Awards (3) -> Other season futures (4) -> Game props (5).
+    """
+    if entry.get("display_category") == "game_prop":
+        return 5
+    stage_type = (entry.get("playoff_stage_type") or "").strip().lower()
+    name = (entry.get("market_name") or "").strip()
+    tier = entry.get("market_tier")
+
+    # Classify explicit market semantics first so Division (2) strictly outranks
+    # individual Awards (3) regardless of `team_linking._TIER_SCORES`.
+    if _STAKES_AWARD_RE.search(name):
+        return 3
+    if _STAKES_DIVISION_RE.search(name):
+        return 2
+    if _STAKES_CONFERENCE_RE.search(name):
+        return 1
+    if stage_type == "championship" or _STAKES_CHAMPIONSHIP_RE.search(name):
+        return 0
+    if tier == 1:
+        return 0
+    if tier == 2:
+        return 1
+    if tier == 4:
+        return 2
+    if tier == 3:
+        return 3
+    if tier == 5:
+        return 5
+    return 4
+
+
+def _sort_related_futures_by_stakes(
+    home_futures: list[dict],
+    away_futures: list[dict],
+) -> None:
+    """Sort each side in-place by stakes hierarchy, tie-broken by participating teams'
+    combined probability on that board, then outcome probability and relevance_score."""
+    combined_prob_by_market: dict[Any, float] = {}
+    for entry in home_futures + away_futures:
+        mid = entry.get("market_id")
+        if mid is None:
+            continue
+        prob = entry.get("probability")
+        if isinstance(prob, (int, float)) and not isinstance(prob, bool):
+            combined_prob_by_market[mid] = combined_prob_by_market.get(mid, 0.0) + float(prob)
+
+    def _key(entry: dict) -> tuple:
+        mid = entry.get("market_id")
+        combined = combined_prob_by_market.get(mid, 0.0) if mid is not None else 0.0
+        prob = entry.get("probability")
+        own_prob = float(prob) if isinstance(prob, (int, float)) and not isinstance(prob, bool) else 0.0
+        return (
+            _related_futures_stakes_rank(entry),
+            -round(combined, 6),
+            -own_prob,
+            -float(entry.get("relevance_score") or 0.0),
+        )
+
+    home_futures.sort(key=_key)
+    away_futures.sort(key=_key)
+
+
 async def _build_related_futures(
     event_id: int,
     db: AsyncSession,
@@ -26912,9 +27007,10 @@ async def _build_related_futures(
                     f["team_logo"] = t.logo_url_small or t.logo_url
                     break
 
-    # Sort each side by relevance score descending
-    home_futures.sort(key=lambda x: x["relevance_score"], reverse=True)
-    away_futures.sort(key=lambda x: x["relevance_score"], reverse=True)
+    # Sort each side deterministically by stakes hierarchy:
+    # Championship -> Conference/Playoff -> Division -> Major Awards -> Other -> Game Props,
+    # tie-broken by participating teams' combined probability on that board.
+    _sort_related_futures_by_stakes(home_futures, away_futures)
 
     # ── Generate or retrieve cached LLM summary ─────────────────────
     summary = None

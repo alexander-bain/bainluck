@@ -262,6 +262,7 @@ export interface ParsedSpread {
   team: string;
   threshold: number;
   probability: number;
+  pregame_mark?: number | null;
   source: string;
   isHome: boolean;
   margin: number;
@@ -348,6 +349,7 @@ export function parseSpreadRungs(
     outcome_name?: string | null;
     market_name?: string | null;
     probability?: number | null;
+    pregame_mark?: number | null;
     source?: string | null;
   }>,
   homeTeam: string,
@@ -382,8 +384,8 @@ export function parseSpreadRungs(
     .filter(
       (s) => !(polymarketLegRole(s.market_name, s.outcome_name, halfTitles) === "other" && coverServed.has(s.market_name))
     )
-    .map((s) =>
-      parseSpreadOutcome(
+    .map((s) => {
+      const parsed = parseSpreadOutcome(
         s.outcome_name ?? "",
         s.probability,
         s.source ?? "",
@@ -391,8 +393,19 @@ export function parseSpreadRungs(
         awayTeam,
         s.market_name ?? "",
         halfTitles
-      )
-    )
+      );
+      if (!parsed) return null;
+      const rawPre =
+        typeof s.pregame_mark === "number" && Number.isFinite(s.pregame_mark)
+          ? s.pregame_mark
+          : null;
+      if (rawPre != null) {
+        const isOther =
+          polymarketLegRole(s.market_name, s.outcome_name, halfTitles) === "other";
+        parsed.pregame_mark = isOther ? 1 - rawPre : rawPre;
+      }
+      return parsed;
+    })
     .filter((p): p is ParsedSpread => p != null)
     .filter((p) => spreadRungMatchesRail(p, railUnit));
 }
@@ -655,6 +668,7 @@ export function isGameTotal(outcomeName: string): boolean {
 export interface GameTotalRow {
   threshold: number;
   over_probability: number;
+  pregame_mark?: number | null;
   market_type: string;
   outcome_name: string;
   bookmaker_count?: number;
