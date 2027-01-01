@@ -2163,6 +2163,7 @@ class _Venues:
                     "event_ticker": ticker,
                     "title": f"Will {name} win the 2031 Harbor Cup?",
                     "yes_sub_title": name,
+                    "no_sub_title": name,
                     "status": "active",
                     "result": "",
                     "volume_fp": "1200.00",
@@ -3185,17 +3186,20 @@ def test_an_option_of_its_own_still_reaches_the_inbox(clubs, venues, labels):
         # Kalshi repeats the option's own name there.
         (NAMES[0], (65, False)),
         (f" {NAMES[0].upper()} ", (65, False)),
-        (None, (65, False)),
-        (" ", (65, False)),
         ("No", (65, False)),
         # A contender with an option of its own in the same list.
         (NAMES[1], (65, False)),
         (NAMES[3], "partial_field"),
+        # The same contender, when nobody can read the name.
+        (None, "partial_field"),
+        ("", "partial_field"),
+        (" ", "partial_field"),
+        ("\u00a0", "partial_field"),
         (f"Not {NAMES[0]}", "partial_field"),
         ("Yes", "partial_field"),
     ],
 )
-def test_a_contender_kalshi_names_on_a_no_side_alone_keeps_a_field_out(
+def test_a_contender_on_a_kalshi_no_side_alone_keeps_a_field_out(
     clubs, venues, no_side, outcome, tmp_path, capsys
 ):
     """One option there can be a contest between two, and we never hold its other side."""
@@ -3221,10 +3225,17 @@ def test_the_no_side_of_a_kalshi_option_we_lack_counts_in_every_state(
     venues.adds(row, NAMES[3], no_sub_title=NAMES[3], **fourth)
     alone = {"lost": (65, False), "won": "graded_option"}.get(state, "partial_field")
     assert _reviews(row, clubs, ask=True) == alone
-    venues.events[row["external_id"]]["legs"].pop()
-    venues.adds(row, NAMES[3], no_sub_title=NAMES[4], **fourth)
     against = "graded_option" if state == "won" else "partial_field"
-    assert _reviews(row, clubs, ask=True) == against
+    no_label = {"yes_sub_title": None, "no_sub_title": None}
+    for more in (
+        {"no_sub_title": NAMES[4]},
+        {"no_sub_title": ""},
+        no_label | {"title": NAMES[3]},
+        no_label | {"title": " "},
+    ):
+        venues.events[row["external_id"]]["legs"].pop()
+        venues.adds(row, NAMES[3], **fourth | more)
+        assert _reviews(row, clubs, ask=True) == against
 
 
 @BOTH
