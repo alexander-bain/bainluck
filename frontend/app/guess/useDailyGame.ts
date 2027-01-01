@@ -10,7 +10,6 @@ import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
 import { dailyFunnelStepCounted, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { isMetaAdVisit } from "@/lib/metaAdVisit";
-import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
 import { isFirstDay, noteFirstDayStage, noteFirstDayTomorrow } from "@/lib/guess/firstDayGroup";
 import { forgetAdPick, keepAdPickWithGame } from "@/lib/guess/adPick";
 import { keepBotsMet, keepsBotsRecord, loadBots, metBotsOn, type BotGame } from "@/lib/guess/bots";
@@ -1757,17 +1756,21 @@ export function useDailyGame({
       current = false;
     };
   }, [wantsCrowd, pack.id]);
+  // Asked for again with the results: a game begun around midnight Pacific can be open before every bot
+  // has played. A reply with fewer of them never takes away one that is known.
+  const atResults = game.phase === "results";
   useEffect(() => {
     if (!wantsBots) return;
     let current = true;
-    void loadBots(pack).then((found) => {
-      if (current) setLoadedBots({ pack, bots: found });
+    void loadBots(pack, atResults).then((found) => {
+      if (!current) return;
+      setLoadedBots((known) => (known?.pack === pack && known.bots.length > found.length ? known : { pack, bots: found }));
     });
     return () => {
       current = false;
     };
-  }, [wantsBots, pack]);
-  const showsBots = game.phase === "results" && bots.length > 0;
+  }, [wantsBots, pack, atResults]);
+  const showsBots = atResults && bots.length > 0;
   useEffect(() => {
     if (showsBots) keepBotsMet(pack.id);
   }, [showsBots, pack.id]);
@@ -2655,17 +2658,13 @@ export function useDailyGame({
         recordFunnelStep("G", "easy_finished", { flushImmediately: true });
       }
       if (adFiveCards && isToday) {
-        // The invitation and the line about tomorrow are on the score's own screen. Someone who gets the
-        // bar may never open that, so they stay out of both counts.
-        if (!adScoreInBar) {
-          drawVersion(INVITE_TEST, INVITE_VERSIONS, pack.id);
-          // Only when there is something to say, so that both halves could have seen it, and only on a
-          // browser's first day, the one day whose return is counted. So each version's score screens
-          // are what its returns are divided by.
-          if (isFirstDay() && nextBotsLine(pack.id, nextBots, total) !== null) {
-            drawVersion(TOMORROW_TEST, TOMORROW_VERSIONS, pack.id);
-            noteFirstDayTomorrow(countedVersion(TOMORROW_TEST, pack.id));
-          }
+        // The line about tomorrow is on the score's own screen. Someone who gets the bar may never open
+        // that, so they stay out. Only when there is something to say, so that both halves could have seen
+        // it, and only on a browser's first day, the one day whose return is counted. So each version's
+        // score screens are what its returns are divided by.
+        if (!adScoreInBar && isFirstDay() && nextBotsLine(pack.id, nextBots, total) !== null) {
+          drawVersion(TOMORROW_TEST, TOMORROW_VERSIONS, pack.id);
+          noteFirstDayTomorrow(countedVersion(TOMORROW_TEST, pack.id));
         }
         recordDailyFunnelStep("five_card_result", { roundKey: pack.id });
       }

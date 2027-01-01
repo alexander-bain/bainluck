@@ -67,7 +67,10 @@ export const TOMORROW_VERSIONS = ["a", "b"] as const;
 
 /**
  * Right after an answer that surprised them (`surprise.ts`), on any of the first five cards.
- * a: "Next card" alone, as it was. b: "Ask a friend" beside it. (`share_1` is the score screen's.)
+ * a: "Next card" alone, as it was. b: "Ask a friend" beside it.
+ *
+ * `share_1` was three invitations on the five-card score. It ended December 31 with none of them sent,
+ * and the score screen no longer asks.
  */
 export const SURPRISE_SEND_TEST = "share_2";
 export const SURPRISE_SEND_VERSIONS = ["a", "b"] as const;

@@ -43,7 +43,8 @@ Privacy & safety invariants:
   opens that link lands on their own row, ``utm_source=share``
   ``utm_content=five_card_surprise`` (``five_card_question`` while it sent card 1
   only, ``five_card`` while it sent the whole game). ``_b`` or ``_c`` on the end says
-  which version of the invitation sent it (``frontend/lib/guess/fiveCardInvite.ts``). ``_bar``
+  which version of the invitation sent it. That screen stopped asking on December 31, 2026
+  (nobody had sent one), so later days read 0 there. ``_bar``
   says that the sender was in no such version but in ``after_five_2``, version b, and ``_other``
   that nobody was counted for it, as in a new tab or a preview. For ``_b`` on a
   phone, ``five_card_share`` is Messages opening with the text written, since whether it was
@@ -332,6 +333,17 @@ def _matched_sum_pair_pct(
     return _pct(num, den)
 
 
+#: The Pacific day the score screen stopped offering a friend link (#17055). From then on nobody
+#: could send one, so ``five_card_share`` against ``five_card_result`` is worked out only from the
+#: days before it, when it was offered all day. The counts themselves are kept for every day.
+FIVE_CARD_SHARE_ENDED = date(2026, 12, 31)
+
+
+def _offered_friend_link(rec: Dict[str, Any]) -> bool:
+    """Whether the score screen offered its friend link through the whole of this day."""
+    return str(rec["day_pt"]) < FIVE_CARD_SHARE_ENDED.isoformat()
+
+
 _STAGE_1_STEPS = frozenset(
     {"landing", "card_5", "five_card_result", "five_card_continue", "five_card_share", "card_6", "card_10"}
 )
@@ -351,6 +363,8 @@ def compute_checkpoint_bridge(
       unwired/untracked rather than reading ``0`` without a measurement.
     - Pre-existing day rows missing newly added steps yield ``None`` for ratios that
       require them rather than backfilling zeros.
+    - ``five_card_share_rate`` leaves out the days from ``FIVE_CARD_SHARE_ENDED`` on, when the
+      score screen no longer offered the link: ``None`` when no other day is in the window.
     """
     stage_1_measured_days = sum(
         1 for rec in day_records if _STAGE_1_STEPS.issubset(rec["tracked_steps"])
@@ -369,7 +383,9 @@ def compute_checkpoint_bridge(
             ),
             "round_2_survival_rate": _matched_pair_pct(day_records, "card_10", "card_6"),
             "five_card_share_rate": _matched_pair_pct(
-                day_records, "five_card_share", "five_card_result"
+                [rec for rec in day_records if _offered_friend_link(rec)],
+                "five_card_share",
+                "five_card_result",
             ),
             "measured_days": stage_1_measured_days,
         },
@@ -417,10 +433,11 @@ def _matched_rates_for_days(
 # ``PAID_FLOW_SINCE`` is the first whole Pacific day on the paid flow as it is now. What a paid
 # visitor sees changed on Mon Dec 28, 2026 PT (both answers clear on card 2, #16866, and the
 # result after five cards, #16872) and again early on Tue Dec 29 PT (answers kept in reach on
-# short phones and a reload going back to the card, #16895, merged 12:39 AM). A window that
-# reaches back before this day mixes an older flow with the present one, and the page says so.
+# short phones and a reload going back to the card, #16895, merged 12:39 AM). On Thu Dec 31 PT
+# the two older friend links came off card 1 and the score (#17055). A window that reaches back
+# before this day mixes an older flow with the present one, and the page says so.
 # Move this day, and the page's copy of it, when the paid flow next changes.
-PAID_FLOW_SINCE = date(2026, 12, 30)
+PAID_FLOW_SINCE = date(2027, 1, 1)
 
 #: A paid ad's link, by the same test the page uses to open on card 1
 #: (``frontend/lib/guess/adLink.ts``): ``utm_medium`` is ``paid`` or starts ``paid_`` / ``paid-``.
@@ -476,11 +493,14 @@ def _adjacent_transitions(
     so a step that started being counted later is never read as a drop. A pair that no day
     measured is ``available: False`` with no numbers. A pair in
     ``PAIRS_WITHOUT_A_KNOWN_SHARE`` keeps its counts and is ``comparable: False`` with no
-    share. These are event counts, not people.
+    share. The friend link also leaves out the days from ``FIVE_CARD_SHARE_ENDED`` on, on both
+    sides, and says so in ``ended_on``. These are event counts, not people.
     """
     out: List[Dict[str, Any]] = []
     for from_step, to_step in zip(sequence, sequence[1:]):
         comparable = (from_step, to_step) not in PAIRS_WITHOUT_A_KNOWN_SHARE
+        ended = to_step == "five_card_share"
+        ended_on = {"ended_on": FIVE_CARD_SHARE_ENDED.isoformat()} if ended else {}
         active = [
             i
             for i, rec in enumerate(day_records)
@@ -489,7 +509,9 @@ def _adjacent_transitions(
         both_at = {
             i
             for i, rec in enumerate(day_records)
-            if from_step in rec["tracked_steps"] and to_step in rec["tracked_steps"]
+            if from_step in rec["tracked_steps"]
+            and to_step in rec["tracked_steps"]
+            and (not ended or _offered_friend_link(rec))
         }
         both = [day_records[i] for i in sorted(both_at)]
         measured = [i for i in active if i in both_at]
@@ -506,6 +528,7 @@ def _adjacent_transitions(
                     "comparable": comparable,
                     "measured_days": 0,
                     "excluded_days": excluded_days,
+                    **ended_on,
                 }
             )
             continue
@@ -522,6 +545,7 @@ def _adjacent_transitions(
                 "comparable": comparable,
                 "measured_days": len(measured),
                 "excluded_days": excluded_days,
+                **ended_on,
             }
         )
     return out
@@ -1309,6 +1333,7 @@ async def get_daily_funnel_summary(
         "pairs_without_a_known_share": [list(pair) for pair in sorted(PAIRS_WITHOUT_A_KNOWN_SHARE)],
         "paid_sequence": list(PAID_AD_SEQUENCE),
         "paid_flow_since": PAID_FLOW_SINCE.isoformat(),
+        "five_card_share_ended": FIVE_CARD_SHARE_ENDED.isoformat(),
         "days_before_paid_flow": sum(1 for day in ordered_days if day < PAID_FLOW_SINCE),
         "by_day": by_day_rows,
         "filters": {

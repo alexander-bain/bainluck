@@ -28,11 +28,10 @@ import { adGameToCarryOn, adScreenToFit } from "@/app/guess/useAdVisitorFit";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { emptyEntry } from "@/lib/guess/engine";
 import { VIEW_MARGIN_PX } from "@/lib/guess/keepInView";
-import { INVITE_TEST } from "@/lib/guess/fiveCardInvite";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
-import { resetVersionsForTests, VERSIONS_STORE } from "@/lib/guess/versions";
+import { resetVersionsForTests } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -124,12 +123,7 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     window.localStorage.clear();
     window.sessionStorage.clear();
     resetDailyFunnelAttributionForTests();
-    // This file is about version a of the invitation. `fiveCardInviteVersions15273` has the other two.
     resetVersionsForTests();
-    window.sessionStorage.setItem(
-      VERSIONS_STORE,
-      JSON.stringify({ [INVITE_TEST]: { round: DAY, version: "a", owed: [], told: [] } }),
-    );
     saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
     scrollBy = jest.fn();
@@ -348,26 +342,26 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     expect(moved()).toEqual([]);
   });
 
-  it("shows both buttons under the five-card score", async () => {
+  it("shows the button under the five-card score", async () => {
     shortPhone();
     layout = { ...layout, card: [136, 400], prompt: [150, 190], "tap-0": [200, 264], "tap-1": [280, 344] };
     await open(AD);
     await play(5);
     expect(moved()).toEqual([]);
-    // The privacy banner is up and the line over the second button wraps: the tallest this screen gets.
-    layout = { ...layout, "five-card-score": [141, 186], "round-button": [334, 386], "ask-a-friend-send": [460, 504] };
+    // The privacy banner is up, and it covers the button.
+    layout = { ...layout, "five-card-score": [141, 186], "round-button": [420, 472] };
     await click(find("next-button"));
     expect(find("five-card-score")).not.toBeNull();
-    expect(moved()).toEqual([504 + VIEW_MARGIN_PX - 446]);
-    // All of the second button clears the banner, and the score stays under the header.
-    expect(504 - moved()[0]).toBeLessThanOrEqual(446 - VIEW_MARGIN_PX);
+    expect(moved()).toEqual([472 + VIEW_MARGIN_PX - 446]);
+    // All of the button clears the banner, and the score stays under the header.
+    expect(472 - moved()[0]).toBeLessThanOrEqual(446 - VIEW_MARGIN_PX);
     expect(141 - moved()[0]).toBeGreaterThanOrEqual(57 + VIEW_MARGIN_PX);
     // What keeps it that short: one line where there were two, and closer rows on a short phone.
     expect(find("five-card-stop-note")?.parentElement).toBe(find("five-card-played")?.parentElement);
     expect(find("five-card-result")?.className).toContain("[@media(max-height:599px)]:space-y-2");
   });
 
-  it("counts the app line as seen when it clears the bars, not when the page has moved for the buttons", async () => {
+  it("counts the app line as seen when it clears the bars, not when the score comes up", async () => {
     const agent = jest
       .spyOn(window.navigator, "userAgent", "get")
       .mockReturnValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 [FBAN/FBIOS]");
@@ -376,8 +370,7 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     const at = (y: number): Record<string, [number, number]> => ({
       "five-card-score": [141 - y, 186 - y],
       "round-button": [334 - y, 386 - y],
-      "ask-a-friend-send": [460 - y, 504 - y],
-      "five-card-app-link": [512 - y, 556 - y],
+      "five-card-app-link": [446 - y, 490 - y],
     });
     const scrollTo = async (y: number) => {
       layout = { ...layout, ...at(y) };
@@ -392,21 +385,21 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
         layout = { ...layout, ...at(options.top ?? 0) };
       });
       await click(find("next-button"));
-      // Moved for the two buttons, exactly as without this line. It sits at 446 to 490, behind the banner.
-      expect(moved()).toEqual([66]);
+      // The button is clear as it is, so nothing moves. The line sits at 446 to 490, behind the banner.
+      expect(moved()).toEqual([]);
       expect(layout["five-card-app-link"]).toEqual([446, 490]);
       expect(seen()).toBe(0);
-      await scrollTo(100);
+      await scrollTo(34);
       expect(seen()).toBe(0);
-      await scrollTo(146);
+      await scrollTo(80);
       expect(seen()).toBe(1);
-      await scrollTo(66);
-      await scrollTo(146);
+      await scrollTo(0);
+      await scrollTo(80);
       expect(seen()).toBe(1);
-      expect(moved()).toEqual([66]);
+      expect(moved()).toEqual([]);
       await close();
 
-      // Another visit: tapped at 100, with 34 of its 44 pixels showing, and gone to the App Store from there.
+      // Another visit: tapped at 34, with 34 of its 44 pixels showing, and gone to the App Store from there.
       resetDailyFunnelAttributionForTests();
       window.localStorage.clear();
       window.sessionStorage.clear();
@@ -416,7 +409,7 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
       await play(5);
       layout = { ...layout, ...at(0) };
       await click(find("next-button"));
-      await scrollTo(100);
+      await scrollTo(34);
       expect(seen()).toBe(0);
       jest.setSystemTime(Date.now() + 1000);
       find("five-card-app-link")!.addEventListener("click", (event) => event.preventDefault());
@@ -428,9 +421,6 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
   });
 
   it("a double tap on See your score presses nothing on the score screen", async () => {
-    const share = jest.fn(async () => undefined);
-    Object.defineProperty(navigator, "share", { configurable: true, value: share });
-    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: jest.fn(async () => undefined) } });
     await open(AD);
     await play(5);
     await click(find("next-button"));
@@ -440,25 +430,17 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     for (const wait of [0, 200, 299]) {
       jest.setSystemTime(Date.now() + wait);
       await click(find("round-button"));
-      await click(find("ask-a-friend-send"));
       await settle(() => false);
       expect(find("five-card-score")).not.toBeNull();
       expect(find("card")).toBeNull();
-      expect(share).not.toHaveBeenCalled();
-      expect(steps()).not.toContain("five_card_share");
     }
 
-    // Half a second on, the screen's own buttons work, and drawing the screen again does not start the wait over.
+    // Half a second on, the screen's own button works, and drawing the screen again does not start the wait over.
     jest.setSystemTime(Date.now() + 1);
     await act(async () => root?.render(<GuessPageClient />));
     expect(find("five-card-score")).not.toBeNull();
-    await click(find("ask-a-friend-send"));
-    await settle(() => steps().includes("five_card_share"));
-    expect(steps().filter((step) => step === "five_card_share")).toHaveLength(1);
     await click(find("round-button"));
     expect(find("prompt")?.textContent).toBe(PACK.cards[5].prompt);
-    Reflect.deleteProperty(navigator, "share");
-    Reflect.deleteProperty(navigator, "clipboard");
   });
 
   it("names what must be reachable on each of an ad visitor's screens", () => {

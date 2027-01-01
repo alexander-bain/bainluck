@@ -12,7 +12,6 @@ import { FiveCardAppLink } from "./FiveCardAppLink";
 import { FiveCardMarks } from "./FiveCardMarks";
 import { FiveCardNextBots } from "./FiveCardNextBots";
 import { FiveCardRemindMe } from "./FiveCardRemindMe";
-import { FiveCardShare } from "./FiveCardShare";
 import { PANEL, PRIMARY } from "./playStyles";
 import type { Daily } from "./useDailyGame";
 
@@ -24,13 +23,13 @@ export function pureLuckLine(mine: number, pureLuck: number): string {
 }
 
 /**
- * No "Chance you're back tomorrow" here: a percentage about the visitor reads as odds beside a score.
+ * Nothing here asks for a share: nobody took the offer that stood under the button until December 31.
+ * No "Chance you're back tomorrow" either: a percentage about the visitor reads as odds beside a score.
  * Cards 2 to 5 have already asked it.
  */
 export function fiveCardResult(daily: Daily) {
   const {
-    pack, isLegacyPack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak, adScoreInBar, crowd,
-    nextBots,
+    pack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak, crowd, nextBots,
   } = daily;
 
   const me = game.here[0];
@@ -40,7 +39,7 @@ export function fiveCardResult(daily: Daily) {
 
   return (
     <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="step-end-screen">
-      {/* On a short phone both buttons have to clear the privacy banner with the score still on screen. */}
+      {/* On a short phone the button has to clear the privacy banner with the score still on screen. */}
       <div className="mx-auto max-w-md space-y-3 [@media(max-height:599px)]:space-y-2" data-testid="five-card-result">
         <Header pack={pack} right="" />
         <section className={`${PANEL} space-y-2.5 text-center [@media(max-height:599px)]:pb-3`}>
@@ -87,7 +86,6 @@ export function fiveCardResult(daily: Daily) {
           )}
         </div>
 
-        <FiveCardShare pack={pack} guesses={me.guesses} right={right} isToday={isToday} isLegacyPack={isLegacyPack} fromBar={adScoreInBar} />
         <FiveCardNextBots roundKey={pack.id} isToday={isToday} names={nextBots} cards={total} />
         <FiveCardAppLink roundKey={pack.id} isToday={isToday} />
         <FiveCardRemindMe roundKey={pack.id} isToday={isToday} />

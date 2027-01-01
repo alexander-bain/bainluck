@@ -35,6 +35,11 @@ export interface DailyFunnelCreativeTransition {
   comparable?: boolean;
   measured_days: number;
   excluded_days: number;
+  /**
+   * The Pacific day this step stopped being offered. The share is from the days before it only.
+   * Left out for a step that is still offered.
+   */
+  ended_on?: string;
 }
 
 export interface DailyFunnelCreativeRow {
@@ -201,7 +206,7 @@ export default function DailyFunnelCreativeTable({
                         title={
                           noShare
                             ? `${stepName(t.to_step)}: a count with no share`
-                            : `${stepName(t.to_step)}, out of ${stepName(t.from_step)}`
+                            : `${stepName(t.to_step)}, out of ${stepName(t.from_step)}${t.ended_on ? `, before it ended on ${shortDay(t.ended_on)}` : ""}`
                         }
                         className={`min-w-0 rounded-md border px-1.5 py-1 ${
                           isWorst ? "border-accent-danger/50" : "border-surface-border"
@@ -223,7 +228,9 @@ export default function DailyFunnelCreativeTable({
                           data-testid="daily-funnel-creative-counts"
                         >
                           {!t.available
-                            ? "Not counted yet"
+                            ? t.ended_on
+                              ? `Ended ${shortDay(t.ended_on)}`
+                              : "Not counted yet"
                             : noShare
                               ? `${t.to_count.toLocaleString()} counted`
                               : `${t.to_count.toLocaleString()} of ${t.from_count.toLocaleString()}`}

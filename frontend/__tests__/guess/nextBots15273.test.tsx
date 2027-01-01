@@ -196,6 +196,26 @@ describe("#15273: the AI bots as a reason to come back", () => {
     expect(find("bots-headline")?.textContent).toBe("The AI bots beat you today.");
   });
 
+  test.each([0, 1])("a game begun with %s bots done has every one that played by the end", async (early) => {
+    const all = bots;
+    bots = all.slice(0, early);
+    window.localStorage.setItem(BOTS_NEXT_STORE, JSON.stringify([DAY]));
+    await open("/guess?from=start");
+    await settle(() => botDays().length > 0);
+    bots = all;
+    await playFive();
+    await click("round-button");
+    await playFive();
+    await click("round-button");
+    await playFive();
+    await settle(() => find("bots-open-astra") !== null);
+    expect(find("bots-open-fable")).not.toBeNull();
+    expect(find("bots-open-astra")).not.toBeNull();
+    // The first reply may still be in the browser's cache, so the last one doesn't come from there.
+    const asked = jest.mocked(globalThis.fetch).mock.calls.filter(([input]) => String(input).includes("/api/guess/bots"));
+    expect([asked[0], asked[asked.length - 1]].map(([, init]) => init?.cache)).toEqual(["default", "no-cache"]);
+  }, 15_000);
+
   test("anyone else on an ordinary visit never asks for the bots", async () => {
     window.localStorage.setItem(BOTS_NEXT_STORE, JSON.stringify(["2025-11-17"]));
     await open("/guess?from=start");
