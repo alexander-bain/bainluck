@@ -287,7 +287,11 @@ async def precheck_tomorrow_daily_pack(
         try:
             if kind == "stock_bank":
                 await _build_stock_pack(
-                    db, day, candidate, candidate_details, freeze_at, selected
+                    db, day, candidate, candidate_details, freeze_at, selected,
+                    seeded_fallback=lambda: synthesize_daily_schedule_day(
+                        day, sched, extra_recent_fps=extra_recent, market_details=market_details,
+                        allow_scheduled_target=isinstance(raw_day_entry, Mapping), _seeded_only=True,
+                    ),
                 )
             else:
                 build_daily_pack(day, candidate, candidate_details, freeze_at, selected)

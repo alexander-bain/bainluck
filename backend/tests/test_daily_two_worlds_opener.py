@@ -137,8 +137,8 @@ def test_the_stored_category_settles_which_sport_a_world_cup_is(left, right, exp
     assert writer.is_two_worlds_pair(*claims, category_a=left, category_b=right) is expected
 
 
-def test_the_choose_step_is_offered_two_worlds_pairs_first(monkeypatch):
-    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
+def test_the_choose_step_is_offered_two_worlds_pairs_first_by_default(monkeypatch):
+    monkeypatch.delenv("LIVE_TASTE_SCORING_ENABLED", raising=False)
     candidates = [
         {"id": DODGERS, "t": "Sports", "q": "Will the Dodgers win the 2024 World Series?", "o": [["Yes", 24]]},
         {"id": SPURS, "t": "Sports", "q": "Will the Spurs win the 2024 NBA championship?", "o": [["Yes", 41]]},
@@ -540,8 +540,13 @@ async def test_one_sport_under_two_names_never_takes_the_days_pair(monkeypatch, 
     assert ("pair_no_valid_relation" in metrics["rejections"]) is not opens, metrics["rejections"]
 
 
+@pytest.mark.parametrize("taste_flag", [None, "0"], ids=["default", "disabled"])
 @pytest.mark.parametrize("flip", [False, True])
-def test_two_leagues_of_one_sport_are_refused_and_never_lead(flip):
+def test_two_leagues_of_one_sport_are_refused_and_never_lead(monkeypatch, taste_flag, flip):
+    if taste_flag is None:
+        monkeypatch.delenv("LIVE_TASTE_SCORING_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", taste_flag)
     by_step, markets = _day_with_pair()
     markets[DODGERS]["name"] = "Will the Lakers win the NBA championship?"
     markets[SPURS]["name"] = "Will Duke win March Madness?"

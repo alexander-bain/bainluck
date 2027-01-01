@@ -21,6 +21,7 @@ import re
 import statistics
 import unicodedata
 from collections import Counter
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
@@ -44,7 +45,11 @@ from app.models.models import (
     GuessUserAnswer,
     GuessUserGame,
 )
-from app.utils.behavioral_taste_signals import BehavioralTasteProfile, rank_taste_adjustment
+from app.utils.behavioral_taste_signals import (
+    BehavioralTasteProfile,
+    _confidence_from_n_eff,
+    rank_taste_adjustment,
+)
 from app.utils.graded_card import rendered_percent as site_rendered_percent
 from app.utils.guess_daily_templates import (
     required_template_families,
@@ -2185,11 +2190,16 @@ def card_taste_rank_key(
     """Lower sorts first. Callers gate this pure Daily/Rodeo comparison.
 
     Use the profile's shrunk interest estimate so wording complaints stay
-    craft feedback. The existing confidence and maximum adjustment still apply.
+    craft feedback. Only observations of interest can increase its weight.
     """
     taste = score_daily_card_taste(template)
     if profile is not None:
-        taste += rank_taste_adjustment(replace(profile, taste_score=profile.interest_score))
+        interest = replace(
+            profile,
+            taste_score=profile.interest_score,
+            confidence=_confidence_from_n_eff(profile.interest_n_eff),
+        )
+        taste += rank_taste_adjustment(interest)
     tier = 0 if taste >= 0.52 else 1 if taste >= 0.35 else 2
     prompt, labels = _template_text_parts(template)
     probability = template.get("probability", template.get("top_prob"))
@@ -2242,6 +2252,8 @@ def _promote_best_easy_opener(
         return chosen
     if taste_ranks is None:
         taste_ranks = _bank_taste_ranks(chosen, behavioral_profiles)
+    if not taste_ranks:
+        return chosen
     best_idx = 0
     for idx in range(1, len(chosen)):
         tmpl = chosen[idx][1]
@@ -2417,6 +2429,28 @@ def _pick_step_primaries(
         slots = len(positions) - len(chosen)
         fresh = [item for item in ranked if item[0] not in cooling] if cooling else ranked
 
+        # Five disjoint stories could all be singles. Until Easy has an
+        # "ours", require each new single to leave at least one legal pair.
+        # Re-evaluate against the growing prefix instead of pinning a pair.
+        protect_pair = bool(taste_ranks) and step_key == "easy" and not any(
+            card["kind"] == "versus" for _, card in chosen
+        )
+        pairs = [fp for fp, card in eligible if card["kind"] == "versus"] if protect_pair else []
+
+        def _keeps_pair(
+            fp: str, *, pairs: Sequence[str] = pairs, slots: int = slots, budget: int = awards_left
+        ) -> bool:
+            if not pairs or fp in pairs:
+                return True
+            after = used_clusters | clusters_by_fp[fp]
+            return slots > 1 and any(
+                clusters_by_fp[pair].isdisjoint(after)
+                and rules[fp].awards + rules[pair].awards <= budget
+                and not selection_faults((*selected_rules, rules[fp], rules[pair]))
+                and _leaves_room_for_later_steps(after | clusters_by_fp[pair], protect_fresh=False)
+                for pair in pairs
+            )
+
         def _fresh_choice(
             start: int, needed: int, taken: set[str], prefix: list[CardRules], budget: int,
         ) -> tuple[str, dict[str, Any]] | None:
@@ -2424,6 +2458,8 @@ def _pick_step_primaries(
             # of at most five fresh cards, then re-rank for the next position.
             for i in range(start, len(fresh) - needed + 1):
                 fp, _ = fresh[i]
+                if start == 0 and not _keeps_pair(fp):
+                    continue
                 keys = clusters_by_fp[fp]
                 rule = rules[fp]
                 if not keys.isdisjoint(taken) or (rule.awards and budget <= 0):
@@ -2447,6 +2483,8 @@ def _pick_step_primaries(
             # No all-fresh completion, or no cooling cards to choose between.
             # Preserve the thin-bank fallback and bounded repair at freeze.
             def _leaves_room(fp: str, protect_fresh: bool) -> bool:
+                if not _keeps_pair(fp):
+                    return False
                 after = used_clusters | clusters_by_fp[fp]
                 remaining = (clusters_by_fp[k] for k, _ in eligible if k != fp)
                 if slots > 1 and _story_capacity(remaining, after, slots - 1) < slots - 1:
@@ -2569,6 +2607,7 @@ def synthesize_daily_schedule_day(
     allow_scheduled_target: bool = False,
     market_details: Mapping[int, Mapping[str, Any]] | None = None,
     behavioral_profiles: _Profiles | None = None,
+    _seeded_only: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Build a 15-card day plus spares. Optional profiles use the original template fingerprint."""
     bank, ref_meta = _extract_schedule_bank(sched, before_day=day_pt)
@@ -2623,7 +2662,9 @@ def synthesize_daily_schedule_day(
     }
     step_clusters = [[clusters_by_fp[fp] for fp, _ in bank[step]] for step in _STEP_KEYS]
     family_by_fp = {fp: rule.family for fp, rule in rules.items()}
-    taste_ranks = _bank_taste_ranks(chain.from_iterable(bank.values()), behavioral_profiles)
+    taste_ranks = {} if _seeded_only else _bank_taste_ranks(
+        chain.from_iterable(bank.values()), behavioral_profiles
+    )
     step_families = [[family_by_fp[fp] for fp, _ in bank[step]] for step in _STEP_KEYS]
     last_primaries: Optional[dict[str, list[tuple[str, dict[str, Any]]]]] = None
     last_recent: set[str] = set()
@@ -2665,6 +2706,14 @@ def synthesize_daily_schedule_day(
                 taste_ranks=taste_ranks,
             )
             if chosen is None:
+                if taste_ranks:
+                    # Reproduce the entire seeded rotation, including its own
+                    # simulated history, without changing a process-wide flag.
+                    return synthesize_daily_schedule_day(
+                        day_pt, sched, extra_recent_fps=extra_recent_fps,
+                        allow_scheduled_target=allow_scheduled_target,
+                        market_details=market_details, _seeded_only=True,
+                    )
                 return None
             picked_for_day[step_key] = chosen
             day_fps.update(fp for fp, _ in chosen)
@@ -3145,6 +3194,8 @@ def _repair_or_raise_auto_bank_pack(
     now: datetime,
     initial_exc: GuessEditionUnavailableError,
     selected_out: dict[str, list[Mapping[str, Any]]] | None = None,
+    *,
+    report_failure: bool = True,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Repair an auto-bank entry after build failure or log and raise unscheduled."""
     repaired_entry = _repair_auto_bank_entry(day, bank_entry, bank_details, now)
@@ -3153,6 +3204,8 @@ def _repair_or_raise_auto_bank_pack(
             raise initial_exc
         return build_daily_pack(day, repaired_entry, bank_details, now, selected_out)
     except GuessEditionUnavailableError as repaired_exc:
+        if not report_failure:
+            raise
         resolved_count, refusals = _collect_bank_resolution_report(
             day, bank_entry, bank_details, now
         )
@@ -3175,6 +3228,8 @@ async def _build_stock_pack(
     market_details: Optional[Mapping[int, Mapping[str, Any]]],
     now: datetime,
     selected_out: dict[str, list[Mapping[str, Any]]] | None = None,
+    *,
+    seeded_fallback: Callable[[], Mapping[str, Any] | None] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Build a stock day from as few market reads as it takes (#16635).
 
@@ -3238,9 +3293,18 @@ async def _build_stock_pack(
             break
     if best is not None:
         return best
-    return _repair_or_raise_auto_bank_pack(
-        day, entry, known, now, refusal, selected_out
-    )
+    # At this point every spare has been priced. A market can close or
+    # reveal a conflict after selection. Replay the seeded order once on
+    # the same prices, without new reads or relaxing any pack invariant.
+    seeded = seeded_fallback() if seeded_fallback and is_live_taste_scoring_enabled() else None
+    if seeded is None or seeded == bank_entry:
+        return _repair_or_raise_auto_bank_pack(day, entry, known, now, refusal, selected_out)
+    try:
+        return _repair_or_raise_auto_bank_pack(
+            day, entry, known, now, refusal, selected_out, report_failure=False
+        )
+    except GuessEditionUnavailableError:
+        return await _build_stock_pack(db, day, seeded, known, now, selected_out)
 
 
 async def _repair_written_pack(
@@ -3554,15 +3618,19 @@ async def get_or_freeze_daily_edition(
             draft_exc,
         )
 
+    def _stock_day(*, seeded_only: bool = False) -> dict[str, Any] | None:
+        return synthesize_daily_schedule_day(
+            day, sched, extra_recent_fps=extra_recent, allow_scheduled_target=has_scheduled_day,
+            market_details=market_details, behavioral_profiles=behavioral_profiles,
+            _seeded_only=seeded_only,
+        )
+
     is_auto_bank = not has_scheduled_day
     if is_auto_bank:
         extra_recent = await _recent_frozen_bank_fps(
             db, day, schedule=sched, market_details=market_details
         )
-        day_entry = synthesize_daily_schedule_day(
-            day, sched, extra_recent_fps=extra_recent, market_details=market_details,
-            behavioral_profiles=behavioral_profiles,
-        )
+        day_entry = _stock_day()
         if not fallback_used:
             fallback_used = True
             fallback_reason = fallback_reason or (
@@ -3587,7 +3655,9 @@ async def get_or_freeze_daily_edition(
         day_entry = raw_day_entry
 
     if is_auto_bank:
-        pack, provenance = await _build_stock_pack(db, day, day_entry, market_details, now)
+        pack, provenance = await _build_stock_pack(
+            db, day, day_entry, market_details, now, seeded_fallback=lambda: _stock_day(seeded_only=True)
+        )
     else:
         market_ids = _schedule_market_ids(day_entry)
         resolved_details = (
@@ -3684,14 +3754,7 @@ async def get_or_freeze_daily_edition(
                     day.isoformat(),
                     exc,
                 )
-                bank_entry = synthesize_daily_schedule_day(
-                    day,
-                    sched,
-                    extra_recent_fps=extra_recent,
-                    allow_scheduled_target=True,
-                    market_details=market_details,
-                    behavioral_profiles=behavioral_profiles,
-                )
+                bank_entry = _stock_day()
                 if not isinstance(bank_entry, Mapping):
                     logger.warning(
                         "Guess auto-daily fallback for %s PT: stock bank could not form 5 cards per step.",
@@ -3700,7 +3763,8 @@ async def get_or_freeze_daily_edition(
                     raise
                 try:
                     pack, provenance = await _build_stock_pack(
-                        db, day, bank_entry, market_details, now
+                        db, day, bank_entry, market_details, now,
+                        seeded_fallback=lambda: _stock_day(seeded_only=True),
                     )
                 except GuessEditionUnscheduledError as unsched_exc:
                     raise exc from unsched_exc

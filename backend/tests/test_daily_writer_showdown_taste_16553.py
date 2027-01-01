@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from app.routes import guess_showdown
+from app.utils import guess_daily, live_taste_model
 from app.utils import guess_daily_writer as writer
 
 
@@ -74,8 +75,31 @@ def _make_chance_card(cid: str, market_id: int, *, prompt: str, topic: str, pct:
     }
 
 
-def test_default_off_switch_preserves_legacy_behavior(monkeypatch):
-    monkeypatch.delenv("LIVE_TASTE_SCORING_ENABLED", raising=False)
+@pytest.fixture(
+    params=[
+        (None, True), ("", True), ("   ", True), ("1", True), ("unknown", True),
+        ("0", False), ("false", False), ("no", False), ("off", False),
+        (" 0 ", False), (" FALSE ", False), (" No ", False), (" oFf ", False),
+    ]
+)
+def taste_enabled(monkeypatch, request):
+    """Exercise the same settings through the public switch and each ranking path."""
+    value, expected = request.param
+    if value is None:
+        monkeypatch.delenv("LIVE_TASTE_SCORING_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", value)
+    assert live_taste_model.is_live_taste_scoring_enabled() is expected
+    return expected
+
+
+def test_daily_stock_follows_taste_switch(taste_enabled):
+    obscure = {"kind": "side", "prompt": "Will Hillfirth mention GAAP on its earnings call?"}
+    assert guess_daily._daily_taste_bucket(obscure) == (2 if taste_enabled else 0)
+
+
+def test_explicit_opt_out_preserves_legacy_behavior(monkeypatch):
+    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "0")
 
     marquee = writer.score_daily_candidate_salience(
         "Will OpenAI launch ChatGPT 6 in 2027?",
@@ -87,10 +111,10 @@ def test_default_off_switch_preserves_legacy_behavior(monkeypatch):
         [{"outcome_name": "Yes", "pct": 50}],
         topic="Odd stuff",
     )
-    # Without the switch, salience still uses the legacy keyword list only.
+    # With scoring disabled, salience still uses the legacy keyword list only.
     assert marquee >= obscure
 
-    # Without the switch, legacy scoring is unchanged (no taste lift) and
+    # With scoring disabled, legacy scoring is unchanged and
     # _build_choose_messages omits suggested_easy_versus_pairs.
     cands = [
         {
@@ -121,9 +145,9 @@ def test_default_off_switch_preserves_legacy_behavior(monkeypatch):
     monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
     on_pairs = writer.suggest_daily_relational_versus_pairs(cands)
     assert on_pairs[0]["score"] != off_score
-    monkeypatch.delenv("LIVE_TASTE_SCORING_ENABLED", raising=False)
+    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "0")
 
-    # Without the switch, Showdown keeps pure RNG-shuffled fresh ordering (no taste lift).
+    # Switching scoring back off restores the shuffled order in Showdown.
     monkeypatch.setattr(guess_showdown._SYSTEM_RNG, "shuffle", lambda xs: None)
     served = [
         {"id": f"r{i}", "card_id": i, "prompt": f"Will Eli Lilly say 'ESMO' slot {i}?", "sub": "earnings call", "topic": "Odd stuff", "cluster": f"c{i}", "answer": 50}
@@ -285,8 +309,7 @@ def test_assemble_day_entry_promotes_marquee_easy_opener(monkeypatch):
     assert "shutouts" not in entry["step_cards"]["easy"][0]["prompt"].lower()
 
 
-def test_showdown_prefers_high_taste_unseen_while_honoring_histories(monkeypatch):
-    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
+def test_showdown_prefers_high_taste_unseen_while_honoring_histories(monkeypatch, taste_enabled):
     monkeypatch.setattr(guess_showdown._SYSTEM_RNG, "shuffle", lambda xs: None)
 
     obscure_cards = [
@@ -321,14 +344,15 @@ def test_showdown_prefers_high_taste_unseen_while_honoring_histories(monkeypatch
     }
     served = obscure_cards + [marquee_unseen, marquee_seen]
 
-    # Mark card 91 (m_seen) as already seen; card 90 (m_unseen) must be dealt, card 91 must not.
+    # Topic spacing can include card 90 either way. Only scoring puts it first.
     picked = guess_showdown._select_round_cards(served, histories=([91],))
     picked_ids = {c["id"] for c in picked}
+    assert picked[0]["id"] == ("m_unseen" if taste_enabled else "obs1")
     assert "m_unseen" in picked_ids
     assert "m_seen" not in picked_ids
 
 
-def test_salience_uses_discover_llm_metadata_only_when_switch_enabled(monkeypatch):
+def test_salience_uses_discover_llm_metadata_only_when_switch_enabled(taste_enabled):
     high_meta = {
         "discover_llm": {
             "schema_version": 1,
@@ -347,19 +371,16 @@ def test_salience_uses_discover_llm_metadata_only_when_switch_enabled(monkeypatc
     }
     outs = [{"outcome_name": "Yes", "pct": 50}]
 
-    monkeypatch.delenv("LIVE_TASTE_SCORING_ENABLED", raising=False)
-    s_high_off = writer.score_daily_candidate_salience("Neutral market?", outs, market_metadata=high_meta)
-    s_junk_off = writer.score_daily_candidate_salience("Neutral market?", outs, market_metadata=junk_meta)
-    assert s_high_off == s_junk_off
-
-    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
-    s_high_on = writer.score_daily_candidate_salience("Neutral market?", outs, market_metadata=high_meta)
-    s_junk_on = writer.score_daily_candidate_salience("Neutral market?", outs, market_metadata=junk_meta)
-    assert s_high_on > s_junk_on + 20.0
+    high = writer.score_daily_candidate_salience("Neutral market?", outs, market_metadata=high_meta)
+    junk = writer.score_daily_candidate_salience("Neutral market?", outs, market_metadata=junk_meta)
+    if taste_enabled:
+        assert high > junk + 20.0
+    else:
+        assert high == junk
 
 
 @pytest.mark.asyncio
-async def test_scan_rodeo_open_markets_ranks_by_taste_and_profile_when_enabled(monkeypatch):
+async def test_scan_rodeo_open_markets_ranks_by_taste_and_profile_when_enabled(monkeypatch, taste_enabled):
     from types import SimpleNamespace
     from app.utils import guess_rodeo_bank as rodeo_bank
 
@@ -414,13 +435,8 @@ async def test_scan_rodeo_open_markets_ranks_by_taste_and_profile_when_enabled(m
 
     monkeypatch.setattr("app.utils.fun_flag.load_fun_flagged_market_ids", lambda _db: _async_val({3}))
 
-    monkeypatch.delenv("LIVE_TASTE_SCORING_ENABLED", raising=False)
-    off_rows = await rodeo_bank.scan_rodeo_open_markets(_FakeDB())
-    assert [m.id for m in off_rows] == [3, 1, 2]
-
-    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
-    on_rows = await rodeo_bank.scan_rodeo_open_markets(_FakeDB())
-    assert [m.id for m in on_rows] == [3, 2, 1]
+    rows = await rodeo_bank.scan_rodeo_open_markets(_FakeDB())
+    assert [m.id for m in rows] == ([3, 2, 1] if taste_enabled else [3, 1, 2])
 
 
 async def _async_val(val):
@@ -744,10 +760,7 @@ async def test_amended_839a_policy_decoupled_from_taste_flag(monkeypatch, taste_
     monkeypatch.setattr(writer, "_run_second_look_check", lambda cards_in, **_kw: ({i: (None, "") for i in range(len(cards_in))}, (10, 10, 0.0), None))
     monkeypatch.setattr(writer, "_run_day_subject_overlap_check", lambda *_a, **_kw: ([], (10, 10, 0.0), None))
 
-    if taste_flag:
-        monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
-    else:
-        monkeypatch.delenv("LIVE_TASTE_SCORING_ENABLED", raising=False)
+    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1" if taste_flag else "0")
 
     # Under amended 839: A (require_owner_pair_approval=False), behavior is identical
     # whether LIVE_TASTE_SCORING_ENABLED is on or off.

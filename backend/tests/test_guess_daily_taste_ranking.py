@@ -62,7 +62,7 @@ def test_flag_off_matches_master_including_spares_without_scoring(monkeypatch):
 
 def test_profiles_follow_fingerprint_through_synthesis_and_keep_pack_valid(monkeypatch):
     day, schedule, details = _stock()
-    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "1")
+    monkeypatch.delenv(LIVE_TASTE_SCORING_ENABLED_ENV, raising=False)
     monkeypatch.setattr(daily, "_draw_random_games_curve", lambda *_: {})
     # Keep costs independent of the number of positions and simulated days.
     calls = []
@@ -155,6 +155,34 @@ def test_opener_uses_interest_and_skips_an_illegal_swap(monkeypatch, reason, ope
     assert [fp for fp, _ in out[1::2]] == ["b", "d"]
     assert out[-1][0] == "e"
     assert chosen[0][0] == "a"
+
+
+@pytest.mark.parametrize("order", [("a", "b"), ("b", "a")])
+def test_confusing_votes_cannot_lift_a_two_vote_opener_above_three(monkeypatch, order):
+    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "1")
+    sides = {fp: {"kind": "side", "prompt": f"Trial {fp}"} for fp in order}
+    first, last = order
+    chosen = [(first, sides[first]), ("v", {"kind": "versus"}), (last, sides[last])]
+    assert daily.card_taste_rank_key(sides["a"]) == daily.card_taste_rank_key(
+        sides["b"]
+    )
+
+    def profile(fp, up, confusing=0):
+        counts = GameCardRatingCounts(up=up, down=confusing, confusing=confusing)
+        return build_behavioral_taste_profile(fp, "daily", card_ratings=counts)
+
+    before, after = profile("a", 2), profile("a", 2, confusing=3)
+    assert before.interest_score == after.interest_score
+    assert before.interest_n_eff == after.interest_n_eff == 2
+    assert after.craft_score < before.craft_score
+    for candidate in (before, after):
+        ranked = daily._promote_best_easy_opener(
+            chosen, behavioral_profiles={"a": candidate, "b": profile("b", 3)}
+        )
+        assert ranked[0][0] == "b"
+    assert daily.card_taste_rank_key(sides["a"], before) == daily.card_taste_rank_key(
+        sides["a"], after
+    )
 
 
 def test_equal_scores_prefer_familiarity_then_tension_and_keep_exact_ties(monkeypatch):

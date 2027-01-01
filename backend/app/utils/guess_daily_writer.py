@@ -4462,6 +4462,12 @@ def _build_day_entry(
         for idx in ranked_indices:
             if score_daily_card_taste(easy_cards[idx]) <= opener_taste:
                 break
+            # Two-worlds openers have their own path above. A taste swap must
+            # still respect the relationship check for an ordinary pair.
+            if _cross_market_pair_ids(easy_cards[idx]) is not None:
+                _, faults = validate_sheet_v3_pair_card(easy_cards[idx], market_details=market_details)
+                if faults:
+                    continue
             trial_easy = list(easy_cards)
             trial_easy[0], trial_easy[idx] = trial_easy[idx], trial_easy[0]
             trial_entry = {

@@ -83,9 +83,13 @@ async def test_rank_eligible_rodeo_cards_before_limit_and_only_for_current_versi
     original = await deal()
     assert ids(original) == [1, 2]
     assert await deal(behavioral_profiles=profiles(2)) == original
-    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "1")
+    monkeypatch.delenv(LIVE_TASTE_SCORING_ENABLED_ENV, raising=False)
     ranked = await deal()
     assert ids(ranked) == [2, 3]
+    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "")
+    assert await deal() == ranked
+    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "1")
+    assert await deal() == ranked
     assert ranked == await deal(behavioral_profiles=profiles(1))
     assert ids(await deal(behavioral_profiles=profiles(2))) == [3, 2]
     assert ids(await deal(behavioral_profiles=profiles(2, "unknown_subject"))) == [3, 2]
@@ -93,6 +97,30 @@ async def test_rank_eligible_rodeo_cards_before_limit_and_only_for_current_versi
     assert ids(await deal(include_all=True)) == [1, 2]
     assert ids(await deal(include_waiting_reasons=True)) == [1, 2]
     assert ids(await deal(showdown_recent_ids=set())) == [1, 2]
+
+
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_confusing_votes_cannot_change_the_last_rodeo_slot(order):
+    cards = [
+        {"card_id": cid, "version": 2, "prompt": f"Trial {cid}", "sub": ""}
+        for cid in order
+    ]
+    first, second = (bank.rodeo_card_item_key(cid, 2) for cid in (1, 2))
+    for confusing in (0, 3):
+        profiles = {
+            first: build_behavioral_taste_profile(
+                first,
+                "rodeo",
+                card_ratings=GameCardRatingCounts(
+                    up=2, down=confusing, confusing=confusing
+                ),
+            ),
+            second: build_behavioral_taste_profile(
+                second, "rodeo", card_ratings=GameCardRatingCounts(up=3)
+            ),
+        }
+        deck = bank._rank_rodeo_cards(cards, limit=1, behavioral_profiles=profiles)
+        assert [c["card_id"] for c in deck] == [2]
 
 
 def test_oversubscribed_rodeo_deck_keeps_each_topic_floor(monkeypatch):
