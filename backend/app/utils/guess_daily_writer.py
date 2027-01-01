@@ -4699,6 +4699,19 @@ def _select_schedule_examples(target_day: date, target_step: str) -> list[dict[s
     return selected[:4]
 
 
+# The day holds one two-market card (839: A). A hand-picked first question that is one leaves no room
+# for another, so a second can never be played, as a main or as a spare.
+_DAY_PAIR_TAKEN_CHOOSE_RULE = (
+    "\n\nTODAY ONLY, ahead of the two-market advice above: the day's one two-market `\"versus\"` card is "
+    "already written. Plan NO two-market entries. In `\"easy\"` plan only `\"side\"` entries and "
+    "single-market `\"versus\"` entries."
+)
+_DAY_PAIR_TAKEN_WRITE_RULE = (
+    "\n\nTODAY ONLY, ahead of the two-market advice above: the day's one two-market `\"versus\"` card is "
+    "already written. Write NO two-market cards: only `\"side\"` cards and single-market `\"versus\"` cards."
+)
+
+
 def _build_writer_messages(
     *,
     target_day: date,
@@ -4713,6 +4726,7 @@ def _build_writer_messages(
     retry_missing_only: bool = False,
     existing_step_count: int = 0,
     spare_topics_needed: Sequence[str] = (),
+    day_pair_taken: bool = False,
 ) -> list[dict[str, str]]:
     from app.utils.guess_review_score_cards import find_review_score_pair_hints
 
@@ -4773,6 +4787,8 @@ def _build_writer_messages(
             f"{int(existing_step_count)} valid card(s) already exist. Write ONLY the remaining "
             f"{int(needed_count)} missing card(s) for `{target_step}` and keep wording tight."
         )
+    if day_pair_taken and target_step == "easy":
+        system_prompt += _DAY_PAIR_TAKEN_WRITE_RULE
     primaries_remaining = max(0, int(needed_count) - 2) if int(needed_count) > 2 else 0
     spares_remaining = int(needed_count) - primaries_remaining
     user_payload: dict[str, Any] = {
@@ -6201,6 +6217,7 @@ def _build_choose_messages(
     market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
     spare_topics_needed: Mapping[str, Sequence[str]] | None = None,
     cooling_ids: set[int] | frozenset[int] = frozenset(),
+    day_pair_taken: bool = False,
 ) -> list[dict[str, str]]:
     """Build Stage-1 `choose` prompt asking ONLY for the day's planned markets (Call 187)."""
     step_list = [s for s in steps if s in ("easy", "medium", "hard")]
@@ -6235,6 +6252,8 @@ def _build_choose_messages(
             " Never repeat a competition across venues or sets of choices."
         )
         user_payload["cooldown_market_ids"] = [c["id"] for c in candidates if c["id"] in cooling_ids]
+    if day_pair_taken:
+        system_prompt += _DAY_PAIR_TAKEN_CHOOSE_RULE
     if spare_topics_needed:
         user_payload["spare_topics_needed"] = {
             step: list(spare_topics_needed[step])
@@ -6251,7 +6270,7 @@ def _build_choose_messages(
         user_payload["previous_refused_cards"] = list(recent_refused_cards)[-12:]
     from app.utils.live_taste_model import is_live_taste_scoring_enabled
 
-    if is_live_taste_scoring_enabled() and "easy" in step_list:
+    if is_live_taste_scoring_enabled() and "easy" in step_list and not day_pair_taken:
         pair_suggestions = suggest_daily_relational_versus_pairs(
             fresh_candidates,
             approved_pairs=approved_pairs,
@@ -6550,6 +6569,7 @@ async def write_guess_daily_day(
 
     recent_clusters = _recent_keys(played_fps, recent_clusters)
     lead_card_id: Optional[str] = None
+    day_pair_taken = False
     if lead_card is not None:
         lead = {**copy.deepcopy(dict(lead_card)), "id": f"w_e_{template_content_fingerprint(lead_card)}"}
         validated_by_step["easy"].append(lead)
@@ -6558,6 +6578,11 @@ async def write_guess_daily_day(
         # a fresh market that could complete an entirely fresh set.
         if story_clusters(lead, market_details).isdisjoint(recent_clusters):
             lead_card_id = lead["id"]
+            day_pair_taken = (
+                effective_max_daily_pairs is not None
+                and effective_max_daily_pairs <= 1
+                and _cross_market_pair_ids(lead) is not None
+            )
             lead_market_ids = set(_referenced_market_ids(lead))
             accepted_market_ids.update(lead_market_ids)
             accepted_subject_keys.update(_card_subject_keys(lead, market_details))
@@ -6750,6 +6775,7 @@ async def write_guess_daily_day(
             approved_pairs=ranking_approved_pairs,
             enforce_pairing_groups=effective_enforce_pairing_groups,
             market_details=market_details,
+            day_pair_taken=day_pair_taken,
         )
         choose_efforts: tuple[Optional[str], ...] = (
             WRITER_DEFAULT_EFFORT_ORDER if effort_override is _UNSET else (resolved_writer_effort,)
@@ -6807,6 +6833,12 @@ async def write_guess_daily_day(
                 steps=steps_to_plan,
                 blocked_market_ids=blocked_mids,
             )
+            if day_pair_taken and "easy" in extracted_plan:
+                extracted_plan["easy"] = [
+                    entry
+                    for entry in extracted_plan["easy"]
+                    if len(set(_plan_entry_market_ids(entry))) < 2
+                ]
             day_pair_is_settled = lead_card_id is not None or any(
                 tuple(sorted(_cross_market_pair_ids(card) or ())) in (ranking_approved_pairs or ())
                 for card in validated_by_step["easy"]
@@ -7106,6 +7138,7 @@ async def write_guess_daily_day(
             retry_missing_only=step_was_between_cards_cutoff,
             existing_step_count=step_existing,
             spare_topics_needed=spare_topics,
+            day_pair_taken=day_pair_taken,
         )
         write_model = resolve_model(
             "guess_daily_writer", today=call_day, model_override=model_override
@@ -7258,6 +7291,10 @@ async def write_guess_daily_day(
             ):
                 passed = False
                 reasons = ["avoid_main_market"]
+            elif day_pair_taken and _cross_market_pair_ids(card) is not None:
+                # Counting it as one of the five easy cards would end the step one card short.
+                passed = False
+                reasons = ["day_pair_taken"]
             else:
                 passed = validate_written_card(
                     card,
