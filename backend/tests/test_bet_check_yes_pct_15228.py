@@ -317,7 +317,8 @@ def test_bet_check_yes_pct_beat_and_task_wiring(monkeypatch):
 
     entry = celery_app.conf.beat_schedule[beat_name]
     assert entry["task"] == task_name
-    assert entry["options"] == {"queue": "background"}
+    assert entry["options"]["queue"] == "background"
+    assert entry["options"]["expires"] == 900
     assert entry["schedule"].minute == {4, 19, 34, 49}
 
     calls = []

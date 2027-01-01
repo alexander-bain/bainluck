@@ -651,7 +651,8 @@ def test_the_beat_is_thursday_16_utc_on_background():
 
     entry = celery_app.conf.beat_schedule["grouping-sentinel-weekly"]
     assert entry["task"] == "app.tasks.grouping_sentinel"
-    assert entry["options"] == {"queue": "background"}
+    assert entry["options"]["queue"] == "background"
+    assert entry["options"]["expires"] == 7 * 86400
     sched = entry["schedule"]
     assert (sched.minute, sched.hour, sched.day_of_week) == ({0}, {16}, {4})
     # And the scheduled fire is the week the period key names.

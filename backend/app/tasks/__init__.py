@@ -12297,6 +12297,66 @@ def apply_heavy_beat_expires(schedule: dict) -> dict:
 apply_heavy_beat_expires(celery_app.conf.beat_schedule)
 
 
+# =============================================================================
+# Background beat expiry (sibling of #10983's apply_heavy_beat_expires).
+#
+# While `heavy` (41/41), `discover_base` (1/1), and `freshness_warmers` (6/6)
+# carry `expires` on every beat entry, 152 of 161 `background` beats had NO
+# `expires` at all — publishing ~131.4 non-expiring messages/hour (~3,152/day)
+# into a 2-slot worker (`worker-background`). Whenever the worker falls behind
+# (long drains, DB contention, deploys), superseded duplicate ticks pile up
+# indefinitely in FIFO order (4,333 observed on `/admin` Cockpit), starving
+# every beat behind them including Polymarket winner resolution.
+#
+# Setting `expires = max(period, floor)` drops superseded duplicate ticks once
+# the next scheduled fire has already been dispatched, matching #10983's exact
+# rule while leaving explicit per-beat `expires` and explicitly exempt entries
+# untouched.
+# =============================================================================
+BACKGROUND_BEAT_EXPIRES_FLOOR_S = 900
+
+#: Background beat entries deliberately kept without automatic expiry.
+_BACKGROUND_BEAT_EXPIRES_EXEMPT = frozenset({
+    # Explicitly pinned without expiry by test_onboarding_membership_runs_daily_without_expiry.
+    "refresh-onboarding-team-membership",
+    # Outbound digests/exports/notifications where running a late daily/weekly
+    # delivery is preferable to silently skipping that day's send.
+    "daily-digest",
+    "morning-digest-daily",
+    "export-engagement-nightly",
+    "digest-external-feature-requests-weekly",
+})
+
+
+def apply_background_beat_expires(schedule: dict, task_routes: dict | None = None) -> dict:
+    """Set ``expires = max(period, floor)`` on periodic background beat entries without one."""
+    routes = task_routes or {}
+    for name, entry in schedule.items():
+        if name in _BACKGROUND_BEAT_EXPIRES_EXEMPT:
+            continue
+        options = entry.get("options") or {}
+        effective_queue = (
+            options.get("queue")
+            or (routes.get(entry.get("task")) or {}).get("queue")
+            or "background"
+        )
+        if effective_queue != "background" or "expires" in options:
+            continue
+        sched = entry.get("schedule")
+        if isinstance(sched, (int, float)) and not isinstance(sched, bool):
+            period = int(sched)
+        else:
+            period = _crontab_period_seconds(sched)
+        if period is not None and period > 0:
+            entry.setdefault("options", {})["expires"] = max(
+                period, BACKGROUND_BEAT_EXPIRES_FLOOR_S
+            )
+    return schedule
+
+
+apply_background_beat_expires(celery_app.conf.beat_schedule, celery_app.conf.task_routes)
+
+
 # Queue 300R Item 1 — targeted result suppression. Must run AFTER the beat
 # schedule exists (it is derived from it) and after every task decorator has
 # run. Beat-only tasks with no HTTP dispatcher stop writing a celery-task-meta

@@ -367,4 +367,5 @@ def test_the_beat_runs_apply_on_background_and_the_module_window():
     entry = celery_app.conf.beat_schedule["odds-api-reissued-twin-sweep"]
     assert entry["task"] == "app.tasks.odds_api_reissued_twin_sweep"
     assert entry["kwargs"] == {"apply": True}
-    assert entry["options"] == {"queue": "background"}
+    assert entry["options"]["queue"] == "background"
+    assert entry["options"]["expires"] == 3600
