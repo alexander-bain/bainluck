@@ -123,7 +123,9 @@ final class PinManager: ObservableObject {
         loadFromDefaults()
         loadState = next.userID == nil ? .local : .loading
         lastServerSyncAt = nil
-        isBackgroundRefreshInFlight = false
+        inFlightRefreshTask?.cancel()
+        inFlightRefreshTask = nil
+        inFlightRefreshID = nil
         let unpinnedEventIDs: Set<Int>
         if previousBinding.userID != nil, next.userID != previousBinding.userID {
             unpinnedEventIDs = previousPinnedEventIDs
@@ -159,7 +161,8 @@ final class PinManager: ObservableObject {
     private let onEventUnpinned: (@MainActor (Int) -> Void)?
     private let now: () -> Date
     private var lastServerSyncAt: Date?
-    private var isBackgroundRefreshInFlight = false
+    private var inFlightRefreshTask: Task<Bool, Never>?
+    private var inFlightRefreshID: UUID?
 
     /// Whether the user is authenticated (set externally).
     private(set) var isAuthenticated = false
@@ -457,20 +460,25 @@ final class PinManager: ObservableObject {
     }
 
     /// Silent throttled cross-device refresh for foreground activation, My Stuff open,
-    /// and manual pull-to-refresh. Skips guests, in-flight local pin mutations (`savingKeys`
-    /// / `pendingRemovals`), overlapping background refreshes, and calls within
-    /// `minimumInterval` (unless `force` is true). Keeps `loadState == .loaded` and existing
-    /// pins intact on transient errors so the UI never flickers.
+    /// and manual pull-to-refresh. Skips guests and in-flight local pin mutations (`savingKeys`
+    /// / `pendingRemovals`), coalesces concurrent callers onto the active refresh task so waiting
+    /// screens observe the updated pins, and throttles calls within `minimumInterval` (unless
+    /// `force` is true). Keeps `loadState == .loaded` and existing pins intact on transient errors
+    /// so the UI never flickers.
     @MainActor
     @discardableResult
     func refreshPinsIfStale(
         minimumInterval: TimeInterval = PinManager.crossDeviceRefreshMinInterval,
         force: Bool = false
     ) async -> Bool {
-        guard isAuthenticated,
-              savingKeys.isEmpty,
-              pendingRemovals.isEmpty,
-              !isBackgroundRefreshInFlight else {
+        guard isAuthenticated else {
+            return false
+        }
+        if let activeTask = inFlightRefreshTask {
+            return await activeTask.value
+        }
+        guard savingKeys.isEmpty,
+              pendingRemovals.isEmpty else {
             return false
         }
         if !force,
@@ -478,40 +486,52 @@ final class PinManager: ObservableObject {
            now().timeIntervalSince(last) < minimumInterval {
             return false
         }
-        isBackgroundRefreshInFlight = true
-        defer { isBackgroundRefreshInFlight = false }
-        if loadState != .loaded {
-            await loadFromServer()
-            return loadState == .loaded
-        }
+        let token = UUID()
         let generation = identityGeneration
-        let revision = mutationRevision
-        let request = UUID()
-        loadRequest = request
-        do {
-            let pins = try await serverLoad()
-            guard identityGeneration == generation, loadRequest == request else { return false }
-            let previousPinnedEventIDs = pinnedEventIDs
-            orderedEventIDs = Self.dedupPreservingOrder(pins.events)
-            pinnedEventIDs = Set(orderedEventIDs)
-            orderedFuturesIDs = Self.dedupPreservingOrder(pins.futures)
-            pinnedFuturesIDs = Set(orderedFuturesIDs)
-            let pendingEdits = mutations
-                .filter { $0.value.revision > revision || savingKeys.contains($0.key.id) }
-                .sorted { $0.value.revision < $1.value.revision }
-            for (pin, mutation) in pendingEdits {
-                if mutation.pinned { addLocally(type: pin.type, id: pin.value) }
-                else { removeLocally(type: pin.type, id: pin.value) }
+        inFlightRefreshID = token
+        let task = Task { @MainActor [weak self] () -> Bool in
+            guard let self else { return false }
+            defer {
+                if self.inFlightRefreshID == token {
+                    self.inFlightRefreshTask = nil
+                    self.inFlightRefreshID = nil
+                }
             }
-            saveToDefaults()
-            lastServerSyncAt = now()
-            notifyUnpinnedEvents(previousPinnedEventIDs.subtracting(pinnedEventIDs))
-            return true
-        } catch {
-            guard identityGeneration == generation, loadRequest == request else { return false }
-            logger.error("Failed to refresh pins from server: \(error)")
-            return false
+            if self.loadState != .loaded {
+                await self.loadFromServer()
+                guard self.identityGeneration == generation else { return false }
+                return self.loadState == .loaded
+            }
+            let revision = self.mutationRevision
+            let request = UUID()
+            self.loadRequest = request
+            do {
+                let pins = try await self.serverLoad()
+                guard self.identityGeneration == generation, self.loadRequest == request else { return false }
+                let previousPinnedEventIDs = self.pinnedEventIDs
+                self.orderedEventIDs = Self.dedupPreservingOrder(pins.events)
+                self.pinnedEventIDs = Set(self.orderedEventIDs)
+                self.orderedFuturesIDs = Self.dedupPreservingOrder(pins.futures)
+                self.pinnedFuturesIDs = Set(self.orderedFuturesIDs)
+                let pendingEdits = self.mutations
+                    .filter { $0.value.revision > revision || self.savingKeys.contains($0.key.id) }
+                    .sorted { $0.value.revision < $1.value.revision }
+                for (pin, mutation) in pendingEdits {
+                    if mutation.pinned { self.addLocally(type: pin.type, id: pin.value) }
+                    else { self.removeLocally(type: pin.type, id: pin.value) }
+                }
+                self.saveToDefaults()
+                self.lastServerSyncAt = self.now()
+                self.notifyUnpinnedEvents(previousPinnedEventIDs.subtracting(self.pinnedEventIDs))
+                return true
+            } catch {
+                guard self.identityGeneration == generation, self.loadRequest == request else { return false }
+                logger.error("Failed to refresh pins from server: \(error)")
+                return false
+            }
         }
+        inFlightRefreshTask = task
+        return await task.value
     }
 
     /// Kept for existing callers. Account binding never uploads a shared cache.
