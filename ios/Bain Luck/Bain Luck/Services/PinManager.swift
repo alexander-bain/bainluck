@@ -122,6 +122,8 @@ final class PinManager: ObservableObject {
         gameAlertsOptInPresentation = nil
         loadFromDefaults()
         loadState = next.userID == nil ? .local : .loading
+        lastServerSyncAt = nil
+        isBackgroundRefreshInFlight = false
         let unpinnedEventIDs: Set<Int>
         if previousBinding.userID != nil, next.userID != previousBinding.userID {
             unpinnedEventIDs = previousPinnedEventIDs
@@ -139,6 +141,7 @@ final class PinManager: ObservableObject {
     }
 
     static let maxPinsPerType = 6
+    static let crossDeviceRefreshMinInterval: TimeInterval = 15
 
     /// Writes one pin change to the server: `pinned` true adds, false removes.
     typealias ServerSync = (_ type: String, _ id: Int, _ pinned: Bool) async throws -> Void
@@ -154,6 +157,9 @@ final class PinManager: ObservableObject {
     private let serverLoad: () async throws -> PinsResponse
     private let gameAlertsConfig: GameAlertsPromptConfig13084
     private let onEventUnpinned: (@MainActor (Int) -> Void)?
+    private let now: () -> Date
+    private var lastServerSyncAt: Date?
+    private var isBackgroundRefreshInFlight = false
 
     /// Whether the user is authenticated (set externally).
     private(set) var isAuthenticated = false
@@ -176,7 +182,8 @@ final class PinManager: ObservableObject {
             serverLoad: serverLoad,
             serverSync: serverSync,
             gameAlertsConfig: .live,
-            onEventUnpinned: nil
+            onEventUnpinned: nil,
+            now: Date.init
         )
     }
 
@@ -187,11 +194,13 @@ final class PinManager: ObservableObject {
         serverLoad: (() async throws -> PinsResponse)? = nil,
         serverSync: ServerSync? = nil,
         gameAlertsConfig: GameAlertsPromptConfig13084,
-        onEventUnpinned: (@MainActor (Int) -> Void)? = nil
+        onEventUnpinned: (@MainActor (Int) -> Void)? = nil,
+        now: @escaping () -> Date = Date.init
     ) {
         self.defaults = defaults
         self.serverLoad = serverLoad ?? { try await APIClient.shared.fetchPins() }
         self.gameAlertsConfig = gameAlertsConfig
+        self.now = now
         #if os(iOS) && canImport(ActivityKit)
         self.onEventUnpinned = onEventUnpinned ?? { eventID in
             Task { @MainActor in
@@ -447,6 +456,64 @@ final class PinManager: ObservableObject {
         }
     }
 
+    /// Silent throttled cross-device refresh for foreground activation, My Stuff open,
+    /// and manual pull-to-refresh. Skips guests, in-flight local pin mutations (`savingKeys`
+    /// / `pendingRemovals`), overlapping background refreshes, and calls within
+    /// `minimumInterval` (unless `force` is true). Keeps `loadState == .loaded` and existing
+    /// pins intact on transient errors so the UI never flickers.
+    @MainActor
+    @discardableResult
+    func refreshPinsIfStale(
+        minimumInterval: TimeInterval = PinManager.crossDeviceRefreshMinInterval,
+        force: Bool = false
+    ) async -> Bool {
+        guard isAuthenticated,
+              savingKeys.isEmpty,
+              pendingRemovals.isEmpty,
+              !isBackgroundRefreshInFlight else {
+            return false
+        }
+        if !force,
+           let last = lastServerSyncAt,
+           now().timeIntervalSince(last) < minimumInterval {
+            return false
+        }
+        isBackgroundRefreshInFlight = true
+        defer { isBackgroundRefreshInFlight = false }
+        if loadState != .loaded {
+            await loadFromServer()
+            return loadState == .loaded
+        }
+        let generation = identityGeneration
+        let revision = mutationRevision
+        let request = UUID()
+        loadRequest = request
+        do {
+            let pins = try await serverLoad()
+            guard identityGeneration == generation, loadRequest == request else { return false }
+            let previousPinnedEventIDs = pinnedEventIDs
+            orderedEventIDs = Self.dedupPreservingOrder(pins.events)
+            pinnedEventIDs = Set(orderedEventIDs)
+            orderedFuturesIDs = Self.dedupPreservingOrder(pins.futures)
+            pinnedFuturesIDs = Set(orderedFuturesIDs)
+            let pendingEdits = mutations
+                .filter { $0.value.revision > revision || savingKeys.contains($0.key.id) }
+                .sorted { $0.value.revision < $1.value.revision }
+            for (pin, mutation) in pendingEdits {
+                if mutation.pinned { addLocally(type: pin.type, id: pin.value) }
+                else { removeLocally(type: pin.type, id: pin.value) }
+            }
+            saveToDefaults()
+            lastServerSyncAt = now()
+            notifyUnpinnedEvents(previousPinnedEventIDs.subtracting(pinnedEventIDs))
+            return true
+        } catch {
+            guard identityGeneration == generation, loadRequest == request else { return false }
+            logger.error("Failed to refresh pins from server: \(error)")
+            return false
+        }
+    }
+
     /// Kept for existing callers. Account binding never uploads a shared cache.
     @MainActor
     func syncLocalToServer() async {
@@ -555,6 +622,7 @@ final class PinManager: ObservableObject {
             }
             saveToDefaults()
             loadState = .loaded
+            lastServerSyncAt = now()
             notifyUnpinnedEvents(previousPinnedEventIDs.subtracting(pinnedEventIDs))
         } catch {
             guard identityGeneration == generation, loadRequest == request else { return }
