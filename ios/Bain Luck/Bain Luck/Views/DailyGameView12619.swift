@@ -6558,6 +6558,10 @@ struct DailyGameTabHost12619: View {
                         )
                         await refreshNotificationAuthStatus15236()
                     },
+                    onOpenDailyFromDoor: {
+                        clearAbandonedFriendCardForOrdinaryPlay()
+                        navCoordinator.playDoorPath = [.daily]
+                    },
                     dailyDestination: {
                         dailyGameContent(groupCode: nil)
                             .navigationTitle(PlayDoorCopy14973.navigationTitle)
@@ -6618,6 +6622,11 @@ struct DailyGameTabHost12619: View {
                 Task { await reloadIfPacificDayChanged(forceStatsRefresh: true) }
             }
         }
+        .onChange(of: navCoordinator.playDoorPath) { oldPath, newPath in
+            if oldPath.contains(.daily) && newPath.isEmpty {
+                clearAbandonedFriendCardForOrdinaryPlay()
+            }
+        }
         .onChange(of: vm.isPlayedToday) { _, played in
             if played {
                 checklistStore364A.syncPlayedTodayState(isPlayedToday: true)
@@ -6654,6 +6663,14 @@ struct DailyGameTabHost12619: View {
                 navCoordinator.consumeDailyFriendCardLink15273(link)
             }
         )
+    }
+
+    @MainActor
+    private func clearAbandonedFriendCardForOrdinaryPlay() {
+        if let abandoned = navCoordinator.pendingDailyFriendCardLink15273 {
+            navCoordinator.consumeDailyFriendCardLink15273(abandoned)
+        }
+        vm.routeToFriendCardIfEligible15273(nil)
     }
 
     @MainActor

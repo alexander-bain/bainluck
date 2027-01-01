@@ -89,6 +89,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     let isEligibleForSharePlayOverride: Bool?
     private let showdownLinkService: any ShowdownLinkRoundServiceProtocol15350
     private let showdownLinkShareObserver: ((String) -> Void)?
+    private let onOpenDailyFromDoor: (() -> Void)?
     @ViewBuilder let dailyDestination: () -> DailyContent
     @ViewBuilder let rodeoDestination: () -> RodeoContent
     @ViewBuilder let showdownDestination: () -> ShowdownContent
@@ -132,6 +133,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         sharePlayCoordinator: ShowdownSharePlayCoordinator15250 = .shared,
         showdownLinkService: any ShowdownLinkRoundServiceProtocol15350 = APIClient.shared,
         showdownLinkShareObserver: ((String) -> Void)? = nil,
+        onOpenDailyFromDoor: (() -> Void)? = nil,
         @ViewBuilder dailyDestination: @escaping () -> DailyContent,
         @ViewBuilder rodeoDestination: @escaping () -> RodeoContent,
         @ViewBuilder showdownDestination: @escaping () -> ShowdownContent
@@ -156,6 +158,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         self.isEligibleForSharePlayOverride = isEligibleForSharePlay
         self.showdownLinkService = showdownLinkService
         self.showdownLinkShareObserver = showdownLinkShareObserver
+        self.onOpenDailyFromDoor = onOpenDailyFromDoor
         _sharePlayCoordinator = ObservedObject(wrappedValue: sharePlayCoordinator)
         let initial = GuessFirstScreenExample14966.validatedThree(preloadedExamples ?? examplesStore.examples)
         self._lockedExamplesForAppearance = State(initialValue: initial)
@@ -706,23 +709,40 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
 
     @ViewBuilder
     private func playTodayButtonView(isAccessibilityActive: Bool) -> some View {
-        let link = NavigationLink(value: PlayDoorRoute14973.daily) {
-            Text(PlayDoorCopy14973.playTodayButton)
-                .font(.headline.weight(.black))
-                .foregroundStyle(Color.white)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity, minHeight: 54)
-                .background(DS.blueReadable, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
+        let label = Text(PlayDoorCopy14973.playTodayButton)
+            .font(.headline.weight(.black))
+            .foregroundStyle(Color.white)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background(DS.blueReadable, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-        if isAccessibilityActive {
-            link.accessibilityIdentifier("playDoor14973.playToday")
+        if let onOpenDailyFromDoor {
+            let button = Button {
+                onOpenDailyFromDoor()
+            } label: {
+                label
+            }
+            .buttonStyle(.plain)
+
+            if isAccessibilityActive {
+                button.accessibilityIdentifier("playDoor14973.playToday")
+            } else {
+                button
+            }
         } else {
-            link
+            let link = NavigationLink(value: PlayDoorRoute14973.daily) {
+                label
+            }
+            .buttonStyle(.plain)
+
+            if isAccessibilityActive {
+                link.accessibilityIdentifier("playDoor14973.playToday")
+            } else {
+                link
+            }
         }
     }
 

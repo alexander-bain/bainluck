@@ -1111,10 +1111,11 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
             }
             XCTAssertTrue(onCard7, "Play tab host must land directly on standalone card 7")
 
-            // Tap Back to Play tab before answering.
+            // Tap Back to Play tab before answering -> clears abandoned standalone target and pending link.
             coordinator.playDoorPath = []
             await hosted.layout(loops: 4)
-            XCTAssertEqual(vm.activeFriendCardTargetIndex15273, 6)
+            XCTAssertNil(vm.activeFriendCardTargetIndex15273)
+            XCTAssertNil(coordinator.pendingDailyFriendCardLink15273)
 
             // Open same-day group invitation link -> must reset to normal group start with bet-check due.
             XCTAssertTrue(coordinator.handleURL(groupURL))
@@ -1176,7 +1177,8 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
 
             coordinator.playDoorPath = []
             await hosted.layout(loops: 4)
-            XCTAssertEqual(vm.activeFriendCardTargetIndex15273, 12)
+            XCTAssertNil(vm.activeFriendCardTargetIndex15273)
+            XCTAssertNil(coordinator.pendingDailyFriendCardLink15273)
 
             XCTAssertTrue(coordinator.handleURL(groupURL))
             let resetToCard1 = await pumpUntil(hosted) {
@@ -1275,7 +1277,8 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
 
             coordinator.playDoorPath = []
             await hosted.layout(loops: 4)
-            XCTAssertEqual(vm.activeFriendCardTargetIndex15273, 6)
+            XCTAssertNil(vm.activeFriendCardTargetIndex15273)
+            XCTAssertNil(coordinator.pendingDailyFriendCardLink15273)
 
             XCTAssertTrue(coordinator.handleURL(yesterdayCard13URL))
             XCTAssertEqual(coordinator.pendingDailyFriendCardLink15273?.day, yesterday)
@@ -1337,7 +1340,8 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
 
             coordinator.playDoorPath = []
             await hosted.layout(loops: 4)
-            XCTAssertEqual(vm.activeFriendCardTargetIndex15273, 12)
+            XCTAssertNil(vm.activeFriendCardTargetIndex15273)
+            XCTAssertNil(coordinator.pendingDailyFriendCardLink15273)
 
             XCTAssertTrue(coordinator.handleURL(yesterdayCard7URL))
             let resetToCard1 = await pumpUntil(hosted) {
@@ -1411,6 +1415,211 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
             vmFinished.seedForTesting(edition, startAtIndex: 14, answers: Array(repeating: 0, count: 15), phase: .finished, betCheckCompletedOnDevice: true)
             XCTAssertFalse(vmFinished.routeToFriendCardIfEligible15273(yesterdayLink))
             XCTAssertEqual(vmFinished.phase, .finished)
+        }
+    }
+
+    func testPlayTabHostBackThenPlayTodaysGameInlineAndPinnedOpensNormalDaily() async throws {
+        let edition = try makeFifteenCardEditionWithLaterTap()
+        let card7URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=7&ask=3"))
+        let card13URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=13&ask=90"))
+
+        // 1. Inline "Play today's game" (tall viewport): card=7 tap (opening prompt due) -> Back -> tap button
+        //    clears abandoned friend link and opens normal opening prompt (and Card 1 after answering prompt).
+        do {
+            let coordinator = NavigationCoordinator()
+            coordinator.dailyGameEnabledForTabRouting = true
+            let auth = AuthManager()
+            XCTAssertTrue(coordinator.handleURL(card7URL))
+            let link7 = try XCTUnwrap(coordinator.pendingDailyFriendCardLink15273)
+
+            let (defaults, suite) = makeDefaults("DoorInlineAfterTap7")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let vm = DailyGameViewModel12619(
+                loader: { edition },
+                tracker: tracker,
+                runClockLoop: false,
+                todayDayPT: edition.day
+            )
+            let hosted = mount(
+                DailyGameTabHost12619(
+                    vm: vm,
+                    initialNotificationAuthorizationStatus: .notDetermined,
+                    notificationAuthStatusReader: { .notDetermined }
+                )
+                .environmentObject(auth)
+                .environmentObject(coordinator),
+                size: .large,
+                height: 1100
+            )
+            defer { hosted.tearDown() }
+
+            let onCard7 = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == 6
+                    && rectsById(in: hosted.host.view)["dailyGame12619.friendCardHeader"] != nil
+            }
+            XCTAssertTrue(onCard7, "Must land directly on standalone card 7")
+
+            // Repeat delivery of the exact same link while STILL on card 7 keeps it intact.
+            XCTAssertFalse(vm.routeToFriendCardIfEligible15273(link7))
+            XCTAssertEqual(vm.currentIndex, 6)
+            XCTAssertEqual(coordinator.pendingDailyFriendCardLink15273, link7)
+
+            // Back to Play door before answering -> clears abandoned pending link and resets VM.
+            coordinator.playDoorPath = []
+            let returnedToDoor = await pumpUntil(hosted) {
+                coordinator.pendingDailyFriendCardLink15273 == nil
+                    && vm.activeFriendCardTargetIndex15273 == nil
+                    && vm.currentIndex == 0
+                    && vm.phase == .betCheckGate
+                    && findButton(id: "playDoor14973.playToday", in: hosted.host.view) != nil
+            }
+            XCTAssertTrue(returnedToDoor, "Back to Play door must clear abandoned card 7 link and reset to opening prompt")
+
+            // Tap inline "Play today's game" button.
+            let playBtn = try XCTUnwrap(findButton(id: "playDoor14973.playToday", in: hosted.host.view))
+            XCTAssertTrue(playBtn.accessibilityActivate())
+            let openedNormalPrompt = await pumpUntil(hosted) {
+                coordinator.playDoorPath == [.daily]
+                    && vm.phase == .betCheckGate
+                    && vm.currentIndex == 0
+                    && vm.activeFriendCardTargetIndex15273 == nil
+                    && rectsById(in: hosted.host.view)["dailyGame12619.betCheckCard"] != nil
+            }
+            XCTAssertTrue(openedNormalPrompt, "Inline Play today's game must open normal opening prompt")
+            XCTAssertNil(rectsById(in: hosted.host.view)["dailyGame12619.friendCardHeader"])
+
+            vm.selectBetCheck(.no)
+            XCTAssertEqual(vm.phase, .playingCard)
+            XCTAssertEqual(vm.currentIndex, 0)
+        }
+
+        // 2. Pinned "Play today's game" (compact AX5 viewport where PlayDoor pins the bar):
+        //    card=13 slider (opening prompt already answered) -> Back -> tap pinned button opens normal Card 1.
+        do {
+            let coordinator = NavigationCoordinator()
+            coordinator.dailyGameEnabledForTabRouting = true
+            let auth = AuthManager()
+            XCTAssertTrue(coordinator.handleURL(card13URL))
+
+            let (defaults, suite) = makeDefaults("DoorPinnedAfterSlider13")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            tracker.recordBetCheckAnswered()
+            let vm = DailyGameViewModel12619(
+                loader: { edition },
+                tracker: tracker,
+                runClockLoop: false,
+                todayDayPT: edition.day
+            )
+            let hosted = mount(
+                DailyGameTabHost12619(
+                    vm: vm,
+                    initialNotificationAuthorizationStatus: .notDetermined,
+                    notificationAuthStatusReader: { .notDetermined }
+                )
+                .environmentObject(auth)
+                .environmentObject(coordinator),
+                size: .accessibility5,
+                height: 700
+            )
+            defer { hosted.tearDown() }
+
+            let onCard13 = await pumpUntil(hosted) {
+                vm.phase == .playingCard && vm.currentIndex == 12
+                    && rectsById(in: hosted.host.view)["dailyGame12619.chanceSlider"] != nil
+            }
+            XCTAssertTrue(onCard13, "Must land directly on standalone card 13 slider")
+
+            coordinator.playDoorPath = []
+            let returnedToDoor = await pumpUntil(hosted) {
+                coordinator.pendingDailyFriendCardLink15273 == nil
+                    && vm.activeFriendCardTargetIndex15273 == nil
+                    && vm.currentIndex == 0
+                    && vm.phase == .playingCard
+                    && findButton(id: "playDoor14973.playToday", in: hosted.host.view) != nil
+            }
+            XCTAssertTrue(returnedToDoor, "Back to Play door must clear abandoned card 13 link and reset to Card 1")
+
+            let pinnedBtn = try XCTUnwrap(findButton(id: "playDoor14973.playToday", in: hosted.host.view))
+            XCTAssertTrue(pinnedBtn.accessibilityActivate())
+            let openedCard1 = await pumpUntil(hosted) {
+                coordinator.playDoorPath == [.daily]
+                    && vm.phase == .playingCard
+                    && vm.currentIndex == 0
+                    && vm.activeFriendCardTargetIndex15273 == nil
+                    && rectsById(in: hosted.host.view)["dailyGame12619.chanceSlider"] == nil
+            }
+            XCTAssertTrue(openedCard1, "Pinned Play today's game must open normal Card 1 without slider")
+            XCTAssertNil(rectsById(in: hosted.host.view)["dailyGame12619.friendCardHeader"])
+        }
+
+        // 3. Direct programmatic push `coordinator.playDoorPath = [.daily]` after Back also opens normal Card 1,
+        //    and genuine saved in-progress / completed runs remain completely untouched.
+        do {
+            let coordinator = NavigationCoordinator()
+            coordinator.dailyGameEnabledForTabRouting = true
+            let auth = AuthManager()
+            XCTAssertTrue(coordinator.handleURL(card7URL))
+
+            let (defaults, suite) = makeDefaults("DoorProgrammaticAndSaved")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let vm = DailyGameViewModel12619(
+                loader: { edition },
+                tracker: tracker,
+                runClockLoop: false,
+                todayDayPT: edition.day
+            )
+            let hosted = mount(
+                DailyGameTabHost12619(
+                    vm: vm,
+                    initialNotificationAuthorizationStatus: .notDetermined,
+                    notificationAuthStatusReader: { .notDetermined }
+                )
+                .environmentObject(auth)
+                .environmentObject(coordinator),
+                size: .large,
+                height: 1100
+            )
+            defer { hosted.tearDown() }
+
+            let onCard7Prog = await awaitWaitForCard7(hosted: hosted, vm: vm)
+            XCTAssertTrue(onCard7Prog)
+            coordinator.playDoorPath = []
+            await hosted.layout(loops: 4)
+            coordinator.playDoorPath = [.daily]
+            let openedPrompt = await pumpUntil(hosted) {
+                coordinator.pendingDailyFriendCardLink15273 == nil
+                    && vm.activeFriendCardTargetIndex15273 == nil
+                    && vm.currentIndex == 0
+                    && vm.phase == .betCheckGate
+            }
+            XCTAssertTrue(openedPrompt, "Programmatic [.daily] push after Back must open normal opening prompt")
+
+            // Saved in-progress run stays intact through Back -> Play today's game.
+            vm.seedForTesting(edition, startAtIndex: 2, answers: [1, 0], phase: .playingCard, betCheckCompletedOnDevice: true)
+            coordinator.playDoorPath = []
+            await hosted.layout(loops: 4)
+            coordinator.playDoorPath = [.daily]
+            await hosted.layout(loops: 4)
+            XCTAssertEqual(vm.currentIndex, 2)
+            XCTAssertEqual(vm.answers, [1, 0])
+            XCTAssertEqual(vm.phase, .playingCard)
+
+            // Saved finished run stays intact through Back -> Play today's game.
+            vm.seedForTesting(edition, startAtIndex: 14, answers: Array(repeating: 0, count: 15), phase: .finished, betCheckCompletedOnDevice: true)
+            coordinator.playDoorPath = []
+            await hosted.layout(loops: 4)
+            coordinator.playDoorPath = [.daily]
+            await hosted.layout(loops: 4)
+            XCTAssertEqual(vm.phase, .finished)
+        }
+    }
+
+    private func awaitWaitForCard7(hosted: HostedWindow, vm: DailyGameViewModel12619) async -> Bool {
+        await pumpUntil(hosted) {
+            vm.phase == .playingCard && vm.currentIndex == 6
         }
     }
 
