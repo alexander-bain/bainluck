@@ -6,6 +6,8 @@
  * no reading, so a missing number is never dressed up as good news.
  */
 
+import { readBudget, readWorkers, workersDown, type QuotaSection, type WorkerSection } from "@/lib/adminDashboardReport";
+
 /** `wait` is "not due yet" or "no reading", never a problem on its own. */
 export type Tone = "good" | "warn" | "bad" | "wait";
 
@@ -54,18 +56,14 @@ export function siteGlance(ready: ReadyReport | undefined, failed: boolean): Gla
   };
 }
 
-export interface QuotaReport {
-  current?: { pct_used?: number | null } | null;
-  budget?: { projected_surplus?: number | null } | null;
-}
-
 const count = (n: number) =>
   n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${Math.round(n / 1_000)}K` : String(Math.round(n));
 
-export function budgetGlance(quota: QuotaReport | null | undefined): Glance {
-  const used = quota?.current?.pct_used;
-  const spare = quota?.budget?.projected_surplus;
-  if (used == null || spare == null) return { tone: "wait", headline: "No reading", detail: "The odds budget was not reported." };
+export function budgetGlance(quota: QuotaSection | null | undefined): Glance {
+  const { pctUsed: used, surplus: spare } = readBudget(quota);
+  if (used === null || spare === null) {
+    return { tone: "wait", headline: "No reading", detail: "The odds budget was not reported." };
+  }
   if (spare < 0) {
     return { tone: "bad", headline: `${used}% used`, detail: `On pace to run out: ${count(-spare)} over by month end.` };
   }
@@ -76,27 +74,29 @@ export function budgetGlance(quota: QuotaReport | null | undefined): Glance {
   };
 }
 
-export interface WorkerReport {
-  worker_status?: string;
-  overall_health?: string;
-  critical_tasks?: string[];
-  degraded_tasks?: string[];
+/** Jobs as sentences, never as code names. `most` keeps a small tile short. */
+export function jobList(words: string[] | undefined, names: string[], most = names.length): string {
+  const said = words ?? names.map((name) => `${name.replace(/_/g, " ")} needs a look`);
+  const more = said.length - most;
+  return said.slice(0, most).join(". ") + (more > 0 ? `. And ${more} more` : "");
 }
 
-export function workersGlance(worker: WorkerReport | null | undefined): Glance {
-  if (!worker?.worker_status) return { tone: "wait", headline: "No reading", detail: "The workers were not reported." };
-  if (worker.worker_status !== "healthy") {
-    return { tone: "bad", headline: "Not running", detail: `The worker is ${worker.worker_status}. Updates may have stopped.` };
+export const WORKERS_DOWN = "The background workers are not answering, so prices and scores may have stopped updating.";
+export const CHECK_IN_UNREAD = "The workers' last check-in could not be read, so whether they are running is not known.";
+
+export function workersGlance(worker: WorkerSection | null | undefined): Glance {
+  const { status, overall, critical, degraded, criticalWords, degradedWords, unread, quiet } = readWorkers(worker);
+  if (!status) return { tone: "wait", headline: "No reading", detail: "The workers were not reported." };
+  if (workersDown(status)) return { tone: "bad", headline: "Not running", detail: WORKERS_DOWN };
+  if (critical.length > 0) return { tone: "bad", headline: `${critical.length} failing`, detail: `${jobList(criticalWords, critical, 2)}.` };
+  if (degraded.length > 0) return { tone: "warn", headline: `${degraded.length} struggling`, detail: `${jobList(degradedWords, degraded, 2)}.` };
+  if (status === "error") return { tone: "wait", headline: "No reading", detail: CHECK_IN_UNREAD };
+  if (unread) return { tone: "wait", headline: "No reading", detail: unread };
+  if (quiet) return { tone: "wait", headline: "No reading", detail: quiet };
+  if (overall !== "healthy") {
+    return { tone: "warn", headline: "Needs a look", detail: `Reported as ${overall}.` };
   }
-  const failing = worker.critical_tasks ?? [];
-  const shaky = worker.degraded_tasks ?? [];
-  const names = (tasks: string[]) => `${tasks.slice(0, 2).join(", ")}${tasks.length > 2 ? ` and ${tasks.length - 2} more` : ""}`;
-  if (failing.length > 0) return { tone: "bad", headline: `${failing.length} failing`, detail: `${names(failing)}.` };
-  if (shaky.length > 0) return { tone: "warn", headline: `${shaky.length} struggling`, detail: `${names(shaky)}.` };
-  if (worker.overall_health !== "healthy") {
-    return { tone: "warn", headline: "Needs a look", detail: `Reported as ${worker.overall_health ?? "unknown"}.` };
-  }
-  return { tone: "good", headline: "Running", detail: "Every job is reporting on time." };
+  return { tone: "good", headline: "Running", detail: "Every job that ran in the last day is healthy." };
 }
 
 export interface GameDayRow {

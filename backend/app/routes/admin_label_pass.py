@@ -316,14 +316,47 @@ def _drift_outcome(posted_features: dict | None, live_card: dict) -> dict:
     )
 
 
-def _verdict_outcome(proposal, market, now, *, verdict, kill_switch, duplicate, posted_gen):
+def _verdict_outcome(
+    proposal, market, now, *, verdict, kill_switch, duplicate, posted_gen, superseded
+):
     """Pure verdict-time decision (classify_post over the resolved lifecycle)."""
-    row = _build_lifecycle_row(proposal, market, now, superseded=False, posted_generation=posted_gen)
+    row = _build_lifecycle_row(
+        proposal, market, now, superseded=superseded, posted_generation=posted_gen
+    )
     row["verdict"] = verdict
     row["kill_switch_enabled"] = kill_switch
     row["duplicate_post"] = duplicate
     row["transaction_ok"] = True
     return classify_post(row)
+
+
+#: Newest first. The queue offers the first proposal it meets for a target, and a verdict is
+#: refused on any other, so both must order the same way. The id settles two proposals that
+#: one evaluator run saved at the same instant.
+_NEWEST_FIRST = (
+    DiscoverReviewDecision.created_at.desc(),
+    DiscoverReviewDecision.id.desc(),
+)
+
+
+async def _is_superseded(db, proposal) -> bool:
+    """True when a newer proposal for the same target has taken this one's place.
+
+    The evaluator keeps one row per direction, so "promote" then "downrank" for one market
+    are two rows. The queue shows the newer. A page opened before it arrived still shows
+    the older, and every button on it used to save."""
+    newest = await db.execute(
+        select(DiscoverReviewDecision.id)
+        .where(
+            DiscoverReviewDecision.item_type == proposal.item_type,
+            DiscoverReviewDecision.item_id == proposal.item_id,
+            DiscoverReviewDecision.decision.in_(_PROPOSAL_DECISIONS),
+        )
+        .order_by(*_NEWEST_FIRST)
+        .limit(1)
+    )
+    row = newest.first()
+    return row is not None and row[0] != proposal.id
 
 
 async def _load_outcomes(db, market_ids):
@@ -508,6 +541,42 @@ async def _load_markets(db, targets):
     return {m.id: m for m in res.scalars().all()}
 
 
+async def _load_pending_proposals(db, now):
+    """The proposals waiting for a verdict, and the live rows their cards are drawn from.
+
+    Returns ``(partition, markets, outcomes_by_market)``. One function for both readers,
+    the full queue below and the cockpit's short one, so they always agree on what is
+    waiting."""
+    result = await db.execute(
+        select(DiscoverReviewDecision)
+        .where(DiscoverReviewDecision.decision.in_(_PROPOSAL_DECISIONS))
+        .order_by(*_NEWEST_FIRST)
+        .limit(500)
+    )
+    proposals = result.scalars().all()
+
+    # Filter out already-verdicted targets (a matching accepted/rejected/skipped row).
+    verdicted_ids = set()
+    if proposals:
+        verdict_result = await db.execute(
+            select(
+                DiscoverReviewDecision.item_type,
+                DiscoverReviewDecision.item_id,
+            ).where(DiscoverReviewDecision.decision.in_(_VERDICT_DECISIONS))
+        )
+        for row in verdict_result.all():
+            verdicted_ids.add((row[0], row[1]))
+
+    candidates = [
+        p for p in proposals if (p.item_type, p.item_id) not in verdicted_ids
+    ]
+
+    markets = await _load_markets(db, [(p.item_type, p.item_id) for p in candidates])
+    outcomes_by_market = await _load_outcomes(db, markets.keys())
+    part = _partition_candidates(candidates, markets, now, outcomes_by_market)
+    return part, markets, outcomes_by_market
+
+
 async def _stale_applied_review(db, now):
     """Item 1: identify existing applied verdicts whose market has since gone
     stale, for REVIEW ONLY. Never deletes or re-grades historical verdicts."""
@@ -583,33 +652,7 @@ async def label_pass_pending(
     _check_admin_secret(secret, request=request)
     now = datetime.now(timezone.utc)
 
-    result = await db.execute(
-        select(DiscoverReviewDecision)
-        .where(DiscoverReviewDecision.decision.in_(_PROPOSAL_DECISIONS))
-        .order_by(DiscoverReviewDecision.created_at.desc())
-        .limit(500)
-    )
-    proposals = result.scalars().all()
-
-    # Filter out already-verdicted targets (a matching accepted/rejected/skipped row).
-    verdicted_ids = set()
-    if proposals:
-        verdict_result = await db.execute(
-            select(
-                DiscoverReviewDecision.item_type,
-                DiscoverReviewDecision.item_id,
-            ).where(DiscoverReviewDecision.decision.in_(_VERDICT_DECISIONS))
-        )
-        for row in verdict_result.all():
-            verdicted_ids.add((row[0], row[1]))
-
-    candidates = [
-        p for p in proposals if (p.item_type, p.item_id) not in verdicted_ids
-    ]
-
-    markets = await _load_markets(db, [(p.item_type, p.item_id) for p in candidates])
-    outcomes_by_market = await _load_outcomes(db, markets.keys())
-    part = _partition_candidates(candidates, markets, now, outcomes_by_market)
+    part, markets, outcomes_by_market = await _load_pending_proposals(db, now)
 
     items = []
     snapshot_tally: dict[str, int] = {}
@@ -774,6 +817,7 @@ async def label_pass_verdict(
         ).limit(1)
     )
     duplicate = dup_res.first() is not None
+    superseded = await _is_superseded(db, proposal)
 
     posted_gen = (body.features or {}).get("generation", "__omitted__")
     kill_switch = await _eval_promote_enabled()
@@ -781,7 +825,7 @@ async def label_pass_verdict(
     outcome = _verdict_outcome(
         proposal, market, now,
         verdict=body.verdict, kill_switch=kill_switch,
-        duplicate=duplicate, posted_gen=posted_gen,
+        duplicate=duplicate, posted_gen=posted_gen, superseded=superseded,
     )
     if outcome["status"] != "written":
         await db.rollback()

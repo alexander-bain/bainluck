@@ -795,7 +795,6 @@ async def ei_distributions(
 async def operations_dashboard(
     request: Request,
     secret: str = Query(default=""),
-    db: AsyncSession = Depends(get_db),
 ):
     """Consolidated operations dashboard data.
 
@@ -805,57 +804,27 @@ async def operations_dashboard(
     - Worker task metrics (success/failure, duration)
     - Database health stats
 
-    Implementation lives in ``app.utils.admin_dashboard`` — each section is
-    an independently testable helper function.
+    The quota, worker and matching sections are read from Redis here. Every panel that
+    reads the database comes from ``app.utils.admin_dashboard_saved``, which serves the last
+    saved count and refreshes it behind the page. Deliberately NO ``Depends(get_db)``:
+    counting them here ran past the host's 30-second limit, so the page never loaded.
     """
     _check_admin_secret(secret, request=request, allow_readonly=True)
 
     from app.utils.admin_dashboard import (
-        _GAME_STATE_STATEMENT_TIMEOUT,
-        build_quota_section,
-        build_source_coverage_section,
-        build_worker_section,
-        build_database_section,
         build_matching_metrics,
-        build_game_state_section,
-        run_db_panel,
+        build_quota_section,
+        build_worker_section,
     )
+    from app.utils.admin_dashboard_saved import saved_panels
 
     now = datetime.now(timezone.utc)
-
-    quota_section = build_quota_section(now)
-    source_coverage, coverage_trend, futures_coverage = (
-        await build_source_coverage_section(db, now)
-    )
-    worker_section = build_worker_section(now)
-    # LAT-P017 (#1608): every DB-backed panel goes through run_db_panel, which
-    # rolls the shared session back on failure. Calling one of these directly
-    # would let an aborted transaction leak into the panels after it — the
-    # measured cascade that darkened `database` and `game_state_coverage` when
-    # only `source_coverage` was actually slow.
-    db_section = await run_db_panel(
-        db, "database",
-        lambda: build_database_section(db),
-        on_error=lambda e: {"error": e},
-    )
-    matching_history = build_matching_metrics()
-    game_state_section = await run_db_panel(
-        db, "game_state_coverage",
-        lambda: build_game_state_section(db),
-        on_error=lambda e: [{"error": e}],
-        statement_timeout=_GAME_STATE_STATEMENT_TIMEOUT,
-    )
-
     return {
         "generated_at": now.isoformat(),
-        "quota": quota_section,
-        "source_coverage": source_coverage,
-        "coverage_trend": coverage_trend,
-        "futures_coverage": futures_coverage,
-        "worker": worker_section,
-        "database": db_section,
-        "matching_metrics": matching_history,
-        "game_state_coverage": game_state_section,
+        "quota": build_quota_section(now),
+        "worker": build_worker_section(now),
+        "matching_metrics": build_matching_metrics(),
+        **await saved_panels(now),
     }
 
 
@@ -866,8 +835,8 @@ async def event_source_coverage_cached(
 ):
     """#847: the dashboard's event-source coverage, from saved evidence ONLY.
 
-    For the Correctness Console, which must open without starting the live
-    coverage query that ``/dashboard`` runs. One cache key is read; a miss, an
+    For the Correctness Console, which must open without starting a coverage
+    query, as ``/dashboard`` may do behind its answer. One cache key is read; a miss, an
     unreadable cache, a broken or expired envelope each come back as their own
     typed state. Deliberately NO ``Depends(get_db)``, no ``?bust=``/``?refresh=``
     and no cold-cache fallback — unlike the admin-health reads, nothing on this

@@ -175,7 +175,6 @@ def poisoned(monkeypatch):
 
     monkeypatch.setattr("app.tasks.base.get_task_session", boom("get_task_session"))
     monkeypatch.setattr(admin_dashboard, "_query_event_source_coverage", boom("coverage helper"))
-    monkeypatch.setattr(admin_dashboard, "build_source_coverage_section", boom("dashboard section"))
     monkeypatch.setattr(admin_dashboard, "run_db_panel", boom("run_db_panel"))
     monkeypatch.setattr(cov, "_precompute_admin_event_source_coverage", boom("producer"))
     monkeypatch.setattr(cov, "_executing_source_identity", boom("producer provenance"))
@@ -838,7 +837,7 @@ def _arm_producer(monkeypatch, session, redis, *, clock=None, env=None):
 
 def _forbid_other_panels(monkeypatch):
     for name in ("_query_sport_activity", "_query_coverage_trend", "_query_futures_coverage",
-                 "build_database_section", "build_game_state_section", "build_source_coverage_section"):
+                 "build_database_section", "build_game_state_section"):
         def _raise(*a, _n=name, **k):
             raise AssertionError(f"producer ran {_n}")
         monkeypatch.setattr(admin_dashboard, name, _raise)

@@ -1,4 +1,4 @@
-import { isAdminAuthError, isAdminRefusal } from "@/lib/adminFetch";
+import { AdminApiError, isAdminAuthError, isAdminRefusal } from "@/lib/adminFetch";
 
 /**
  * #6024 — WHAT A FAILED ADMIN FETCH IS ALLOWED TO SAY ABOUT THE SYSTEM.
@@ -37,15 +37,30 @@ export function adminErrorStatus(err: unknown): AdminHeaderStatus {
  *
  * For an auth failure this replaces the raw `Admin API error 403: Invalid admin
  * secret` with a sentence that says whose problem it is and what to do — the
- * recovery control sits directly beneath it (`AdminAuthNotice`). For anything
- * else the underlying message is still the most useful thing we can print, so
- * it is passed through unchanged.
+ * recovery control sits directly beneath it (`AdminAuthNotice`).
+ *
+ * No answer at all is the other case the raw message hides: the browser says "Load failed"
+ * (Safari) or "Failed to fetch" (Chrome), and the host's own page for a request it cut off
+ * is HTML. Neither says what happened. For anything else the server's message is still the
+ * most useful thing we can print, so it is passed through unchanged.
  */
 export function adminErrorSummary(err: unknown): string {
   if (isAdminAuthError(err)) {
     return "This tab's admin secret was rejected — the system's health is unknown, not bad.";
   }
+  if (gotNoAnswer(err)) {
+    return "The server did not answer in time. This usually clears in a minute or two.";
+  }
   return err instanceof Error ? err.message : String(err);
+}
+
+const BROWSER_NO_ANSWER = /^(load failed|failed to fetch|networkerror\b.*|the network connection was lost\.?)$/i;
+
+function gotNoAnswer(err: unknown): boolean {
+  if (err instanceof AdminApiError) {
+    return [502, 503, 504].includes(err.status) && /^\s*(<|$)/.test(err.body);
+  }
+  return err instanceof Error && BROWSER_NO_ANSWER.test(err.message.trim());
 }
 
 /**

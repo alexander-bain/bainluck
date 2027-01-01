@@ -6,7 +6,8 @@ import { ChevronDown, CheckCircle2, AlertTriangle, XCircle } from "lucide-react"
 interface MetricSectionProps {
   id?: string;
   question: string;
-  status: "good" | "warning" | "critical" | "loading";
+  /** `unknown`: the page has not checked, so it gives no verdict. */
+  status: "good" | "warning" | "critical" | "loading" | "unknown";
   summary: string;
   ideal: string;
   action?: string;
@@ -20,6 +21,7 @@ const STATUS_DOT = {
   warning: "bg-accent-warning",
   critical: "bg-accent-danger",
   loading: "bg-text-muted animate-pulse",
+  unknown: "bg-text-muted",
 };
 
 const STATUS_ICON = {
@@ -27,6 +29,7 @@ const STATUS_ICON = {
   warning: AlertTriangle,
   critical: XCircle,
   loading: null,
+  unknown: null,
 };
 
 export default function MetricSection({

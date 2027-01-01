@@ -27,6 +27,8 @@ from __future__ import annotations
 import ast
 import importlib
 import inspect
+import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -152,34 +154,43 @@ async def test_statement_timeout_is_set_inside_the_panel_transaction():
     assert order == ["set_local", "query", "rollback"]
 
 
-def test_every_db_panel_in_the_route_goes_through_the_isolator():
+def test_the_dashboard_request_cannot_count_anything():
     """CLASS guard, not an instance guard.
 
-    The cascade returns the moment ANY db-backed panel is awaited directly,
-    because a direct call cannot roll the shared session back. Parsed from the
-    AST, not matched as a substring, so a mention in a comment or docstring
-    cannot satisfy it.
+    Counting inside the request is what the host cut off at 30 seconds. With no database
+    session in reach the route cannot start again, whatever a later edit adds to it.
     """
     from app.routes import admin as admin_routes
 
-    src = inspect.getsource(admin_routes.operations_dashboard)
-    tree = ast.parse(src.lstrip())
+    assert set(inspect.signature(admin_routes.operations_dashboard).parameters) == {
+        "request", "secret",
+    }
+    tree = ast.parse(inspect.getsource(admin_routes.operations_dashboard).lstrip())
+    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    assert "saved_panels" in names
+    assert not names & {"get_db", "async_session_maker", "run_db_panel"}
 
-    db_panels = {"build_database_section", "build_game_state_section"}
-    direct_awaits: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Await) and isinstance(node.value, ast.Call):
-            fn = node.value.func
-            name = getattr(fn, "id", None) or getattr(fn, "attr", None)
-            if name in db_panels:
-                direct_awaits.append(name)
 
-    assert not direct_awaits, (
-        f"{direct_awaits} are awaited directly in the dashboard route. They must "
-        "go through run_db_panel, which rolls back on failure; a direct await "
-        "re-opens the InFailedSQLTransactionError cascade."
-    )
-    assert "run_db_panel" in src
+def test_every_saved_panel_is_counted_through_the_isolator():
+    """The cascade returns the moment a panel is built outside ``run_db_panel``, because a
+    direct call cannot roll the session back. Parsed, so a comment cannot satisfy it."""
+    from app.utils import admin_dashboard_saved as saved
+
+    tree = ast.parse(inspect.getsource(saved))
+    callers = {
+        fn.name
+        for fn in ast.walk(tree) if isinstance(fn, ast.AsyncFunctionDef)
+        for n in ast.walk(fn) if isinstance(n, ast.Attribute) and n.attr == "build"
+    }
+    # `run` is the function inside `_count` that hands the panel to the isolator.
+    assert callers == {"_count", "run"}
+    isolated = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "run_db_panel"
+    ]
+    assert len(isolated) == 2  # every panel, and the count inside source_coverage
+    for call in isolated:
+        assert "statement_timeout" in {k.arg for k in call.keywords}
 
 
 def test_db_panels_do_not_swallow_their_own_exceptions():
@@ -235,57 +246,29 @@ class _SelectiveFailSession(_FakeSession):
 
 
 @pytest.mark.asyncio
-async def test_coverage_trend_failure_is_marked_not_silently_empty():
+async def test_coverage_trend_failure_is_marked_not_silently_empty(monkeypatch):
     """The one that hid this bug for days.
 
     coverage_trend degraded to a bare [] — identical to the legitimate "no trend
-    data" answer — so the panel looked merely empty instead of broken.
-
-    Drives the REAL build_source_coverage_section wiring. An earlier version of
-    this test called run_db_panel with an on_error lambda it supplied itself,
-    which meant it asserted its own argument and stayed green when production
-    was reverted to returning []. Mutation-checking caught it; it is written
-    against the shipped call path now.
+    data" answer — so the panel looked merely empty instead of broken. Drives the
+    shipped count, so it cannot be satisfied by an on_error this test supplies itself.
     """
-    from datetime import datetime, timezone
+    from app.utils import admin_dashboard_saved as saved
 
-    db = _SelectiveFailSession(fail_on={"WITH ev AS"})
-    source_coverage, coverage_trend, futures_coverage = (
-        await ad.build_source_coverage_section(db, datetime.now(timezone.utc))
-    )
+    class _Maker:
+        async def __aenter__(self):
+            return _SelectiveFailSession(fail_on={"WITH ev AS"})
 
-    assert coverage_trend and "error" in coverage_trend[0], (
-        "a failed coverage_trend must carry an error marker; returning [] makes "
-        "'I could not look' indistinguishable from 'there is nothing to report'"
-    )
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr("app.services.database.async_session_maker", _Maker)
+
+    assert await saved._count("coverage_trend") == (None, saved.TOO_SLOW)
+    marker = saved.PANELS["coverage_trend"].marker(saved.TOO_SLOW)
+    assert marker == [{"error": saved.TOO_SLOW}]
     # ...and the sibling that did NOT fail must not inherit the failure.
-    assert futures_coverage == [], (
-        "futures_coverage ran fine; it must not report a neighbour's exception"
-    )
-
-
-def test_source_coverage_section_isolates_its_three_outputs():
-    """Previously ONE try produced ([err], [], [err]) — futures_coverage
-    reported a failure it never suffered, its error string copied from a
-    neighbour."""
-    src = inspect.getsource(ad.build_source_coverage_section)
-    tree = ast.parse(src.lstrip())
-
-    handlers = [n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)]
-    assert not handlers, (
-        "build_source_coverage_section must not wrap its queries in a shared "
-        "try — that is what made one timeout speak for three outputs."
-    )
-
-    isolated = [
-        n for n in ast.walk(tree)
-        if isinstance(n, ast.Call)
-        and (getattr(n.func, "id", None) or getattr(n.func, "attr", None)) == "run_db_panel"
-    ]
-    assert len(isolated) >= 3, (
-        "each of source_coverage / coverage_trend / futures_coverage must run in "
-        f"its own isolated panel; found {len(isolated)}"
-    )
+    assert await saved._count("futures_coverage") == ([], None)
 
 
 # ---------------------------------------------------------------------------
@@ -555,11 +538,24 @@ def test_scorecard_counts_green_instead_of_inferring_it():
     )
 
 
-def test_cockpit_tile_cannot_render_green_over_a_skipped_check():
+def test_cockpit_tile_cannot_render_green_over_a_skipped_check(monkeypatch):
     """The tile recomputes its own status, so fixing the sentinel alone leaves
     the rendered surface still claiming green."""
     from app.routes import admin_cockpit
 
-    src = inspect.getsource(admin_cockpit)
-    assert '"red" if real else "amber" if (arts or skipped) else "green"' in src
-    assert "any_unverified" in src
+    def status(**league) -> str:
+        row = {"league": "nhl", "verdict": "green", "real_defects": 0, **league}
+        redis = SimpleNamespace(
+            get=lambda _key: json.dumps({"scorecard": {"per_league": [row]}})
+        )
+        monkeypatch.setattr(
+            "app.tasks.redis_state.get_redis_client", lambda *a, **k: redis
+        )
+        group = admin_cockpit._grid_sentinel_group()
+        assert group["status"] == group["per_league"][0]["status"]
+        return group["status"]
+
+    assert status() == "green"
+    assert status(checks_skipped=["freshness"]) == "amber"
+    assert status(verdict="green_unverified") == "amber"
+    assert status(checks_skipped=["freshness"], real_defects=1) == "red"

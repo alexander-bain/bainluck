@@ -10,11 +10,35 @@ import {
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
 import { adminErrorStatus, adminErrorSummary } from "@/lib/adminHealthStatus";
+import {
+  adminClock,
+  dashboardRefreshMs,
+  panelObject,
+  panelRows,
+  panelsAge,
+  panelSentence,
+  type PanelsAge,
+  type PanelsReport,
+} from "@/lib/adminDashboardPanels";
+import {
+  isUnread,
+  readBudget,
+  readWorkers,
+  workersDown,
+  type Budget,
+  type DailyByTask,
+  type DailyUsage,
+  type QuotaSection,
+  type TaskMetric,
+  type Workers,
+  type WorkerSection,
+} from "@/lib/adminDashboardReport";
 import { readLastPolls } from "@/lib/adminLastPolls";
 import AdminAuthNotice from "@/components/admin/AdminAuthNotice";
 import AdminCockpit from "@/components/admin/AdminCockpit";
 import { AdminSectionHeader } from "@/components/admin/AdminSectionPage";
 import HealthStrip from "@/components/admin/HealthStrip";
+import { CHECK_IN_UNREAD, jobList, WORKERS_DOWN } from "@/components/admin/atAGlance";
 import AdminEvalsStrip, { AdminFunnelSummarySection, AdminLatencySampleSection } from "@/components/admin/AdminEvalsStrip";
 import SentinelsCard from "@/components/admin/SentinelsCard";
 import PageHeader from "@/components/admin/PageHeader";
@@ -40,42 +64,10 @@ import FleetCodeCard from "@/components/admin/FleetCodeCard";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
+/** The database counts on this page that the server makes ahead of time and saves. */
+const COUNTED_PANELS = ["database", "source_coverage", "futures_coverage", "coverage_trend", "game_state_coverage"];
+
 // --- Types ---
-
-interface QuotaBudget {
-  total: number;
-  days_in_month: number;
-  day_of_month: number;
-  days_remaining: number;
-  linear_daily_budget: number;
-  pace_48h_daily: number;
-  projected_eom: number;
-  projected_surplus: number;
-}
-
-interface QuotaCurrent {
-  remaining: number;
-  used: number;
-  total: number;
-  pct_used: number;
-  health: string;
-  updated_at: string;
-}
-
-interface DailyUsage {
-  date: string;
-  daily_requests: number;
-  cumulative: number;
-}
-
-interface DailyByTask {
-  date: string;
-  poll_odds?: number;
-  discover_events?: number;
-  poll_futures?: number;
-  score_fetch?: number;
-  [key: string]: string | number | undefined;
-}
 
 interface SourceCoverage {
   sport: string;
@@ -89,7 +81,8 @@ interface SourceCoverage {
   mlb: number;
   kalshi: number;
   polymarket: number;
-  snapshots_24h: number;
+  /** Null when this one count failed: unknown, which is not none. */
+  snapshots_24h: number | null;
   expected_sources?: Record<string, boolean>;
 }
 
@@ -114,18 +107,6 @@ interface FuturesCoverage {
   kalshi: number;
   polymarket: number;
   datagolf: number;
-}
-
-interface TaskMetric {
-  task: string;
-  health: string;
-  successes_24h: number;
-  failures_24h: number;
-  last_success_at?: string;
-  last_duration_ms?: string;
-  consecutive_failures?: string;
-  last_error?: string;
-  last_result_summary?: Record<string, unknown>;
 }
 
 interface DatabasePlan {
@@ -199,26 +180,27 @@ interface GameStateSportRow {
 
 interface DashboardData {
   generated_at: string;
-  quota: {
-    current: QuotaCurrent;
-    daily_usage: DailyUsage[];
-    daily_by_task: DailyByTask[];
-    budget: QuotaBudget;
-  };
+  quota?: QuotaSection;
   source_coverage: SourceCoverage[];
   coverage_trend: CoverageTrendEntry[];
   futures_coverage: FuturesCoverage[];
-  worker: {
-    worker_status: string;
-    heartbeat_age_seconds: number | null;
-    overall_health: string;
-    critical_tasks: string[];
-    degraded_tasks: string[];
-    tasks: TaskMetric[];
-  };
+  worker?: WorkerSection;
   database: DatabaseHealth;
   matching_metrics?: MatchingMetricsEntry[];
   game_state_coverage?: GameStateSportRow[];
+  panels?: PanelsReport;
+}
+
+/** Under a panel: when it was counted. In the place of one: why there are no numbers. */
+function PanelNote({ title, text }: { title?: string; text: string | null }) {
+  if (!text) return null;
+  if (!title) return <p className="mt-1 text-micro text-text-muted">{text}</p>;
+  return (
+    <div className="rounded-xl border border-surface-border bg-surface-card p-4">
+      <h3 className="text-sm font-semibold text-text-primary">{title}</h3>
+      <p className="mt-1 text-sm text-text-secondary">{text}</p>
+    </div>
+  );
 }
 
 // --- Helpers ---
@@ -241,7 +223,9 @@ function healthBg(health: string): string {
   }
 }
 
-function formatNum(n: number): string {
+/** A missing number is a dash. It is never zero. */
+function formatNum(n: number | null | undefined): string {
+  if (n == null) return "—";
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
   if (n >= 1_000) return (n / 1_000).toFixed(0) + "K";
   return n.toLocaleString();
@@ -322,21 +306,40 @@ function CardAction({ tone, children }: { tone: "danger" | "warn" | "muted"; chi
   );
 }
 
-function KeyTakeaways({ data }: { data: DashboardData }) {
+function KeyTakeaways({
+  budget,
+  workers,
+  database,
+  coverage,
+  countsProblem,
+}: {
+  budget: Budget;
+  workers: Workers;
+  database: DatabaseHealth | null;
+  coverage: SourceCoverage[] | null;
+  /** Set when a database count failed: how old the numbers shown are. */
+  countsProblem: string | null;
+}) {
   const items: { icon: string; text: string; severity: "ok" | "warn" | "crit" }[] = [];
 
   // Quota
-  const surplus = data.quota.budget.projected_surplus;
-  if (surplus < 0) {
+  const { surplus, pctUsed } = budget;
+  if (surplus !== null && surplus < 0) {
     items.push({
       icon: "!",
-      text: "Odds API projected to exceed 5M budget by " + formatNum(Math.abs(surplus)) + " at current 48h pace (" + formatNum(data.quota.budget.pace_48h_daily) + "/day). Budget allows " + formatNum(data.quota.budget.linear_daily_budget) + "/day.",
+      text: "Odds API projected to exceed " + formatNum(budget.monthly) + " budget by " + formatNum(Math.abs(surplus)) + " at current 48h pace (" + formatNum(budget.pace) + "/day). Budget allows " + formatNum(budget.perDay) + "/day.",
       severity: "crit",
     });
-  } else if (data.quota.current.pct_used > 85) {
+  } else if (surplus === null || pctUsed === null) {
     items.push({
       icon: "!",
-      text: "Odds API at " + data.quota.current.pct_used + "% but pace is sustainable. Projected to finish " + formatNum(surplus) + " under budget.",
+      text: "There is no reading of the Odds API budget right now, so whether it is on track is not known.",
+      severity: "warn",
+    });
+  } else if (pctUsed > 85) {
+    items.push({
+      icon: "!",
+      text: "Odds API at " + pctUsed + "% but pace is sustainable. Projected to finish " + formatNum(surplus) + " under budget.",
       severity: "warn",
     });
   } else {
@@ -344,7 +347,7 @@ function KeyTakeaways({ data }: { data: DashboardData }) {
   }
 
   // Quota polling anomaly alerts
-  const dailyUsage = data.quota?.daily_usage || [];
+  const dailyUsage = budget.daily;
   if (dailyUsage.length >= 2) {
     const recentDays = dailyUsage.slice(-2);
     const avgRecent = recentDays.reduce((s: number, d: { daily_requests: number }) => s + d.daily_requests, 0) / recentDays.length;
@@ -367,7 +370,7 @@ function KeyTakeaways({ data }: { data: DashboardData }) {
     if (latestDay && latestDay.daily_requests > 350000) {
       items.push({
         icon: "!",
-        text: "Polling spike: " + formatNum(latestDay.daily_requests) + " requests today (" + latestDay.date + "). Budget is " + formatNum(data.quota.budget.linear_daily_budget) + "/day. Risk of triggering conservation mode.",
+        text: "Polling spike: " + formatNum(latestDay.daily_requests) + " requests today (" + latestDay.date + "). Budget is " + formatNum(budget.perDay) + "/day. Risk of triggering conservation mode.",
         severity: "crit",
       });
     } else if (latestDay && latestDay.daily_requests > 200000) {
@@ -381,13 +384,16 @@ function KeyTakeaways({ data }: { data: DashboardData }) {
 
 
   // Database
-  if (data.database.plan) {
-    const pct = data.database.plan.storage_pct;
-    const daysLeft = data.database.days_until_full;
+  if (countsProblem) {
+    items.push({ icon: "!", text: "Some database numbers on this page are missing or out of date. " + countsProblem, severity: "warn" });
+  }
+  if (database?.plan) {
+    const pct = database.plan.storage_pct;
+    const daysLeft = database.days_until_full;
     if (pct >= 85) {
       items.push({
         icon: "!",
-        text: "Database at " + pct + "% capacity (" + data.database.plan.storage_used_gb + " / " + data.database.plan.storage_limit_gb + " GB). " +
+        text: "Database at " + pct + "% capacity (" + database.plan.storage_used_gb + " / " + database.plan.storage_limit_gb + " GB). " +
           (daysLeft ? "~" + daysLeft + " days until full at current write rate." : "Growth rate unknown.") +
           " Consider running snapshot collapse or upgrading plan.",
         severity: pct >= 95 ? "crit" : "warn",
@@ -396,20 +402,25 @@ function KeyTakeaways({ data }: { data: DashboardData }) {
   }
 
   // Worker
-  if (data.worker.critical_tasks.length > 0) {
+  if (workers.critical.length > 0) {
     items.push({
       icon: "!",
-      text: "Critical task failures: " + data.worker.critical_tasks.join(", ") + ". These have failed 5+ times consecutively.",
+      text: jobList(workers.criticalWords, workers.critical) + ".",
       severity: "crit",
     });
   }
-  if (data.worker.worker_status !== "healthy") {
-    items.push({ icon: "!", text: "Worker is " + data.worker.worker_status + ". Tasks may not be running.", severity: "crit" });
+  if (workersDown(workers.status)) {
+    items.push({ icon: "!", text: WORKERS_DOWN, severity: "crit" });
+  } else if (workers.status !== "healthy") {
+    items.push({ icon: "!", text: CHECK_IN_UNREAD, severity: "warn" });
+  }
+  for (const missing of [workers.unread, workers.quiet]) {
+    if (missing) items.push({ icon: "!", text: missing, severity: "warn" });
   }
 
   // Source coverage gaps for major sports
   const majorSports = ["basketball_nba", "americanfootball_nfl", "icehockey_nhl", "baseball_mlb", "basketball_ncaab"];
-  for (const row of data.source_coverage) {
+  for (const row of coverage ?? []) {
     if (majorSports.includes(row.sport)) {
       const kalshiPct = row.total > 0 ? Math.round((row.kalshi / row.total) * 100) : 0;
       const polyPct = row.total > 0 ? Math.round((row.polymarket / row.total) * 100) : 0;
@@ -454,19 +465,29 @@ function KeyTakeaways({ data }: { data: DashboardData }) {
   );
 }
 
-function QuotaChart({ data, budget }: { data: DailyUsage[]; budget: QuotaBudget }) {
+function QuotaChart({
+  data,
+  monthly,
+  daysInMonth,
+  projected,
+}: {
+  data: DailyUsage[];
+  monthly: number;
+  daysInMonth: number;
+  projected: number | null;
+}) {
   const chartData = useMemo(() => {
     if (!data.length) return [];
 
     // Build budget line: straight from day 1 to last day of month
-    const budgetPerDay = budget.total / budget.days_in_month;
+    const budgetPerDay = monthly / daysInMonth;
     const points: Record<string, { date: string; budget: number; used?: number; projected?: number }> = {};
 
     // Generate budget for every day of the month (UTC-based)
     const utcNow = new Date();
     const utcMonth = String(utcNow.getUTCMonth() + 1).padStart(2, "0");
     const monthPrefix = `${utcNow.getUTCFullYear()}-${utcMonth}-`;
-    for (let d = 1; d <= budget.days_in_month; d++) {
+    for (let d = 1; d <= daysInMonth; d++) {
       const dateStr = monthPrefix + String(d).padStart(2, "0");
       const label = dateStr.slice(5); // MM-DD
       points[label] = {
@@ -485,25 +506,25 @@ function QuotaChart({ data, budget }: { data: DailyUsage[]; budget: QuotaBudget 
 
     // Add projection: dotted from last actual to EOM
     const lastActual = data[data.length - 1];
-    if (lastActual) {
+    if (lastActual && projected !== null) {
       const lastLabel = lastActual.date.slice(5);
-      const eomLabel = monthPrefix.slice(5) + String(budget.days_in_month).padStart(2, "0");
+      const eomLabel = monthPrefix.slice(5) + String(daysInMonth).padStart(2, "0");
       if (points[lastLabel]) {
         points[lastLabel].projected = lastActual.cumulative;
       }
       if (points[eomLabel]) {
-        points[eomLabel].projected = budget.projected_eom;
+        points[eomLabel].projected = projected;
       }
     }
 
     return Object.values(points).sort((a, b) => a.date.localeCompare(b.date));
-  }, [data, budget]);
+  }, [data, monthly, daysInMonth, projected]);
 
   return (
     <div className="bg-surface-card rounded-xl border border-surface-border p-4">
       <h3 className="text-sm font-semibold text-text-primary mb-1">Odds API Quota</h3>
       <p className="text-xs text-text-muted mb-3">
-        Cumulative usage vs. {formatNum(budget.total)} monthly budget
+        Cumulative usage vs. {formatNum(monthly)} monthly budget
       </p>
       <div className="h-64">
         <ResponsiveContainer width="100%" height="100%">
@@ -519,7 +540,7 @@ function QuotaChart({ data, budget }: { data: DailyUsage[]; budget: QuotaBudget 
             <Line type="linear" dataKey="budget" stroke="var(--text-muted)" strokeDasharray="6 3" dot={false} name="budget" connectNulls />
             <Line type="linear" dataKey="used" stroke="var(--accent-live)" strokeWidth={2} dot={false} name="used" connectNulls={false} />
             <Line type="linear" dataKey="projected" stroke="var(--accent-danger)" strokeDasharray="4 2" strokeWidth={2} dot={false} name="projected" connectNulls />
-            <ReferenceLine y={budget.total} stroke="var(--accent-danger)" strokeDasharray="2 2" label="" />
+            <ReferenceLine y={monthly} stroke="var(--accent-danger)" strokeDasharray="2 2" label="" />
           </LineChart>
         </ResponsiveContainer>
       </div>
@@ -527,7 +548,7 @@ function QuotaChart({ data, budget }: { data: DailyUsage[]; budget: QuotaBudget 
   );
 }
 
-function DailyBurnChart({ data, byTask, dailyBudget }: { data: DailyUsage[]; byTask: DailyByTask[]; dailyBudget: number }) {
+function DailyBurnChart({ data, byTask, dailyBudget }: { data: DailyUsage[]; byTask: DailyByTask[]; dailyBudget: number | null }) {
   // Merge daily usage with per-task breakdown for last 14 days
   const chartData = useMemo(() => {
     const recent = data.slice(-14);
@@ -597,7 +618,9 @@ function DailyBurnChart({ data, byTask, dailyBudget }: { data: DailyUsage[]; byT
             <Bar dataKey="discover_events" stackId="a" fill="var(--accent-warning)" radius={[0, 0, 0, 0]} />
             <Bar dataKey="poll_futures" stackId="a" fill="var(--accent-futures)" radius={[0, 0, 0, 0]} />
             <Bar dataKey="score_fetch" stackId="a" fill="var(--accent-brand)" radius={[3, 3, 0, 0]} />
-            <ReferenceLine y={dailyBudget} stroke="var(--accent-danger)" strokeDasharray="6 3" label={{ value: "Budget", fill: "var(--accent-danger)", fontSize: 10, position: "right" }} />
+            {dailyBudget !== null && (
+              <ReferenceLine y={dailyBudget} stroke="var(--accent-danger)" strokeDasharray="6 3" label={{ value: "Budget", fill: "var(--accent-danger)", fontSize: 10, position: "right" }} />
+            )}
           </BarChart>
         </ResponsiveContainer>
       </div>
@@ -1201,7 +1224,13 @@ function SourceCoverageTable({ data }: { data: SourceCoverage[] }) {
                   {row.live > 0 && <span className="text-kit-accent font-medium">{row.live}</span>}
                 </td>
                 <td className="text-right py-1.5 px-1 text-text-muted">
-                  {row.snapshots_24h > 0 ? formatNum(row.snapshots_24h) : "-"}
+                  {row.snapshots_24h == null ? (
+                    <span title="This could not be counted in time">?</span>
+                  ) : row.snapshots_24h > 0 ? (
+                    formatNum(row.snapshots_24h)
+                  ) : (
+                    "-"
+                  )}
                 </td>
                 {sources.map((s) => (
                   <CoverageCell key={s.key} val={row[s.key]} total={row.total} expected={row.expected_sources?.[s.key] ?? true} />
@@ -1267,18 +1296,20 @@ function FuturesCoverageTable({ data }: { data: FuturesCoverage[] }) {
 function TasksTable({ tasks }: { tasks: TaskMetric[] }) {
   const [showAll, setShowAll] = useState(false);
   const sorted = useMemo(() => {
-    const healthOrder: Record<string, number> = { critical: 0, degraded: 1, healthy: 2, no_data: 3 };
-    return [...tasks].sort((a, b) => (healthOrder[a.health] ?? 9) - (healthOrder[b.health] ?? 9));
+    const healthOrder: Record<string, number> = { critical: 0, degraded: 1, unread: 2, healthy: 3, no_data: 4 };
+    const order = (t: TaskMetric) => healthOrder[isUnread(t) ? "unread" : t.health!] ?? 9;
+    return [...tasks].sort((a, b) => order(a) - order(b));
   }, [tasks]);
   const visible = showAll ? sorted : sorted.slice(0, 15);
+  const count = (health: string) => tasks.filter((t) => !isUnread(t) && t.health === health).length;
+  const unread = tasks.filter(isUnread).length;
 
   return (
     <div className="bg-surface-card rounded-xl border border-surface-border p-4">
       <h3 className="text-sm font-semibold text-text-primary mb-1">Worker Tasks (24h)</h3>
       <p className="text-xs text-text-muted mb-3">
-        {tasks.filter((t) => t.health === "healthy").length} healthy,{" "}
-        {tasks.filter((t) => t.health === "degraded").length} degraded,{" "}
-        {tasks.filter((t) => t.health === "critical").length} critical
+        {count("healthy")} healthy, {count("degraded")} degraded, {count("critical")} critical
+        {unread > 0 && `, ${unread} could not be read`}
       </p>
       <div className="overflow-x-auto">
         <table className="w-full text-xs">
@@ -1293,18 +1324,18 @@ function TasksTable({ tasks }: { tasks: TaskMetric[] }) {
             </tr>
           </thead>
           <tbody>
-            {visible.map((t) => (
-              <tr key={t.task} className="border-b border-surface-border/50 hover:bg-surface-elevated/30">
-                <td className="py-1.5 px-1 font-mono text-text-secondary">{t.task}</td>
-                <td className={"text-right py-1.5 px-1 font-medium " + healthColor(t.health)}>
-                  {t.health === "healthy" ? "OK" : t.health.toUpperCase()}
+            {visible.map((t, i) => (
+              <tr key={t.task ?? `unread-${i}`} className="border-b border-surface-border/50 hover:bg-surface-elevated/30">
+                <td className="py-1.5 px-1 font-mono text-text-secondary">{t.task ?? "The list of jobs"}</td>
+                <td className={"text-right py-1.5 px-1 font-medium " + healthColor(isUnread(t) ? "unknown" : t.health!)}>
+                  {isUnread(t) ? "NOT READ" : t.health === "healthy" ? "OK" : t.health!.toUpperCase()}
                 </td>
-                <td className="text-right py-1.5 px-1 text-kit-accent">{t.successes_24h}</td>
+                <td className="text-right py-1.5 px-1 text-kit-accent">{t.successes_24h ?? "-"}</td>
                 <td className="text-right py-1.5 px-1">
-                  {t.failures_24h > 0 ? (
+                  {(t.failures_24h ?? 0) > 0 ? (
                     <span className="text-accent-danger">{t.failures_24h}</span>
                   ) : (
-                    <span className="text-text-muted/30">0</span>
+                    <span className="text-text-muted/30">{t.failures_24h ?? "-"}</span>
                   )}
                 </td>
                 <td className="text-right py-1.5 px-1 text-text-muted">
@@ -1339,14 +1370,39 @@ export default function AdminDashboard() {
 
   const { secret } = useAdminAuth();
 
-  const { data, error, isLoading } = useSWR<DashboardData>(
+  const { data, error, mutate } = useSWR<DashboardData>(
     ["admin-dashboard", secret],
     () =>
       adminFetchJSON<DashboardData>("/api/admin/dashboard", secret),
-    { refreshInterval: 60000 }
+    { refreshInterval: (latest) => dashboardRefreshMs(latest?.panels) }
   );
 
   const authFailed = isAdminAuthError(error);
+  // SWR goes on retrying after a failure, and calls that "loading" too. The page used to show
+  // the error and "Loading dashboard..." side by side, for ever. Loading is the first wait only.
+  const isLoading = !data && !error;
+
+  const database = panelObject(data?.database);
+  const coverage = panelRows(data?.source_coverage);
+  const trend = panelRows(data?.coverage_trend);
+  const futures = panelRows(data?.futures_coverage);
+  const gameState = panelRows(data?.game_state_coverage);
+  const note = (name: string) => panelSentence(data?.panels, name);
+  const budget = readBudget(data?.quota);
+  const workers = readWorkers(data?.worker);
+  const overspending = (budget.surplus ?? 0) < 0;
+  // What a folded section says about the numbers inside it, and what the whole page says.
+  const allCounts = panelsAge(data?.panels, COUNTED_PANELS);
+  const storageCounts = panelsAge(data?.panels, ["database", "game_state_coverage"]);
+  const sourceCounts = panelsAge(data?.panels, ["source_coverage", "futures_coverage"]);
+  // No numbers is never good news, whatever the server says about them.
+  const verdict = (counts: PanelsAge, shown: unknown) =>
+    counts.status === "good" && !shown ? "loading" : counts.status;
+  const workersStatus =
+    workers.overall === "critical" || workersDown(workers.status) ? "critical"
+    : workers.overall !== "healthy" ? "warning"
+    : "good";
+  const noOdds = (coverage ?? []).filter((s) => s.odds_api === 0 && s.total > 0);
 
   return (
     <div className="space-y-6 max-w-5xl">
@@ -1359,22 +1415,24 @@ export default function AdminDashboard() {
           question="Is the system healthy?"
           status={
             // #6024: a 403 is a statement about the credential, not the system.
-            error ? adminErrorStatus(error)
+            error && !data ? adminErrorStatus(error)
             : isLoading ? "loading"
-            : data?.worker?.overall_health === "critical" ? "critical"
-            : data?.worker?.overall_health !== "healthy" || (data?.quota?.budget?.projected_surplus ?? 1) < 0 ? "warning"
-            : "good"
+            : workersStatus === "critical" ? "critical"
+            : workersStatus === "warning" || !budget.known || overspending || error ? "warning"
+            : allCounts.status
           }
           summary={
-            isLoading ? "Loading dashboard..."
-            : error ? adminErrorSummary(error)
-            : `${data?.source_coverage?.length ?? 0} sports tracked · ${data?.quota?.current?.health ?? "unknown"} quota`
+            isLoading ? "Loading the numbers…"
+            : error && !data ? adminErrorSummary(error)
+            : `${coverage ? `${coverage.length} sports tracked · ` : ""}${budget.known && budget.health ? `${budget.health} quota` : "no reading of the budget"}`
           }
           ideal="All workers healthy, quota on budget, all sources reporting."
         />
         {data && (
           <span className="text-micro text-text-muted">
-            Auto-refreshes every 60s &middot; Updated {new Date(data.generated_at).toLocaleTimeString()}
+            {error ? "The latest try failed. Showing" : "Updates itself. Showing"} budget and job numbers
+            from {adminClock(data.generated_at) ?? "an unknown time"}.
+            {allCounts.text && ` Database numbers: ${allCounts.text}`}
           </span>
         )}
       </div>
@@ -1399,19 +1457,30 @@ export default function AdminDashboard() {
 
           {/* #14082: unified eval strip ("What Bain Luck has to be good at") */}
           <AdminEvalsStrip
-            dashboardData={data}
+            dashboardData={
+              data && { ...data, source_coverage: coverage ?? undefined, futures_coverage: futures ?? undefined }
+            }
             dashboardLoading={isLoading}
             dashboardError={Boolean(error)}
             secret={secret}
           />
           <AdminFunnelSummarySection secret={secret} />
 
-          {error && (
-            <div className="text-sm text-accent-danger bg-accent-danger/10 p-3 rounded-lg">{error.message}</div>
+          {error && !data && (
+            <div role="alert" className="text-sm text-accent-danger bg-accent-danger/10 p-3 rounded-lg">
+              The detailed numbers could not be loaded. {adminErrorSummary(error)}
+              <button
+                type="button"
+                onClick={() => void mutate()}
+                className="ml-2 font-medium underline underline-offset-2"
+              >
+                Try again
+              </button>
+            </div>
           )}
         </>
       )}
-      {isLoading && <div className="text-sm text-text-muted animate-pulse">Loading dashboard...</div>}
+      {isLoading && <div className="text-sm text-text-muted animate-pulse">Loading the detailed numbers…</div>}
 
       {data && (
         <>
@@ -1419,7 +1488,13 @@ export default function AdminDashboard() {
               first (inside <AdminCockpit /> above), Key Takeaways second, and the
               System Diagnosis + full detail sections below. The first screenful
               answers "what needs anyone's attention." */}
-          <KeyTakeaways data={data} />
+          <KeyTakeaways
+            budget={budget}
+            workers={workers}
+            database={database}
+            coverage={coverage}
+            countsProblem={allCounts.status === "warning" ? allCounts.text : null}
+          />
 
           <DiagnosisCard />
 
@@ -1427,37 +1502,44 @@ export default function AdminDashboard() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <StatCard
               label="Odds API Used"
-              value={data.quota.current.pct_used + "%"}
-              sub={formatNum(data.quota.current.used) + " / " + formatNum(data.quota.current.total)}
-              health={data.quota.current.health}
+              value={budget.pctUsed === null ? "—" : budget.pctUsed + "%"}
+              sub={budget.pctUsed === null ? "No reading right now" : formatNum(budget.used) + " / " + formatNum(budget.total)}
+              health={budget.health ?? undefined}
             />
             <StatCard
               label="EOM Projection"
-              value={formatNum(data.quota.budget.projected_eom)}
+              value={formatNum(budget.projected)}
               sub={
-                data.quota.budget.projected_surplus >= 0
-                  ? formatNum(data.quota.budget.projected_surplus) + " under budget"
-                  : formatNum(Math.abs(data.quota.budget.projected_surplus)) + " OVER budget"
+                budget.surplus === null
+                  ? "No reading right now"
+                  : formatNum(Math.abs(budget.surplus)) + (overspending ? " OVER budget" : " under budget")
               }
-              health={data.quota.budget.projected_surplus >= 0 ? "healthy" : "critical"}
+              health={budget.surplus === null ? undefined : overspending ? "critical" : "healthy"}
             />
             <StatCard
               label="48h Burn Rate"
-              value={formatNum(data.quota.budget.pace_48h_daily) + "/day"}
-              sub={"Budget: " + formatNum(data.quota.budget.linear_daily_budget) + "/day"}
-              health={data.quota.budget.pace_48h_daily > data.quota.budget.linear_daily_budget * 1.1 ? "warning" : "healthy"}
+              value={budget.pace === null ? "—" : formatNum(budget.pace) + "/day"}
+              sub={"Budget: " + formatNum(budget.perDay) + "/day"}
+              health={
+                budget.pace === null || budget.perDay === null ? undefined
+                : budget.pace > budget.perDay * 1.1 ? "warning"
+                : "healthy"
+              }
               detail="Average daily API calls over the last 48 hours. Should stay below the daily budget line."
             />
             <StatCard
               label="Worker"
-              value={data.worker.overall_health.replace("_", " ")}
+              value={workers.overall === "unknown" ? "not known" : workers.overall.replace("_", " ")}
               sub={
-                data.worker.heartbeat_age_seconds != null
-                  ? "Heartbeat " + data.worker.heartbeat_age_seconds + "s ago"
-                  : "No heartbeat"
+                workers.checkedInSecondsAgo !== null
+                  ? "Heartbeat " + workers.checkedInSecondsAgo + "s ago"
+                  : workers.status === "error" ? "The heartbeat could not be read" : "No heartbeat"
               }
-              health={data.worker.overall_health}
-              detail={data.worker.tasks.length + " tasks tracked. " + data.worker.tasks.filter((t) => t.successes_24h > 0).length + " ran in last 24h."}
+              health={workers.overall}
+              detail={[
+                `${workers.tasks.filter((t) => !isUnread(t)).length} tasks tracked. ${workers.tasks.filter((t) => (t.successes_24h ?? 0) > 0).length} ran in last 24h.`,
+                workers.unread,
+              ].filter(Boolean).join(" ")}
             />
           </div>
 
@@ -1469,28 +1551,37 @@ export default function AdminDashboard() {
 
           <MetricSection
             question="Is the Odds API budget on track?"
-            status={(data.quota.budget.projected_surplus ?? 1) < 0 ? "warning" : "good"}
-            summary={`${data.quota.current.pct_used}% used · ${Math.round(data.quota.budget.projected_surplus ?? 0).toLocaleString()} projected surplus`}
+            status={overspending || !budget.known ? "warning" : "good"}
+            summary={budget.known
+              ? `${budget.pctUsed}% used · ${Math.round(budget.surplus ?? 0).toLocaleString()} projected surplus`
+              : "There is no reading of the budget right now."}
             ideal="Positive surplus projected through end of month."
-            action={(data.quota.budget.projected_surplus ?? 1) < 0
+            action={overspending
               ? "Projected to overspend the 5M/mo Odds API quota. Do this: cut Tier-3 polling frequency in SPORT_POLLING_TIERS or tighten the circuit-breaker thresholds (LIVE_ONLY/FULL_STOP in tasks/redis_state.py), and check the burn chart for the task driving the spend. Quota bills per events×market_types×regions (gotcha #11)."
               : undefined}
           >
           {/* Quota + burn charts */}
           <div className="grid md:grid-cols-2 gap-4">
-            <QuotaChart data={data.quota.daily_usage} budget={data.quota.budget} />
-            <DailyBurnChart data={data.quota.daily_usage} byTask={data.quota.daily_by_task || []} dailyBudget={data.quota.budget.linear_daily_budget} />
+            {budget.monthly !== null && budget.daysInMonth !== null && (
+              <QuotaChart data={budget.daily} monthly={budget.monthly} daysInMonth={budget.daysInMonth} projected={budget.projected} />
+            )}
+            <DailyBurnChart data={budget.daily} byTask={budget.byTask} dailyBudget={budget.perDay} />
           </div>
 
           </MetricSection>
 
           <MetricSection
             question="Are infrastructure and markets healthy?"
-            status={data.database?.days_until_full !== null && (data.database?.days_until_full ?? 999) < 30 ? "warning" : "good"}
-            summary={`DB: ${data.database?.db_size_mb ?? '?'}MB · ${data.database?.plan?.connections_limit ?? '?'} max connections`}
+            status={(database?.days_until_full ?? 999) < 30 ? "warning" : verdict(storageCounts, database)}
+            summary={[
+              database
+                ? `DB: ${database.db_size_mb ?? "?"}MB · ${database.plan?.connections_limit ?? "?"} max connections.`
+                : "The database numbers are not ready.",
+              storageCounts.text,
+            ].filter(Boolean).join(" ")}
             ideal="Database growing sustainably, all markets linked."
-            action={data.database?.days_until_full !== null && (data.database?.days_until_full ?? 999) < 30
-              ? `Database is ~${data.database?.days_until_full} days from full at the current write rate. Do this: prune odds_snapshots / win_prob_snapshots retention or bump the Heroku Postgres plan. The Snapshots/hr and WinProb/hr tiles below show what's driving growth.`
+            action={(database?.days_until_full ?? 999) < 30
+              ? `Database is ~${database?.days_until_full} days from full at the current write rate. Do this: prune odds_snapshots / win_prob_snapshots retention or bump the Heroku Postgres plan. The Snapshots/hr and WinProb/hr tiles below show what's driving growth.`
               : undefined}
           >
           {/* Database + coverage side by side */}
@@ -1499,50 +1590,89 @@ export default function AdminDashboard() {
               <MatchingCoverageChart data={data.matching_metrics} />
             )}
             <LinkRateCard secret={secret} />
-            {data.game_state_coverage && data.game_state_coverage.length > 0 && (
-              <GameStateCoverageChart data={data.game_state_coverage} />
-            )}
-            <DatabaseCard db={data.database} />
+            {gameState === null ? (
+              <PanelNote title="Game state coverage" text={note("game_state_coverage")} />
+            ) : gameState.length > 0 ? (
+              <div>
+                <GameStateCoverageChart data={gameState} />
+                <PanelNote text={note("game_state_coverage")} />
+              </div>
+            ) : null}
+            {database === null ? (
+              <PanelNote title="Database storage" text={note("database") ?? "The database numbers could not be read."} />
+            ) : (
+            <>
+            <div>
+              <DatabaseCard db={database} />
+              <PanelNote text={note("database")} />
+            </div>
             <div className="space-y-4">
               <StatCard
                 label="Snapshots/hr"
-                value={formatMaybeNum(data.database?.snapshots_last_hour)}
+                value={formatMaybeNum(database.snapshots_last_hour)}
                 sub="Odds readings written to DB per hour"
-                detail={"At ~500 bytes/row, this adds roughly " + Math.round(safeNumber(data.database?.snapshots_last_hour) * 500 / 1024 / 1024 * 24) + " MB/day to the database."}
+                detail={"At ~500 bytes/row, this adds roughly " + Math.round(safeNumber(database.snapshots_last_hour) * 500 / 1024 / 1024 * 24) + " MB/day to the database."}
               />
               <StatCard
                 label="WinProb/hr"
-                value={formatMaybeNum(data.database?.winprob_last_hour)}
+                value={formatMaybeNum(database.winprob_last_hour)}
                 sub="Win probability snapshots per hour"
                 detail="From ESPN, stat model, Kalshi, Polymarket, and MLB sources during live games."
               />
             </div>
+            </>
+            )}
           </div>
 
           </MetricSection>
 
           {/* Source coverage trend */}
-          <CoverageTrendChart data={data.coverage_trend || []} />
+          {trend === null ? (
+            <PanelNote title="Source coverage trend" text={note("coverage_trend")} />
+          ) : (
+            <div>
+              <CoverageTrendChart data={trend} />
+              <PanelNote text={note("coverage_trend")} />
+            </div>
+          )}
 
           <MetricSection
             id="source-coverage"
             question="Do we have data from all sources?"
-            status={data.source_coverage.some((s: SourceCoverage) => s.odds_api === 0 && s.total > 0) ? "warning" : "good"}
-            summary={`${data.source_coverage.length} sports tracked`}
+            status={noOdds.length > 0 ? "warning" : verdict(sourceCounts, coverage)}
+            summary={[
+              coverage ? `${coverage.length} sports tracked.` : "No count to show yet.",
+              sourceCounts.text,
+            ].filter(Boolean).join(" ")}
             ideal="All expected sources reporting for each sport."
-            action={data.source_coverage.some((s: SourceCoverage) => s.odds_api === 0 && s.total > 0)
-              ? `Zero Odds API coverage for: ${data.source_coverage.filter((s: SourceCoverage) => s.odds_api === 0 && s.total > 0).map((s: SourceCoverage) => s.sport).join(", ") || "see the table below"}. Do this: check that sport's polling tier and the quota circuit breaker — a genuinely dark Odds API source means ingestion is dropping games, not a matching bug.`
+            action={noOdds.length > 0
+              ? `Zero Odds API coverage for: ${noOdds.map((s) => s.sport).join(", ")}. Do this: check that sport's polling tier and the quota circuit breaker — a genuinely dark Odds API source means ingestion is dropping games, not a matching bug.`
               : undefined}
           >
-          <SourceCoverageTable data={data.source_coverage} />
-          <FuturesCoverageTable data={data.futures_coverage} />
+          {coverage === null ? (
+            <PanelNote title="Event source coverage" text={note("source_coverage")} />
+          ) : (
+            <div>
+              <SourceCoverageTable data={coverage} />
+              <PanelNote text={note("source_coverage")} />
+            </div>
+          )}
+          {futures === null ? (
+            <PanelNote title="Futures source coverage" text={note("futures_coverage")} />
+          ) : (
+            <div>
+              <FuturesCoverageTable data={futures} />
+              <PanelNote text={note("futures_coverage")} />
+            </div>
+          )}
 
           </MetricSection>
 
           <MetricSection
             question="Is our classification and grid data accurate?"
-            status="good"
-            summary="Classification and grid health"
+            // Each card inside asks for its own numbers once this is open. Nothing is known before.
+            status="unknown"
+            summary="Open to check"
             ideal="All markets classified. Grid accuracy above 95%."
           >
           <DataQualityCard secret={secret} />
@@ -1561,16 +1691,21 @@ export default function AdminDashboard() {
 
           <MetricSection
             question="Are all workers healthy?"
-            status={data.worker.overall_health === "critical" ? "critical" : data.worker.overall_health !== "healthy" ? "warning" : "good"}
-            summary={`${data.worker.critical_tasks.length} critical · ${data.worker.degraded_tasks.length} degraded`}
+            status={workersStatus}
+            summary={[
+              workersDown(workers.status) ? "Not answering." : null,
+              `${workers.critical.length} failing · ${workers.degraded.length} struggling.`,
+              workers.unread,
+              workers.quiet,
+            ].filter(Boolean).join(" ")}
             ideal="All essential tasks running successfully every cycle."
-            action={data.worker.critical_tasks.length > 0
-              ? `Critical (no recent success): ${data.worker.critical_tasks.join(", ")}. Do this: check the Celery dashboard for the last error + a SIGKILL/soft-timeout (global task_time_limit=300, gotcha), and purge a backed-up queue if depth is high. The task table below shows last-run + success counts.`
-              : data.worker.degraded_tasks.length > 0
-                ? `Degraded (intermittent failures): ${data.worker.degraded_tasks.join(", ")}. Do this: check the task table below for each one's last error and success rate; a task run < once/24h is usually beat-schedule starvation, not a crash.`
+            action={workers.critical.length > 0
+              ? `${jobList(workers.criticalWords, workers.critical)}. The table below shows each job's last good run.`
+              : workers.degraded.length > 0
+                ? `${jobList(workers.degradedWords, workers.degraded)}. The table below shows each job's last good run.`
                 : undefined}
           >
-          <TasksTable tasks={data.worker.tasks} />
+          <TasksTable tasks={workers.tasks} />
 
           </MetricSection>
 

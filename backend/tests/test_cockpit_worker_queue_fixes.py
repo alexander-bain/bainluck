@@ -126,9 +126,9 @@ class TestAutopilotTileFailingSignature:
         assert tile["status"] == "red"
         assert tile["value"] == "failing ×207"
         assert "never fired" not in tile["value"]
-        assert "0/4 fires/24h" in tile["detail"]
-        assert "4 failed/24h" in tile["detail"]
-        assert "×207 consecutive failures" in tile["detail"]
+        assert "no good run in the last day" in tile["detail"]
+        assert "4 failed in the last day" in tile["detail"]
+        assert "has failed 207 times in a row" in tile["detail"]
 
     def test_incomplete_only_reports_incomplete_not_never_fired(self):
         tile = _autopilot_tile(
@@ -141,7 +141,7 @@ class TestAutopilotTileFailingSignature:
         )
         assert tile["status"] == "red"
         assert tile["value"].startswith("incomplete (")
-        assert "4 incomplete/24h" in tile["detail"]
+        assert "4 stopped early in the last day" in tile["detail"]
 
     def test_started_without_terminal_reports_started_not_never_fired(self):
         tile = _autopilot_tile(
@@ -166,8 +166,8 @@ class TestAutopilotTileFailingSignature:
             },
         )
         assert tile["status"] == "red"
-        assert "3 failed/24h" in tile["detail"]
-        assert "×3 consecutive failures" in tile["detail"]
+        assert "3 failed in the last day" in tile["detail"]
+        assert "has failed 3 times in a row" in tile["detail"]
 
 
 class _FakeResult:

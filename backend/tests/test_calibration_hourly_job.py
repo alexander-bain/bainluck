@@ -518,32 +518,36 @@ def test_the_tile_is_keyed_to_the_metric_label_not_the_beat_schedule():
     beat = next(b for b in _AUTOPILOT_BEATS if b["label"] == "precompute_calibration_main")
     # The metric label `_tracked_run` writes, NOT the beat-schedule key.
     assert beat["label"] != CALIBRATION_BEAT_ENTRY
-    assert beat["expected_24h"] == 24
-    assert beat["stale_hours"] == 2
+    assert beat["expected_24h"] == 1
+    assert beat["display"] == "Calibration rebuild (daily)"
 
 
-def test_the_tile_goes_red_when_an_hourly_slot_is_missed():
+@pytest.mark.parametrize(
+    "hours_ago, runs, status",
+    [
+        (0.3, 1, "green"),
+        (23.2, 1, "green"),   # the false alarm: red, "1/24 fires/24h", on a job that ran
+        (23.2, 2, "green"),   # a hand-run as well as the scheduled one
+        (25.9, 0, "green"),   # today's run is late, and nothing has been missed yet
+        (26.5, 0, "amber"),   # one day missed
+        (49.5, 0, "amber"),
+        (50.5, 0, "red"),     # two days missed: the page's saved answer has expired too
+        (200, 0, "red"),
+    ],
+)
+def test_the_daily_rebuild_is_judged_by_the_day(hours_ago, runs, status):
+    """Calibration moved from hourly to daily at 12:15 UTC (#14845). Its tile did not."""
     from datetime import datetime, timedelta, timezone
 
     from app.routes.admin_cockpit import _AUTOPILOT_BEATS, _autopilot_tile
 
     beat = next(b for b in _AUTOPILOT_BEATS if b["label"] == "precompute_calibration_main")
-    stale = (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat()
+    last = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
 
-    tile = _autopilot_tile(beat, {"last_success_at": stale, "successes_24h": 3})
-    assert tile["status"] == "red"
-
-
-def test_the_tile_is_green_on_a_healthy_hour():
-    from datetime import datetime, timedelta, timezone
-
-    from app.routes.admin_cockpit import _AUTOPILOT_BEATS, _autopilot_tile
-
-    beat = next(b for b in _AUTOPILOT_BEATS if b["label"] == "precompute_calibration_main")
-    fresh = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
-
-    tile = _autopilot_tile(beat, {"last_success_at": fresh, "successes_24h": 24})
-    assert tile["status"] == "green"
+    tile = _autopilot_tile(beat, {"last_success_at": last, "successes_24h": runs})
+    assert tile["status"] == status
+    assert (tile["plain"] is None) == (status == "green")
+    assert "fires" not in tile["detail"] and "hourly" not in tile["label"]
 
 
 def test_the_tile_never_fired_reads_red():
@@ -552,11 +556,11 @@ def test_the_tile_never_fired_reads_red():
     beat = next(b for b in _AUTOPILOT_BEATS if b["label"] == "precompute_calibration_main")
     tile = _autopilot_tile(beat, {})
     assert tile["status"] == "red"
-    assert tile["value"] == "never fired"
+    assert tile["value"] == "never ran"
 
 
 def test_a_tile_without_a_rescued_field_still_renders():
-    """`rescued_field` became optional in #5001; the two older tiles keep theirs."""
+    """`rescued_field` became optional in #5001; the tile for filled prices keeps its."""
     from datetime import datetime, timedelta, timezone
 
     from app.routes.admin_cockpit import _AUTOPILOT_BEATS, _autopilot_tile
@@ -566,9 +570,9 @@ def test_a_tile_without_a_rescued_field_still_renders():
 
     fresh = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
     tile = _autopilot_tile(beat, {"last_success_at": fresh, "successes_24h": 24})
-    assert "rescued" not in tile["detail"]
+    assert tile["detail"].endswith("in the last day")
 
     # The beats that DO declare one still show it.
     priced = next(b for b in _AUTOPILOT_BEATS if b["label"] == "calibration_prices")
     tile = _autopilot_tile(priced, {"last_success_at": fresh, "successes_24h": 4, "last_result_summary": {"rescued": 7}})
-    assert "7 rescued" in tile["detail"]
+    assert "7 prices filled in" in tile["detail"]
