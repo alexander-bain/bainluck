@@ -109,7 +109,7 @@ def _count_card(slot: int, spec: CountField) -> dict:
             for i, (name, p) in enumerate(zip(bands, spec.quotes, strict=True))
         ],
     }
-    field, _ = staging._field(market, {})
+    field, _ = staging._field(market, {}, practice=True)
     rows = field["outcomes"]
     ids = [row["id"] for row in (rows[2:] if spec.at_least_two else rows[:2])]
     answer = compute_sum_of_named(field, ids)

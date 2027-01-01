@@ -693,6 +693,27 @@ def complete_chat_detailed(
         slots.release()
 
 
+def stop_reason(response: Any) -> Optional[str]:
+    """Why the reply ended, when it ended for any stated reason but the model finishing it."""
+    reason = getattr(response.choices[0], "finish_reason", None)
+    return reason if isinstance(reason, str) and reason != "stop" else None
+
+
+def finished_text(response: Any) -> Optional[str]:
+    """A chat-completions reply's text when the model finished its answer, else ``None`` (#11042).
+
+    A reply that ended at the token limit, at a content filter or in a tool call is
+    not the answer the call site asked for, however whole it looks: a sentence can
+    end on a full stop and a JSON object can close, one clause or one field short.
+    The stop reason says so; the shape of the text cannot. A reply that states no
+    reason (an older stand-in, an SDK object without the field) is read as finished.
+    """
+    if stop_reason(response) is not None:
+        return None
+    content = getattr(response.choices[0].message, "content", None)
+    return content if isinstance(content, str) else None
+
+
 def complete_chat(task: str, client: Any, **kwargs: Any) -> Any:
     """``complete_chat_detailed`` returning only the SDK response."""
     return complete_chat_detailed(task, client, **kwargs).response

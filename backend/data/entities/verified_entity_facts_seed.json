@@ -26,7 +26,9 @@
       "snapshot": "https://raw.githubusercontent.com/fireduck64/mail-congress/b73fec04934f3ff5517e110e002c67ec9247ac12/senators_cfm.xml",
       "cross_check": "https://raw.githubusercontent.com/unitedstates/congress-legislators/822fa5b2f30bf037fa50183970fc2438af710650/legislators-current.yaml"
     },
-    "table_tennis": "ITTF player profiles by athlete ID. Explicit playing_hand in the cited Demonstration notebook, cells b14426d6 and 4b8bb3a9."
+    "table_tennis": "ITTF player profiles by athlete ID. Explicit playing_hand in the cited Demonstration notebook, cells b14426d6 and 4b8bb3a9.",
+    "football_teams": "Home venue state by ESPN team id, read from each team's latest completed non-neutral home game before 2026-12-19 at the pinned nfl-raw commit. Cross-checked: one venue and one state across every non-neutral home game of the 2026 season.",
+    "basketball_teams": "Teams with one state in every non-neutral regular-season home game of 2025-26 and 2026-27, and with home_venue_id equal to venue_id. Teams that fail either are left out."
   },
   "entities": [
     {
@@ -3554,6 +3556,726 @@
         }
       },
       "seed_id": 7008
+    },
+    {
+      "name": "Atlanta Hawks",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Georgia",
+          "source": "espn",
+          "source_id": "1",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7009
+    },
+    {
+      "name": "New Orleans Pelicans",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Louisiana",
+          "source": "espn",
+          "source_id": "3",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7010
+    },
+    {
+      "name": "Chicago Bulls",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Illinois",
+          "source": "espn",
+          "source_id": "4",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7011
+    },
+    {
+      "name": "Cleveland Cavaliers",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Ohio",
+          "source": "espn",
+          "source_id": "5",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7012
+    },
+    {
+      "name": "Denver Nuggets",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Colorado",
+          "source": "espn",
+          "source_id": "7",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7013
+    },
+    {
+      "name": "Houston Rockets",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Texas",
+          "source": "espn",
+          "source_id": "10",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7014
+    },
+    {
+      "name": "Indiana Pacers",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Indiana",
+          "source": "espn",
+          "source_id": "11",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7015
+    },
+    {
+      "name": "Minnesota Timberwolves",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Minnesota",
+          "source": "espn",
+          "source_id": "16",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7016
+    },
+    {
+      "name": "Orlando Magic",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Florida",
+          "source": "espn",
+          "source_id": "19",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7017
+    },
+    {
+      "name": "Philadelphia 76ers",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Pennsylvania",
+          "source": "espn",
+          "source_id": "20",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7018
+    },
+    {
+      "name": "Phoenix Suns",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Arizona",
+          "source": "espn",
+          "source_id": "21",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7019
+    },
+    {
+      "name": "Portland Trail Blazers",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Oregon",
+          "source": "espn",
+          "source_id": "22",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7020
+    },
+    {
+      "name": "San Antonio Spurs",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Texas",
+          "source": "espn",
+          "source_id": "24",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7021
+    },
+    {
+      "name": "Utah Jazz",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Utah",
+          "source": "espn",
+          "source_id": "26",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7022
+    },
+    {
+      "name": "Memphis Grizzlies",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Tennessee",
+          "source": "espn",
+          "source_id": "29",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7023
+    },
+    {
+      "name": "Charlotte Hornets",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "North Carolina",
+          "source": "espn",
+          "source_id": "30",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7024
+    },
+    {
+      "name": "Atlanta Falcons",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Georgia",
+          "source": "espn",
+          "source_id": "1",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873098.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7025
+    },
+    {
+      "name": "Buffalo Bills",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "New York",
+          "source": "espn",
+          "source_id": "2",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873082.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7026
+    },
+    {
+      "name": "Chicago Bears",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Illinois",
+          "source": "espn",
+          "source_id": "3",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873100.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7027
+    },
+    {
+      "name": "Cincinnati Bengals",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Ohio",
+          "source": "espn",
+          "source_id": "4",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873119.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7028
+    },
+    {
+      "name": "Cleveland Browns",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Ohio",
+          "source": "espn",
+          "source_id": "5",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873110.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7029
+    },
+    {
+      "name": "Dallas Cowboys",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Texas",
+          "source": "espn",
+          "source_id": "6",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873080.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7030
+    },
+    {
+      "name": "Denver Broncos",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Colorado",
+          "source": "espn",
+          "source_id": "7",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873103.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7031
+    },
+    {
+      "name": "Detroit Lions",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Michigan",
+          "source": "espn",
+          "source_id": "8",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873117.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7032
+    },
+    {
+      "name": "Green Bay Packers",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Wisconsin",
+          "source": "espn",
+          "source_id": "9",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873122.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7033
+    },
+    {
+      "name": "Tennessee Titans",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Tennessee",
+          "source": "espn",
+          "source_id": "10",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873102.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7034
+    },
+    {
+      "name": "Indianapolis Colts",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Indiana",
+          "source": "espn",
+          "source_id": "11",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873088.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7035
+    },
+    {
+      "name": "Kansas City Chiefs",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Missouri",
+          "source": "espn",
+          "source_id": "12",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873067.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7036
+    },
+    {
+      "name": "Las Vegas Raiders",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Nevada",
+          "source": "espn",
+          "source_id": "13",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873118.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7037
+    },
+    {
+      "name": "Los Angeles Rams",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "California",
+          "source": "espn",
+          "source_id": "14",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873096.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7038
+    },
+    {
+      "name": "Miami Dolphins",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Florida",
+          "source": "espn",
+          "source_id": "15",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873111.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7039
+    },
+    {
+      "name": "Minnesota Vikings",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Minnesota",
+          "source": "espn",
+          "source_id": "16",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873106.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7040
+    },
+    {
+      "name": "New England Patriots",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Massachusetts",
+          "source": "espn",
+          "source_id": "17",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873109.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7041
+    },
+    {
+      "name": "New Orleans Saints",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Louisiana",
+          "source": "espn",
+          "source_id": "18",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873099.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7042
+    },
+    {
+      "name": "Philadelphia Eagles",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Pennsylvania",
+          "source": "espn",
+          "source_id": "21",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873114.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7043
+    },
+    {
+      "name": "Arizona Cardinals",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Arizona",
+          "source": "espn",
+          "source_id": "22",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873104.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7044
+    },
+    {
+      "name": "Pittsburgh Steelers",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Pennsylvania",
+          "source": "espn",
+          "source_id": "23",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873107.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7045
+    },
+    {
+      "name": "Los Angeles Chargers",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "California",
+          "source": "espn",
+          "source_id": "24",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873124.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7046
+    },
+    {
+      "name": "San Francisco 49ers",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "California",
+          "source": "espn",
+          "source_id": "25",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873120.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7047
+    },
+    {
+      "name": "Seattle Seahawks",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Washington",
+          "source": "espn",
+          "source_id": "26",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873121.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7048
+    },
+    {
+      "name": "Tampa Bay Buccaneers",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Florida",
+          "source": "espn",
+          "source_id": "27",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873101.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7049
+    },
+    {
+      "name": "Carolina Panthers",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "North Carolina",
+          "source": "espn",
+          "source_id": "29",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873115.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7050
+    },
+    {
+      "name": "Jacksonville Jaguars",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Florida",
+          "source": "espn",
+          "source_id": "30",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873123.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7051
+    },
+    {
+      "name": "Baltimore Ravens",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Maryland",
+          "source": "espn",
+          "source_id": "33",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873116.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7052
+    },
+    {
+      "name": "Houston Texans",
+      "domain": "football",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Texas",
+          "source": "espn",
+          "source_id": "34",
+          "verified_at": "2026-12-31",
+          "source_url": "https://github.com/sportsdataverse/nfl-raw/blob/b6267807c5ffd31a03ab493744a1bf4a01dbf00a/nfl/espn/raw/2026/401873085.json.gz",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 7053
     }
   ]
 }

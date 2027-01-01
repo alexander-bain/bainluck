@@ -99,8 +99,13 @@ def v2_profile_as_v1_shape(profile: dict[str, Any]) -> dict[str, Any]:
     else:
         audience_scope = "broad"
 
+    # A profile stored with a list field that is not a list (``"entities": true``)
+    # raised here and took the read of every market beside it along (#11042). The
+    # writer now refuses such a profile; one stored earlier reads as having none.
+    entities = profile.get("entities") if isinstance(profile.get("entities"), list) else []
+    hook_facts = profile.get("hook_facts") if isinstance(profile.get("hook_facts"), list) else []
     entity_names: list[Any] = []
-    for entity in profile.get("entities") or []:
+    for entity in entities:
         if isinstance(entity, dict):
             entity_names.append(entity.get("name"))
         else:
@@ -110,7 +115,7 @@ def v2_profile_as_v1_shape(profile: dict[str, Any]) -> dict[str, Any]:
     archetype = arc if isinstance(arc, str) and arc and arc != "none" else "other"
 
     why_interesting = ""
-    for fact in profile.get("hook_facts") or []:
+    for fact in hook_facts:
         if isinstance(fact, dict) and str(fact.get("text") or "").strip():
             why_interesting = str(fact["text"]).strip()[:240]
             break

@@ -301,6 +301,27 @@ body {
   }
 }
 
+/* #15273: an ad visitor has looked at card 1 for a while. Each answer swells a little, then the other,
+   three times. It is over within five seconds, and the words stay. */
+@keyframes answer-nudge {
+  0%, 50%, 100% { transform: scale(1); }
+  25% { transform: scale(1.03); }
+}
+
+.answer-nudge {
+  animation: answer-nudge 1.4s ease-in-out 3;
+}
+
+.answer-nudge-second {
+  animation-delay: 0.7s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .answer-nudge {
+    animation: none;
+  }
+}
+
 /* Modal animations */
 @keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
 .animate-fade-in { animation: fade-in 0.2s ease-out; }
