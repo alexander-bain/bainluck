@@ -420,7 +420,8 @@ class TestWiring:
         assert entry["task"] == "app.tasks.odds_api_remint_sweep"
         assert entry["task"] in celery_app.tasks
         assert entry["kwargs"] == {"apply": True}
-        assert entry["options"] == {"queue": "background"}
+        assert entry["options"]["queue"] == "background"
+        assert entry["options"]["expires"] == 3600
         assert entry["schedule"].minute == {13}
 
     def test_it_is_enrolled_in_enforced_tasks(self):

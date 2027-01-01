@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -161,6 +162,114 @@ async def test_the_writer_writes_the_other_cards_around_the_lead():
     choose = json.loads(client.calls[0]["messages"][-1]["content"])
     assert not {c["id"] for c in choose["candidates"]} & {CUBS, OPENAI}
     assert {CUBS, OPENAI} <= set(choose["already_accepted_market_ids"])
+
+
+def _system_text(call) -> str:
+    """The instructions of a call, whichever way the provider takes them."""
+    return json.dumps([call.get("system"), call["messages"][0]], ensure_ascii=False)
+
+
+def _planning_client(cards, bonus_single):
+    """A model that plans two-market cards unless told not to, and writes only what was planned."""
+    calls: list[dict] = []
+    by_kind = {"side": "easy", "versus": "easy", "four": "medium", "leader": "medium", "chance": "hard"}
+
+    def _reply(**kwargs):
+        calls.append(kwargs)
+        system, payload = _system_text(kwargs), json.loads(kwargs["messages"][-1]["content"])
+        if payload["stage"] == "choose":
+            no_pairs = "Plan NO two-market entries" in system
+            plan: dict[str, list] = {"easy": [], "medium": [], "hard": []}
+            for card in cards + ([bonus_single] if no_pairs else []):
+                if no_pairs and writer._cross_market_pair_ids(card) is not None:
+                    continue
+                market_ids = writer._referenced_market_ids(card)
+                plan[by_kind[card["kind"]]].append({"kind": card["kind"], "market_ids": market_ids})
+            reply = {"plan": plan}
+        else:
+            planned = {mid for entry in payload["planned_cards"] for mid in entry["market_ids"]}
+            reply = {"cards": [c for c in [*cards, bonus_single] if set(writer._referenced_market_ids(c)) <= planned]}
+        message = SimpleNamespace(content=json.dumps(reply))
+        return SimpleNamespace(
+            content=[SimpleNamespace(text=json.dumps(reply))],
+            choices=[SimpleNamespace(message=message)],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=10, prompt_tokens=10, completion_tokens=10),
+        )
+
+    return SimpleNamespace(
+        messages=SimpleNamespace(create=_reply),
+        chat=SimpleNamespace(completions=SimpleNamespace(create=_reply)),
+        calls=calls,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("obeys", [True, False])
+async def test_a_two_market_lead_leaves_no_room_for_a_second_pair(obeys):
+    """#17057: the lead held the day's one pair, and another pair was counted as an easy card."""
+    markets = {**_market_details_for_sample(NOW), **_markets()}
+    single = {
+        "kind": "side", "topic": "Odd stuff", "emoji": "🌉", "extras": ["🎉", "🎺"],
+        "prompt": "North Bridge holds a parade", "short": "A parade at North Bridge",
+        "context": "North Bridge closes November 5, 2024.",
+        "source": {"market_id": BRIDGE, "outcome_name": "Yes"},
+    }
+    cards = _sample_written_cards()
+    assert any(writer._cross_market_pair_ids(card) for card in cards)
+    client = _planning_client(cards, single)
+    if not obeys:
+        # It plans and writes the pairs anyway. The door turns them away, so they never count.
+        client = _fake_openai_client([*cards, single])
+    candidates = [
+        {"id": mid, "t": "Sports", "q": detail["name"], "end": None,
+         "o": [[row["name"], round(row["probability"] * 100)] for row in detail["outcomes"]]}
+        for mid, detail in markets.items()
+    ]
+    entry, metrics = await writer.write_guess_daily_day(
+        target_day=DAY,
+        candidates=candidates,
+        market_details=markets,
+        played_fps=set(),
+        reference_time=NOW,
+        client=client,
+        second_look_enabled=False,
+        today=NOW.date(),
+        max_calls=3,
+        max_daily_pairs=DAILY_MAX_TWO_MARKET_CARDS,
+        lead_card=_lead(),
+    )
+    assert entry is not None, metrics["rejections"]
+    easy = [*entry["step_cards"]["easy"], *entry["spares"]["easy"]]
+    assert [c["options"] for c in easy if writer._cross_market_pair_ids(c)] == [_lead()["options"]]
+    pack, _ = build_daily_pack(DAY, entry, markets, NOW)
+    assert {opt["label"] for opt in pack["cards"][0]["options"]} == {opt["label"] for opt in _lead()["options"]}
+    choose = json.loads(client.calls[0]["messages"][-1]["content"])
+    assert "suggested_easy_versus_pairs" not in choose
+    written = {json.loads(c["messages"][-1]["content"]).get("step"): _system_text(c) for c in client.calls}
+    assert "Write NO two-market cards" in written["easy"]
+    assert all("Write NO two-market cards" not in text for step, text in written.items() if step != "easy")
+
+
+@pytest.mark.asyncio
+async def test_a_day_with_no_lead_is_still_asked_for_its_one_pair():
+    markets = {**_market_details_for_sample(NOW), **_markets()}
+    client = _fake_openai_client(_sample_written_cards())
+    await writer.write_guess_daily_day(
+        target_day=DAY,
+        candidates=[
+            {"id": mid, "t": "Sports", "q": detail["name"], "end": None,
+             "o": [[row["name"], round(row["probability"] * 100)] for row in detail["outcomes"]]}
+            for mid, detail in markets.items()
+        ],
+        market_details=markets,
+        played_fps=set(),
+        reference_time=NOW,
+        client=client,
+        second_look_enabled=False,
+        today=NOW.date(),
+        max_daily_pairs=DAILY_MAX_TWO_MARKET_CARDS,
+    )
+    assert client.calls and all("TODAY ONLY" not in _system_text(call) for call in client.calls)
 
 
 def _patch_job(monkeypatch, by_day, lead_markets):

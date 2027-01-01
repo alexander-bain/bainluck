@@ -84,12 +84,80 @@ def test_a_name_nobody_has_described_yet_still_has_no_code_in_it(make, name):
 @pytest.mark.parametrize(
     "count, said",
     [
-        (None, "keeps failing"),
-        (0, "keeps failing"),
-        (-2, "keeps failing"),
+        (None, "has failed"),
+        (0, "has failed"),
+        (-2, "has failed"),
         (1, "has failed once"),
         (5, "has failed 5 times in a row"),
     ],
 )
 def test_times_in_a_row(count, said):
     assert words.times_in_a_row(count) == said
+
+
+@pytest.mark.parametrize(
+    "job, said",
+    [
+        (
+            {"consecutive_failures": "7", "incompletes_24h": 3},
+            "has failed 7 times in a row",
+        ),
+        ({"consecutive_failures": 1}, "has failed once"),
+        # The latest run was cut off. One failure before it is not the news.
+        (
+            {"consecutive_failures": 1, "incompletes_24h": 1},
+            "stopped before it was done last time",
+        ),
+        (
+            {"consecutive_failures": 0, "incompletes_24h": 4},
+            "stopped before it was done 4 times in the last day",
+        ),
+        ({"last_verdict": "partial"}, "stopped before it was done last time"),
+        (
+            {"last_verdict": "unknown"},
+            "ran last time without showing that its work was done",
+        ),
+        (
+            {"health": "critical", "starts_24h": 1},
+            "started once in the last day and never finished",
+        ),
+        (
+            {"health": "critical", "starts_24h": 9},
+            "started 9 times in the last day and never finished",
+        ),
+        (
+            {"health": "critical", "starts_24h": 9, "incompletes_24h": 9},
+            "stopped before it was done 9 times in the last day",
+        ),
+        ({"health": "critical"}, "keeps failing"),
+        ({"health": "degraded"}, "needs a look"),
+        ({}, "needs a look"),
+        ({"consecutive_failures": "n/a", "incompletes_24h": None}, "needs a look"),
+    ],
+)
+def test_only_a_job_that_failed_is_said_to_fail(job, said):
+    assert words.trouble_words(job) == said
+
+
+@pytest.mark.parametrize(
+    "jobs, said",
+    [
+        ([], None),
+        ([{"task": "poll_odds", "health": "healthy"}], None),
+        ([{"status": "error"}], "The job records could not be read."),
+        ([{"task": "", "status": "error"}], "The job records could not be read."),
+        (
+            [
+                {"task": "poll_odds", "status": "error"},
+                {"task": "b", "health": "healthy"},
+            ],
+            "The record for one job could not be read (Reading sportsbook prices).",
+        ),
+        (
+            [{"task": "a", "status": "error"}, {"task": "b", "status": "error"}],
+            "The records for 2 jobs could not be read.",
+        ),
+    ],
+)
+def test_records_nobody_could_read_are_counted_in_words(jobs, said):
+    assert words.unread_words(jobs) == said

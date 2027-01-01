@@ -264,7 +264,8 @@ class TestTheSweep:
         entry = celery_app.conf.beat_schedule["nhl-adjacent-day-ghost-sweep"]
         assert entry["task"] == "app.tasks.nhl_adjacent_day_ghost_sweep"
         assert entry["kwargs"] == {"apply": True}
-        assert entry["options"] == {"queue": "background"}
+        assert entry["options"]["queue"] == "background"
+        assert entry["options"]["expires"] == 3600
 
     def test_the_task_is_enrolled_in_the_verdict_contract(self):
         from app.utils.task_verdict import ENFORCED_TASKS

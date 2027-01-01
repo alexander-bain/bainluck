@@ -4699,6 +4699,28 @@ def _select_schedule_examples(target_day: date, target_step: str) -> list[dict[s
     return selected[:4]
 
 
+# Cards an earlier try for the same day wrote and passed, kept for the next try. The limits leave every
+# step and topic room for new ones, so a lopsided set can still be balanced.
+_KEPT_CARDS_PER_STEP = 5
+_KEPT_CARDS_PER_TOPIC = 6
+_KEPT_CARDS_CHOOSE_RULE = (
+    "\n\nSome of this day's cards are already written. `already_written_topics` counts them by topic. Count "
+    "them in the balance of >= 3 Sports / Stars / Odd stuff cards, and plan the topics with the fewest first."
+)
+
+# The day holds one two-market card (839: A). A hand-picked first question that is one leaves no room
+# for another, so a second can never be played, as a main or as a spare.
+_DAY_PAIR_TAKEN_CHOOSE_RULE = (
+    "\n\nTODAY ONLY, ahead of the two-market advice above: the day's one two-market `\"versus\"` card is "
+    "already written. Plan NO two-market entries. In `\"easy\"` plan only `\"side\"` entries and "
+    "single-market `\"versus\"` entries."
+)
+_DAY_PAIR_TAKEN_WRITE_RULE = (
+    "\n\nTODAY ONLY, ahead of the two-market advice above: the day's one two-market `\"versus\"` card is "
+    "already written. Write NO two-market cards: only `\"side\"` cards and single-market `\"versus\"` cards."
+)
+
+
 def _build_writer_messages(
     *,
     target_day: date,
@@ -4713,6 +4735,7 @@ def _build_writer_messages(
     retry_missing_only: bool = False,
     existing_step_count: int = 0,
     spare_topics_needed: Sequence[str] = (),
+    day_pair_taken: bool = False,
 ) -> list[dict[str, str]]:
     from app.utils.guess_review_score_cards import find_review_score_pair_hints
 
@@ -4773,6 +4796,8 @@ def _build_writer_messages(
             f"{int(existing_step_count)} valid card(s) already exist. Write ONLY the remaining "
             f"{int(needed_count)} missing card(s) for `{target_step}` and keep wording tight."
         )
+    if day_pair_taken and target_step == "easy":
+        system_prompt += _DAY_PAIR_TAKEN_WRITE_RULE
     primaries_remaining = max(0, int(needed_count) - 2) if int(needed_count) > 2 else 0
     spares_remaining = int(needed_count) - primaries_remaining
     user_payload: dict[str, Any] = {
@@ -6201,6 +6226,8 @@ def _build_choose_messages(
     market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
     spare_topics_needed: Mapping[str, Sequence[str]] | None = None,
     cooling_ids: set[int] | frozenset[int] = frozenset(),
+    day_pair_taken: bool = False,
+    already_written_topics: Optional[Mapping[str, int]] = None,
 ) -> list[dict[str, str]]:
     """Build Stage-1 `choose` prompt asking ONLY for the day's planned markets (Call 187)."""
     step_list = [s for s in steps if s in ("easy", "medium", "hard")]
@@ -6235,6 +6262,11 @@ def _build_choose_messages(
             " Never repeat a competition across venues or sets of choices."
         )
         user_payload["cooldown_market_ids"] = [c["id"] for c in candidates if c["id"] in cooling_ids]
+    if day_pair_taken:
+        system_prompt += _DAY_PAIR_TAKEN_CHOOSE_RULE
+    if already_written_topics:
+        system_prompt += _KEPT_CARDS_CHOOSE_RULE
+        user_payload["already_written_topics"] = dict(already_written_topics)
     if spare_topics_needed:
         user_payload["spare_topics_needed"] = {
             step: list(spare_topics_needed[step])
@@ -6251,7 +6283,7 @@ def _build_choose_messages(
         user_payload["previous_refused_cards"] = list(recent_refused_cards)[-12:]
     from app.utils.live_taste_model import is_live_taste_scoring_enabled
 
-    if is_live_taste_scoring_enabled() and "easy" in step_list:
+    if is_live_taste_scoring_enabled() and "easy" in step_list and not day_pair_taken:
         pair_suggestions = suggest_daily_relational_versus_pairs(
             fresh_candidates,
             approved_pairs=approved_pairs,
@@ -6497,11 +6529,19 @@ async def write_guess_daily_day(
     require_owner_pair_approval: bool = False,
     lead_card: Optional[Mapping[str, Any]] = None,
     recent_clusters: set[str] | frozenset[str] = frozenset(),
+    kept_cards: Optional[Mapping[str, Sequence[Mapping[str, Any]]]] = None,
+    passed_cards_out: Optional[dict[str, list[dict[str, Any]]]] = None,
+    dropped_card_ids_out: Optional[set[str]] = None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Two-stage daily writer: choose planned markets once, then write step cards on those markets.
 
     ``lead_card`` is a card picked by hand for this day. It counts as one of the easy cards, and
     the day leads with it.
+
+    ``kept_cards`` are cards an earlier try for this same day wrote and passed, by step. Each one that
+    still passes every check at today's prices counts, so this try only writes what is missing.
+    ``passed_cards_out`` holds the passed cards as they come in, for the next try if this one fails.
+    ``dropped_card_ids_out`` collects the cards the whole-day review took out, so no later try keeps them.
     """
     ranking_approved_pairs = frozenset(approved_pairs) if approved_pairs else None
     validation_approved_pairs = approved_pairs if require_owner_pair_approval else None
@@ -6523,7 +6563,8 @@ async def write_guess_daily_day(
             today=call_day_early,
             model_override=advisor_config.get("model") or STRONGEST_MODEL,
         )
-    validated_by_step: dict[str, list[dict[str, Any]]] = {"easy": [], "medium": [], "hard": []}
+    validated_by_step: dict[str, list[dict[str, Any]]] = passed_cards_out if passed_cards_out is not None else {}
+    validated_by_step.update(easy=[], medium=[], hard=[])
     accepted_fps: set[str] = set(played_fps.keys() if isinstance(played_fps, Mapping) else played_fps)
     accepted_market_ids: set[int] = set()
     accepted_subject_keys: set[str] = set()
@@ -6550,6 +6591,7 @@ async def write_guess_daily_day(
 
     recent_clusters = _recent_keys(played_fps, recent_clusters)
     lead_card_id: Optional[str] = None
+    day_pair_taken = False
     if lead_card is not None:
         lead = {**copy.deepcopy(dict(lead_card)), "id": f"w_e_{template_content_fingerprint(lead_card)}"}
         validated_by_step["easy"].append(lead)
@@ -6558,6 +6600,11 @@ async def write_guess_daily_day(
         # a fresh market that could complete an entirely fresh set.
         if story_clusters(lead, market_details).isdisjoint(recent_clusters):
             lead_card_id = lead["id"]
+            day_pair_taken = (
+                effective_max_daily_pairs is not None
+                and effective_max_daily_pairs <= 1
+                and _cross_market_pair_ids(lead) is not None
+            )
             lead_market_ids = set(_referenced_market_ids(lead))
             accepted_market_ids.update(lead_market_ids)
             accepted_subject_keys.update(_card_subject_keys(lead, market_details))
@@ -6603,6 +6650,51 @@ async def write_guess_daily_day(
         }
         for cand in candidates
     }
+
+    kept_count = 0
+    topics_written = {t: 0 for t in ALLOWED_TOPICS}
+    for card in validated_by_step["easy"]:
+        topics_written[str(card.get("topic"))] = topics_written.get(str(card.get("topic")), 0) + 1
+    for step_key in ("easy", "medium", "hard"):
+        for raw_card in (kept_cards or {}).get(step_key) or ():
+            card = copy.deepcopy(dict(raw_card))
+            card["topic"] = str(card.get("topic") or "").strip()
+            market_ids = _referenced_market_ids(card)
+            is_pair = _cross_market_pair_ids(card) is not None
+            pairs_kept = sum(_cross_market_pair_ids(c) is not None for c in validated_by_step["easy"])
+            if (
+                len(validated_by_step[step_key]) >= _KEPT_CARDS_PER_STEP
+                or topics_written.get(card["topic"], 0) >= _KEPT_CARDS_PER_TOPIC
+                or not market_ids
+                or any(mid not in candidates_by_id or mid in avoid_main_set for mid in market_ids)
+                or (is_pair and effective_max_daily_pairs is not None and pairs_kept >= effective_max_daily_pairs)
+                or not validate_written_card(
+                    card,
+                    expected_step=step_key,
+                    market_details=market_details,
+                    reference_time=reference_time,
+                    day_seed=target_day.isoformat(),
+                    played_fps=accepted_fps,
+                    allowed_candidate_outcomes=allowed_candidate_outcomes,
+                    used_market_ids=accepted_market_ids,
+                    used_subject_keys=accepted_subject_keys,
+                    recent_clusters=recent_clusters,
+                    allow_recent=True,
+                    reserved_stories=reserved_stories,
+                    approved_pairs=validation_approved_pairs,
+                    enforce_pairing_groups=effective_enforce_pairing_groups,
+                )
+            ):
+                continue
+            accepted_fps.update({card_claim_fingerprint(card), template_content_fingerprint(card)})
+            accepted_market_ids.update(market_ids)
+            accepted_subject_keys.update(_card_subject_keys(card, market_details))
+            validated_by_step[step_key].append(card)
+            topics_written[card["topic"]] = topics_written.get(card["topic"], 0) + 1
+            kept_count += 1
+            if is_pair and effective_max_daily_pairs is not None and effective_max_daily_pairs <= 1:
+                day_pair_taken = True
+            _log_writer_card(target_day, status="kept", step=step_key, card=card)
 
     candidate_pool_per_topic: dict[str, int] = {t: 0 for t in ALLOWED_TOPICS}
     for cand in candidates:
@@ -6750,6 +6842,8 @@ async def write_guess_daily_day(
             approved_pairs=ranking_approved_pairs,
             enforce_pairing_groups=effective_enforce_pairing_groups,
             market_details=market_details,
+            day_pair_taken=day_pair_taken,
+            already_written_topics=topics_written if kept_count else None,
         )
         choose_efforts: tuple[Optional[str], ...] = (
             WRITER_DEFAULT_EFFORT_ORDER if effort_override is _UNSET else (resolved_writer_effort,)
@@ -6807,7 +6901,13 @@ async def write_guess_daily_day(
                 steps=steps_to_plan,
                 blocked_market_ids=blocked_mids,
             )
-            day_pair_is_settled = lead_card_id is not None or any(
+            if day_pair_taken and "easy" in extracted_plan:
+                extracted_plan["easy"] = [
+                    entry
+                    for entry in extracted_plan["easy"]
+                    if len(set(_plan_entry_market_ids(entry))) < 2
+                ]
+            day_pair_is_settled = lead_card_id is not None or day_pair_taken or any(
                 tuple(sorted(_cross_market_pair_ids(card) or ())) in (ranking_approved_pairs or ())
                 for card in validated_by_step["easy"]
             )
@@ -6843,6 +6943,86 @@ async def write_guess_daily_day(
             return extracted_plan
         return None
 
+    def _review_whole_day(day: dict[str, Any], failure_out: dict[str, str]) -> Optional[dict[str, Any]]:
+        """Ask once per try which cards share a subject, drop the later of each two, and build again.
+
+        Without a reviewer there is no day. Kept cards can make one before this try writes anything.
+        """
+        nonlocal day_subject_overlap_checked, second_look_calls, second_look_refused
+        nonlocal second_look_prompt_tokens, second_look_completion_tokens, second_look_total_tokens
+        nonlocal prompt_tokens, completion_tokens, total_tokens, unknown_cost
+        nonlocal second_look_cost_usd, estimated_cost_usd, stopped_reason
+        if not second_look_enabled or day_subject_overlap_checked:
+            return day
+        if second_look_client is None:
+            stopped_reason = "second_look_unavailable"
+            return None
+        day_subject_overlap_checked = True
+        drafted_pairs: list[tuple[str, dict[str, Any]]] = [
+            (sk, c)
+            for sk in step_cycle
+            for c in (day.get("step_cards", {}).get(sk) or ())
+        ]
+        dup_pairs, (ov_p, ov_c, ov_cost), _ov_err = _run_day_subject_overlap_check(
+            [c for _sk, c in drafted_pairs],
+            market_details=market_details,
+            second_look_client=second_look_client,
+            budget=budget,
+            call_day=call_day,
+            target_day=target_day,
+        )
+        second_look_calls += 1
+        second_look_prompt_tokens += ov_p
+        second_look_completion_tokens += ov_c
+        second_look_total_tokens += ov_p + ov_c
+        prompt_tokens += ov_p
+        completion_tokens += ov_c
+        total_tokens += ov_p + ov_c
+        if ov_cost is None:
+            unknown_cost = True
+        else:
+            second_look_cost_usd += ov_cost
+            estimated_cost_usd += ov_cost
+        if dup_pairs:
+            drop_ids: set[str] = set()
+            for _lo, hi, why in dup_pairs:
+                sk_drop, c_drop = drafted_pairs[hi]
+                cid_drop = str(c_drop.get("id") or "")
+                if cid_drop and cid_drop not in drop_ids:
+                    drop_ids.add(cid_drop)
+                    if dropped_card_ids_out is not None:
+                        dropped_card_ids_out.add(cid_drop)
+                    second_look_refused += 1
+                    rejection_counts["second_look_duplicate_subject"] = (
+                        rejection_counts.get("second_look_duplicate_subject", 0) + 1
+                    )
+                    _record_refused_card(sk_drop, c_drop, f"second_look_duplicate_subject:{why}")
+                    _log_writer_card(
+                        target_day,
+                        status="refused",
+                        step=sk_drop,
+                        card=c_drop,
+                        reason="second_look_duplicate_subject",
+                    )
+            if drop_ids:
+                for sk in step_cycle:
+                    validated_by_step[sk] = [
+                        c for c in validated_by_step[sk] if str(c.get("id") or "") not in drop_ids
+                    ]
+                day = _assemble_day_entry(
+                    validated_by_step,
+                    day_pt=target_day,
+                    market_details=market_details,
+                    reference_time=reference_time,
+                    failure_out=failure_out,
+                    avoid_main_market_ids=avoid_main_set,
+                    max_daily_pairs=effective_max_daily_pairs,
+                    approved_pairs=ranking_approved_pairs,
+                    lead_card_id=lead_card_id,
+                    recent_clusters=recent_clusters,
+                )
+        return day
+
     plan_by_step: dict[str, list[dict[str, Any]]] = {s: [] for s in step_cycle}
     follow_up_choose_used = False
     if fixed_plan is not None:
@@ -6859,7 +7039,7 @@ async def write_guess_daily_day(
                         used_fixed.update(mids)
                         plan_by_step[sk].append(dict(ent))
     elif candidates:
-        initial_plan = _run_choose(step_cycle, blocked_mids=set(avoid_main_set))
+        initial_plan = _run_choose(step_cycle, blocked_mids=avoid_main_set | accepted_market_ids)
         if initial_plan is None:
             max_calls = 0
         else:
@@ -7106,6 +7286,7 @@ async def write_guess_daily_day(
             retry_missing_only=step_was_between_cards_cutoff,
             existing_step_count=step_existing,
             spare_topics_needed=spare_topics,
+            day_pair_taken=day_pair_taken,
         )
         write_model = resolve_model(
             "guess_daily_writer", today=call_day, model_override=model_override
@@ -7226,6 +7407,8 @@ async def write_guess_daily_day(
         pending_batch: list[tuple[str, dict[str, Any], str, str]] = []
         for raw_card in extracted_cards:
             card = _normalize_versus_options_market_id(copy.deepcopy(dict(raw_card)))
+            # Validation reads the topic trimmed, and everything after it counts the topic as stored.
+            card["topic"] = str(card.get("topic") or "").strip()
             kind = str(card.get("kind") or "")
             step_key = (
                 "easy"
@@ -7258,6 +7441,10 @@ async def write_guess_daily_day(
             ):
                 passed = False
                 reasons = ["avoid_main_market"]
+            elif day_pair_taken and _cross_market_pair_ids(card) is not None:
+                # Counting it as one of the five easy cards would end the step one card short.
+                passed = False
+                reasons = ["day_pair_taken"]
             else:
                 passed = validate_written_card(
                     card,
@@ -7501,75 +7688,16 @@ async def write_guess_daily_day(
                 lead_card_id=lead_card_id,
                 recent_clusters=recent_clusters,
             )
-            if candidate_day is not None and second_look_enabled and second_look_client is not None and not day_subject_overlap_checked:
-                day_subject_overlap_checked = True
-                drafted_pairs: list[tuple[str, dict[str, Any]]] = [
-                    (sk, c)
-                    for sk in step_cycle
-                    for c in (candidate_day.get("step_cards", {}).get(sk) or ())
-                ]
-                dup_pairs, (ov_p, ov_c, ov_cost), _ov_err = _run_day_subject_overlap_check(
-                    [c for _sk, c in drafted_pairs],
-                    market_details=market_details,
-                    second_look_client=second_look_client,
-                    budget=budget,
-                    call_day=call_day,
-                    target_day=target_day,
-                )
-                second_look_calls += 1
-                second_look_prompt_tokens += ov_p
-                second_look_completion_tokens += ov_c
-                second_look_total_tokens += ov_p + ov_c
-                prompt_tokens += ov_p
-                completion_tokens += ov_c
-                total_tokens += ov_p + ov_c
-                if ov_cost is None:
-                    unknown_cost = True
-                else:
-                    second_look_cost_usd += ov_cost
-                    estimated_cost_usd += ov_cost
-                if dup_pairs:
-                    drop_ids: set[str] = set()
-                    for _lo, hi, why in dup_pairs:
-                        sk_drop, c_drop = drafted_pairs[hi]
-                        cid_drop = str(c_drop.get("id") or "")
-                        if cid_drop and cid_drop not in drop_ids:
-                            drop_ids.add(cid_drop)
-                            second_look_refused += 1
-                            rejection_counts["second_look_duplicate_subject"] = (
-                                rejection_counts.get("second_look_duplicate_subject", 0) + 1
-                            )
-                            _record_refused_card(sk_drop, c_drop, f"second_look_duplicate_subject:{why}")
-                            _log_writer_card(
-                                target_day,
-                                status="refused",
-                                step=sk_drop,
-                                card=c_drop,
-                                reason="second_look_duplicate_subject",
-                            )
-                    if drop_ids:
-                        for sk in step_cycle:
-                            validated_by_step[sk] = [
-                                c for c in validated_by_step[sk] if str(c.get("id") or "") not in drop_ids
-                            ]
-                        candidate_day = _assemble_day_entry(
-                            validated_by_step,
-                            day_pt=target_day,
-                            market_details=market_details,
-                            reference_time=reference_time,
-                            failure_out=failure_info,
-                            avoid_main_market_ids=avoid_main_set,
-                            max_daily_pairs=effective_max_daily_pairs,
-                            approved_pairs=ranking_approved_pairs,
-                            lead_card_id=lead_card_id,
-                            recent_clusters=recent_clusters,
-                        )
+            if candidate_day is not None:
+                candidate_day = _review_whole_day(candidate_day, failure_info)
             if candidate_day is not None:
                 built_day_entry = candidate_day
                 builder_retry_step = None
                 if all(len(validated_by_step[s]) >= 7 for s in step_cycle) or spare_write_call_used:
                     break
             else:
+                if stopped_reason == "second_look_unavailable":
+                    break
                 builder_retry_step = failure_info.get("step") or None
                 reason_txt = failure_info.get("reason")
                 if reason_txt:
@@ -7592,6 +7720,8 @@ async def write_guess_daily_day(
         lead_card_id=lead_card_id,
         recent_clusters=recent_clusters,
     )
+    if day_entry is not None and built_day_entry is None and not day_subject_overlap_checked:
+        day_entry = _review_whole_day(day_entry, final_failure)
     if day_entry is None and built_day_entry is not None:
         day_entry = built_day_entry
     if day_entry is not None and stopped_reason == "token_ceiling_reached":
@@ -7654,6 +7784,7 @@ async def write_guess_daily_day(
         "llm_calls": llm_calls,
         "choose_calls": choose_calls,
         "write_calls": write_calls,
+        "kept_cards": kept_count,
         "plan_market_ids": sorted(
             {
                 mid

@@ -8,7 +8,8 @@
  * A signed-in player's record against them comes with their other stats. A browser where one was asked
  * for or shown gets the bots' scores every day from then on, whatever version or link it opens with.
  * That is one mark in this browser and is never sent. Another holds the last day whose results showed
- * the bots, so that a finished game reopened in a new tab, which has no version, still shows them.
+ * the bots, or the day they were promised by an ad, so that a game reopened in a new tab, which has no
+ * version, still shows them.
  */
 
 import { API_URL } from "../api";

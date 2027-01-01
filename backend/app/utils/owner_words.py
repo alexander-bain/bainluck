@@ -246,5 +246,58 @@ def flow_words(name: str) -> str:
 def times_in_a_row(count: int | None) -> str:
     """``5`` becomes "has failed 5 times in a row"; an unknown count says less."""
     if not count or count < 1:
-        return "keeps failing"
+        return "has failed"
     return "has failed once" if count == 1 else f"has failed {count} times in a row"
+
+
+def _whole(value: object) -> int:
+    try:
+        return max(0, int(value))  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return 0
+
+
+def unread(job: dict) -> bool:
+    """True when this job's record could not be read, so nothing is known about it."""
+    return job.get("status") == "error"
+
+
+def trouble_words(job: dict) -> str:
+    """Why a ``get_task_metrics`` row is not healthy, to follow ``job_words``.
+
+    Only a job that failed is said to fail. ``degraded`` also covers runs that were cut
+    off or did part of their work, and those leave the failure count at zero.
+    """
+    failed = _whole(job.get("consecutive_failures"))
+    if failed > 1:
+        return times_in_a_row(failed)
+    cut_off = _whole(job.get("incompletes_24h"))
+    finished = _whole(job.get("successes_24h")) + _whole(job.get("failures_24h"))
+    started = _whole(job.get("starts_24h"))
+    if job.get("health") == "critical" and started and not (finished or cut_off):
+        return (
+            "started once in the last day and never finished"
+            if started == 1
+            else f"started {started} times in the last day and never finished"
+        )
+    if cut_off > 1:
+        return f"stopped before it was done {cut_off} times in the last day"
+    if cut_off or job.get("last_verdict") == "partial":
+        return "stopped before it was done last time"
+    if job.get("last_verdict") == "unknown":
+        return "ran last time without showing that its work was done"
+    if failed:
+        return times_in_a_row(failed)
+    return "keeps failing" if job.get("health") == "critical" else "needs a look"
+
+
+def unread_words(jobs: list[dict]) -> str | None:
+    """How many job records could not be read, as a sentence. None when all were."""
+    missing = [job for job in jobs if unread(job)]
+    if not missing:
+        return None
+    if any(not job.get("task") for job in missing):  # the list of jobs itself
+        return "The job records could not be read."
+    if len(missing) == 1:
+        return f"The record for one job could not be read ({job_words(missing[0]['task'])})."
+    return f"The records for {len(missing)} jobs could not be read."

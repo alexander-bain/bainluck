@@ -39,7 +39,15 @@ from app.models.models import (
 from app.routes.admin_utils import _check_admin_secret
 from app.services import get_db
 from app.utils import health_reads
-from app.utils.owner_words import check_words, flow_words, job_words, times_in_a_row
+from app.utils.owner_words import (
+    check_words,
+    flow_words,
+    job_words,
+    times_in_a_row,
+    trouble_words,
+    unread,
+    unread_words,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +213,7 @@ _AUTOPILOT_BEATS = [
 
 
 #: The same next step for every tile about a background job.
-_SEE_TASKS = "The task table further down this page shows each job's last error."
+_SEE_TASKS = "The task table further down this page shows each job's last good run."
 
 
 def _cadence(expected_24h: int | None) -> str:
@@ -215,24 +223,86 @@ def _cadence(expected_24h: int | None) -> str:
     return f"every {24 // expected_24h} hours"
 
 
+def _runs_due(window_s: float | None, expected: int | None, fresh_hours: float) -> int | None:
+    """How many good runs a healthy job has on its counter. None when that can't be said.
+
+    ``successes_24h`` is not the last 24 hours. The counter opens at a run, lives for 24
+    hours and then starts again at 1, so it has to be judged against its own age. Half an
+    hour after it starts again a perfect 6-hourly job has 1, and 1 is all that was due.
+
+    A once-a-day job is never judged this way: the age of its last run is the whole answer.
+    """
+    if not expected or expected <= 1 or window_s is None:
+        return None
+    every = 24 / expected
+    late_allowed = fresh_hours - every
+    return 1 + int(max(0.0, window_s / 3600 - late_allowed) // every)
+
+
+def _runs_words(
+    good: int | None, due: int | None, window_s: float | None, hrs: float | None
+) -> str | None:
+    """"2 of 3 runs in the last 13h00m", over the time that was really counted."""
+    if good is None:
+        return "no runs counted in the last day"
+    if good == 0:
+        # An empty counter under a recent run has only just started again.
+        return None if hrs is not None and hrs <= 24 else "no good run in the last day"
+    of = f" of {due}" if due is not None and good <= due else ""
+    runs = "run" if (due if of else good) == 1 else "runs"
+    counted = window_s is not None and window_s < 23 * 3600
+    return f"{good}{of} {runs} in the last {_fmt_duration(window_s) if counted else 'day'}"
+
+
 def _autopilot_tile(beat: dict, metrics: dict) -> dict:
-    """Site-health tile for one scheduled beat (age of the last run, runs in a day).
+    """Site-health tile for one scheduled beat (age of the last run, runs counted).
 
     Pure over ``metrics`` (a ``get_task_metrics`` dict) so it unit-tests without
-    Redis. RED = never ran, or older than ``stale_hours``. AMBER = past
-    ``fresh_hours``, or recent but running below cadence (the r178 "only-manual, beat
-    not scheduled-firing" signature). A beat scheduled to start in the future is
-    waiting for its first run and is never RED.
+    Redis. What it says, first match wins:
 
-    The below-cadence arm is skipped for a once-a-day job. Its only run leaves the 24 h
-    window a moment before the next one finishes, so the count reads 0 on a healthy day;
-    for that cadence the age of the last run is the whole answer.
+    ==============================  =======  =======================================
+    the record                      colour   value
+    ==============================  =======  =======================================
+    could not be read               unknown  a dash, and why
+    no run yet, first one is later  unknown  a dash, and when
+    a good run, older than stale    red      its age
+    a good run, older than fresh    amber    its age
+    a good run, fewer than were due amber    its age (the r178 "only-manual" case)
+    a good run                      green    its age
+    failures only                   red      "failing ×N" or "failing (Nh ago)"
+    cut-off runs only               red      "incomplete (Nh ago)"
+    starts only                     red      "started (Nh ago)"
+    nothing                         red      "never ran"
+    ==============================  =======  =======================================
     """
     label = beat["label"]
     key = f"autopilot:{label}"
+    words = job_words(label)
+    if unread(metrics):
+        # Not "never ran": nobody could look.
+        return {
+            "key": key,
+            "label": beat["display"],
+            "value": "—",
+            "numeric": None,
+            "status": "unknown",
+            "detail": "This job's record could not be read, so nothing is known about it right now.",
+            "href": beat["href"],
+        }
+
     last_dt = _parse_iso(metrics.get("last_success_at"))
     hrs = _hours_since(last_dt)
-    successes = metrics.get("successes_24h")
+    successes = _as_int(metrics.get("successes_24h"))
+    failures = _as_int(metrics.get("failures_24h")) or 0
+    incompletes = _as_int(metrics.get("incompletes_24h")) or 0
+    starts = _as_int(metrics.get("starts_24h")) or 0
+    consec = _as_int(metrics.get("consecutive_failures")) or 0
+    fail_dt = _parse_iso(metrics.get("last_failure_at"))
+    inc_dt = _parse_iso(metrics.get("last_incomplete_at"))
+    start_dt = _parse_iso(metrics.get("last_started_at"))
+    fail_hrs = _hours_since(fail_dt)
+    inc_hrs = _hours_since(inc_dt)
+    start_hrs = _hours_since(start_dt)
     summary = metrics.get("last_result_summary")
     # `rescued_field` is OPTIONAL (#5001). It names a top-level count in the
     # task's own summary, and not every beat worth a tile has one:
@@ -249,17 +319,21 @@ def _autopilot_tile(beat: dict, metrics: dict) -> dict:
     expected = beat.get("expected_24h")
     fresh = beat["fresh_hours"]
     stale = beat["stale_hours"]
-    words = job_words(label)
-    # A job with no finished run on record may still be running every day and failing.
-    failures = _as_int(metrics.get("consecutive_failures"))
-    failed = bool(failures) or bool(_parse_iso(metrics.get("last_failure_at")))
-    tried = failed or any(
-        _parse_iso(metrics.get(stamp)) for stamp in ("last_started_at", "last_incomplete_at")
+    window_s = metrics.get("successes_window_s")
+
+    has_failure_evidence = fail_dt is not None or failures > 0 or consec > 0
+    has_incomplete_evidence = inc_dt is not None or incompletes > 0
+    has_start_evidence = start_dt is not None or starts > 0
+    has_any_run_evidence = (
+        last_dt is not None
+        or has_failure_evidence
+        or has_incomplete_evidence
+        or has_start_evidence
     )
 
     # Pre-first-fire: a beat scheduled to begin later isn't broken — it's pending.
     first_fire = _parse_iso(beat.get("first_fire"))
-    if last_dt is None and not tried and first_fire is not None and first_fire > datetime.now(timezone.utc):
+    if not has_any_run_evidence and first_fire is not None and first_fire > datetime.now(timezone.utc):
         return {
             "key": key,
             "label": beat["display"],
@@ -273,46 +347,62 @@ def _autopilot_tile(beat: dict, metrics: dict) -> dict:
             "href": beat["href"],
         }
 
-    below_cadence = bool(
-        expected and expected > 1 and successes is not None and successes < expected
-    )
+    due = _runs_due(window_s, expected, fresh)
+    # An empty counter has just started again. The age of the last run judges that moment.
+    missed = bool(due and successes and successes < due)
     if hrs is None or hrs > stale:
         status = "red"
-    elif hrs > fresh or below_cadence:
+    elif hrs > fresh or missed:
         status = "amber"
     else:
         status = "green"
 
-    detail_bits = [beat["schedule"]]
-    if successes is not None:
-        of = f" of {expected}" if expected else ""
-        one = (expected or successes) == 1
-        detail_bits.append(f"{successes}{of} {'run' if one else 'runs'} in the last day")
-    else:
-        detail_bits.append("no runs counted in the last day")
+    counted = _runs_words(successes, due, window_s, hrs)
+    detail_bits = [beat["schedule"]] + ([counted] if counted else [])
+    if failures > 0:
+        detail_bits.append(f"{failures} failed in the last day")
+    if incompletes > 0:
+        detail_bits.append(f"{incompletes} stopped early in the last day")
+    if consec > 0 and (hrs is None or hrs > stale or consec >= 2):
+        detail_bits.append(times_in_a_row(consec))
     if rescued is not None:
         detail_bits.append(f"{rescued} {beat.get('count_words') or 'done'}")
 
+    # Never say "never ran" when the record proves that it does run, and fails or stops
+    # early instead of finishing.
     plain = None
-    never = "never ran"
-    if hrs is None and failed:
-        never, plain = "Failing", f"{words} {times_in_a_row(failures)}."
-    elif hrs is None and tried:
-        never, plain = "Not finished", f"{words} has started, but it has not finished yet."
-    elif hrs is None:
-        plain = f"{words} has never run."
-    elif hrs > fresh:
-        plain = f"{words} last finished {hrs} hours ago. It should run {_cadence(expected)}."
-    elif below_cadence:
-        plain = (
-            f"{words} ran {successes} of {expected} times in the last day, "
-            "so some runs are being missed."
-        )
+    if hrs is not None:
+        value = f"{hrs}h ago"
+        if hrs > fresh:
+            plain = f"{words} last finished {hrs} hours ago. It should run {_cadence(expected)}."
+        elif missed:
+            plain = (
+                f"{words} finished {successes} of the {due} runs due in the last "
+                f"{_fmt_duration(window_s)}, so some runs are being missed."
+            )
+    elif has_failure_evidence:
+        if consec > 0:
+            value = f"failing ×{consec}"
+        elif fail_hrs is not None:
+            value = f"failing ({fail_hrs}h ago)"
+        else:
+            value = "failing"
+        plain = f"{words} {times_in_a_row(consec)}, and has no good run on record."
+    elif has_incomplete_evidence:
+        value = f"incomplete ({inc_hrs}h ago)" if inc_hrs is not None else "incomplete"
+        plain = f"{words} stopped before it was done last time, and has no good run on record."
+    elif has_start_evidence:
+        value = f"started ({start_hrs}h ago)" if start_hrs is not None else "started"
+        plain = f"{words} has started, but it has not finished yet."
+    else:
+        # A record is kept for two days after the job last did anything.
+        value = "never ran"
+        plain = f"{words} has not run in the last two days."
 
     return {
         "key": key,
         "label": beat["display"],
-        "value": f"{hrs}h ago" if hrs is not None else never,
+        "value": value,
         "numeric": hrs,
         "status": status,
         "detail": " · ".join(detail_bits),
@@ -846,19 +936,24 @@ def _watchdog_stuck_phases() -> list[dict]:
     return [s for s in stuck if isinstance(s, dict)] if isinstance(stuck, list) else []
 
 
-def _worker_heartbeat_age() -> float | None:
-    """Seconds since the last Celery worker heartbeat (None if never/unreadable).
+#: The workers save a check-in every minute, and the saved one is thrown away after five
+#: minutes (``tasks.heartbeat``). So "nothing saved" is an answer: they have been silent for
+#: longer than that.
+_SILENT = float("inf")
 
-    Mirrors the celery dashboard's heartbeat read (``admin_celery.py``): the
-    realtime worker refreshes ``bainluck:heartbeat`` every ~60s; an age past 180s
-    means the workers are down and NO task metric can be trusted — the tile must
-    read red regardless of per-task health."""
+
+def _worker_heartbeat_age() -> float | None:
+    """Seconds since the workers last checked in. ``None`` when that could not be read.
+
+    Nothing saved is ``_SILENT``, never ``None``: when the two were the same answer, this
+    page showed the workers as healthy from the sixth minute of an outage on. Past 180
+    seconds the workers are down and no job record can be trusted, whatever it says."""
     try:
         from app.tasks.redis_state import get_redis_client
 
         hb = get_redis_client().get("bainluck:heartbeat")
         if not hb:
-            return None
+            return _SILENT
         hb_str = hb.decode() if isinstance(hb, bytes) else hb
         hb_dt = datetime.fromisoformat(hb_str)
         if hb_dt.tzinfo is None:
@@ -879,28 +974,37 @@ def _celery_health_tile() -> dict:
     (``admin_celery.py``) so both agree, and says in words which jobs are failing and how
     many times in a row (``owner_words.job_words``). The raw labels ride in ``technical``.
 
-    Banding (celery-dashboard parity → cockpit green/amber/red/unknown):
-      - worker heartbeat stale (>180s) → red ("worker down"): metrics untrustworthy
-      - any task health == critical (consecutive >= 5) → red
-      - any task health == degraded (consecutive >= 2) → amber
-      - tasks tracked, none failing → green
-      - no tasks / no heartbeat cache → unknown
+    What it says, first match wins. ``any`` means that line does not look at it.
 
-    Retired and idle (no_data) tasks are excluded from the failing rollups by
-    ``get_task_metrics`` itself, so the idle-misread can never turn this red.
-    Pure warm read (hgetall per task); isolated by the caller's try/except.
+    ==================  =================================  =======  ==================
+    workers checked in  job records                        colour   value
+    ==================  =================================  =======  ==================
+    over 180 s ago      any                                red      Stopped
+    any                 a job is critical                  red      N failing
+    any                 a job is degraded                  amber    N struggling
+    any                 one or more could not be read      unknown  a dash
+    any                 none, or none ran in a day         unknown  a dash
+    could not be read   every one that ran is healthy      unknown  a dash
+    in the last 180 s   every one that ran is healthy      green    Healthy
+    ==================  =================================  =======  ==================
+
+    Retired and idle (no_data) jobs are not failing (``get_task_metrics`` says so itself),
+    and they are not counted as healthy either. Pure warm read (hgetall per job); isolated
+    by the caller's try/except.
     """
     hb_age = _worker_heartbeat_age()
     from app.tasks.redis_state import get_all_task_metrics
 
-    tasks = get_all_task_metrics()
-    # A failed read comes back as one row, `{"status": "error"}`. It has no health, so it
-    # used to count as one job with nothing wrong and paint this tile green in an outage.
-    unreadable = any(t.get("status") == "error" and not t.get("task") for t in tasks)
-    if unreadable:
-        tasks = []
+    rows = get_all_task_metrics()
+    # A failed read comes back as a row with `status: error` and no health: one row when the
+    # list of jobs could not be read, or one for each job whose own record could not be. A row
+    # like that used to count as a job with nothing wrong, and paint this tile green.
+    not_read = unread_words(rows)
+    tasks = [t for t in rows if not unread(t)]
     critical = [t for t in tasks if t.get("health") == "critical"]
     degraded = [t for t in tasks if t.get("health") == "degraded"]
+    healthy = sum(t.get("health") == "healthy" for t in tasks)
+    idle = sum(t.get("health") == "no_data" for t in tasks)
 
     def _count(t: dict) -> int | None:
         return _as_int(t.get("consecutive_failures"))
@@ -908,26 +1012,21 @@ def _celery_health_tile() -> dict:
     def _sentences(failing: list[dict]) -> str:
         """The worst three in words, then how many more."""
         worst = sorted(failing, key=lambda t: -(_count(t) or 0))
-        said = [
-            f"{job_words(t.get('task'))} {times_in_a_row(_count(t))}." for t in worst[:3]
-        ]
+        said = [f"{job_words(t.get('task'))} {trouble_words(t)}." for t in worst[:3]]
         if len(worst) > 3:
-            said.append(f"{len(worst) - 3} more {'has' if len(worst) == 4 else 'have'} too.")
+            more = len(worst) - 3
+            said.append(f"{more} more {'needs' if more == 1 else 'need'} a look.")
+        if not_read:
+            said.append(not_read)
         return " ".join(said)
 
     worker_down = hb_age is not None and hb_age > 180
     plain = None
-    if hb_age is None and not tasks:
-        status, value = "unknown", "—"
-        detail = (
-            "The job records could not be read, so this is unknown."
-            if unreadable
-            else "No job has reported yet."
-        )
-    elif worker_down:
+    if worker_down:
         status, value = "red", "Stopped"
+        silent = "over 5 minutes" if hb_age == _SILENT else _fmt_duration(hb_age)
         plain = (
-            f"The background workers have not answered for {_fmt_duration(hb_age)}, "
+            f"The background workers have not answered for {silent}, "
             "so prices and scores may have stopped updating."
         )
         detail = plain
@@ -937,16 +1036,32 @@ def _celery_health_tile() -> dict:
     elif degraded:
         status, value = "amber", f"{len(degraded)} struggling"
         plain = detail = _sentences(degraded)
-    elif not tasks:
+    elif not_read:
+        status, value = "unknown", "—"
+        rest = (
+            f" The other {healthy} that ran in the last day are healthy." if healthy > 1 else ""
+        )
+        detail = f"{not_read}{rest}"
+    elif not healthy:
         status, value = "unknown", "—"
         detail = (
-            "The workers are answering, but the job records could not be read."
-            if unreadable
-            else "The workers are answering, but no job has reported yet."
+            "No background job has run in the last day."
+            if idle
+            else "No job has reported yet."
+        )
+    elif hb_age is None:
+        status, value = "unknown", "—"
+        detail = (
+            "The jobs that ran in the last day are healthy, but the workers' last check-in "
+            "could not be read, so they may have stopped since."
         )
     else:
         status, value = "green", "Healthy"
-        detail = f"All {len(tasks)} background jobs are running normally."
+        detail = (
+            "The one background job that ran in the last day is healthy."
+            if healthy == 1
+            else f"All {healthy} background jobs that ran in the last day are healthy."
+        )
 
     return {
         "key": "celery_health",
@@ -1450,7 +1565,7 @@ async def _health_group(db: AsyncSession) -> list[dict]:
             try:
                 m = get_task_metrics(beat["label"])
             except Exception:
-                m = {}
+                m = {"task": beat["label"], "status": "error"}
             tiles.append(_autopilot_tile(beat, m))
     except Exception:
         logger.debug("cockpit: autopilot tiles failed", exc_info=True)

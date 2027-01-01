@@ -1154,6 +1154,8 @@ async def run_cliff_drain(
     checkpoint_ok = True
     exhausted = False
     at_risk_exhausted = True
+    live_venue_halted = False
+    halted_pass: Optional[str] = None
 
     from app.services.kalshi_api import KalshiAPIService
 
@@ -1214,6 +1216,8 @@ async def run_cliff_drain(
                         )
                         run["fetch_errors"] += 1
                         errors.append(f"{row.ticker}: {batch_err}")
+                        live_venue_halted = True
+                        halted_pass = "at_risk_batch"
                         break
 
                     created = await _drain_one(
@@ -1246,6 +1250,8 @@ async def run_cliff_drain(
                         cursor_frozen = True
                         consecutive_fetch_errors += 1
                         if consecutive_fetch_errors >= CONSECUTIVE_FETCH_ERROR_STOP:
+                            live_venue_halted = True
+                            halted_pass = "at_risk_consecutive"
                             break
                     else:
                         consecutive_fetch_errors = 0
@@ -1274,19 +1280,29 @@ async def run_cliff_drain(
                     )
 
             # --- pass 2: the main one-way drain -----------------------------
-            rows = (
-                await session.execute(
-                    text(_COHORT_SQL),
-                    {
-                        "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                        "limit": limit,
-                        **_cursor_params(state),
-                    },
+            # Circuit-break pass 2 when pass 1 just halted on a batch error or
+            # consecutive fetch errors (e.g. 429 / outage), so one rate-limited
+            # run does not immediately hammer the same Kalshi endpoints again.
+            if live_venue_halted:
+                rows = []
+                logger.warning(
+                    "cliff drain: skipping pass 2 after pass 1 halted on venue errors (%s)",
+                    halted_pass,
                 )
-            ).fetchall()
+            else:
+                rows = (
+                    await session.execute(
+                        text(_COHORT_SQL),
+                        {
+                            "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                            "limit": limit,
+                            **_cursor_params(state),
+                        },
+                    )
+                ).fetchall()
 
-            if not rows:
-                exhausted = True
+                if not rows:
+                    exhausted = True
 
             main_fetcher = _LiveBatchFetcher(
                 rows, service, historical_cutoff, deadline
@@ -1317,6 +1333,8 @@ async def run_cliff_drain(
                     run["live_tier_outcomes"] = run.get("live_tier_outcomes", 0) + 1
                     run["fetch_errors"] += 1
                     errors.append(f"{row.ticker}: {batch_err}")
+                    live_venue_halted = True
+                    halted_pass = "main_batch"
                     break
 
                 created = await _drain_one(
@@ -1345,6 +1363,8 @@ async def run_cliff_drain(
                     cursor_frozen = True
                     consecutive_fetch_errors += 1
                     if consecutive_fetch_errors >= CONSECUTIVE_FETCH_ERROR_STOP:
+                        live_venue_halted = True
+                        halted_pass = "main_consecutive"
                         break
                 else:
                     consecutive_fetch_errors = 0
@@ -1374,24 +1394,31 @@ async def run_cliff_drain(
             # --- pass 3: before the 86-day line, from the archive (#683) -----
             # In its own try: the two passes above are finished and saved, so a
             # slow or failed older page is reported, never this run's verdict.
-            try:
-                older = await _run_older_pass(
-                    session=session,
-                    service=service,
-                    state=state,
-                    base=base,
-                    run=run,
-                    historical_cutoff=historical_cutoff,
-                    deadline=deadline,
-                )
-            except Exception as exc:
-                logger.warning("cliff drain: older pass failed: %s", exc)
-                await session.rollback()
+            if live_venue_halted:
                 older = {
-                    "outcomes_seen": run["older_outcomes_seen"],
-                    "stopped": "error",
-                    "errors": [str(exc)[:200]],
+                    "outcomes_seen": 0,
+                    "stopped": "venue_halted",
+                    "halted_pass": halted_pass,
                 }
+            else:
+                try:
+                    older = await _run_older_pass(
+                        session=session,
+                        service=service,
+                        state=state,
+                        base=base,
+                        run=run,
+                        historical_cutoff=historical_cutoff,
+                        deadline=deadline,
+                    )
+                except Exception as exc:
+                    logger.warning("cliff drain: older pass failed: %s", exc)
+                    await session.rollback()
+                    older = {
+                        "outcomes_seen": run["older_outcomes_seen"],
+                        "stopped": "error",
+                        "errors": [str(exc)[:200]],
+                    }
             logger.info(
                 "cliff drain: older pass read %d outcome(s) that settled before "
                 "the %d-day line, %d gained history (%d snapshots), %d had none "
@@ -1458,6 +1485,11 @@ async def run_cliff_drain(
     conv = convergence(state.get("history") or [])
 
     notes: list[str] = []
+    if live_venue_halted:
+        notes.append(
+            f"VENUE HALTED ({halted_pass}): skipped remaining passes after batch or "
+            f"{CONSECUTIVE_FETCH_ERROR_STOP} consecutive fetch errors; watermark held."
+        )
     if cap_bound:
         notes.append(
             f"SATURATED: examined exactly limit={limit} for "
@@ -1499,6 +1531,7 @@ async def run_cliff_drain(
         "terminal": _terminal(
             run, exhausted, checkpoint_ok, errors,
             at_risk_expiring=expiring, at_risk_cap_bound=at_risk_cap_bound,
+            venue_halted=live_venue_halted,
         ),
         "run": run,
         "cumulative": {
@@ -1627,6 +1660,7 @@ def _terminal(
     errors: list[str],
     at_risk_expiring: Optional[int] = None,
     at_risk_cap_bound: bool = False,
+    venue_halted: bool = False,
 ) -> str:
     """What actually happened — never "it returned" (gotcha #53).
 
@@ -1647,6 +1681,8 @@ def _terminal(
         return "failed"
     if any(e.startswith("run_error") for e in errors):
         return "failed"
+    if venue_halted:
+        return "partial"
     if isinstance(at_risk_expiring, int) and at_risk_expiring > 0 and at_risk_cap_bound:
         return "partial"
     if exhausted and run["outcomes_seen"] == 0:

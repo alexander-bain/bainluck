@@ -108,7 +108,9 @@ class TestCeleryHealthTile:
         tile = self._run(tasks, hb_age=42)
         assert tile["status"] == "green"
         assert tile["value"] == "Healthy"
-        assert tile["detail"] == "All 2 background jobs are running normally."
+        assert tile["detail"] == (
+            "All 2 background jobs that ran in the last day are healthy."
+        )
         assert tile["plain"] is None and tile["next_step"] is None
         assert tile["href"] == "/admin"
         assert tile["key"] == "celery_health"
@@ -141,17 +143,126 @@ class TestCeleryHealthTile:
         tile = self._run(tasks, hb_age=30)
         assert tile["value"] == "4 failing"
         assert tile["plain"].startswith("Reading Kalshi prices has failed 9 times in a row.")
-        assert tile["plain"].endswith("1 more has too.")
+        assert tile["plain"].endswith("1 more needs a look.")
         assert "sportsbook prices" not in tile["plain"]
 
-    def test_unreadable_job_records_are_unknown_not_healthy(self):
-        # `get_all_task_metrics` answers a Redis error with this one row. It has no
-        # `health`, so the tile used to read "Healthy, 1 tasks tracked" in an outage.
-        unreadable = [{"status": "error", "error": "connection refused"}]
-        for hb_age in (None, 30):
-            tile = self._run(unreadable, hb_age=hb_age)
-            assert tile["status"] == "unknown"
-            assert "could not be read" in tile["detail"]
+    @pytest.mark.parametrize("hb_age", [None, 30])
+    @pytest.mark.parametrize(
+        "rows, detail",
+        [
+            # The list of jobs could not be read: one row, and no name.
+            ([{"status": "error", "error": "refused"}], "The job records could not be read."),
+            # One job's own record could not be read.
+            (
+                [{"task": "poll_kalshi", "status": "error", "error": "refused"}],
+                "The record for one job could not be read (Reading Kalshi prices).",
+            ),
+            # Three of five. The two that could be read are the only healthy ones.
+            (
+                [{"task": t, "status": "error", "error": "refused"} for t in "abc"]
+                + [{"task": t, "health": "healthy"} for t in "de"],
+                (
+                    "The records for 3 jobs could not be read. "
+                    "The other 2 that ran in the last day are healthy."
+                ),
+            ),
+            (
+                [{"task": t, "status": "error", "error": "refused"} for t in "ab"]
+                + [{"task": "c", "health": "healthy"}, {"task": "d", "health": "no_data"}],
+                "The records for 2 jobs could not be read.",
+            ),
+        ],
+    )
+    def test_a_record_nobody_could_read_is_never_counted_as_healthy(
+        self, rows, detail, hb_age
+    ):
+        tile = self._run(rows, hb_age=hb_age)
+        assert (tile["status"], tile["value"]) == ("unknown", "—")
+        assert tile["detail"] == detail
+        assert "refused" not in json.dumps(tile)
+
+    @pytest.mark.parametrize(
+        "health, status", [("critical", "red"), ("degraded", "amber")]
+    )
+    def test_a_known_failure_is_still_shown_beside_an_unread_record(self, health, status):
+        rows = [
+            {"task": "poll_kalshi", "health": health, "consecutive_failures": "4"},
+            {"task": "poll_odds", "status": "error", "error": "refused"},
+        ]
+        tile = self._run(rows, hb_age=30)
+        assert tile["status"] == status
+        assert tile["plain"].startswith("Reading Kalshi prices has failed 4 times in a row.")
+        assert tile["plain"].endswith("could not be read (Reading sportsbook prices).")
+
+    @pytest.mark.parametrize(
+        "record, said",
+        [
+            # Cut off every time, and no failure was ever counted.
+            (
+                {"consecutive_failures": "0", "failures_24h": 0, "incompletes_24h": 4},
+                "stopped before it was done 4 times in the last day.",
+            ),
+            (
+                {"consecutive_failures": None, "incompletes_24h": 1},
+                "stopped before it was done last time.",
+            ),
+            ({"last_verdict": "partial"}, "stopped before it was done last time."),
+            (
+                {"last_verdict": "unknown"},
+                "ran last time without showing that its work was done.",
+            ),
+        ],
+    )
+    def test_a_partial_run_is_not_called_a_failure(self, record, said):
+        tile = self._run(
+            [{"task": "poll_kalshi", "health": "degraded", **record}], hb_age=30
+        )
+        assert tile["status"] == "amber"
+        assert tile["plain"] == f"Reading Kalshi prices {said}"
+        assert "fail" not in tile["plain"]
+
+    @pytest.mark.parametrize("health", ["no_data", "retired"])
+    def test_jobs_that_did_not_run_are_not_called_healthy(self, health):
+        tile = self._run([{"task": "poll_kalshi", "health": health}], hb_age=30)
+        assert (tile["status"], tile["value"]) == ("unknown", "—")
+        assert "healthy" not in tile["detail"].lower()
+
+    def test_healthy_jobs_are_not_enough_when_the_check_in_cannot_be_read(self):
+        tile = self._run([{"task": "poll_kalshi", "health": "healthy"}], hb_age=None)
+        assert (tile["status"], tile["value"]) == ("unknown", "—")
+        assert "last check-in could not be read" in tile["detail"]
+
+    @pytest.mark.parametrize(
+        "saved, status, value",
+        [
+            (30, "green", "Healthy"),
+            (170, "green", "Healthy"),
+            (190, "red", "Stopped"),
+            # The saved check-in is thrown away after five minutes, so an outage looks like
+            # this from its sixth minute on. It used to read "Healthy".
+            ("nothing saved", "red", "Stopped"),
+            ("unreadable", "unknown", "—"),
+            ("damaged", "unknown", "—"),
+        ],
+    )
+    def test_the_workers_last_check_in_is_read_for_what_it_says(self, saved, status, value):
+        client = MagicMock()
+        if saved == "unreadable":
+            client.get.side_effect = ConnectionError("refused")
+        elif saved == "nothing saved":
+            client.get.return_value = None
+        elif saved == "damaged":
+            client.get.return_value = b"soon"
+        else:
+            client.get.return_value = _iso_hours_ago(saved / 3600).encode()
+        rows = [{"task": "poll_kalshi", "health": "healthy"}]
+        with patch(
+            "app.tasks.redis_state.get_redis_client", return_value=client
+        ), patch("app.tasks.redis_state.get_all_task_metrics", return_value=rows):
+            tile = _celery_health_tile()
+        assert (tile["status"], tile["value"]) == (status, value)
+        if saved == "nothing saved":
+            assert "have not answered for over 5 minutes" in tile["plain"]
 
     def test_degraded_is_amber(self):
         tasks = [
@@ -260,11 +371,16 @@ class TestAutopilotTile:
         # Fired 1h ago with the full 6h cadence's worth of fires → green.
         tile = _autopilot_tile(
             _CAL_BEAT,
-            {"last_success_at": _iso_hours_ago(1), "successes_24h": 4, "last_result_summary": {"rescued": 12}},
+            {
+                "last_success_at": _iso_hours_ago(1),
+                "successes_24h": 4,
+                "successes_window_s": 19 * 3600,
+                "last_result_summary": {"rescued": 12},
+            },
         )
         assert tile["key"] == "autopilot:calibration_prices"
         assert tile["status"] == "green"
-        assert "4 of 4 runs in the last day" in tile["detail"]
+        assert "4 of 4 runs in the last 19h00m" in tile["detail"]
         assert "12 prices filled in" in tile["detail"]
         assert tile["plain"] is None
 
@@ -273,7 +389,12 @@ class TestAutopilotTile:
         # the beat is being triggered manually, not firing on schedule.
         tile = _autopilot_tile(
             _CAL_BEAT,
-            {"last_success_at": _iso_hours_ago(1), "successes_24h": 1, "last_result_summary": {"rescued": 3}},
+            {
+                "last_success_at": _iso_hours_ago(1),
+                "successes_24h": 1,
+                "successes_window_s": 23.5 * 3600,
+                "last_result_summary": {"rescued": 3},
+            },
         )
         assert tile["status"] == "amber"
         assert "1 of 4 runs in the last day" in tile["detail"]
@@ -291,16 +412,51 @@ class TestAutopilotTile:
         tile = _autopilot_tile(_CAL_BEAT, {"status": "no_data"})
         assert tile["status"] == "red"
         assert tile["value"] == "never ran"
-        assert tile["plain"].endswith("has never run.")
+        assert tile["plain"].endswith(" has not run in the last two days.")
 
     @pytest.mark.parametrize(
         "record, value, said",
         [
-            ({"consecutive_failures": "4", "last_failure_at": 1}, "Failing", "has failed 4 times in a row."),
-            ({"consecutive_failures": 1}, "Failing", "has failed once."),
-            ({"last_failure_at": 1}, "Failing", "keeps failing."),
-            ({"last_started_at": 1}, "Not finished", "has started, but it has not finished yet."),
-            ({"last_incomplete_at": 1}, "Not finished", "has started, but it has not finished yet."),
+            (
+                {"consecutive_failures": "4", "last_failure_at": 1},
+                "failing ×4",
+                "has failed 4 times in a row, and has no good run on record.",
+            ),
+            (
+                {"consecutive_failures": 1},
+                "failing ×1",
+                "has failed once, and has no good run on record.",
+            ),
+            (
+                {"last_failure_at": 1},
+                "failing (1.0h ago)",
+                "has failed, and has no good run on record.",
+            ),
+            (
+                {"failures_24h": 2},
+                "failing",
+                "has failed, and has no good run on record.",
+            ),
+            (
+                {"last_incomplete_at": 1},
+                "incomplete (1.0h ago)",
+                "stopped before it was done last time, and has no good run on record.",
+            ),
+            (
+                {"incompletes_24h": 3},
+                "incomplete",
+                "stopped before it was done last time, and has no good run on record.",
+            ),
+            (
+                {"last_started_at": 1},
+                "started (1.0h ago)",
+                "has started, but it has not finished yet.",
+            ),
+            (
+                {"starts_24h": 1},
+                "started",
+                "has started, but it has not finished yet.",
+            ),
         ],
     )
     @pytest.mark.parametrize("due_tomorrow", [False, True])
@@ -314,6 +470,100 @@ class TestAutopilotTile:
         tile = _autopilot_tile(beat, stamps)
         assert (tile["status"], tile["value"]) == ("red", value)
         assert tile["plain"].endswith(said)
+
+    @pytest.mark.parametrize("beat", _AUTOPILOT_BEATS, ids=lambda beat: beat["label"])
+    def test_a_record_nobody_could_read_is_unknown_not_never_ran(self, beat):
+        tile = _autopilot_tile(
+            beat, {"task": beat["label"], "status": "error", "error": "timed out"}
+        )
+        assert (tile["status"], tile["value"]) == ("unknown", "—")
+        assert "could not be read" in tile["detail"]
+        assert "timed out" not in json.dumps(tile)
+
+    @pytest.mark.parametrize("beat", _AUTOPILOT_BEATS, ids=lambda beat: beat["label"])
+    def test_a_job_that_never_misses_is_green_at_every_minute(self, beat):
+        """Ten days of perfect runs, looked at every ten minutes.
+
+        The run counter opens at a run, lives for 24 hours, and the next run starts it again
+        at 1 (``redis_state``: INCR, then EXPIRE only when new). Judged against a whole day,
+        a job that had just had its counter started again read as missing three runs in four.
+        """
+        every = 24 / beat["expected_24h"]
+        seen = set()
+        for tenth in range(6 * 24 * 10):
+            now = tenth / 6
+            opened = count = None
+            for run in range(int(now // every) + 1):
+                at = run * every
+                if opened is None or at - opened >= 24:
+                    opened, count = at, 0
+                count += 1
+            if now - opened >= 24:  # expired, and the next run has not come yet
+                opened, count = None, 0
+            last = (now // every) * every
+            tile = _autopilot_tile(
+                beat,
+                {
+                    "last_success_at": _iso_hours_ago(now - last),
+                    "successes_24h": count,
+                    "successes_window_s": None if opened is None else (now - opened) * 3600,
+                },
+            )
+            assert tile["status"] == "green", (now, count, tile["detail"])
+            assert tile["plain"] is None
+            seen.add(count)
+        assert 1 in seen and max(seen) == beat["expected_24h"]
+
+    @pytest.mark.parametrize(
+        "hours, count, last_run, status, said",
+        [
+            # The counter is half an hour old, and one run is all that was due.
+            (0.5, 1, 0.5, "green", "1 of 1 run in the last 30m"),
+            # Run two is due at 6 hours and may be half an hour late.
+            (6.4, 1, 6.4, "green", "1 of 1 run in the last 6h24m"),
+            (7.0, 2, 1.0, "green", "2 of 2 runs in the last 7h00m"),
+            # One was missed, and the next one came.
+            (13.0, 2, 1.0, "amber", "2 of 3 runs in the last 13h00m"),
+            (19.0, 3, 1.0, "amber", "3 of 4 runs in the last 19h00m"),
+            # More than were due, as when somebody starts one by hand.
+            (7.0, 5, 1.0, "green", "5 runs in the last 7h00m"),
+            # Nobody can say how old the counter is, so nobody can say a run was missed.
+            (None, 1, 1.0, "green", "1 run in the last day"),
+            (None, None, 1.0, "green", "no runs counted in the last day"),
+        ],
+    )
+    def test_runs_are_judged_against_the_time_they_were_counted_over(
+        self, hours, count, last_run, status, said
+    ):
+        tile = _autopilot_tile(
+            _CAL_BEAT,
+            {
+                "last_success_at": _iso_hours_ago(last_run),
+                "successes_24h": count,
+                "successes_window_s": None if hours is None else hours * 3600,
+            },
+        )
+        assert tile["status"] == status
+        assert said in tile["detail"].split(" · ")
+        if status == "amber":
+            assert "some runs are being missed" in tile["plain"]
+        else:
+            assert tile["plain"] is None
+
+    def test_partial_runs_beside_good_ones_are_counted_and_not_called_failures(self):
+        tile = _autopilot_tile(
+            _CAL_BEAT,
+            {
+                "last_success_at": _iso_hours_ago(1),
+                "successes_24h": 2,
+                "successes_window_s": 7 * 3600,
+                "incompletes_24h": 2,
+                "last_incomplete_at": _iso_hours_ago(3),
+            },
+        )
+        assert tile["status"] == "green"
+        assert "2 stopped early in the last day" in tile["detail"]
+        assert "failed" not in tile["detail"]
 
     def test_approaching_stale_is_amber(self):
         # 7h since the last run: past its own 6.5h, not yet past 8h → amber warning.
