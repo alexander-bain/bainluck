@@ -195,10 +195,6 @@ from app.utils.futures_unsupported_price import (
 )
 from app.utils.series_card_labels import market_threshold_label, reader_outcome_name
 from app.utils.hook_staleness import hook_names_unpriced_outcome, is_hook_stale
-from app.utils.container_machinery import (
-    _is_count_range_or_date_answer,
-    is_non_entity_outcome_label,
-)
 from app.utils.leader_order import leader_first_outcomes
 from app.utils.market_display_name import (
     clean_market_display_name,
@@ -211,6 +207,10 @@ from app.utils.market_team_sport import (
     market_names_womens_play,
 )
 from app.utils.name_normalization import normalize_team_name_for_matching
+from app.utils.outcome_answer_shapes import (
+    is_count_range_or_date_answer,
+    is_non_entity_outcome_label,
+)
 from app.utils.outcome_display import is_field_outcome, is_placeholder_outcome_name
 from app.utils.plain_total_title import (
     plain_total_lead_id,
@@ -6880,7 +6880,7 @@ def _names_a_contender(name: str) -> bool:
         is_field_outcome(name)
         or is_placeholder_outcome_name(name)
         or is_non_entity_outcome_label(name)
-        or _is_count_range_or_date_answer(name)
+        or is_count_range_or_date_answer(name)
         or _ANSWER_IS_NOT_A_CONTENDER.search(name)
     )
 
@@ -6904,7 +6904,7 @@ def _is_the_same_contender(one: _Contender, other: _Contender) -> bool:
     here_words, there_words = (
         {word for word in re.split(r"[^a-z0-9]+", key) if len(word) > 1} for key in (here, there)
     )
-    return here_words <= there_words or there_words <= here_words
+    return here_words.issubset(there_words) or there_words.issubset(here_words)
 
 
 def _leading_contenders(

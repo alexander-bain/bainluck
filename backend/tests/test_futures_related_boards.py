@@ -10,11 +10,13 @@ real (in-memory) database, because most ways to get this wrong are in which boar
 and numbers the queries hand over. Every name and price is made up.
 """
 
+import ast
 import asyncio
 import json
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -325,6 +327,26 @@ def test_an_answer_that_says_what_happens_is_not_a_contender(answer):
     board = _board(1, "How far do the Gulls get?", {answer: 0.6, "Harbor City Gulls": 0.2})
     other = _board(2, "How far do the Foxes get?", {answer: 0.6, "Nobody United": 0.2})
     assert _ranked(other, board=board) == []
+
+
+def _modules_imported(path):
+    """Every module a file imports, at its top or inside a function."""
+    found = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            found |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            source = f"app.{node.module}" if node.level else node.module
+            found |= {source} | {f"{source}.{alias.name}" for alias in node.names}
+    return found
+
+
+def test_the_rules_for_such_answers_come_from_a_module_that_imports_none_of_ours():
+    """The container builder reads them too, and it calls this page's route: a loop."""
+    app = Path(route.__file__).resolve().parents[1]
+    assert "app.utils.container_machinery" not in _modules_imported(app / "routes" / "futures.py")
+    rules = _modules_imported(app / "utils" / "outcome_answer_shapes.py")
+    assert [name for name in rules if name.startswith("app")] == []
 
 
 def test_a_contender_who_has_settled_the_other_board_is_no_reason_to_visit_it():
