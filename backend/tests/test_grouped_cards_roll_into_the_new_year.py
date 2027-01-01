@@ -5,6 +5,7 @@ Every name and number here is invented.
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import re
@@ -27,6 +28,7 @@ from app.utils.discover_fun_tags import (
 from app.utils.grouped_card_deadlines import (
     CARD_EXPIRY_WARNING_DAYS,
     card_expiry_warning,
+    deadline_phrase,
     keep_furthest_deadline_per_group,
 )
 from app.utils.roundup_containers import RoundupRefusal
@@ -202,10 +204,189 @@ async def test_engagements_return_when_three_couples_are_listed() -> None:
     couples.append(_yes(43, "Pia Holt & Sam Reed: Engaged by June 30, 2025?", 0.1))
     result = await _build("machinery-who-gets-engaged", couples)
     assert _titles(result) == [
-        "Nadia Quill & Omar Vess",
-        "Ivo Lark & Tess Moor",
-        "Pia Holt & Sam Reed",
+        "Nadia Quill & Omar Vess before 2026",
+        "Ivo Lark & Tess Moor before 2028",
+        "Pia Holt & Sam Reed by June 30, 2025",
     ]
+
+
+def _moved(text: str, years: int) -> str:
+    """The same words with every year moved on, so "June 30, 2025" can stand for 2027's."""
+    return re.sub(r"\b20\d\d\b", lambda m: str(int(m.group()) + years), text)
+
+
+def _two_deadlines_for_one_couple(
+    groups: tuple[str | None, str | None], years: int
+) -> list[dict]:
+    rows = [
+        _yes(
+            71,
+            "Nadia Quill and Omar Vess engaged by June 30, 2025?",
+            0.1,
+            ends=NOW + timedelta(days=180),
+        ),
+        _yes(72, "Nadia Quill and Omar Vess engaged by December 30, 2025?", 0.8),
+        _yes(73, "Ivo Lark and Tess Moor engaged in 2025?", 0.5),
+        _yes(74, "Pia Holt and Sam Reed: Engaged before 2026?", 0.3),
+    ]
+    rows[0]["group_id"], rows[1]["group_id"] = groups
+    for row in rows:
+        row["name"] = _moved(row["name"], years)
+        row["resolution_date"] = _moved(row["resolution_date"], years)
+    return rows
+
+
+def _rows(result) -> list[tuple[str, int]]:
+    return [
+        (item["title"], item["outcomes"][0]["rendered_percent"])
+        for item in result.sections[0]["visual_block"]["items"]
+    ]
+
+
+def _discover_card_rows(result) -> list[tuple[str, int]]:
+    return [(row["label"], row["rendered_percent"]) for row in result.rows]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("years", [0, 2])  # this file's year, and 2027
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize(
+    "slug", ["machinery-who-gets-engaged", "machinery-engagements-and-weddings"]
+)
+@pytest.mark.parametrize(
+    "groups", [("polymarket:71", "polymarket:72"), (None, None), ("g", "g")]
+)
+async def test_two_deadlines_for_one_couple_stay_two_dated_rows(
+    groups, slug, flip, years
+) -> None:
+    """Merging them printed June's chance or December's, by which row arrived first."""
+    markets = _two_deadlines_for_one_couple(groups, years)
+    result = await _build(
+        slug, markets[::-1] if flip else markets, now=NOW.replace(year=NOW.year + years)
+    )
+    rows = [
+        ("Nadia Quill & Omar Vess by December 30, 2025", 80),
+        ("Ivo Lark & Tess Moor before 2026", 50),
+        ("Pia Holt & Sam Reed before 2026", 30),
+    ]
+    members = {72, 73, 74}
+    if groups != ("g", "g"):
+        rows.append(("Nadia Quill & Omar Vess by June 30, 2025", 10))
+        members.add(71)
+    rows = [(_moved(label, years), percent) for label, percent in rows]
+    assert _rows(result) == rows
+    assert _discover_card_rows(result) == rows[:3]
+    # Only a market with its own row counts as shown, so Discover hides no other deadline.
+    assert {int(m["id"]) for m in result.members} == members
+    assert result.covered_market_ids == ()
+    # "See all 4 couples" would count one couple twice.
+    noun = "couples" if groups == ("g", "g") else "markets"
+    card = result.machinery_card
+    assert (card["item_count"], card["item_noun"]) == (len(rows), noun)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "second", "rows"),
+    [
+        (
+            _yes(75, "Omar Vess and Nadia Quill: Engaged by June 30, 2025?", 0.1),
+            _yes(76, "Nadia Quill and Omar Vess engaged by December 30, 2025?", 0.8),
+            {
+                ("Omar Vess & Nadia Quill by June 30, 2025", 10),
+                ("Nadia Quill & Omar Vess by December 30, 2025", 80),
+            },
+        ),
+        (
+            _yes(77, "Nadia Quill and Omar Vess engaged before 2026?", 0.2),
+            _yes(78, "Nadia Quill and Omar Vess engaged before 2027?", 0.6),
+            {
+                ("Nadia Quill & Omar Vess before 2026", 20),
+                ("Nadia Quill & Omar Vess before 2027", 60),
+            },
+        ),
+        (
+            _yes(79, "Will Nadia Quill and Omar Vess get engaged?", 0.7, ends=None),
+            _yes(80, "Nadia Quill and Omar Vess engaged in 2025?", 0.4),
+            {
+                ("Nadia Quill & Omar Vess", 70),
+                ("Nadia Quill & Omar Vess before 2026", 40),
+            },
+        ),
+    ],
+    ids=["names swapped", "two years", "one names no date"],
+)
+async def test_a_couple_keeps_both_rows_in_every_order(first, second, rows) -> None:
+    others = [
+        _yes(73, "Ivo Lark and Tess Moor engaged in 2025?", 0.5),
+        _yes(74, "Pia Holt and Sam Reed: Engaged before 2026?", 0.3),
+    ]
+    rows = rows | {
+        ("Ivo Lark & Tess Moor before 2026", 50),
+        ("Pia Holt & Sam Reed before 2026", 30),
+    }
+    for order in itertools.permutations([first, second, *others]):
+        result = await _build("machinery-who-gets-engaged", list(order))
+        assert set(_rows(result)) == rows
+        assert result.covered_market_ids == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flip", [False, True])
+async def test_one_deadline_written_two_ways_is_still_one_row(flip) -> None:
+    markets = [
+        _yes(81, "Nadia Quill and Omar Vess engaged by December 31, 2025?", 0.6),
+        _yes(82, "Omar Vess and Nadia Quill: Engaged before 2026?", 0.6),
+        _yes(83, "Ivo Lark and Tess Moor engaged this year?", 0.5),
+        _yes(84, "Will Pia Holt and Sam Reed get engaged?", 0.3),
+    ]
+    result = await _build(
+        "machinery-who-gets-engaged", markets[::-1] if flip else markets
+    )
+    couple = "Omar Vess & Nadia Quill" if flip else "Nadia Quill & Omar Vess"
+    assert _titles(result) == [couple, "Ivo Lark & Tess Moor", "Pia Holt & Sam Reed"]
+
+
+@pytest.mark.parametrize(
+    ("name", "phrase"),
+    [
+        ("A and B engaged in 2025?", "before 2026"),
+        ("A and B: Engaged this year?", "before 2026"),
+        ("A and B engaged by end of 2025?", "before 2026"),
+        ("A and B engaged by the end of 2025?", "before 2026"),
+        ("A and B engaged by December 31, 2025?", "before 2026"),
+        ("A and B engaged before January 1, 2026?", "before 2026"),
+        ("A and B engaged before 2026?", "before 2026"),
+        ("A and B engaged before 2028?", "before 2028"),
+        # Next year alone is a shorter period than "any day before it ends".
+        ("A and B engaged in 2026?", "in 2026"),
+        ("A and B engaged by Jun 30, 2025?", "by June 30, 2025"),
+        ("A and B engaged by Sept. 9 2025?", "by September 9, 2025"),
+        ("A and B engaged before July 1, 2025?", "by June 30, 2025"),
+        # A day that doesn't exist is not guessed at.
+        ("A and B engaged by June 31, 2025?", ""),
+    ],
+)
+def test_a_deadline_reads_one_way_however_it_was_written(name, phrase) -> None:
+    assert deadline_phrase(name, resolves_at=YEAR_END, now=NOW) == phrase
+
+
+@pytest.mark.parametrize(
+    ("resolves_at", "phrase"),
+    [
+        (None, ""),
+        (datetime(2025, 7, 1, 3, 59, tzinfo=timezone.utc), "by June 30, 2025"),
+        (datetime(2025, 12, 31, 23, 0, tzinfo=timezone.utc), "before 2026"),
+        # The evening of 31 December in New York is already 1 January in UTC.
+        (datetime(2026, 1, 1, 4, 59, tzinfo=timezone.utc), "before 2026"),
+        (datetime(2026, 1, 1, 15, 0, tzinfo=timezone.utc), "before 2026"),
+    ],
+)
+def test_a_name_without_a_date_uses_the_day_the_market_ends(
+    resolves_at, phrase
+) -> None:
+    name = "Will A and B get engaged?"
+    assert deadline_phrase(name, resolves_at=resolves_at, now=NOW) == phrase
 
 
 @pytest.mark.asyncio

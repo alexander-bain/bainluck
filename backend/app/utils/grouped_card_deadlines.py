@@ -1,20 +1,115 @@
-"""Deadline rules for a grouped card: one row per story, and a week's warning before it empties.
+"""Deadline rules for a grouped card: which rows repeat, what day each row is for, and a
+week's warning before the card empties.
 
 A venue lists one story under several deadlines ("... by March 31, 2027?", "... before 2028?").
-A card about people should show each story once, at its furthest deadline. And a card whose
-markets all end together disappears in one night, so the builder says so a week ahead.
+A card about people should show each story once, at its furthest deadline. Two markets on one
+couple that settle on different days are two different chances, so they stay two rows and each
+row says its day. And a card whose markets all end together disappears in one night, so the
+builder says so a week ahead.
 
 Everything here is a pure function of rows the builder already holds.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 CARD_EXPIRY_WARNING_DAYS = 7
+
+_MONTHS = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+#: A month by its full name or its usual short form, for use inside a larger pattern.
+MONTH_PATTERN = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+    r"sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_NAMED_DAY = re.compile(
+    rf"\b(by|before)\s+({MONTH_PATTERN})\.?\s+(\d{{1,2}}),?\s+(\d{{4}})\b",
+    re.IGNORECASE,
+)
+_NAMED_YEAR = re.compile(r"\b(in|before|by\s+(?:the\s+)?end\s+of)\s+(\d{4})\b", re.IGNORECASE)
+#: Venues stamp a market's end in UTC, which can already be the next day at home.
+_DEADLINE_ZONE = ZoneInfo("America/New_York")
+
+
+def _last_day_phrase(last_day: date) -> str:
+    """Say the last day that counts. The last day of a year reads as "before" the next one."""
+    if (last_day.month, last_day.day) == (12, 31):
+        return f"before {last_day.year + 1}"
+    return f"by {_MONTHS[last_day.month - 1]} {last_day.day}, {last_day.year}"
+
+
+def deadline_phrase(
+    name: str, *, resolves_at: Optional[datetime], now: datetime
+) -> str:
+    """The period a market's name covers, said one way however the venue wrote it.
+
+    "in 2025", "this year", "by end of 2025", "by December 31, 2025" and "before 2026" are one
+    period, so all five read "before 2026". A name with no date uses the day the market ends.
+    Returns "" when neither says.
+    """
+    named = _NAMED_DAY.search(name)
+    if named:
+        word, month, day, year = named.groups()
+        number = next(
+            i
+            for i, full in enumerate(_MONTHS, 1)
+            if full.lower().startswith(month.lower()[:3])
+        )
+        try:
+            last_day = date(int(year), number, int(day))
+        except ValueError:
+            return ""
+        if word.lower() == "before":
+            last_day -= timedelta(days=1)
+        return _last_day_phrase(last_day)
+    if re.search(r"\bthis\s+year\b", name, re.IGNORECASE):
+        return f"before {now.year + 1}"
+    named = _NAMED_YEAR.search(name)
+    if named:
+        word, year = named.group(1).lower(), int(named.group(2))
+        if word == "before":
+            return f"before {year}"
+        # "in 2027" leaves 2026 out, so it is not "before 2028" until 2027 begins.
+        return (
+            f"in {year}" if word == "in" and year > now.year else f"before {year + 1}"
+        )
+    if resolves_at is None:
+        return ""
+    last_day = resolves_at.astimezone(_DEADLINE_ZONE).date()
+    if (last_day.month, last_day.day) == (1, 1):
+        last_day -= timedelta(days=1)
+    return _last_day_phrase(last_day)
+
+
+def rows_need_their_deadline(rows: Sequence[tuple[str, str]], *, now: datetime) -> bool:
+    """Whether a card must print each row's deadline. ``rows`` holds (who, deadline) pairs.
+
+    A card whose rows all run to the end of this year needs no dates. Any other card does, or a
+    reader would compare a chance by June with a chance by December.
+    """
+    deadlines = {deadline for _who, deadline in rows if deadline}
+    one_row_each = len({who for who, _deadline in rows}) == len(rows)
+    return bool(deadlines) and not (
+        deadlines == {f"before {now.year + 1}"} and one_row_each
+    )
 
 
 @dataclass(frozen=True)
