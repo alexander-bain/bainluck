@@ -118,7 +118,7 @@ import {
 } from "@/lib/futuresDetailDisplay";
 import type { FuturesSortField, FuturesSortDirection } from "@/lib/futuresDetailDisplay";
 import { historyFillPending } from "@/lib/futuresHistoryFill";
-import { gamesOnThisBoard, pickBiggestMoves } from "@/lib/futuresPageRanking";
+import { gamesOnThisBoard, isOneContest, pickBiggestMoves } from "@/lib/futuresPageRanking";
 import { useFuturesHistoryFillRetry } from "@/hooks/useFuturesHistoryFillRetry";
 import { PinButton } from "@/components/PinButton";
 import PageShareControl from "@/components/PageShareControl";
@@ -734,17 +734,15 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   );
 
   // The week's games, the ones that decide most on this board first, each side
-  // with the number its row prints. A duel's two numbers belong to its one
-  // contest (#2553), so its games are not worth more or less: they stay as served.
-  const gamesThisWeek =
-    marketShape === SHAPE_DUEL
-      ? { events: relatedEvents, ranked: false }
-      : gamesOnThisBoard(
-          relatedEvents,
-          normalizedOutcomes.map(({ id, probability }) => ({
-            id, probability, rendered: renderedById.get(id)?.current,
-          })),
-        );
+  // with the number its row prints. Two named sides of one contest keep their
+  // games in time order.
+  const gamesThisWeek = gamesOnThisBoard(
+    relatedEvents,
+    normalizedOutcomes.map(({ id, probability }) => ({
+      id, probability, rendered: renderedById.get(id)?.current,
+    })),
+    { oneContest: market ? isOneContest(market) : false },
+  );
 
   // The leader is the outcome with highest probability (independent of sort),
   // unless the server named a lead leg (#8892).
@@ -889,15 +887,22 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   const foldedOutOutcomes = openFieldNoLivePrices
     ? pricedOutcomes.map(toFoldedOutcomeItem)
     : [];
-  // Who moved most, for the strip above the standings. Lines are matched to rows by
-  // outcome id, so another market's history, kept until this one's loads, names nobody.
+  // Who moved most, for the strip above the standings, up to the number each row
+  // prints. Lines are matched to rows by outcome id, so another market's history,
+  // kept until this one's loads, names nobody.
   const openedHistoryBody = openedHistory.current?.body;
   const biggestMoves = useMemo(
     () =>
       market
-        ? pickBiggestMoves({ market, outcomes: normalizedOutcomes, history: openedHistoryBody, now: Date.now() })
+        ? pickBiggestMoves({
+            market,
+            outcomes: normalizedOutcomes,
+            history: openedHistoryBody,
+            printedPercent: (id) => renderedById.get(id)?.current,
+            now: Date.now(),
+          })
         : null,
-    [market, normalizedOutcomes, openedHistoryBody],
+    [market, normalizedOutcomes, openedHistoryBody, renderedById],
   );
   const atlasSelectableOutcomes = market?.status === "resolved" ? sortedOutcomes : pricedOutcomes;
   const atlasSelectedOutcome = atlasSelectableOutcomes.find((outcome) => outcome.id === atlasSelectedOutcomeId) ?? null;
@@ -2290,11 +2295,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           </p>
         )}
 
-        <FuturesMoverSpotlight
-          moves={biggestMoves}
-          marketName={market.name}
-          renderedPercent={(id) => renderedById.get(id)?.current ?? null}
-        />
+        <FuturesMoverSpotlight moves={biggestMoves} marketName={market.name} />
 
         {/* Sort controls — #6989: three chips that reorder an empty list are a
             control panel with nothing behind it. Suppressed, not disabled: a

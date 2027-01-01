@@ -58,29 +58,24 @@ const hoursAgo = (hours: number) => new Date(NOW - hours * 3_600_000).toISOStrin
 
 /* ── What the strip says ───────────────────────────────────────────────── */
 
-const strip = (moves: BiggestMoves | null, rendered: Record<number, number> = {}) =>
-  renderToStaticMarkup(
-    <FuturesMoverSpotlight
-      moves={moves}
-      marketName="Harbor League: 2020 Champion"
-      renderedPercent={(id) => rendered[id] ?? null}
-    />,
-  );
+const strip = (moves: BiggestMoves | null) =>
+  renderToStaticMarkup(<FuturesMoverSpotlight moves={moves} marketName="Harbor League: 2020 Champion" />);
 const words = (html: string) =>
   html.replace(/<[^>]+>/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
 
-const mover = (name: string, probability: number, change: number, id = 6) => ({ id, name, probability, change });
+const mover = (name: string, probability: number, points: number, percent = Math.round(probability * 100)) =>
+  ({ id: 6, name, probability, percent, points });
 
 describe("what the strip says", () => {
   it("names who moved, which way, how far, and where that leaves them", () => {
-    const html = strip({ window: "day", movers: [mover("Birch Lake Magpies", 0.19, 0.14)] });
+    const html = strip({ window: "day", movers: [mover("Birch Lake Magpies", 0.19, 14)] });
     expect(words(html)).toBe("Biggest move in the last 24 hours Birch Lake Magpies up 14 pts to 19%");
   });
 
   it("names two, and says the week when it is the week", () => {
     const html = strip({
       window: "week",
-      movers: [mover("Birch Lake Magpies", 0.19, 0.14), mover("Ridge Foxes", 0.09, -0.061, 4)],
+      movers: [mover("Birch Lake Magpies", 0.19, 14), { ...mover("Ridge Foxes", 0.09, -6), id: 4 }],
     });
     expect(words(html)).toBe(
       "Biggest moves in the last 7 days Birch Lake Magpies up 14 pts to 19% Ridge Foxes down 6 pts to 9%",
@@ -89,20 +84,20 @@ describe("what the strip says", () => {
 
   it("prints the same percentage as the contender's row", () => {
     // 13.5 on its own would print 14%.
-    expect(words(strip({ window: "day", movers: [mover("Ridge Foxes", 0.135, 0.06)] }, { 6: 13 }))).toContain(
+    expect(words(strip({ window: "day", movers: [mover("Ridge Foxes", 0.135, 6, 13)] }))).toContain(
       "up 6 pts to 13%",
     );
   });
 
   it("never rounds an open probability to zero or to certainty", () => {
-    expect(words(strip({ window: "day", movers: [mover("Ridge Foxes", 0.004, -0.08)] }))).toContain("to <1%");
-    expect(words(strip({ window: "day", movers: [mover("Ridge Foxes", 0.996, 0.08)] }))).toContain("to >99%");
+    expect(words(strip({ window: "day", movers: [mover("Ridge Foxes", 0.004, -8)] }))).toContain("to <1%");
+    expect(words(strip({ window: "day", movers: [mover("Ridge Foxes", 0.996, 8)] }))).toContain("to >99%");
   });
 
   it("does not repeat the board's own name in front of a contender", () => {
     const html = strip({
       window: "day",
-      movers: [mover("Harbor League: 2020 Champion Ridge Foxes", 0.3, 0.08)],
+      movers: [mover("Harbor League: 2020 Champion Ridge Foxes", 0.3, 8)],
     });
     expect(words(html)).toBe("Biggest move in the last 24 hours Ridge Foxes up 8 pts to 30%");
   });
@@ -112,7 +107,7 @@ describe("what the strip says", () => {
   });
 
   it("uses no text smaller than 12 pixels and no raw color", () => {
-    const html = strip({ window: "day", movers: [mover("Ridge Foxes", 0.3, 0.08)] });
+    const html = strip({ window: "day", movers: [mover("Ridge Foxes", 0.3, 8)] });
     expect(html).not.toMatch(/text-\[(?:\d|1[01])(?:\.\d+)?px\]/);
     expect(html).not.toMatch(/#[0-9a-fA-F]{3,8}\b|text-(?:green|red|gray|slate|emerald)-\d/);
   });
@@ -240,8 +235,56 @@ describe("where the page puts it", () => {
     const { host, close } = await open();
     const text = host.textContent ?? "";
     await close();
-    expect(text).toMatch(/Birch Lake Magpies up 14 pts to 18%/);
+    // From 5%. On its own 18.5 would print 19%, and the row prints 18%.
+    expect(text).toMatch(/Birch Lake Magpies up 13 pts to 18%/);
     expect(text.slice(text.indexOf("Name"))).toMatch(/Birch Lake Magpies(?:Latest)?18%/);
+  });
+
+  // Two boards, number by number: three contenders, one winner, open for months, and
+  // no change served on any row, so the chart's own readings have to say what moved.
+  const threeWay = (readings: [hours: number, percents: number[]][], now: number[], first = {}) => {
+    const share = (percents: number[]) => percents.map((p) => p / 100);
+    served = {
+      market: market(share(now), { outcomes: share(now).map((p, i) => row(i, p, i === 0 ? first : {})) }),
+      history: () => ({
+        ...history([], []),
+        outcomes: now.map((_, i) => ({
+          outcome_id: i + 1,
+          name: NAMES[i],
+          history: readings.map(([hours, percents]) => ({
+            timestamp: hoursAgo(hours), probability: share(percents)[i],
+          })),
+        })),
+      }),
+    };
+  };
+
+  it("says nothing of a contender four points up on the day, whatever the chart read in between", async () => {
+    threeWay([[24, [1, 49, 50]], [0.5, [8, 46, 46]]], [5, 47, 48]);
+    const { host, close } = await open();
+    const said = textOf(host, STRIP);
+    await close();
+    // It said "up 7 pts to 5%", which starts below zero.
+    expect(said).toBeUndefined();
+  });
+
+  it("starts from what the contender stood at 24 hours ago, not from the readings around it", async () => {
+    threeWay([[25, [40, 39, 21]], [24, [52, 31, 17]], [23, [40, 39, 21]], [0, [46, 35, 19]]], [46, 35, 19]);
+    const { host, close } = await open();
+    const said = textOf(host, STRIP);
+    await close();
+    // It said "up 6 pts to 46%" of a contender that fell from 52%.
+    expect(said).toBe("Biggest move in the last 24 hoursHarbor Lanterns down 6 pts to 46%");
+  });
+
+  it("does not take the day from the server's own change, which starts from the first price inside it", async () => {
+    // The same board. The server counts from the 40% it read 23 hours ago.
+    const own = { probability_change_24h: 0.06, price_changed_at: hoursAgo(0.2) };
+    threeWay([[25, [40, 39, 21]], [24, [52, 31, 17]], [23, [40, 39, 21]], [0, [46, 35, 19]]], [46, 35, 19], own);
+    const { host, close } = await open();
+    const said = textOf(host, STRIP);
+    await close();
+    expect(said).toBe("Biggest move in the last 24 hoursHarbor Lanterns down 6 pts to 46%");
   });
 
   it("leaves no trace when nobody moved five points", async () => {
@@ -345,20 +388,15 @@ describe("where the page puts it", () => {
     await close();
   });
 
-  it.each([
-    ["says it from the server's own change when the price moved three hours ago", { price_changed_at: hoursAgo(3) }, true],
-    ["does not call a move from three days ago the last 24 hours", { price_changed_at: hoursAgo(72) }, false],
-    ["does not say when the move happened if the server does not", {}, false],
-  ])("with no history, %s", async (_what, moved, isSaid) => {
-    const change = { probability_change_24h: 0.14, ...moved };
+  it("says nothing when the history cannot be read, even of a change the server dates to the last 24 hours", async () => {
+    const change = { probability_change_24h: 0.14, price_changed_at: hoursAgo(3) };
     served = {
       market: market(LATER, { outcomes: LATER.map((p, i) => row(i, p, i === 5 ? change : {})) }),
       history: () => Promise.reject(Object.assign(new Error("timeout"), { status: 504 })),
     };
     const { host, close } = await open();
-    expect(textOf(host, STRIP)).toBe(
-      isSaid ? "Biggest move in the last 24 hoursBirch Lake Magpies up 14 pts to 19%" : undefined,
-    );
+    expect(host.textContent).toContain("Birch Lake Magpies");
+    expect(textOf(host, STRIP)).toBeUndefined();
     await close();
   });
 

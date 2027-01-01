@@ -1029,9 +1029,6 @@ export interface FuturesOutcome {
   query_match?: boolean;
   matched_rank?: number | null;
   last_updated: string | null;
-  /** When this price last moved; `last_updated` is when it was last read. Null
-   *  when nobody has seen it move, absent from an older server. */
-  price_changed_at?: string | null;
   /**
    * #9387/#10224 — `representation=verified_title` only. This outcome's actual
    * current contributors (`odds_api` · `kalshi` · `polymarket`), the oldest

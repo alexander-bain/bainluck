@@ -201,6 +201,12 @@ from app.utils.market_display_name import (
     fill_market_display_name_blank,
     futures_reader_name,
 )
+from app.utils.market_shape import (
+    ALL_SHAPES,
+    SHAPE_DUEL,
+    SHAPE_UNSHAPED,
+    classify_market_shape,
+)
 from app.utils.market_team_sport import (
     _ONE_LEAGUE_TEAM_CATEGORIES,
     market_league_sport_key,
@@ -6778,6 +6784,22 @@ def _game_is_undecided(event, now: datetime) -> bool:
     )
 
 
+def _is_one_contest(market) -> bool:
+    """Is this board one contest between two named sides?
+
+    Its stored shape says so, and while it has none the names do, as on its page
+    (``isOneContest`` in ``frontend/lib/futuresPageRanking.ts``). Both answer the
+    ``boards`` of ``contracts/futures_page_ranking.json``.
+    """
+    shape = market.market_type
+    if shape not in ALL_SHAPES or shape == SHAPE_UNSHAPED:
+        names = [
+            o.name for o in market.outcomes if not is_placeholder_outcome_name(o.name)
+        ]
+        shape, _ = classify_market_shape(outcome_names=names)
+    return shape == SHAPE_DUEL
+
+
 def _games_that_decide_most_first(rows: list[dict], board: Sequence[float | None]) -> list[dict]:
     """The week's games in order of how much they decide on this board.
 
@@ -7779,9 +7801,9 @@ async def get_related_events(
             "linked_teams": linked_teams,
         })
 
-    # A duel's two numbers are the price of its one contest (#2553), so they say
-    # nothing about what another game is worth. Its games stay in time order.
-    if market.market_type != "duel":
+    # The two numbers of one contest are its price (#2553), so they say nothing about
+    # what another game is worth. Its games stay in time order.
+    if not _is_one_contest(market):
         formatted_events = _games_that_decide_most_first(
             formatted_events, [_served_probability(o) for o in market.outcomes]
         )

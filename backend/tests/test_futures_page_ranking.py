@@ -26,7 +26,8 @@ from app.models.models import Base, Event, FuturesMarket, FuturesOutcome, Sport,
 from app.routes import futures as route
 
 CONTRACT = Path(__file__).resolve().parents[2] / "contracts" / "futures_page_ranking.json"
-CASES = json.loads(CONTRACT.read_text())["cases"]
+SHARED = json.loads(CONTRACT.read_text())
+CASES, BOARDS = SHARED["cases"], SHARED["boards"]
 
 
 @compiles(JSONB, "sqlite")
@@ -82,8 +83,9 @@ def _game(event_id: int, home: int, away: int, hours: float, **extra) -> Event:
     )
 
 
-def _serve(probabilities, games, *, market_type="field"):
+def _serve(probabilities, games, *, market_type="field", names=None):
     """The route's own answer for a board with these prices and this week."""
+    names = names or [f"Harbor Club {place}" for place in range(1, len(probabilities) + 1)]
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     with Session(engine) as s:
@@ -108,7 +110,7 @@ def _serve(probabilities, games, *, market_type="field"):
                     id=900 + place,
                     market_id=MARKET_ID,
                     external_id=f"club-{place}",
-                    name=f"Harbor Club {place}",
+                    name=names[place - 1],
                     team_id=place,
                     current_probability=probability,
                     rank=place,
@@ -190,8 +192,30 @@ def test_a_game_marked_live_before_it_starts_is_a_game_still_to_be_played():
     ]
 
 
-def test_a_two_sided_market_keeps_its_games_by_start_time():
-    """Its two numbers are the price of one contest, so they weigh no other game."""
+@pytest.mark.parametrize("board", BOARDS, ids=[board["name"] for board in BOARDS])
+def test_a_contest_between_two_named_sides_keeps_its_games_by_start_time(board):
+    """The 20% side plays in four hours, the 80% favorite in thirty.
+
+    The two numbers are the price of one contest, so they weigh no other game. That
+    is as true before the market's type is stored, when the page already draws two
+    named sides as a duel.
+    """
+    payload = _serve(
+        [0.8, 0.2, 0.1][: len(board["contenders"])],
+        [_game(1, 2, 8, 4), _game(2, 1, 9, 30)],
+        market_type=board["market_type"],
+        names=board["contenders"],
+    )
+    assert _ids(payload) == ([1, 2] if board["one_contest"] else [2, 1])
+
+
+def test_a_reserved_slot_the_page_leaves_out_does_not_make_two_sides_a_field():
+    names = ["Harbor Lanterns", "Ridge Foxes", "Player A"]
+    games = [_game(1, 2, 8, 4), _game(2, 1, 9, 30)]
+    assert _ids(_serve([0.8, 0.2, None], games, market_type=None, names=names)) == [1, 2]
+
+
+def test_a_stored_duel_keeps_its_games_by_start_time_with_a_third_row_on_the_board():
     payload = _serve(
         [0.58, 0.42, 0.01], [_game(1, 2, 3, 4), _game(2, 1, 3, 30)], market_type="duel"
     )

@@ -7,6 +7,8 @@
  * Every name and price here is made up, and the clock is pinned to NOW.
  */
 import "./helpers/minimalDom";
+import * as fs from "fs";
+import * as path from "path";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -43,6 +45,11 @@ jest.mock("@/lib/api", () => ({
 import FuturesDetailPage from "../app/futures/[id]/page";
 import GamesThisWeek from "@/components/futures/GamesThisWeek";
 import type { RelatedEvent } from "@/lib/types";
+
+/** The boards the server and this page have to read the same way. */
+const { boards: BOARDS } = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, "../../contracts/futures_page_ranking.json"), "utf8"),
+) as { boards: { name: string; market_type: string | null; contenders: string[]; one_contest: boolean }[] };
 
 const NOW = Date.parse("2020-02-15T12:00:00Z");
 const MATTER = "The games that matter most here come first.";
@@ -208,13 +215,17 @@ describe("the page", () => {
     expect(body).not.toContain(MATTER);
   });
 
-  it("leaves a two-sided market's games by start time", async () => {
-    const duel = market({
-      market_type: "duel",
-      outcomes: (market().outcomes as Record<string, unknown>[]).slice(0, 2).map((o, i) => ({ ...o, probability: [0.58, 0.42][i] })),
+  // The 20% side plays tomorrow and the 80% favorite the day after. The games arrive
+  // favorite first, so the order on the page is the page's own doing.
+  it.each(BOARDS.map((b) => [b.name, b] as const))("orders the games of %s", async (_name, board) => {
+    const rows = (market().outcomes as Record<string, unknown>[]).slice(0, board.contenders.length);
+    const page = market({
+      market_type: board.market_type,
+      outcomes: rows.map((o, i) => ({ ...o, name: board.contenders[i], probability: [0.8, 0.2, 0.1][i] })),
     });
-    const { order, text: body } = await open([game(511, 1, 2, 7), game(512, 2, 1, 8)], duel);
-    expect(order).toEqual([511, 512]);
-    expect(body).not.toContain(MATTER);
+    const final = game(513, -0.5, 1, 6, { status: "completed", home_score: 3, away_score: 1, undecided: false });
+    const { order, text: body } = await open([game(512, 2, 1, 8), game(511, 1, 2, 7), final], page);
+    expect(order).toEqual(board.one_contest ? [511, 512, 513] : [512, 511, 513]);
+    expect(body.includes(MATTER)).toBe(!board.one_contest);
   });
 });

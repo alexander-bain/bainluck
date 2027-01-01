@@ -1,5 +1,5 @@
 {
- "about": "The order of Games This Week on a futures page. A game is worth the sum of its contenders' probabilities on this board, and half as much again when both are among the board's top six. Higher comes first, compared in whole percentages, and the sooner start breaks a tie. `contenders` are places on `board`, counted from 1. Everything here is made up. The server orders the week before it cuts the list to twenty (backend/app/routes/futures.py, tested in backend/tests/test_futures_page_ranking.py). The page orders what it was served by the numbers it prints (frontend/lib/futuresPageRanking.ts, tested in frontend/__tests__/futuresPageRanking.test.ts). Both answer these cases.",
+ "about": "The order of Games This Week on a futures page. A game is worth the sum of its contenders' probabilities on this board, and half as much again when both are among the board's top six. Higher comes first, compared in whole percentages, and the sooner start breaks a tie. `contenders` are places on `board`, counted from 1. Everything here is made up. The server orders the week before it cuts the list to twenty (backend/app/routes/futures.py, tested in backend/tests/test_futures_page_ranking.py). The page orders what it was served by the numbers it prints (frontend/lib/futuresPageRanking.ts, tested in frontend/__tests__/futuresPageRanking.test.ts). Both answer these cases. `boards` says which boards are one contest between two named sides: their two numbers are the price of that contest and weigh no other game, so their games go by start time.",
  "cases": [
   {
    "name": "the first choice against the third leads two long shots who play sooner",
@@ -169,5 +169,16 @@
    "games": [],
    "order": []
   }
+ ],
+ "boards": [
+  {"name": "a stored duel", "market_type": "duel", "contenders": ["Harbor Lanterns", "Ridge Foxes"], "one_contest": true},
+  {"name": "two named sides with no stored type", "market_type": null, "contenders": ["Harbor Lanterns", "Ridge Foxes"], "one_contest": true},
+  {"name": "two named sides stored as incomplete before the second one arrived", "market_type": "unshaped", "contenders": ["Harbor Lanterns", "Ridge Foxes"], "one_contest": true},
+  {"name": "two named sides under a type this site does not know", "market_type": "head_to_head", "contenders": ["Harbor Lanterns", "Ridge Foxes"], "one_contest": true},
+  {"name": "a stored field with two contenders", "market_type": "field", "contenders": ["Harbor Lanterns", "Ridge Foxes"], "one_contest": false},
+  {"name": "three contenders with no stored type", "market_type": null, "contenders": ["Harbor Lanterns", "Ridge Foxes", "Dune Runners"], "one_contest": false},
+  {"name": "two sides and a draw with no stored type", "market_type": null, "contenders": ["Harbor Lanterns", "Ridge Foxes", "Draw"], "one_contest": false},
+  {"name": "yes and no with no stored type", "market_type": null, "contenders": ["Yes", "No"], "one_contest": false},
+  {"name": "two totals with no stored type", "market_type": null, "contenders": ["Over 45.5", "Under 45.5"], "one_contest": false}
  ]
 }

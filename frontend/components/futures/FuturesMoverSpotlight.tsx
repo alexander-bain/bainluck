@@ -12,18 +12,15 @@ const WINDOW_WORDS: Record<MoveWindow, string> = {
  * most. The standings stay in probability order, so without it a sixth choice
  * that jumped 14 points reads like any other sixth choice.
  *
- * Who is named is `pickBiggestMoves`' decision, and null draws nothing. The
- * percentage is the one the contender's own row prints.
+ * Who is named, how far they moved and the percentage that took them to are one
+ * decision, `pickBiggestMoves`, and null draws nothing.
  */
 export function FuturesMoverSpotlight({
   moves,
   marketName,
-  renderedPercent,
 }: {
   moves: BiggestMoves | null;
   marketName: string;
-  /** The whole percentage a row of the standings prints, by outcome id. */
-  renderedPercent: (outcomeId: number) => number | null;
 }) {
   if (!moves) return null;
 
@@ -33,11 +30,11 @@ export function FuturesMoverSpotlight({
         {moves.movers.length > 1 ? "Biggest moves" : "Biggest move"} {WINDOW_WORDS[moves.window]}
       </h3>
       <ul className="mt-1 space-y-1 text-sm text-text-primary">
-        {moves.movers.map(({ id, name, probability, change }) => (
+        {moves.movers.map(({ id, name, probability, percent, points }) => (
           <li key={id}>
             <span className="font-semibold">{boardOutcomeLabel(name, marketName)}</span>{" "}
-            {change > 0 ? "up" : "down"} {Math.round(Math.abs(change) * 100)} pts to{" "}
-            {formatProbabilityPercent(probability, { rendered: renderedPercent(id) })}
+            {points > 0 ? "up" : "down"} {Math.abs(points)} pts to{" "}
+            {formatProbabilityPercent(probability, { rendered: percent })}
           </li>
         ))}
       </ul>
