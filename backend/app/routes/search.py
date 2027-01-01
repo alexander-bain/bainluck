@@ -43,6 +43,7 @@ from app.utils.card_projected_pair import (
     LIVE_PROJECTION_KEY,
 )
 from app.utils import search_matched_outcome, search_typo_fallback
+from app.utils import search_salience_rerank as salience
 from app.utils.cu_entity_search import (
     OPTION_WORD_MATCH,
     TOPIC_WORDINGS,
@@ -204,6 +205,7 @@ from app.routes.events import (
     _format_futures_for_search,
     _fts_filter,
     _futures_card_has_no_answer,
+    _market_volume,
     _futures_game_already_played,
     _futures_market_prices_all_withheld,
     _futures_multi_term_name_conditions,
@@ -263,6 +265,7 @@ from app.routes.events import (
     _postseason_round_lead_predicate,
     _prime_search_verified_title,
     _query_name_match,
+    _search_question_identity,
     _query_names_concept,
     _query_names_team_card,
     _query_names_typeahead_concept,
@@ -605,6 +608,63 @@ def _search_seen_restore(seen: tuple[set, dict, list], marks: tuple[set, dict, i
     del boards[marks[2] :]
 
 
+def _salience_facts(
+    market,
+    expanded,
+    *,
+    matched: dict[int, str],
+    sources: dict,
+) -> salience.Row:
+    """One market row as the page order reads it: plain values, read while the row is live.
+
+    Every row is passed as priced. The page has already withdrawn a card with no answer
+    to show (#6327, and `admit` / `settle` for the rows the ties add), and the dropdown
+    keeps such a row as an honest title (#3412), so neither has a tail left to sink.
+    """
+    return salience.Row(
+        title=futures_reader_name(market) or market.name or "",
+        entity_match=matched.get(market.id),
+        name_match=_query_name_match(market, expanded),
+        market_tier=market.market_tier,
+        volume=_market_volume(market),
+        sources=len(sources.get(_search_question_identity(market)[0], ())) or 1,
+        when=market.resolution_date or market.expiration_time,
+        ticker=market.external_id or "",
+        category=market.llm_sport_category or market.category or "",
+    )
+
+
+def _salience_order(
+    q: str,
+    markets: list,
+    expanded,
+    *,
+    matched: dict[int, str] | None = None,
+    window=(),
+    floor: int = 0,
+) -> list:
+    """``markets`` in the one order of `search_salience_rerank` (#14073): the same rows, reordered.
+
+    ``window`` is every row the search read, other venues' copies of a market included:
+    how many venues list a market is part of its weight, and the page keeps one row of them.
+    A failure here leaves the page in the order it had, and is logged without the search text.
+    """
+    try:
+        sources: dict = {}
+        for m in (*window, *markets):
+            sources.setdefault(_search_question_identity(m)[0], set()).add(getattr(m, "source", None))
+        return salience.rerank(
+            q,
+            markets,
+            lambda m: _salience_facts(m, expanded, matched=matched or {}, sources=sources),
+            now=datetime.now(timezone.utc),
+            floor=floor,
+        )
+    except Exception as exc:  # noqa: BLE001 - the order is an improvement, never a way to lose the page
+        logger.error("search salience order failed (%s); the page keeps its order", type(exc).__name__)
+        return markets
+
+
 async def _fill_search_page_by_entity(
     db: AsyncSession,
     q: str,
@@ -617,8 +677,12 @@ async def _fill_search_page_by_entity(
     withheld_by_market: dict[int, set[int]],
     withheld_shed: list,
     deadline: float,
+    matched: dict[int, str] | None = None,
 ) -> list:
     """The finished page, then markets about the thing that was named, in its free slots (#14073).
+
+    ``matched`` is filled with how each added row was found (`EntityHit.provenance`), for
+    the one order the caller then gives the whole page (`search_salience_rerank`).
 
     Two reads, the tied markets first: `fill_page` asks the registry for the name, and
     `_topic_word_hits` reads by words for a name it does not hold, when the search also
@@ -726,19 +790,23 @@ async def _fill_search_page_by_entity(
         settle=settle,
     )
     words = "full"
+    hits_by_words: list = []
     if len(filled) < _SEARCH_FUTURES_PAGE and time.monotonic() < deadline:
-        hits, words = await _topic_word_hits(db, terms, deadline)
+        hits_by_words, words = await _topic_word_hits(db, terms, deadline)
         filled = await fill_page_by_words(
             db,
             q,
             filled,
-            hits,
+            hits_by_words,
             page=_SEARCH_FUTURES_PAGE,
             rows_by_id=rows_by_id,
             admit=admit,
             settle=settle,
         )
     new = filled[len(page) :]
+    if matched is not None:
+        how = {hit.market_id: hit.provenance for hit in (*hits_by_words, *found.hits)}
+        matched.update({m.id: how[m.id] for m in new if m.id in how})
     # Never the search text.
     logger.info(
         "search entity rows state=%s elapsed_ms=%s words=%s added=%d",
@@ -4644,14 +4712,26 @@ async def search_events(
     # A page that shows a spelling correction is left alone: one market on it withdraws the
     # correction and its games (#8750), and "Perth Glory FC" -> Perth Glory is a right one.
     if not fuzzy_corrected:
+        _entity_matched: dict[int, str] = {}
         futures_markets = await _fill_search_page_by_entity(
             db, q, terms, futures_markets,
             rows_by_id=lambda ids: _futures_window_query(FuturesMarket.id.in_(ids)),
             seen=(seen_search_keys, kept_sources_by_question, kept_boards),
             served_event_ids=_served_event_ids, withheld_by_market=_withheld_by_market,
-            withheld_shed=_withheld_shed, deadline=_deadline,
+            withheld_shed=_withheld_shed, deadline=_deadline, matched=_entity_matched,
         )
-    _mark("futures_entities")
+        _mark("futures_entities")
+        # #14073: ONE order for the page, whichever read found a row. The tied rows were
+        # only ever added under the rows the words found; here they are scored beside them.
+        # A reordering and nothing else: no read, no row dropped or added, and the rows an
+        # earlier ruled step hoisted (`_headline_promoted`) stay where that step put them.
+        futures_markets = _salience_order(
+            q, futures_markets, expanded,
+            matched=_entity_matched, window=futures_markets_raw, floor=_headline_promoted,
+        )
+    else:
+        _mark("futures_entities")
+    _mark("futures_salience")
 
     # Format each deduped market ONCE and reuse in both flat + families (avoids
     # double outcome_display work — protects the L2-38 latency gains). #993 L2-41
@@ -7852,6 +7932,19 @@ async def typeahead_search(
         db, ta_futures_ranked, q, _ta_deadline
     )
     ta_futures_ranked = _dedup_verified_title_markets(ta_futures_ranked, {})
+    # #14073: the page's one order (`_salience_order`), here too, so the five market rows
+    # the dropdown may show are the five the page would lead with. No read and no row
+    # dropped from the candidates; the rows the headline step hoisted keep their places.
+    # An answerless row stays an honest title here (#3412), so no row is sunk for its price.
+    _ta_hoisted = 0
+    for market in ta_futures_ranked:
+        if getattr(market, "id", None) not in _ta_headline_ids:
+            break
+        _ta_hoisted += 1
+    ta_futures_ranked = _salience_order(
+        q, ta_futures_ranked, ta_expanded, window=_ta_futures_rows, floor=_ta_hoisted
+    )
+    _ta_mark("futures_salience")
     for market in ta_futures_ranked:
         if len(futures_pool) >= 5:
             break

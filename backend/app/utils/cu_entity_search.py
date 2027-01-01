@@ -9,6 +9,10 @@ Masters board that lists him, and "fda" reaches a title that spells the agency o
 ONE CALLER. ``routes/search.py`` calls :func:`fill_page` once, after the page is
 finished, and then :func:`fill_page_by_words` if a slot is still free. Both seat rows
 through :func:`offer_rows`, so a row the page sends away gives its slot to the next.
+The route then gives the whole page one order (``search_salience_rerank``), and each
+row added here goes into it with how it was found (:attr:`EntityHit.provenance`): a
+tied title may rise over a side market the words found. That order is the route's.
+Nothing in this module moves a row the page holds.
 
 THE READ (:func:`find_entity_markets`). One statement, four steps:
 
@@ -39,8 +43,8 @@ nothing. That is safe and useless. Building it is a hand-run step (gotcha #31).
 
 THE ORDER, from #14073's reviews, and what each function promises:
 
-* A market the page already holds is never moved, dropped or added twice. New rows
-  only fill slots the page has left (:func:`append_entity_rows`).
+* A market the page already holds is never moved by these functions, and never dropped
+  or added twice. New rows only fill slots the page has left (:func:`append_entity_rows`).
 * Among the new rows a title match comes before an option-only match, always, even
   when the title still has a blank ("above ___") in it (:func:`rank_hits`).
 * Inside one group: the full competition before a conference, division or preseason
