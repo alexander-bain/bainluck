@@ -12,7 +12,9 @@ import itertools
 import json
 import math
 import stat
-from datetime import UTC, datetime, timedelta
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -23,15 +25,25 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 
-from app.models.models import Base, FuturesMarket, FuturesOutcome
+from app.models.models import (
+    Base,
+    FuturesMarket,
+    FuturesOddsSnapshot,
+    FuturesOutcome,
+)
 from app.utils.derived_cu_review import review_batch
+from app.utils.event_awards import GRAMMY_NOMINEE_FIELDS
+from app.utils.futures_verified_title import NFL_TITLE
+from app.utils.grid_out_division_legs import DIVISION_OF_CHAMPION_KEY_PREFIX
 from app.utils.market_shape import classify_market_semantics
+from app.utils.registered_futures_pairs import PRESIDENTIAL_RACE_2028
 from scripts import export_derived_cu_snapshot as export
 from scripts import stage_derived_cu_candidates as staging
 from scripts.local_review_inbox import validate_batch
 from tests import test_futures_page_and_chart_withheld_parity_14017 as market_page
 
 AS_OF = datetime(2026, 8, 1, 12, tzinfo=UTC)
+PAGE_MIDPOINTS = market_page.futures_route._refuted_midpoint_outcome_ids
 NAMES = (
     "Brackwater Elms",
     "Kellmark Otters",
@@ -88,6 +100,9 @@ def option(oid, name, price, bid, ask, *, hours=1.0, **extra):
         "is_winner": False,
         "resolution_source": None,
         "last_updated": (AS_OF - timedelta(hours=hours)).isoformat(),
+        "volume_24h": None,
+        "volume_24h_at": None,
+        "newest_trades": None,
         **extra,
     }
 
@@ -109,18 +124,30 @@ def other(price=None, bid=None, ask=None, **extra):
 RULES = "If the listed team wins the 2031 Harbor Cup, this market will resolve to Yes."
 
 
-def answer(outcomes, *, rules=RULES, hours=0.0):
-    """The venue's own word on each option: its rules, and the book the row holds."""
+def said(name, state="open", *, rules=RULES, bid=None, ask=None):
+    """The venue's own word on one option."""
+    return {"name": name, "state": state, "rules": rules, "bid": bid, "ask": ask}
+
+
+def answer(outcomes, *, rules=RULES, hours=0.0, more=(), unread=0, **states):
+    """Its word on each option of a row, with the book the row holds, and on any ``more``.
+
+    All of them are open but for those named in ``states``: ``leg_104="lost"``.
+    """
+    legs = {
+        o["external_id"]: said(
+            o["name"],
+            states.get(o["external_id"].replace("-", "_"), "open"),
+            rules=rules,
+            bid=o["current_yes_bid"],
+            ask=o["current_yes_ask"],
+        )
+        for o in outcomes or ()
+    }
     return {
         "read_at": (AS_OF - timedelta(hours=hours)).isoformat(),
-        "legs": {
-            o["external_id"]: {
-                "rules": rules,
-                "bid": o["current_yes_bid"],
-                "ask": o["current_yes_ask"],
-            }
-            for o in outcomes or ()
-        },
+        "legs": legs | {f"more-{i}": leg for i, leg in enumerate(more)},
+        "unread": unread,
     }
 
 
@@ -135,6 +162,7 @@ def market(outcomes, *, source="kalshi", mid=11, rules=RULES, **extra):
         "llm_sport_category": "football",
         "category_tags": [],
         "market_type": "field",
+        "canonical_market_key": None,
         "market_metadata": None,
         "mutually_exclusive": True,
         "status": "open",
@@ -160,6 +188,26 @@ def by_name(result):
 
 def printed(result):
     return [(row["probability"], row["rendered_percent"]) for row in result["outcomes"]]
+
+
+def _with(rows, index, **changes):
+    rows[index].update(changes)
+    return rows
+
+
+def _shape(names, *, listed):
+    """The site's own reading of a one-winner field whose venue lists ``listed`` options."""
+    return classify_market_semantics(
+        outcome_names=list(names),
+        expected_winners=1,
+        mutually_exclusive=True,
+        venue_leg_count=listed,
+    )
+
+
+def _listed(count, *, title="2031 Harbor Cup Winner"):
+    """What the poller writes beside a market about the venue's event."""
+    return {"event_title": title, "market_count": count}
 
 
 # --- what a valid field carries ----------------------------------------------------
@@ -361,9 +409,10 @@ def test_a_priced_other_stays_in_the_list_for_staging_to_refuse():
 
 @pytest.mark.parametrize("name", [NAMES[5], "Person C"])
 def test_a_contender_or_reserved_slot_without_a_price_is_counted(name):
-    result = built(
-        [*options(0.60, 0.37), option(107, name, None, None, None)], source="polymarket"
-    )
+    """Nobody has hidden its price, and it needs no time."""
+    never = option(107, name, None, None, None, last_updated=None)
+    result = built([*options(0.60, 0.37), never], source="polymarket")
+    assert not any(row.get("withheld") for row in result["outcomes"])
     assert result["unpriced_options"] == 1
     assert result["unpriced_catchall"] is False
     listed = by_name(result)
@@ -438,20 +487,49 @@ def test_a_price_a_week_behind_the_others_is_withheld_with_its_book_and_age():
 # --- prices the page does not add up ------------------------------------------------
 
 
+def _columns(o):
+    """An option as its database row holds it. Its trades are in a table of their own."""
+    times = {
+        name: o[name] and datetime.fromisoformat(o[name])
+        for name in ("last_updated", "volume_24h_at")
+    }
+    return {k: v for k, v in {**o, **times}.items() if k != "newest_trades"}
+
+
 def _served_page(monkeypatch, row):
-    """The same row through the route behind the market's own page."""
+    """The same row through the route behind the market's own page, trades and all."""
     stored = FuturesMarket(
         **{k: v for k, v in row.items() if k not in ("venue", "outcomes")}
     )
-    stored.outcomes = [
-        FuturesOutcome(
-            **{**o, "last_updated": datetime.fromisoformat(o["last_updated"])}
-        )
-        for o in row["outcomes"]
-    ]
+    stored.outcomes = [FuturesOutcome(**_columns(o)) for o in row["outcomes"]]
+    trades = {o["id"]: o["newest_trades"] or () for o in row["outcomes"]}
+
+    async def newest_rows(_db, _venue, ids):
+        return [(i, price) for i in ids for price in trades[i]]
+
+    async def highest(_db, ids):
+        return {
+            i: max((p for p in trades[i] if p is not None), default=None)
+            for i in ids
+            if trades[i]
+        }
+
+    # The test of the page this borrows leaves the trades out.
+    ours = {
+        "_newest_kalshi_trades": highest,
+        "_newest_venue_trade_rows": newest_rows,
+        "_refuted_midpoint_outcome_ids": PAGE_MIDPOINTS,
+    }
+
+    def put(target, name, value):
+        monkeypatch.setattr(target, name, ours.get(name, value))
+
+    monkeypatch.setattr(
+        market_page.futures_route, "_newest_venue_trade_rows", newest_rows
+    )
     return asyncio.run(
         market_page.TestUnscaledOneWinnerRenderedPercent14017._route_detail(
-            monkeypatch, stored
+            SimpleNamespace(setattr=put), stored
         )
     )
 
@@ -507,6 +585,81 @@ def test_prices_no_percents_were_given_out_over_are_never_added_up(market_type):
     ]
 
 
+# --- prices behind a wide stored book -----------------------------------------------
+
+WHOLE = {"shape": _shape(NAMES[:3], listed=3), **_listed(3)}
+UNTRADED = {"volume_24h": 0.0, "volume_24h_at": AS_OF.isoformat()}
+
+
+@pytest.mark.parametrize(
+    ("source", "price", "book", "trades", "extra", "shown"),
+    [
+        ("polymarket", 0.40, (0.25, 0.55), [0.30], {}, False),
+        ("polymarket", 0.40, (0.25, 0.55), [0.39], {}, False),
+        ("polymarket", 0.40, (0.25, 0.55), [0.40], {}, True),
+        # Two trades from one instant: the one nearer the price counts.
+        ("polymarket", 0.40, (0.25, 0.55), [0.30, 0.40], {}, True),
+        # Nobody is in this book. It hides the price by itself, so no trade is asked about.
+        ("polymarket", 0.50, (0.01, 0.99), None, {}, False),
+        ("kalshi", 0.50, (0.01, 0.99), None, {}, False),
+        # No trade is known, so nothing speaks against the price.
+        ("polymarket", 0.40, (0.25, 0.55), [], {}, True),
+        ("polymarket", 0.40, (0.25, 0.55), [None], {}, True),
+        # A zero is a trade at one venue, and no trade at the other.
+        ("polymarket", 0.25, (0.05, 0.45), [0.0], {}, False),
+        ("kalshi", 0.25, (0.05, 0.45), [0.0], {}, True),
+        ("kalshi", 0.25, (0.05, 0.45), [0.02], {}, False),
+        ("kalshi", 0.25, (0.05, 0.45), [0.25], {}, True),
+        # A bid like this one is enough there, whatever the last trade was.
+        ("kalshi", 0.40, (0.25, 0.55), None, {}, True),
+        # The price is the ask, a cent is bid, and nobody traded today.
+        ("kalshi", 0.55, (0.01, 0.55), [0.55], UNTRADED, False),
+        ("kalshi", 0.55, (0.01, 0.55), [None, 0.55], UNTRADED, False),
+        ("kalshi", 0.55, (0.01, 0.55), [0.20, 0.55], UNTRADED, False),
+        ("kalshi", 0.55, (0.01, 0.55), [0.20], UNTRADED, True),
+        ("kalshi", 0.55, (0.01, 0.55), [], UNTRADED, True),
+        ("kalshi", 0.55, (0.01, 0.55), [None], UNTRADED, True),
+        ("kalshi", 0.55, (0.01, 0.55), None, {}, True),
+    ],
+)
+def test_a_price_behind_a_wide_book_is_shown_only_when_the_page_shows_it(
+    monkeypatch, source, price, book, trades, extra, shown
+):
+    rows = options(price, 0.30, 0.25)
+    told = answer(rows)  # by now the venue has a book a cent either side of the price
+    rows[0].update(
+        current_yes_bid=book[0], current_yes_ask=book[1], newest_trades=trades, **extra
+    )
+    row = market(rows, source=source, market_metadata=WHOLE, venue=told)
+    page = _served_page(monkeypatch, row)
+    result = export.build_market(row, as_of=AS_OF)
+    assert [(o["id"], o["probability"]) for o in result["outcomes"]] == [
+        (o["id"], o["probability"]) for o in page["outcomes"]
+    ]
+    first = by_name(result)[NAMES[0]]
+    assert (first["probability"] is not None, first.get("withheld", False)) == (
+        shown,
+        not shown,
+    )
+    assert result["unpriced_options"] == (not shown)
+
+
+@pytest.mark.parametrize(("second", "shown"), [(0.55, False), (0.35, True)])
+def test_a_price_nothing_locates_is_hidden_in_a_field_with_two_favorites(
+    monkeypatch, second, shown
+):
+    """Two contenders over one half cannot both be right, so the page trusts no guess."""
+    rows = options(0.60, second, 0.05)
+    told = answer(rows)
+    _with(rows, 2, current_yes_bid=0.01, current_yes_ask=0.95)
+    row = market(rows, market_metadata=WHOLE, venue=told)
+    result = export.build_market(row, as_of=AS_OF)
+    assert [o["probability"] for o in result["outcomes"]] == [
+        o["probability"] for o in _served_page(monkeypatch, row)["outcomes"]
+    ]
+    assert (by_name(result)[NAMES[2]]["probability"] is not None) is shown
+
+
 # --- books staging has to see as they are ------------------------------------------
 
 
@@ -549,37 +702,19 @@ def test_a_quote_carries_its_real_age(hours):
     )
 
 
-def test_a_quote_stamped_seconds_ahead_of_the_clock_is_new():
+def test_a_quote_stamped_five_minutes_ahead_of_the_clock_is_new():
     rows = options(0.60, 0.40)
-    rows[1]["last_updated"] = (AS_OF + timedelta(seconds=90)).isoformat()
-    result = built(rows, venue=answer(rows, hours=-90 / 3600))
+    rows[1]["last_updated"] = (AS_OF + timedelta(seconds=300)).isoformat()
+    result = built(rows, venue=answer(rows, hours=-300 / 3600))
     assert by_name(result)[NAMES[1]]["quote_age_hours"] == 0
+    rows[1]["last_updated"] = (AS_OF + timedelta(seconds=301)).isoformat()
+    assert refused(rows) == "future_quote_time"
 
 
 # --- markets held back -------------------------------------------------------------
 
 
 NO_BOOK = {"current_yes_bid": None, "current_yes_ask": None}
-
-
-def _with(rows, index, **changes):
-    rows[index].update(changes)
-    return rows
-
-
-def _shape(names, *, listed):
-    """The site's own reading of a one-winner field whose venue lists ``listed`` options."""
-    return classify_market_semantics(
-        outcome_names=list(names),
-        expected_winners=1,
-        mutually_exclusive=True,
-        venue_leg_count=listed,
-    )
-
-
-def _listed(count, *, title="2031 Harbor Cup Winner"):
-    """What the poller writes beside a market about the venue's event."""
-    return {"event_title": title, "market_count": count}
 
 
 @pytest.mark.parametrize(
@@ -622,13 +757,21 @@ def _listed(count, *, title="2031 Harbor Cup Winner"):
             options(0.6, 0.4),
             {"market_metadata": {"shape": {"outcome_relation": ["competitors"]}}},
         ),
-        (
-            "not_mutually_exclusive",
-            [
-                option(101, "70+ wins", 0.6, 0.59, 0.61),
-                option(102, "80+ wins", 0.4, 0.39, 0.41),
-            ],
-            {"name": "Harbor Cup wins"},
+        # Steps of one ladder: who passes the second passes the first as well.
+        *(
+            (
+                "not_mutually_exclusive",
+                [
+                    option(101, first, 0.6, 0.59, 0.61),
+                    option(102, second, 0.4, 0.39, 0.41),
+                ],
+                {"name": title},
+            )
+            for title, first, second in (
+                ("Harbor Cup wins", "70+ wins", "80+ wins"),
+                ("Harbor Cup draw", "By March 2031", "By June 2031"),
+                ("Harbor Cup wins above ___?", "70", "80"),
+            )
         ),
         # One question of an event, stored beside the event itself.
         ("sub_market", options(0.6, 0.4), {"group_type": "polymarket_sub_market"}),
@@ -647,6 +790,12 @@ def _listed(count, *, title="2031 Harbor Cup Winner"):
             "partial_field",
             options(0.6, 0.4),
             {"market_metadata": {"shape": {"evidence": ["partial_field:2of3"]}}},
+        ),
+        # The same mark, without a number anybody can read.
+        (
+            "partial_field",
+            options(0.6, 0.4),
+            {"market_metadata": {"shape": {"evidence": ["partial_field:some"]}}},
         ),
         ("partial_field", options(0.40, 0.25, 0.35), {"market_metadata": _listed(4)}),
         # Two rows for one of its conditions do not make up for a contender.
@@ -714,6 +863,25 @@ def _listed(count, *, title="2031 Harbor Cup Winner"):
             options(0.6, 0.4),
             {"venue": answer(_with(options(0.6, 0.4), 1, **NO_BOOK))},
         ),
+        # The page reads trades behind this book, and the row does not say what they were.
+        (
+            "no_trade_evidence",
+            _with(
+                options(0.40, 0.25, 0.35), 0, current_yes_bid=0.25, current_yes_ask=0.55
+            ),
+            {"source": "polymarket"},
+        ),
+        (
+            "no_trade_evidence",
+            _with(
+                options(0.55, 0.30, 0.15),
+                0,
+                current_yes_bid=0.01,
+                current_yes_ask=0.55,
+                **UNTRADED,
+            ),
+            {"market_metadata": WHOLE},
+        ),
         ("no_quote_time", _with(options(0.6, 0.4), 1, last_updated=None), {}),
         (
             "future_quote_time",
@@ -733,6 +901,11 @@ def _listed(count, *, title="2031 Harbor Cup Winner"):
         ),
         ("unusable_row", _with(options(0.6, 0.4), 1, current_probability=1.4), {}),
         ("unusable_row", _with(options(0.6, 0.4), 1, current_probability=True), {}),
+        ("unusable_row", _with(options(0.6, 0.4), 1, current_probability="0.4"), {}),
+        ("unusable_row", _with(options(0.6, 0.4), 1, volume_24h=math.inf), {}),
+        # A key nobody here knows can change what the others mean.
+        ("unusable_row", _with(options(0.6, 0.4), 1, notes="Harbor"), {}),
+        ("unusable_row", options(0.6, 0.4), {"notes": "Harbor"}),
         (
             "unusable_row",
             _with(options(0.6, 0.4), 1, last_updated="2026-08-01T10:00:00"),
@@ -756,33 +929,99 @@ def test_a_market_that_cannot_be_exported_says_why(reason, rows, extra):
     assert refused(rows, **extra) == reason
 
 
-LEG = {"rules": RULES, "bid": 0.59, "ask": 0.61}
+AWARD = next(iter(GRAMMY_NOMINEE_FIELDS.items()))
+#: Pages that print more than the market's own row: one number made from several venues,
+#: another venue's list, or a list the playoff grid has shortened.
+JOINED = [
+    {"external_id": NFL_TITLE.kalshi_event_ticker("2031")},
+    {
+        "source": "polymarket",
+        "market_metadata": {
+            "polymarket_event_slug": NFL_TITLE.polymarket_slug_stem("2031")
+        },
+    },
+    {"mid": PRESIDENTIAL_RACE_2028.canonical.market_id},
+    {"mid": PRESIDENTIAL_RACE_2028.alias.market_id},
+    {"source": "polymarket", "external_id": AWARD[0]},
+    {"source": "kalshi", "external_id": AWARD[1]},
+    {
+        "name": "Harbor World Series: Division Winner",
+        "canonical_market_key": f"{DIVISION_OF_CHAMPION_KEY_PREFIX}2031",
+    },
+]
+
+
+@pytest.mark.parametrize("extra", JOINED)
+def test_a_market_whose_page_prints_more_than_its_own_row_is_held_back(extra):
+    assert refused(options(0.6, 0.4), **extra) == "joined_page"
+    # Its options are not read, and no venue is asked about it.
+    assert refused(None, venue=None, **extra) == "joined_page"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"external_id": NFL_TITLE.kalshi_event_ticker("2031") + "-EAST"},
+        {
+            "source": "polymarket",
+            "market_metadata": {
+                "polymarket_event_slug": f"{NFL_TITLE.polymarket_slug_prefix}-2031-east"
+            },
+        },
+        {"source": "kalshi", "external_id": AWARD[0]},
+        {"canonical_market_key": f"{DIVISION_OF_CHAMPION_KEY_PREFIX}2031"},
+    ],
+)
+def test_a_market_that_only_looks_like_one_of_those_is_exported(extra):
+    assert printed(built(options(0.6, 0.4), **extra)) == [(0.6, 60), (0.4, 40)]
+
+
+@pytest.mark.parametrize(
+    "relation", ["competitors", "complements", "exclusive_ranges", "unknown", None]
+)
+def test_every_way_to_have_one_winner_is_exported(relation):
+    meta = {"shape": {"outcome_relation": relation}}
+    assert printed(built(options(0.6, 0.4), market_metadata=meta)) == [
+        (0.6, 60),
+        (0.4, 40),
+    ]
+
+
+LEG = said(NAMES[0], bid=0.59, ask=0.61)
+TOLD = answer(options(0.6, 0.4))
+
+
+def _but(whole, key):
+    return {k: v for k, v in whole.items() if k != key}
 
 
 @pytest.mark.parametrize(
     "told",
     [
-        {"legs": {"leg-101": LEG, "leg-102": LEG}},
-        {"read_at": AS_OF.isoformat()},
+        *(_but(TOLD, key) for key in TOLD),
         # A time without a zone.
-        {"read_at": "2026-08-01T12:00:00", "legs": {"leg-101": LEG, "leg-102": LEG}},
+        TOLD | {"read_at": "2026-08-01T12:00:00"},
+        TOLD | {"unread": -1},
+        TOLD | {"unread": None},
+        TOLD | {"unread": "0"},
+        TOLD | {"notes": "Harbor"},
         *(
-            {"read_at": AS_OF.isoformat(), "legs": {"leg-101": leg, "leg-102": LEG}}
+            TOLD | {"legs": {"leg-101": leg, "leg-102": LEG}}
             for leg in (
-                {"bid": 0.59, "ask": 0.61},
-                {"rules": RULES, "ask": 0.61},
-                {"rules": RULES, "bid": 0.59},
+                *(_but(LEG, key) for key in LEG),
+                LEG | {"state": "paused"},
+                LEG | {"state": None},
                 LEG | {"bid": "0.59"},
                 LEG | {"bid": -0.1},
                 LEG | {"ask": 61},
                 LEG | {"ask": float("nan")},
+                LEG | {"notes": "Harbor"},
             )
         ),
     ],
 )
 def test_half_an_answer_from_a_venue_is_no_evidence(told):
-    whole = {"read_at": AS_OF.isoformat(), "legs": {"leg-101": LEG, "leg-102": LEG}}
-    assert built(options(0.6, 0.4), venue=whole)
+    assert built(options(0.6, 0.4), venue=TOLD)
     assert refused(options(0.6, 0.4), venue=told) == "unusable_row"
 
 
@@ -800,6 +1039,228 @@ def test_a_field_the_venue_lists_no_more_options_for_is_whole(meta):
     assert built(options(0.40, 0.25, 0.35), market_metadata=meta)["raw_mass"] == 1.0
 
 
+# --- options the venue lists and a card leaves out -----------------------------------
+
+
+def _field(*more, rows=None, **told):
+    """Three contenders of ours, and what else the venue has in its list."""
+    rows = rows or options(0.40, 0.25, 0.35)
+    return {"outcomes": rows, "venue": answer(rows, more=more, **told)}
+
+
+@pytest.mark.parametrize(
+    "leg",
+    [
+        *(
+            said(name, "never_opened")
+            for name in (
+                "Player AB",
+                "Person 7",
+                "Team C",
+                "Country AB",
+                "Driver AA",
+                "Placeholder k - TBD Artist",
+                "Other",
+                "The Field",
+            )
+        ),
+        # An empty book, as the other venue writes it.
+        said("Player AB", "never_opened", bid=0.0, ask=0.0),
+        said("Player AB", "never_opened", bid=0.0, ask=1.0),
+        *(said(name, "lost") for name in (NAMES[3], "Player AB", "Other", "X", None)),
+    ],
+)
+def test_a_slot_that_never_opened_and_a_contender_who_is_out_are_not_missing(leg):
+    alone = built(**_field())
+    assert (alone["unpriced_options"], alone["unpriced_catchall"]) == (0, False)
+    assert built(**_field(leg)) == built(**_field(leg, leg)) == alone
+
+
+@pytest.mark.parametrize(
+    ("leg", "reason"),
+    [
+        # It is open today, whatever it is called.
+        (said(NAMES[3]), "partial_field"),
+        (said("Player AB"), "partial_field"),
+        (said("Other"), "partial_field"),
+        # It never opened, and the name may be somebody's.
+        *(
+            (said(name, "never_opened"), "partial_field")
+            for name in (NAMES[3], "X", "QZ", "4012", " ", None)
+        ),
+        # Somebody has quoted it all the same.
+        (said("Player AB", "never_opened", bid=0.02), "partial_field"),
+        (said("Player AB", "never_opened", ask=0.05), "partial_field"),
+        # Paused, disputed, split, or closed without a word on who won.
+        (said(NAMES[3], "unclear"), "partial_field"),
+        (said("Player AB", "unclear"), "partial_field"),
+        (said(NAMES[3], "won"), "graded_option"),
+        (said("Other", "won"), "graded_option"),
+    ],
+)
+def test_any_other_option_we_lack_holds_the_market_back(leg, reason):
+    assert refused(**_field(leg)) == reason
+    beside = (said("Player CD", "never_opened"), said(NAMES[4], "lost"))
+    assert refused(**_field(*beside, leg)) == reason
+
+
+@pytest.mark.parametrize(
+    ("meta", "unread", "whole"),
+    [
+        (_listed(5), 0, True),
+        (_listed(6), 0, False),
+        ({"shape": _shape(NAMES[:3], listed=5)}, 0, True),
+        ({"shape": _shape(NAMES[:3], listed=6)}, 0, False),
+        # Two records of ours, and the longer one counts.
+        ({"shape": _shape(NAMES[:3], listed=6), **_listed(5)}, 0, False),
+        ({"shape": _shape(NAMES[:3], listed=5), **_listed(6)}, 0, False),
+        # One more stands in the venue's own list, and nobody can read it.
+        (None, 1, False),
+        (_listed(5), 1, False),
+    ],
+)
+def test_every_option_anybody_has_counted_is_accounted_for(meta, unread, whole):
+    """Three contenders, a slot and somebody who is out make five."""
+    row = _field(
+        said("Player AB", "never_opened"), said(NAMES[3], "lost"), unread=unread
+    )
+    if whole:
+        assert len(built(**row, market_metadata=meta)["outcomes"]) == 3
+    else:
+        assert refused(**row, market_metadata=meta) == "partial_field"
+
+
+def _fourth(price, *, graded=False, name=NAMES[3]):
+    return [
+        *options(0.40, 0.25, 0.35),
+        option(
+            104,
+            name,
+            price,
+            None,
+            None,
+            resolution_source="api_settlement" if graded else None,
+        ),
+    ]
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize("graded", [True, False])
+@pytest.mark.parametrize("price", [0.0, None])
+def test_a_contender_who_is_out_is_not_listed_and_the_others_keep_their_numbers(
+    monkeypatch, source, graded, price
+):
+    rows = _fourth(price, graded=graded)
+    row = market(rows, source=source, venue=answer(rows, leg_104="lost"))
+    page = _served_page(monkeypatch, row)
+    assert len(page["outcomes"]) == 4
+    result = export.build_market(row, as_of=AS_OF)
+    assert printed(result) == [
+        (
+            o["probability"],
+            o.get("rendered_percent", export.rendered_percent(o["probability"])),
+        )
+        for o in page["outcomes"]
+        if o["id"] != 104
+    ]
+    assert NAMES[3] not in by_name(result)
+    assert (result["unpriced_options"], result["raw_mass"]) == (0, 1.0)
+
+
+@pytest.mark.parametrize(
+    ("price", "graded", "state", "reason"),
+    [
+        # The page still has a number for somebody who is out.
+        (0.03, True, "lost", "graded_option"),
+        (0.03, False, "lost", "graded_option"),
+        # Our record says who is out, and the venue does not.
+        (0.0, True, "open", "graded_option"),
+        (0.0, True, "never_opened", "graded_option"),
+        (0.0, True, "unclear", "graded_option"),
+        (0.0, True, "won", "graded_option"),
+        (0.03, False, "won", "graded_option"),
+        # The page lists a contender nobody can be sure is still in it.
+        (0.03, False, "unclear", "option_not_open"),
+        (None, False, "unclear", "option_not_open"),
+        (0.03, False, "never_opened", "option_not_open"),
+        (None, False, "never_opened", "option_not_open"),
+    ],
+)
+def test_a_contender_we_hold_is_open_or_out_by_the_venues_own_word(
+    price, graded, state, reason
+):
+    rows = _fourth(price, graded=graded)
+    assert refused(rows, venue=answer(rows, leg_104=state)) == reason
+
+
+@pytest.mark.parametrize("state", ["lost", "open", "never_opened", "unclear", "won"])
+def test_a_settled_option_the_page_leaves_out_for_a_live_one_of_its_name(state):
+    """The page no longer lists it, so the venue has to say that it is not in the field."""
+    rows = _fourth(0.0, graded=True, name=NAMES[0])
+    told = answer(rows, leg_104=state)
+    if state == "lost":
+        assert built(rows, venue=told) == built(rows[:3])
+    else:
+        assert refused(rows, venue=told) == "graded_option"
+
+
+def test_a_grade_of_ours_the_venue_says_nothing_about_holds_the_market_back():
+    rows = _fourth(0.0, graded=True)
+    assert refused(rows, venue=answer(rows[:3])) == "graded_option"
+    # Nobody has asked the venue yet, and that is all this market lacks.
+    assert refused(rows, venue=None) == "no_venue_answer"
+    # No answer helps when the page has a number for somebody who is out, or when the grade
+    # does not say which way it went.
+    assert refused(_fourth(0.03, graded=True), venue=None) == "graded_option"
+    assert refused(_with(rows, 3, is_winner=None), venue=None) == "graded_option"
+
+
+@pytest.mark.parametrize(
+    ("name", "state", "told"),
+    [
+        # An "Other" nobody has priced is on the page until the venue settles it.
+        ("Other", "open", (0, True)),
+        ("Other", "never_opened", (0, True)),
+        ("Other", "lost", (0, False)),
+        # The page leaves a slot like this one out. Somebody may fill it once it is open.
+        ("Person C", "open", (1, False)),
+        ("Person C", "never_opened", (0, False)),
+        ("Person C", "lost", (0, False)),
+        ("Other", "unclear", "option_not_open"),
+        ("Person C", "unclear", "option_not_open"),
+    ],
+)
+def test_an_empty_slot_we_hold_counts_while_it_is_open(name, state, told):
+    row = {
+        "outcomes": (rows := _fourth(None, name=name)),
+        "venue": answer(rows, leg_104=state),
+        "source": "polymarket",
+    }
+    if isinstance(told, str):
+        assert refused(**row) == told
+        return
+    result = built(**row)
+    assert (result["unpriced_options"], result["unpriced_catchall"]) == told
+    assert list(by_name(result)) == [NAMES[0], NAMES[2], NAMES[1]]
+
+
+@pytest.mark.parametrize("name", ["Other", "Person 7"])
+def test_a_slot_the_page_prices_before_it_opens_is_no_contender(name):
+    rows = _fourth(0.05, name=name)
+    assert refused(rows, venue=answer(rows, leg_104="never_opened")) == (
+        "option_not_open"
+    )
+
+
+def test_a_slot_of_ours_somebody_has_filled_since_is_a_contender_without_a_price():
+    rows = _fourth(None, name="Person C")
+    told = answer(rows)
+    told["legs"]["leg-104"]["name"] = NAMES[3]
+    assert built(rows, venue=told)["unpriced_options"] == 1
+    told["legs"]["leg-104"]["state"] = "never_opened"
+    assert refused(rows, venue=told) == "option_not_open"
+
+
 # --- the topic staging reads -------------------------------------------------------
 
 
@@ -812,6 +1273,7 @@ def test_a_field_the_venue_lists_no_more_options_for_is_whole(meta):
         (None, "entertainment", None, "culture"),
         ("other", "economics", [], "economics"),
         # A political label anywhere wins, so staging leaves the market out.
+        ("economics", "government", [], "government"),
         ("entertainment", "entertainment", ["awards", "Politics"], "politics"),
         ("geopolitics", "other", [], "geopolitics"),
         # A tag can name more than one topic, so it only ever keeps a market out.
@@ -870,6 +1332,11 @@ BY_NAME = (
             'Otherwise, it will resolve to "No".'
         ),
         "If Brackwater Elms wins the 2031 Harbor Cup, then the market resolves to Yes.",
+        # A sentence can end inside its quotation marks.
+        (
+            "The league calls it \u201cthe Cup.\u201d If no winner is declared by the end of "
+            '2031, this market will resolve to "Other".'
+        ),
         BY_LEAGUE,
         BY_CONTEST,
     ],
@@ -1130,12 +1597,14 @@ def test_the_receipt_counts_what_staging_will_ask_about():
             source="polymarket",
         ),
         market([*options(0.60, 0.37), other()], mid=4, source="polymarket"),
+        market(**_field(said("Player AB", "never_opened")), mid=5),
+        market(**_field(said("Other", "never_opened"), said(NAMES[3], "lost")), mid=6),
     ]
     _, receipt = export.build_snapshot(rows, as_of=AS_OF)
     assert receipt == {
         "as_of": "2026-08-01T12:00:00+00:00",
-        "markets_read": 4,
-        "exported": 4,
+        "markets_read": 6,
+        "exported": 6,
         "excluded": {},
         "exported_with": {
             "one_winner_proved": 1,
@@ -1144,6 +1613,8 @@ def test_the_receipt_counts_what_staging_will_ask_about():
             "unpriced_options": 2,
             "reserved_slots": 1,
             "shared_win_rule": 1,
+            "slots_never_opened": 2,
+            "contenders_out": 1,
         },
     }
     assert not any(name in json.dumps(receipt) for name in (*NAMES, "Harbor", "Person"))
@@ -1179,6 +1650,29 @@ def test_a_replay_writes_one_private_file_and_prints_counts_only(tmp_path, capsy
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
 
 
+def test_the_command_runs_on_its_own_from_any_folder(tmp_path):
+    rows = _rows_file(tmp_path, [market(options(0.6, 0.4))])
+    out = tmp_path / "snapshot.json"
+    done = subprocess.run(
+        [
+            sys.executable,
+            export.__file__,
+            "--from-json",
+            str(rows),
+            "--output",
+            str(out),
+        ],
+        cwd=tmp_path,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert (done.returncode, done.stderr) == (0, "")
+    assert json.loads(done.stdout)["exported"] == 1
+    assert len(json.loads(out.read_text())["markets"]) == 1
+
+
 def test_titles_are_printed_only_when_asked_for(tmp_path, capsys):
     rows = [
         market(options(0.6, 0.4)),
@@ -1208,14 +1702,14 @@ def test_an_export_of_nothing_fails_and_writes_no_snapshot(tmp_path, capsys):
 
 def test_the_output_stays_out_of_every_checkout(tmp_path, capsys):
     rows = _rows_file(tmp_path, [market(options(0.6, 0.4))])
-    inside = export.REPO / "backend" / "snapshot-never-written.json"
-    assert export.main(["--from-json", str(rows), "--output", str(inside)]) == 1
-    assert not inside.exists()
-    (tmp_path / "clone" / ".git").mkdir(parents=True)
-    (tmp_path / "clone" / "notes").mkdir()
-    assert _replay(tmp_path, rows, out="clone/notes/snapshot.json") == 1
-    assert not (tmp_path / "clone/notes/snapshot.json").exists()
-    assert "checkout" in capsys.readouterr().err
+    clone = tmp_path / "clone"
+    (clone / ".git").mkdir(parents=True)
+    (clone / "notes").mkdir()
+    for folder in (export.REPO, export.REPO / "backend", clone, clone / "notes"):
+        inside = folder / "snapshot-never-written.json"
+        assert export.main(["--from-json", str(rows), "--output", str(inside)]) == 1
+        assert "checkout" in capsys.readouterr().err
+        assert not inside.exists()
 
 
 @pytest.mark.parametrize("flag", ["--output", "--rows-output"])
@@ -1242,12 +1736,13 @@ def test_an_existing_file_is_never_replaced(tmp_path, flag):
     [
         "[]",
         "not json",
-        '{"schema": "derived-cu-rows/2"}',
-        '{"schema": "derived-cu-rows/1", "markets": []}',
-        '{"schema": "derived-cu-rows/2", "markets": {}}',
-        '{"schema": "derived-cu-rows/2", "markets": [], "notes": "Harbor"}',
-        '{"schema": "derived-cu-rows/2", "markets": [{"id": 1, "id": 2}]}',
-        '{"schema": "derived-cu-rows/2", "markets": [{"id": NaN}]}',
+        '{"schema": "derived-cu-rows/3"}',
+        '{"schema": "derived-cu-rows/2", "markets": []}',
+        '{"schema": "derived-cu-rows/3", "markets": {}}',
+        '{"schema": "derived-cu-rows/3", "markets": [7]}',
+        '{"schema": "derived-cu-rows/3", "markets": [], "notes": "Harbor"}',
+        '{"schema": "derived-cu-rows/3", "markets": [{"id": 1, "id": 2}]}',
+        '{"schema": "derived-cu-rows/3", "markets": [{"id": NaN}]}',
     ],
 )
 def test_a_rows_file_in_another_shape_is_refused(tmp_path, capsys, text):
@@ -1294,15 +1789,18 @@ class _Venues:
         Fewer texts leave the last options out. One more is an option the row lacks.
         """
         legs = [
-            (o["external_id"], o["current_yes_bid"], o["current_yes_ask"])
+            (o["external_id"], o["name"], (o["current_yes_bid"], o["current_yes_ask"]))
             for o in row["outcomes"]
-        ] + [("0xadded", 0.1, 0.12)]
-        self.events[row["external_id"]] = {
-            "about": about,
-            "legs": {leg[0]: text for leg, text in zip(legs, rules)},
-        }
-        self.books.update({leg_id: (bid, ask) for leg_id, bid, ask in legs})
+        ] + [("0xadded", NAMES[3], (0.1, 0.12))]
+        self.events[row["external_id"]] = {"about": about, "legs": [], "raw": {}}
+        for (leg, name, book), text in zip(legs, rules):
+            self.adds(row, name, leg=leg, text=text, book=book)
         return row
+
+    def adds(self, row, name, *, leg="0xfourth", text=RULES, book=(None, None), **raw):
+        """One more option in the venue's list, with any of its raw fields replaced."""
+        self.events[row["external_id"]]["legs"].append((leg, name, text, raw))
+        self.books[leg] = book
 
     def answer(self, request):
         self.asked.append(request.url)
@@ -1330,17 +1828,34 @@ class _Venues:
         return {
             "id": event_id,
             "description": event["about"],
+            "active": True,
+            "closed": False,
+            "archived": False,
             "markets": [
                 {
                     "conditionId": leg,
+                    "question": f"Will {name} win the 2031 Harbor Cup?",
+                    "groupItemTitle": name,
                     "description": text,
                     "clobTokenIds": json.dumps([f"{leg}:yes", f"{leg}:no"]),
+                    "active": True,
+                    "closed": False,
+                    "archived": False,
+                    "acceptingOrders": True,
+                    "umaResolutionStatuses": "[]",
+                    "outcomePrices": '["0.505", "0.495"]',
+                    "volume": "1200.5",
+                    "volumeNum": 1200.5,
+                    "volumeClob": 1200.5,
+                    "lastTradePrice": 0.5,
                     # Gamma's own copy of the book runs behind the order book itself.
                     "bestBid": 0.5,
                     "bestAsk": 0.51,
+                    **raw,
                 }
-                for leg, text in event["legs"].items()
+                for leg, name, text, raw in event["legs"]
             ],
+            **event["raw"],
         }
 
     def _prices(self, items):
@@ -1357,22 +1872,31 @@ class _Venues:
         return prices
 
     def _kalshi(self, ticker):
-        legs = self.events[ticker]["legs"]
+        event = self.events[ticker]
         return {
             "event_ticker": ticker,
             "markets": [
                 {
                     "ticker": leg,
                     "event_ticker": ticker,
+                    "title": f"Will {name} win the 2031 Harbor Cup?",
+                    "yes_sub_title": name,
+                    "status": "active",
+                    "result": "",
+                    "volume_fp": "1200.00",
+                    "open_interest_fp": "310.00",
+                    "last_price_dollars": "0.5000",
                     "rules_primary": text,
-                    "rules_secondary": self.events[ticker]["about"],
+                    "rules_secondary": event["about"],
                     **{
                         f"yes_{side}_dollars": None if price is None else f"{price:.4f}"
                         for side, price in zip(("bid", "ask"), self.books[leg])
                     },
+                    **raw,
                 }
-                for leg, text in legs.items()
+                for leg, name, text, raw in event["legs"]
             ],
+            **event["raw"],
         }
 
 
@@ -1551,7 +2075,14 @@ def test_a_failed_call_costs_only_the_markets_it_asked_about(venues, monkeypatch
 
 @BOTH
 @pytest.mark.parametrize(
-    "text", ["<html>", "7", '[{"id": "900012"}, 7]', '{"event": {"markets": [7]}}']
+    "text",
+    [
+        "<html>",
+        "7",
+        '[{"id": "900012"}, 7]',
+        '[{"id": "900012", "markets": 7}]',
+        '{"event": {"markets": [7]}}',
+    ],
 )
 def test_an_answer_that_makes_no_sense_costs_only_its_own_market(
     venues, monkeypatch, source, text
@@ -1565,16 +2096,222 @@ def test_an_answer_that_makes_no_sense_costs_only_its_own_market(
     assert calls["needed"] == 3
 
 
-def test_a_polymarket_option_without_an_id_is_no_answer(venues):
+def test_a_book_no_market_can_have_is_no_answer(venues):
+    """Polymarket's client leaves such a number out by itself."""
+    rows = [venues.lists(_unasked("kalshi", mid), *[RULES] * 3) for mid in (11, 12)]
+    venues.books[rows[0]["outcomes"][0]["external_id"]] = (0.39, 1.5)
+    exported, excluded, calls = _asked(rows)
+    assert (set(exported), excluded) == ({12}, {"no_venue_answer": 1})
+    assert (calls["read"], rows[0]["venue"]) == (1, None)
+
+
+def test_an_event_without_a_list_costs_only_its_own_market(venues):
+    """The others asked about in the same call keep their answers."""
+    rows = _polymarket_rows(venues, 2)
+    venues.events["900011"]["raw"] = {"markets": None}
+    exported, excluded, _ = _asked(rows)
+    assert (set(exported), excluded) == ({12}, {"unread_tie_rule": 1})
+
+
+#: What each venue sends for an option that never opened. Nobody has traded or quoted it.
+IDLE = {
+    "polymarket": {
+        "active": False,
+        "outcomePrices": '["0.5", "0.5"]',
+        "volume": "0",
+        "volumeNum": 0,
+        "volumeClob": 0,
+        "lastTradePrice": 0,
+        "bestBid": 0,
+        "bestAsk": 1,
+    },
+    "kalshi": {
+        "status": "inactive",
+        "volume_fp": "0.00",
+        "open_interest_fp": "0.00",
+        "last_price_dollars": "0.0000",
+        "yes_bid_dollars": "0.0000",
+        "yes_ask_dollars": "0.0000",
+    },
+}
+
+
+def _paid(prices, status="resolved"):
+    return {
+        "closed": True,
+        "acceptingOrders": False,
+        "umaResolutionStatus": status,
+        "outcomePrices": prices,
+    }
+
+
+OUT = {
+    "polymarket": _paid('["0", "1"]'),
+    "kalshi": {"status": "finalized", "result": "no"},
+}
+WON = {
+    "polymarket": _paid('["1", "0"]'),
+    "kalshi": {"status": "finalized", "result": "yes"},
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "raw", "state"),
+    [
+        *((source, {}, "open") for source in IDLE),
+        *((source, IDLE[source], "never_opened") for source in IDLE),
+        *((source, OUT[source], "lost") for source in IDLE),
+        *((source, WON[source], "won") for source in IDLE),
+        ("polymarket", {"acceptingOrders": None}, "open"),
+        ("polymarket", {"acceptingOrders": False}, "unclear"),
+        ("polymarket", {"active": None}, "unclear"),
+        ("polymarket", {"closed": None}, "unclear"),
+        ("polymarket", {"archived": True}, "unclear"),
+        # Closed, and not settled: a quote is no result, and a dispute can turn one round.
+        ("polymarket", _paid('["0", "1"]', None), "unclear"),
+        ("polymarket", _paid('["0", "1"]', "proposed"), "unclear"),
+        ("polymarket", _paid('["0", "1"]', "disputed"), "unclear"),
+        ("polymarket", _paid('["0.006", "0.994"]'), "unclear"),
+        ("polymarket", _paid('["0.5", "0.5"]'), "unclear"),
+        ("polymarket", _paid("null"), "unclear"),
+        # Open, and somebody has proposed a result.
+        ("polymarket", {"umaResolutionStatus": "proposed"}, "unclear"),
+        ("polymarket", {"umaResolutionStatus": "disputed"}, "unclear"),
+        ("polymarket", {"umaResolutionStatuses": '["proposed"]'}, "unclear"),
+        ("polymarket", IDLE["polymarket"] | {"archived": True}, "never_opened"),
+        # Nobody has traded it yet, and anybody can.
+        ("polymarket", IDLE["polymarket"] | {"active": True}, "open"),
+        ("kalshi", IDLE["kalshi"] | {"status": "active"}, "open"),
+        # A number the venue does not give is not a zero.
+        ("polymarket", IDLE["polymarket"] | {"bestAsk": None}, "unclear"),
+        *(
+            ("polymarket", IDLE["polymarket"] | sign, "unclear")
+            for sign in (
+                {"volume": "12.5"},
+                {"volumeNum": 12.5},
+                {"volumeNum": "some"},
+                {"lastTradePrice": 0.02},
+                {"bestBid": 0.01},
+                {"bestAsk": 0.68},
+                {"umaResolutionStatus": "proposed"},
+                {"closed": True},
+            )
+        ),
+        ("kalshi", {"status": "listed"}, "unclear"),
+        ("kalshi", {"status": "closed"}, "unclear"),
+        ("kalshi", {"status": "inactive"}, "unclear"),
+        ("kalshi", {"result": "no"}, "unclear"),
+        # Called, and somebody can still dispute it.
+        ("kalshi", {"status": "determined", "result": "no"}, "unclear"),
+        ("kalshi", {"status": "disputed", "result": "no"}, "unclear"),
+        ("kalshi", {"status": "amended", "result": "no"}, "unclear"),
+        ("kalshi", {"status": "determined", "result": "yes"}, "won"),
+        ("kalshi", {"status": "finalized", "result": ""}, "unclear"),
+        ("kalshi", {"status": "finalized", "result": "scalar"}, "unclear"),
+        ("kalshi", IDLE["kalshi"] | {"status": "closed"}, "unclear"),
+        ("kalshi", IDLE["kalshi"] | {"status": "finalized"}, "unclear"),
+        ("kalshi", IDLE["kalshi"] | {"status": "initialized"}, "never_opened"),
+        ("kalshi", IDLE["kalshi"] | {"yes_ask_dollars": "1.0000"}, "never_opened"),
+        *(
+            ("kalshi", IDLE["kalshi"] | sign, "unclear")
+            for sign in (
+                {"volume_fp": "3.00"},
+                {"open_interest_fp": "3.00"},
+                {"last_price_dollars": "0.0200"},
+                {"yes_bid_dollars": "0.0100"},
+                {"yes_ask_dollars": "0.6800"},
+                {"result": "no"},
+            )
+        ),
+    ],
+)
+def test_where_an_option_stands_is_read_from_the_venues_own_fields(
+    venues, source, raw, state
+):
+    row = venues.lists(_unasked(source), *[RULES] * 3)
+    venues.adds(row, NAMES[3], **raw)
+    _asked([row])
+    legs = row["venue"]["legs"]
+    assert (legs["0xfourth"]["name"], legs["0xfourth"]["state"]) == (NAMES[3], state)
+    assert [legs[o["external_id"]]["state"] for o in row["outcomes"]] == ["open"] * 3
+
+
+def test_a_number_the_venue_leaves_out_is_not_a_zero(venues):
     row = venues.lists(_unasked("polymarket"), *[RULES] * 3)
-    told = venues._gamma("900011")
-    del told["markets"][1]["conditionId"]
-    venues.broken["900011"] = json.dumps([told])
-    assert _asked([row]) == (
-        {},
-        {"no_venue_answer": 1},
-        {"needed": 1, "read": 0, "failed_calls": 0},
-    )
+    venues.adds(row, "Player AB", **IDLE["polymarket"])
+    told = venues._gamma("900011")["markets"]
+    del told[-1]["volumeNum"]
+    venues.events["900011"]["raw"] = {"markets": told}
+    assert _asked([row])[1] == {"partial_field": 1}
+    assert row["venue"]["legs"]["0xfourth"]["state"] == "unclear"
+
+
+@pytest.mark.parametrize(
+    "raw", [{"active": False}, {"closed": True}, {"archived": True}]
+)
+def test_no_option_of_an_event_that_is_over_is_open(venues, raw):
+    row = venues.lists(_unasked("polymarket"), *[RULES] * 3)
+    venues.events["900011"]["raw"] = raw
+    assert _asked([row])[1] == {"option_not_open": 1}
+
+
+def test_the_other_side_of_a_condition_wins_when_its_first_side_loses(venues):
+    row = _unasked("polymarket", prices=(0.62, 0.38))
+    first, second = row["outcomes"]
+    second["external_id"] = f"{first['external_id']}_side1"
+    venues.lists(row)
+    venues.adds(row, NAMES[0], leg=first["external_id"], **OUT["polymarket"])
+    assert _asked([row])[1] == {"graded_option": 1}
+    states = {i: leg["state"] for i, leg in row["venue"]["legs"].items()}
+    assert states == {first["external_id"]: "lost", second["external_id"]: "won"}
+
+
+def test_an_option_goes_by_its_short_name_or_else_by_its_question(venues):
+    rows = []
+    for source, short in (
+        ("polymarket", {"groupItemTitle": None}),
+        ("kalshi", {"yes_sub_title": " "}),
+    ):
+        row = venues.lists(_unasked(source, len(rows) + 11), *[RULES] * 3)
+        venues.adds(row, NAMES[3], **short)
+        rows.append(row)
+    _asked(rows)
+    assert {row["venue"]["legs"]["0xfourth"]["name"] for row in rows} == {
+        f"Will {NAMES[3]} win the 2031 Harbor Cup?"
+    }
+
+
+@pytest.mark.parametrize(
+    ("source", "raw"),
+    [
+        ("kalshi", [{"title": None}]),
+        ("kalshi", [{"ticker": None}]),
+        ("kalshi", [{"title": None}, {"ticker": None}]),
+        # A second option under an id the list already has.
+        ("kalshi", [{"ticker": "T-1101"}]),
+        ("polymarket", [{"conditionId": None}]),
+        ("polymarket", [{"conditionId": ["0xfourth"]}]),
+        ("polymarket", [{"conditionId": "0x44d"}]),
+    ],
+)
+def test_an_option_in_the_raw_list_that_cannot_be_read_is_counted(venues, source, raw):
+    """It costs its own market only, and no option that can be read takes its place."""
+    rows = [venues.lists(_unasked(source, mid), *[RULES] * 3) for mid in (11, 12)]
+    for fields in raw:
+        venues.adds(rows[0], "Player AB", **IDLE[source] | fields)
+    exported, excluded, calls = _asked(rows)
+    assert (set(exported), excluded) == ({12}, {"partial_field": 1})
+    assert calls["read"] == 2
+    assert [row["venue"]["unread"] for row in rows] == [len(raw), 0]
+
+
+def test_an_entry_of_another_kind_in_a_polymarket_list_is_counted(venues):
+    row = venues.lists(_unasked("polymarket"), *[RULES] * 3)
+    venues.events["900011"]["raw"] = {
+        "markets": [*venues._gamma("900011")["markets"], "0xfourth"]
+    }
+    assert _asked([row])[1] == {"partial_field": 1}
+    assert row["venue"]["unread"] == 1
 
 
 def test_an_answer_between_failures_keeps_the_asking_going(venues, monkeypatch):
@@ -1697,6 +2434,127 @@ def test_a_known_missing_contender_keeps_a_field_out(clubs, venues, source):
 
 @BOTH
 @pytest.mark.parametrize(
+    ("name", "sent", "outcome"),
+    [
+        ("Player AB", IDLE, (65, False)),
+        ("Other", IDLE, (65, False)),
+        (NAMES[3], OUT, (65, False)),
+        ("Other", OUT, (65, False)),
+        # It may be a slot, and it is open today.
+        ("Player AB", {}, "partial_field"),
+        (NAMES[3], {}, "partial_field"),
+        (NAMES[3], IDLE, "partial_field"),
+        (NAMES[3], WON, "graded_option"),
+        ("Player AB", WON, "graded_option"),
+        # Paused or closed without a result, disputed, and half each.
+        (
+            NAMES[3],
+            {
+                "polymarket": {"acceptingOrders": False},
+                "kalshi": {"status": "inactive"},
+            },
+            "partial_field",
+        ),
+        (
+            NAMES[3],
+            {"polymarket": _paid('["0", "1"]', None), "kalshi": {"status": "closed"}},
+            "partial_field",
+        ),
+        (
+            NAMES[3],
+            {
+                "polymarket": _paid('["0", "1"]', "disputed"),
+                "kalshi": {"status": "disputed", "result": "no"},
+            },
+            "partial_field",
+        ),
+        (
+            NAMES[3],
+            {
+                "polymarket": _paid('["0.5", "0.5"]'),
+                "kalshi": {"status": "finalized", "result": "scalar"},
+            },
+            "partial_field",
+        ),
+    ],
+)
+def test_an_option_we_lack_keeps_a_field_out_unless_it_is_no_contender(
+    clubs, venues, source, name, sent, outcome
+):
+    row = venues.lists(_unasked(source, name=CONTEST), *[RULES] * 3)
+    venues.adds(row, name, **sent.get(source, {}))
+    assert _reviews(row, clubs, ask=True) == outcome
+    # The same when our own record counts the option too, and more than one is like it.
+    row["market_metadata"] = {
+        "shape": _shape(NAMES[:3], listed=5),
+        **_listed(5, title=CONTEST),
+    }
+    assert _reviews(row, clubs, ask=True) == (
+        "graded_option" if outcome == "graded_option" else "partial_field"
+    )
+    venues.adds(row, name, leg="0xfifth", **sent.get(source, {}))
+    assert _reviews(row, clubs, ask=True) == outcome
+
+
+@BOTH
+def test_a_slot_and_a_contender_who_is_out_can_stand_in_one_list(clubs, venues, source):
+    row = venues.lists(_unasked(source, name=CONTEST), *[RULES] * 3)
+    venues.adds(row, "Player AB", **IDLE[source])
+    venues.adds(row, NAMES[3], leg="0xfifth", **OUT[source])
+    assert _reviews(row, clubs, ask=True) == (65, False)
+
+
+@BOTH
+@pytest.mark.parametrize("name", [NAMES[3], NAMES[0]])
+def test_a_contender_we_hold_who_is_out_stands_in_no_card(clubs, venues, source, name):
+    """Also when it has the name of a live one, and the page lists that one alone."""
+    row = _unasked(source, prices=(0.40, 0.25, 0.35, 0.05), name=CONTEST)
+    _with(
+        row["outcomes"],
+        3,
+        name=name,
+        current_probability=0.0,
+        current_yes_bid=None,
+        current_yes_ask=None,
+        resolution_source="api_settlement",
+    )
+    venues.lists(row, *[RULES] * 3)
+    fourth = {"leg": row["outcomes"][3]["external_id"]}
+    for sent, outcome in (
+        (OUT, (65, False)),
+        ({}, "graded_option"),
+        (WON, "graded_option"),
+    ):
+        venues.adds(row, name, **fourth, **sent.get(source, {}))
+        assert _reviews(row, clubs, ask=True) == outcome
+        venues.events[row["external_id"]]["legs"].pop()
+
+
+@pytest.mark.parametrize(
+    ("source", "raw"),
+    [
+        ("kalshi", {"title": None}),
+        ("polymarket", {"conditionId": None}),
+        ("polymarket", {"groupItemTitle": None, "question": None}),
+        # Under an id the list already has.
+        ("kalshi", {"ticker": "T-1101"}),
+        ("polymarket", {"conditionId": "0x44d"}),
+        # One that can be read is missing all the same.
+        ("kalshi", {}),
+        ("polymarket", {}),
+    ],
+)
+def test_a_fourth_option_nobody_can_read_keeps_a_field_out(clubs, venues, source, raw):
+    """Our own record says nothing about how many there are."""
+    row = venues.lists(_unasked(source, name=CONTEST), *[RULES] * 3)
+    assert row["market_metadata"] is None
+    assert _reviews(row, clubs, ask=True) == (65, False)
+    venues.adds(row, NAMES[3], book=(0.10, 0.12), **raw)
+    assert _reviews(row, clubs, ask=True) == "partial_field"
+
+
+@BOTH
+@pytest.mark.parametrize(
     ("third", "fourth", "reason"),
     [
         (0.30, other(0.07, 0.06, 0.08), "catchall_option"),
@@ -1750,6 +2608,39 @@ def test_a_new_price_does_not_lend_its_time_to_an_old_book(clubs, venues, source
     assert _reviews(row, clubs) == "old_quote"
 
 
+@pytest.mark.parametrize(
+    ("source", "place", "stored", "later", "trades", "outcome"),
+    [
+        # The page takes the price down, and a closer book later on does not put it back.
+        # Without it the page does not add the others up either.
+        ("polymarket", 0, (0.25, 0.55), (0.39, 0.41), [0.30], "independent_prices"),
+        ("polymarket", 0, (0.25, 0.55), (0.39, 0.41), [0.39], "independent_prices"),
+        ("kalshi", 1, (0.05, 0.45), (0.24, 0.26), [0.30], "independent_prices"),
+        ("kalshi", 1, (0.05, 0.45), (0.24, 0.26), [0.24], "independent_prices"),
+        # A trade at the price keeps it on the page.
+        ("polymarket", 0, (0.25, 0.55), (0.39, 0.41), [0.40], (65, False)),
+        ("kalshi", 1, (0.05, 0.45), (0.24, 0.26), [0.25], (65, False)),
+        # The venue's own book is as wide as it was.
+        ("polymarket", 0, (0.25, 0.55), (0.25, 0.55), [0.40], "wide_quote"),
+        ("kalshi", 1, (0.05, 0.45), (0.05, 0.45), [0.25], "wide_quote"),
+        # Nobody has said what was traded, so nobody knows what the page shows.
+        ("polymarket", 0, (0.25, 0.55), (0.39, 0.41), None, "no_trade_evidence"),
+        ("kalshi", 1, (0.05, 0.45), (0.24, 0.26), None, "no_trade_evidence"),
+    ],
+)
+def test_a_later_book_does_not_bring_back_a_price_the_page_hides(
+    clubs, venues, source, place, stored, later, trades, outcome
+):
+    row = _unasked(source, name=CONTEST)
+    club = row["outcomes"][place]
+    club.update(
+        current_yes_bid=stored[0], current_yes_ask=stored[1], newest_trades=trades
+    )
+    venues.lists(row, *[RULES] * 3)
+    venues.books[club["external_id"]] = later
+    assert _reviews(row, clubs, ask=True) == outcome
+
+
 # --- the database ------------------------------------------------------------------
 
 
@@ -1757,7 +2648,12 @@ def test_a_new_price_does_not_lend_its_time_to_an_old_book(clubs, venues, source
 def catalog(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'catalog.db'}")
     Base.metadata.create_all(
-        engine, tables=[FuturesMarket.__table__, FuturesOutcome.__table__]
+        engine,
+        tables=[
+            FuturesMarket.__table__,
+            FuturesOutcome.__table__,
+            FuturesOddsSnapshot.__table__,
+        ],
     )
     yield engine
     engine.dispose()
@@ -1768,19 +2664,27 @@ def _store(engine, *rows):
         for row in rows:
             fields = {k: v for k, v in row.items() if k not in ("venue", "outcomes")}
             session.add(FuturesMarket(**fields))
-            for o in row["outcomes"]:
-                stamp = datetime.fromisoformat(o["last_updated"])
-                session.add(
-                    FuturesOutcome(market_id=row["id"], **{**o, "last_updated": stamp})
-                )
+            session.add_all(
+                FuturesOutcome(market_id=row["id"], **_columns(o))
+                for o in row["outcomes"]
+            )
         session.commit()
 
 
 def test_the_reader_returns_open_markets_with_the_evidence_as_stored(catalog):
     read = market(
         [*options(0.6, 0.4), option(103, NAMES[2], None, None, None)],
-        market_metadata={"shape": {"expected_winners": 1}, "threshold_label": None},
+        # Everything the checks go by, and nothing else of what a row keeps there.
+        market_metadata={
+            "shape": {"expected_winners": 1},
+            **_listed(3),
+            "polymarket_event_slug": "harbor-cup-2031",
+            "price_refresh_venue_settled_since": None,
+            "threshold_label": None,
+            "dated_trade_outcomes": {},
+        },
     )
+    short = {"shape": _shape(NAMES[:2], listed=4)}
     _store(
         catalog,
         {
@@ -1789,6 +2693,7 @@ def test_the_reader_returns_open_markets_with_the_evidence_as_stored(catalog):
         },
         market(options(0.6, 0.4, start=201), mid=12, mutually_exclusive=False),
         market(options(0.6, 0.4, start=301), mid=13, status="resolved"),
+        market(options(0.6, 0.4, start=401), mid=14, market_metadata=short),
     )
     with Session(catalog) as session:
         rows = export.read_rows(session)
@@ -1797,9 +2702,116 @@ def test_the_reader_returns_open_markets_with_the_evidence_as_stored(catalog):
         {**read, "venue": None},
         # Ruled out by its own row, so its options are counted out without being read.
         market(None, mid=12, mutually_exclusive=False, venue=None),
+        # Its venue lists more options than we hold, and can say what they are.
+        market(options(0.6, 0.4, start=401), mid=14, market_metadata=short, venue=None),
     ]
     _, receipt = export.build_snapshot(rows, as_of=AS_OF)
-    assert receipt["excluded"] == {"no_venue_answer": 1, "not_mutually_exclusive": 1}
+    assert receipt["excluded"] == {"no_venue_answer": 2, "not_mutually_exclusive": 1}
+
+
+def test_the_reader_brings_what_says_that_a_page_prints_more_than_its_row(catalog):
+    _store(
+        catalog,
+        *(
+            market(
+                options(0.6, 0.4, start=100 * n + 1),
+                **{"mid": n, "external_id": f"joined-{n}", **extra},
+            )
+            for n, extra in enumerate(JOINED, start=1)
+        ),
+    )
+    with Session(catalog) as session:
+        rows = export.read_rows(session)
+    assert [row["outcomes"] for row in rows] == [None] * len(JOINED)
+    _, receipt = export.build_snapshot(rows, as_of=AS_OF)
+    assert receipt["excluded"] == {"joined_page": len(JOINED)}
+
+
+def test_the_reader_brings_the_trades_the_page_reads_behind_a_wide_book(catalog):
+    """From the newest capture of that venue alone, and where the page asks for them."""
+    rows = options(0.40, 0.25, 0.35)
+    _with(rows, 0, current_yes_bid=0.25, current_yes_ask=0.55)
+    _with(rows, 1, current_yes_bid=0.10, current_yes_ask=0.40)
+    _store(catalog, market(rows, source="polymarket"))
+    with Session(catalog) as session:
+        session.add_all(
+            FuturesOddsSnapshot(
+                id=n,
+                outcome_id=outcome,
+                bookmaker=venue,
+                probability=0.5,
+                last_price=price,
+                captured_at=AS_OF - timedelta(hours=hours),
+            )
+            for n, (outcome, venue, price, hours) in enumerate(
+                (
+                    (101, "polymarket", 0.40, 3),
+                    (101, "polymarket", 0.41, 1),
+                    (101, "polymarket", 0.30, 1),
+                    (101, "polymarket", None, 1),
+                    (101, "kalshi", 0.99, 0),
+                    (103, "polymarket", 0.35, 0),
+                ),
+                start=1,
+            )
+        )
+        session.commit()
+        (row,) = export.read_rows(session)
+    # No capture of the second is an answer too. Nobody asks about the third.
+    assert [o["newest_trades"] for o in row["outcomes"]] == [
+        [None, 0.30, 0.41],
+        [],
+        None,
+    ]
+
+
+def test_the_reader_brings_the_trades_behind_a_price_that_is_only_an_ask(catalog):
+    rows = options(0.55, 0.30, 0.15)
+    times = {"volume_24h": 0.0, "volume_24h_at": AS_OF.isoformat()}
+    _with(rows, 0, current_yes_bid=0.01, current_yes_ask=0.55, **times)
+    _store(catalog, market(rows, market_metadata=WHOLE))
+    with Session(catalog) as session:
+        session.add(
+            FuturesOddsSnapshot(
+                id=1,
+                outcome_id=101,
+                bookmaker="kalshi",
+                probability=0.5,
+                last_price=0.20,
+                captured_at=AS_OF,
+            )
+        )
+        session.commit()
+        (row,) = export.read_rows(session)
+    assert [o["newest_trades"] for o in row["outcomes"]] == [[0.20], None, None]
+
+
+def test_an_option_no_page_could_print_costs_only_its_own_market(catalog):
+    _store(
+        catalog,
+        market(_with(options(0.6, 0.4), 1, current_probability=1.4)),
+        market(options(0.6, 0.4, start=201), mid=12),
+    )
+    with Session(catalog) as session:
+        rows = export.read_rows(session)
+    _, receipt = export.build_snapshot(rows, as_of=AS_OF)
+    assert receipt["excluded"] == {"no_venue_answer": 1, "unusable_row": 1}
+
+
+def test_a_page_read_that_waits_for_more_than_the_database_is_refused(
+    catalog, monkeypatch
+):
+    async def patient(*_):
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(export, "_newest_venue_trade_rows", patient)
+    rows = options(0.40, 0.25, 0.35)
+    _with(rows, 0, current_yes_bid=0.25, current_yes_ask=0.55)
+    _store(catalog, market(rows, source="polymarket"))
+    with Session(catalog) as session:
+        with pytest.raises(export.ExportRefused, match="waits for more"):
+            export.read_rows(session)
+        assert not session.in_transaction()
 
 
 def test_the_reader_reaches_the_last_page(catalog, monkeypatch):
@@ -1849,17 +2861,18 @@ def test_a_session_that_holds_work_is_refused(catalog):
             export.read_rows(session)
 
 
-class _Postgres:
+class _Server:
     """A session that records what it is asked, for a server these tests do not have."""
 
-    def __init__(self, answer):
-        self.answer, self.asked, self.rolled_back = answer, [], False
+    def __init__(self, answer=None, kind="postgresql"):
+        self.answer, self.kind = answer, kind
+        self.asked, self.rolled_back = [], False
 
     def in_transaction(self):
         return False
 
     def get_bind(self):
-        return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+        return SimpleNamespace(dialect=SimpleNamespace(name=self.kind))
 
     def execute(self, statement):
         self.asked.append(str(statement))
@@ -1873,12 +2886,40 @@ class _Postgres:
 
 
 def test_a_server_that_does_not_confirm_read_only_is_not_read():
-    session = _Postgres("off")
+    session = _Server("off")
     with pytest.raises(export.ExportRefused):
         export.read_rows(session)
     assert "READ ONLY" in session.asked[0]
     assert not any("futures_markets" in statement for statement in session.asked)
     assert session.rolled_back
+
+
+def test_a_server_gets_a_time_limit_before_the_first_read():
+    session = _Server("on")
+    with pytest.raises(export.ExportRefused, match="busy"):
+        export.read_rows(session, stop=lambda: True)
+    assert session.asked == [
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+        "SHOW transaction_read_only",
+        "SET LOCAL statement_timeout = '15s'",
+    ]
+    assert session.rolled_back
+
+
+def test_a_database_nobody_here_can_make_read_only_is_asked_nothing():
+    session = _Server(kind="mysql")
+    with pytest.raises(export.ExportRefused):
+        export.read_rows(session)
+    assert session.asked == []
+
+
+def test_a_time_from_the_database_keeps_its_zone_and_is_utc_without_one():
+    noon = datetime(2020, 1, 1, 12)
+    west = noon.replace(tzinfo=timezone(timedelta(hours=-4)))
+    assert export._plain({"closes": noon, "last_updated": west}) == {
+        "closes": "2020-01-01T12:00:00+00:00",
+        "last_updated": "2020-01-01T12:00:00-04:00",
+    }
 
 
 def test_an_async_session_reads_the_same_rows(catalog):
@@ -1888,7 +2929,10 @@ def test_an_async_session_reads_the_same_rows(catalog):
         async def run_sync(read, **kwargs):
             return read(session, **kwargs)
 
-        rows = asyncio.run(export.read_rows_async(SimpleNamespace(run_sync=run_sync)))
+        held = SimpleNamespace(run_sync=run_sync)
+        rows = asyncio.run(export.read_rows_async(held))
+        with pytest.raises(export.ExportRefused):
+            asyncio.run(export.read_rows_async(held, stop=lambda: True))
     assert [row["id"] for row in rows] == [11]
 
 
@@ -1932,10 +2976,37 @@ def test_the_database_is_left_alone_in_busy_hours(tmp_path, monkeypatch, capsys)
     assert "busy" in capsys.readouterr().err
 
 
-def test_an_export_stops_when_busy_hours_begin(catalog):
+def test_an_export_stops_when_busy_hours_begin(catalog, tmp_path, monkeypatch, capsys):
     _store(catalog, market(options(0.6, 0.4)))
-    with Session(catalog) as session, pytest.raises(export.ExportRefused):
-        export.read_rows(session, stop=lambda: True)
+    monkeypatch.setenv("DATABASE_URL", str(catalog.url))
+    monkeypatch.setattr(export, "in_busy_window", iter([False, True]).__next__)
+    assert export.main(["--database", "--output", str(tmp_path / "snapshot.json")]) == 1
+    assert "busy" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("address", "asked"),
+    [
+        ("postgres://db.example.com/x", {"connect_timeout": 10, "sslmode": "require"}),
+        ("postgresql://localhost/x", {"connect_timeout": 10}),
+        ("postgresql://127.0.0.1/x", {"connect_timeout": 10}),
+        ("postgresql://[::1]/x", {"connect_timeout": 10}),
+        ("postgresql:///x", {"connect_timeout": 10}),
+        ("sqlite:///x", {}),
+    ],
+)
+def test_a_server_elsewhere_is_reached_over_an_encrypted_connection(
+    monkeypatch, address, asked
+):
+    def opened(url, **how):
+        raise LookupError(how["connect_args"])
+
+    monkeypatch.setenv("DATABASE_URL", address)
+    monkeypatch.setattr(export, "in_busy_window", lambda: False)
+    monkeypatch.setattr(export, "create_engine", opened)
+    with pytest.raises(LookupError) as how:
+        export._read_database()
+    assert how.value.args == (asked,)
 
 
 @pytest.mark.parametrize(

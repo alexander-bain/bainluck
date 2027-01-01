@@ -13,18 +13,27 @@ with the as_of of the first receipt makes the first snapshot again:
 
 The snapshot holds open one-winner markets, and the receipt counts why each other market
 was left out. Each name, probability and percent is the one the market's own page prints.
-Beside them go the bid, the ask, the hours since a poll last confirmed the price, the
-total before the site scaled the field to 100, and how many options have no price. A poor
-book is exported as it is: staging refuses it by name. Behind a wide book the page also
-reads trades, which this command does not.
+A price the page hides is marked withheld, whatever book the venue gives later. Behind a
+wide book the page goes by the last trade, which is read together with the prices. A
+market whose trades are not known is held back (no_trade_evidence), and so is one whose
+page prints more than its own row (joined_page). Beside the numbers go the bid, the ask,
+the hours since a poll last confirmed the price, the total before the site scaled the
+field to 100, and how many options have no price. A poor book is exported as it is:
+staging refuses it by name.
 
 The database does not say what the rules of an option are, or when its bid and ask were
 read. A trade moves the price and its time and leaves those two as they were. So both come
 from the venues' public APIs, asked by --ask-venues after the prices were read. A market
-without that answer is held back (no_venue_answer). So is one whose venue lists an option
-we lack (partial_field), and one where any option's rules are missing, or settle a shared
-win in a way staging has no words for (unread_tie_rule). The rows file keeps the answers,
-and a replay asks nobody.
+without that answer is held back (no_venue_answer). So is one where any option's rules are
+missing, or settle a shared win in a way staging has no words for (unread_tie_rule).
+
+The venue also says who the contenders are. A market is held back when we lack one of them
+(partial_field) or hold one that is not open (option_not_open). By the owner's ruling two
+kinds of option are no contender, and neither is ever listed as one: a reserve slot that
+never opened, and an option the venue has settled as No. A Yes holds the market back
+(graded_option). So does every option that is less clear: paused, disputed, split, closed
+without a result, or impossible to read. The rows file keeps the answers, and a replay
+asks nobody.
 
 Both files hold real titles and prices. They are created once, readable by their owner
 only, and never inside a git checkout. The terminal gets counts, and titles with
@@ -49,7 +58,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Any
+from types import SimpleNamespace
+from typing import Annotated, Any, Literal
 
 REPO = Path(__file__).resolve().parents[2]
 if __name__ == "__main__":
@@ -77,15 +87,30 @@ from app.services.polymarket_api import PolymarketAPIService
 from app.tasks.polymarket_open_contracts import contract_key
 from app.tasks.venue_poll_pm_clob import CLOB_TOKENS_PER_REQUEST
 from app.utils.busy_db_defer import in_busy_window
+from app.utils.derived_cu_field import option_field_fault
 from app.utils.duplicate_condition_outcomes import drop_duplicate_legs
+from app.utils.event_awards import is_grammy_general_field_market
 from app.utils.futures_dated_trades import TRADE_OUTCOMES, marked_trade_outcome_ids
 from app.utils.futures_liveness import VENUE_SETTLED_KEY
-from app.utils.futures_price_screen import free_per_leg_withheld_outcome_ids
+from app.utils.futures_price_screen import (
+    _closest_trade_by_outcome,
+    _newest_venue_trade_rows,
+    _refuted_midpoint_candidates,
+    _refuted_midpoint_verdicts,
+    _unlocated_in_broken_field_outcome_ids,
+    _unsupported_head_outcome_ids,
+    _unsupported_price_candidates,
+    _unsupported_price_verdicts,
+    free_per_leg_withheld_outcome_ids,
+)
 from app.utils.futures_unsupported_price import (
     market_is_proved_exclusive_field,
     row_carries_a_verdict,
 )
+from app.utils.futures_verified_title import MarketFacts, question_for
 from app.utils.graded_card import rendered_percent
+from app.utils.grid_out_division_legs import division_of_champion_season
+from app.utils.kalshi_market_status import gradeable_winner
 from app.utils.kalshi_threshold_label import THRESHOLD_LABEL_KEY
 from app.utils.ladder_monotonicity import cumulative_outcome_ladder
 from app.utils.market_shape import (
@@ -101,9 +126,12 @@ from app.utils.outcome_display import (
     is_placeholder_outcome_name,
     is_unbacked_leg,
 )
+from app.utils.polymarket_settlement_scan import venue_terminal_leg_result
+from app.utils.registered_futures_pairs import get_registered_futures_pair
 from app.utils.superseded_name_twins import drop_superseded_name_twins
+from app.utils.venue_competition import POLYMARKET_EVENT_SLUG_KEY
 
-ROWS_SCHEMA = "derived-cu-rows/2"
+ROWS_SCHEMA = "derived-cu-rows/3"
 _MARKETS_PER_READ = 200
 _POLYMARKET_BATCH = 20
 #: What a refused call raises, and what an answer of some other shape does.
@@ -115,10 +143,13 @@ _METADATA = (
     "shape",
     "event_title",
     "market_count",
+    POLYMARKET_EVENT_SLUG_KEY,
     VENUE_SETTLED_KEY,
     THRESHOLD_LABEL_KEY,
     TRADE_OUTCOMES,
 )
+#: One side of a Polymarket condition wins when the other loses.
+_OTHER_SIDE = {"won": "lost", "lost": "won"}
 #: How each database is told to refuse writes, how it confirms that, and how it is undone.
 _READ_ONLY = {
     "postgresql": (
@@ -136,6 +167,8 @@ _READ_ONLY = {
 _CLOCK_SKEW_HOURS = 5 / 60
 #: How a market's options relate when one of them wins, or when nobody has said.
 _ONE_WINNER = {REL_COMPETITORS, REL_COMPLEMENTS, REL_RANGES, REL_UNKNOWN}
+#: The site's own mark on a field that lacks options its venue lists, and how many those are.
+_LISTED = re.compile(r"partial_field:\d+of(\d{1,6})\b")
 _POLITICAL = re.compile(r"politic|election|government")
 
 
@@ -152,9 +185,13 @@ class ExportRefused(ValueError):
 _Price = Annotated[float | None, Field(ge=0, le=1)]
 
 
-class OptionRow(BaseModel):
+class _Exact(BaseModel):
+    """Only a time is converted, and a key nobody here knows is refused."""
+
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
 
+
+class OptionRow(_Exact):
     id: Annotated[int, Field(gt=0)]
     external_id: str | None
     name: str
@@ -165,31 +202,37 @@ class OptionRow(BaseModel):
     resolution_source: str | None
     #: When a poll last confirmed the price, moved or not.
     last_updated: Annotated[AwareDatetime | None, Field(strict=False)]
+    #: What was traded in a day, and when the venue said so.
+    volume_24h: Annotated[float | None, Field(ge=0)]
+    volume_24h_at: Annotated[AwareDatetime | None, Field(strict=False)]
+    #: The last trade in the newest capture from this venue, or one of each when several
+    #: share that moment. The page reads it behind a wide book only. ``None``: not read.
+    newest_trades: list[_Price] | None
 
 
-class VenueLeg(BaseModel):
+class VenueLeg(_Exact):
     """What the venue itself says about one option."""
 
-    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
-
+    name: str | None
+    #: ``unclear`` is every state that is none of the others: paused, disputed, split, or
+    #: closed without a result.
+    state: Literal["open", "never_opened", "lost", "won", "unclear"]
     #: Its text on how the option settles, or ``None`` when the option came without one.
     rules: str | None
     bid: _Price
     ask: _Price
 
 
-class VenueAnswer(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-
+class VenueAnswer(_Exact):
     #: Taken before the venue was asked, so every bid and ask is at least this new.
     read_at: Annotated[AwareDatetime, Field(strict=False)]
     #: Each option the venue lists, by its id there, whether or not we hold it.
     legs: dict[str, VenueLeg]
+    #: Options in its raw list that could not be read, or told apart from another.
+    unread: Annotated[int, Field(ge=0)]
 
 
-class MarketRow(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
-
+class MarketRow(_Exact):
     id: Annotated[int, Field(gt=0)]
     source: str
     #: The venue's own id for the event.
@@ -200,6 +243,8 @@ class MarketRow(BaseModel):
     llm_sport_category: str | None
     category_tags: list[JsonValue] | None
     market_type: str | None
+    #: Our own name for what the market asks, where several markets ask the same.
+    canonical_market_key: str | None
     market_metadata: dict[str, JsonValue] | None
     mutually_exclusive: bool | None
     status: str
@@ -208,6 +253,27 @@ class MarketRow(BaseModel):
     venue: VenueAnswer | None
     #: ``None`` when the market's own row already rules it out: its options are not read.
     outcomes: list[OptionRow] | None
+
+
+def _joined_page(market: MarketRow) -> bool:
+    """Its page prints more than its own row: one number made from several venues, another
+    venue's list, or a list the playoff grid has shortened.
+    """
+    facts = MarketFacts(
+        market_id=market.id,
+        source=market.source,
+        external_id=market.external_id,
+        status=market.status,
+        mutually_exclusive=market.mutually_exclusive,
+        resolution_date=None,
+        metadata=market.market_metadata or {},
+    )
+    return bool(
+        question_for(facts)
+        or get_registered_futures_pair(market.id)
+        or is_grammy_general_field_market(market)
+        or division_of_champion_season(market)
+    )
 
 
 def ruled_out(market: MarketRow) -> str | None:
@@ -227,12 +293,12 @@ def ruled_out(market: MarketRow) -> str | None:
         or str(shape.get("outcome_relation") or REL_UNKNOWN) not in _ONE_WINNER
     ):
         return "not_mutually_exclusive"
-    # The site's own mark for a field whose venue lists more options than we hold.
-    if shape.get("exhaustive") is False or "partial_field:" in str(
-        shape.get("evidence")
-    ):
-        return "partial_field"
-    return None
+    if _joined_page(market):
+        return "joined_page"
+    # The venue can say what the options we lack are, and a readable mark how many.
+    marked = str(shape.get("evidence"))
+    short = shape.get("exhaustive") is False or "partial_field:" in marked
+    return "partial_field" if short and not _LISTED.search(marked) else None
 
 
 # --- how a shared win counts -------------------------------------------------------
@@ -320,7 +386,104 @@ def _rule_of_every_option(
     return readings.pop()
 
 
+# --- the venue's list against ours --------------------------------------------------
+
+
+def _is_reserve_name(name: str | None) -> bool:
+    """What a venue calls a slot before anybody fills it: "Player AB", "TBD", "Other".
+
+    Two letters or a number alone may be somebody's name.
+    """
+    return bool(re.search(r"[^\W\d_]{3}", name or "")) and (
+        is_field_outcome(name)
+        or is_placeholder_outcome_name(name)
+        or option_field_fault([name]) == "placeholder_option"
+    )
+
+
+def _no_contender(leg: VenueLeg | None) -> bool:
+    """Settled as No, or a reserve slot that never opened. By the owner's ruling neither is
+    a contender, whether we hold it or not.
+    """
+    if leg is None or leg.state != "never_opened":
+        return leg is not None and leg.state == "lost"
+    return not leg.bid and leg.ask in (None, 0, 1) and _is_reserve_name(leg.name)
+
+
+def _conditions(market: MarketRow) -> list[OptionRow]:
+    """Our options, one row for each condition."""
+    return drop_duplicate_legs(market.outcomes, lambda o: o.external_id)
+
+
+def _check_field(market: MarketRow, venue: VenueAnswer) -> None:
+    """We hold every contender the venue lists, and none of them has won."""
+    if any(leg.state == "won" for leg in venue.legs.values()):
+        raise Excluded("graded_option")
+    lacking = venue.legs.keys() - {o.external_id for o in market.outcomes}
+    meta = market.market_metadata or {}
+    marked = _LISTED.findall(str((meta.get("shape") or {}).get("evidence")))
+    listed = max(venue_leg_count(meta, market.name, True) or 0, *map(int, marked), 0)
+    if (
+        venue.unread
+        or len(_conditions(market)) + len(lacking) < listed
+        or not all(_no_contender(venue.legs[i]) for i in lacking)
+    ):
+        raise Excluded("partial_field")
+
+
+def _is_out(option: OptionRow, venue: VenueAnswer | None) -> bool:
+    """The venue settled this option of ours as No. Until it is asked, our grade will do."""
+    if venue is None:
+        graded = row_carries_a_verdict(option.resolution_source)
+        return graded and option.is_winner is False
+    leg = venue.legs.get(option.external_id)
+    return leg is not None and leg.state == "lost"
+
+
 # --- one market --------------------------------------------------------------------
+
+
+def _as_stored(market: MarketRow) -> FuturesMarket:
+    """The row as the app's own code takes it."""
+    stored = FuturesMarket(**market.model_dump(exclude={"venue", "outcomes"}))
+    stored.outcomes = [
+        FuturesOutcome(**o.model_dump(exclude={"newest_trades"}))
+        for o in market.outcomes
+    ]
+    return stored
+
+
+def _trade_checks(stored: FuturesMarket) -> tuple[set[int], list, list]:
+    """The prices the page hides for their book alone, and the options it reads trades for."""
+    hidden = free_per_leg_withheld_outcome_ids(stored)
+    unbacked, midpoints = (
+        [o for o in candidates(stored) if o.id not in hidden]
+        for candidates in (_unsupported_price_candidates, _refuted_midpoint_candidates)
+    )
+    return hidden, unbacked, midpoints
+
+
+def _hidden_prices(market: MarketRow, stored: FuturesMarket) -> set[int]:
+    """Every price the page hides, by its own checks (``_withheld_price_outcome_ids``).
+
+    The book and the trades are those of the moment the price was read. A closer book the
+    venue gives later does not bring a price back.
+    """
+    hidden, unbacked, midpoints = _trade_checks(stored)
+    trades = {o.id: o.newest_trades for o in market.outcomes}
+    if any(trades[o.id] is None for o in (*unbacked, *midpoints)):
+        raise Excluded("no_trade_evidence")
+    known = [(i, price) for i, prices in trades.items() for price in prices or ()]
+    highest = {
+        i: max((price for price in prices if price is not None), default=None)
+        for i, prices in trades.items()
+        if prices
+    }
+    nearest = _closest_trade_by_outcome(midpoints, known)
+    hidden |= _unsupported_price_verdicts(stored, unbacked, highest)
+    hidden |= _refuted_midpoint_verdicts(stored, midpoints, nearest)
+    hidden |= _unlocated_in_broken_field_outcome_ids(stored, hidden)
+    return hidden | _unsupported_head_outcome_ids(stored, hidden)
 
 
 def _page_rows(market: MarketRow) -> list[dict[str, Any]]:
@@ -329,17 +492,16 @@ def _page_rows(market: MarketRow) -> list[dict[str, Any]]:
     That is ``normalize_display_probs`` over the whole field, after every rule that takes
     an option or its price off the page.
     """
-    stored = FuturesMarket(**market.model_dump(exclude={"venue", "outcomes"}))
-    stored.outcomes = [FuturesOutcome(**o.model_dump()) for o in market.outcomes]
-    withheld = free_per_leg_withheld_outcome_ids(stored)
-    page = _format_market_detail(stored, unsupported_price_outcome_ids=withheld)
+    stored = _as_stored(market)
+    hidden = _hidden_prices(market, stored)
+    page = _format_market_detail(stored, unsupported_price_outcome_ids=hidden)
     return page["outcomes"]
 
 
 def _without_repeats(market: MarketRow) -> list[OptionRow]:
     """The options the page starts from: one row per condition, no replaced legs."""
     return drop_superseded_name_twins(
-        drop_duplicate_legs(market.outcomes, lambda o: o.external_id),
+        _conditions(market),
         name_of=lambda o: o.name,
         external_id_of=lambda o: o.external_id,
         is_winner_of=lambda o: o.is_winner,
@@ -347,12 +509,15 @@ def _without_repeats(market: MarketRow) -> list[OptionRow]:
     )
 
 
-def _check_undecided(market: MarketRow, options: Sequence[OptionRow]) -> None:
+def _check_undecided(
+    market: MarketRow, options: Sequence[OptionRow], out: set[int]
+) -> None:
     if any(is_unbacked_leg(o.external_id) for o in options):
         raise Excluded("option_without_venue_id")
-    if any(o.is_winner or row_carries_a_verdict(o.resolution_source) for o in options):
+    graded = {o.id for o in options if row_carries_a_verdict(o.resolution_source)}
+    if graded - out or any(o.is_winner for o in options):
         raise Excluded("graded_option")
-    if any(o.resolution_source for o in options):
+    if any(o.resolution_source for o in options if o.id not in graded):
         raise Excluded("retracted_grade")
     if marked_trade_outcome_ids(market):
         raise Excluded("dated_trade_price")
@@ -441,31 +606,37 @@ def build_market(row: Mapping[str, Any], *, as_of: datetime) -> dict[str, Any]:
     held = market.outcomes
     if held is None or len({o.id for o in held}) != len(held):
         raise Excluded("unusable_row")
-    conditions = drop_duplicate_legs(held, lambda o: o.external_id)
-    listed = venue_leg_count(market.market_metadata or {}, market.name, True)
+    if market.venue:
+        _check_field(market, market.venue)
     legs = market.venue.legs if market.venue else {}
-    unheld = legs.keys() - {o.external_id for o in held}
-    if unheld or (listed and len(conditions) < listed):
-        raise Excluded("partial_field")
 
+    # Also those the page replaces with a live one of the same name. The venue may still
+    # have them open.
+    ours = _conditions(market)
+    out = {o.id for o in ours if _is_out(o, market.venue)}
+    _check_undecided(market, ours, out)
     options = _without_repeats(market)
-    _check_undecided(market, options)
     stored = {o.id: o for o in options if not is_placeholder_outcome_name(o.name)}
     try:
         page = _page_rows(market)
+    except Excluded:
+        raise
     except Exception as error:  # one market's page must not stop the others
         raise Excluded("page_failed") from error
     if cumulative_outcome_ladder(page, dates=True, question=market.name):
         raise Excluded("not_mutually_exclusive")
     if {r["id"] for r in page} != stored.keys():
         raise Excluded("option_not_on_page")
+    if any(r["probability"] for r in page if r["id"] in out):
+        raise Excluded("graded_option")
 
+    running = [r for r in page if r["id"] not in out]
     shown = [
         r
-        for r in page
+        for r in running
         if not _empty_slot(r, stored[r["id"]], legs.get(stored[r["id"]].external_id))
     ]
-    catchall = len(shown) < len(page)
+    catchall = len(shown) < len(running)
     # The page gave out no percents over the whole field, so its prices do not add up. It
     # says so (``get_futures_market``) on a field alone, and it is as true of any other.
     independent = not any(r.get("rendered_percent") for r in page)
@@ -484,7 +655,16 @@ def build_market(row: Mapping[str, Any], *, as_of: datetime) -> dict[str, Any]:
     if market.venue is None:
         raise Excluded("no_venue_answer")
     _age_hours(market.venue.read_at, as_of)  # refuses an answer from after this moment
-    shared = _rule_of_every_option(options, legs)
+    listed = {r["id"] for r in shown}
+    counted = [
+        o
+        for o in options
+        if o.id in listed or not _no_contender(legs.get(o.external_id))
+    ]
+    shared = _rule_of_every_option(counted, legs)
+    if any(legs[o.external_id].state != "open" for o in counted):
+        raise Excluded("option_not_open")
+    slots = [o for o in counted if o.id not in stored]
     for option in outcomes:
         option.update(_book(option, stored[option["id"]], market.venue))
     return {
@@ -496,7 +676,7 @@ def build_market(row: Mapping[str, Any], *, as_of: datetime) -> dict[str, Any]:
         "mutually_exclusive": not independent,
         "outcome_prices_are_independent": independent,
         "raw_mass": round(math.fsum(raw), 6),
-        "unpriced_options": len(shown) - len(raw) + len(options) - len(stored),
+        "unpriced_options": len(shown) - len(raw) + len(slots),
         "unpriced_catchall": catchall,
         "shared_win": shared,
         "outcomes": outcomes,
@@ -524,6 +704,8 @@ def _build(
         unpriced_options=0,
         reserved_slots=0,
         shared_win_rule=0,
+        slots_never_opened=0,
+        contenders_out=0,
     )
     seen: set[Any] = set()
     read = 0
@@ -550,6 +732,9 @@ def _build(
         noted["reserved_slots"] += any(
             is_placeholder_outcome_name(o["name"]) for o in row["outcomes"]
         )
+        states = {leg["state"] for leg in row["venue"]["legs"].values()}
+        noted["slots_never_opened"] += "never_opened" in states
+        noted["contenders_out"] += "lost" in states
     receipt = {
         "as_of": as_of.isoformat(),
         "markets_read": read,
@@ -612,7 +797,11 @@ def read_rows(
         for name in MarketRow.model_fields
         if name not in ("venue", "outcomes")
     ]
-    option_columns = [getattr(FuturesOutcome, n) for n in OptionRow.model_fields]
+    option_columns = [
+        getattr(FuturesOutcome, name)
+        for name in OptionRow.model_fields
+        if name != "newest_trades"
+    ]
     markets: list[dict[str, Any]] = []
     last = 0
     with read_only(session):
@@ -641,9 +830,46 @@ def read_rows(
                 .where(FuturesOutcome.market_id.in_(list(wanted)))
                 .order_by(FuturesOutcome.market_id, FuturesOutcome.id)
             ).mappings():
-                plain = _plain(option)
+                plain = {**_plain(option), "newest_trades": None}
                 wanted[plain.pop("market_id")]["outcomes"].append(plain)
+            _read_trades(session, wanted.values())
             markets.extend(page)
+
+
+def _read_trades(session: Session, rows: Iterable[dict[str, Any]]) -> None:
+    """Fill in the trades the markets' own pages read behind a wide book."""
+    asked: dict[str, dict[int, dict[str, Any]]] = defaultdict(dict)
+    for row in rows:
+        try:
+            market = MarketRow.model_validate(row)
+        except ValidationError:
+            continue
+        _, unbacked, midpoints = _trade_checks(_as_stored(market))
+        options = {o["id"]: o for o in row["outcomes"]}
+        for o in (*unbacked, *midpoints):
+            asked[market.source.strip().lower()][o.id] = options[o.id]
+    for venue, options in asked.items():
+        found = defaultdict(list)
+        for i, price in _page_read(
+            session, _newest_venue_trade_rows, venue, list(options)
+        ):
+            found[i].append(None if price is None else float(price))
+        for i, option in options.items():
+            option["newest_trades"] = sorted(found[i], key=lambda p: (p is not None, p))
+
+
+def _page_read(session: Session, read: Callable[..., Any], *args: Any) -> Any:
+    """One of the page's own reads, which awaits nothing but the session it is given."""
+
+    async def execute(statement: Any) -> Any:
+        return session.execute(statement)
+
+    reading = read(SimpleNamespace(execute=execute), *args)
+    try:
+        reading.send(None)
+    except StopIteration as done:
+        return done.value
+    raise ExportRefused("the page's own read waits for more than the database")
 
 
 async def read_rows_async(session: Any, **options: Any) -> list[dict[str, Any]]:
@@ -688,6 +914,69 @@ def _rules_text(own: Any, more: Any) -> str | None:
     return own if not isinstance(more, str) or more == own else f"{own}\n{more}"
 
 
+def _first_text(*values: Any) -> str | None:
+    return next((v for v in values if isinstance(v, str) and v.strip()), None)
+
+
+def _never_traded(raw: Mapping[str, Any], *numbers: str, ask: str) -> bool:
+    """Each of these numbers is there, and says that nobody has traded or quoted it."""
+    try:
+        return not any(float(raw[n]) for n in numbers) and float(raw[ask]) in (0, 1)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _polymarket_state(event: Mapping[str, Any], raw: Mapping[str, Any]) -> str:
+    """Where Gamma says the first side of one option stands."""
+    won = venue_terminal_leg_result(raw)
+    if won is not None:
+        return "won" if won else "lost"
+    proposals = PolymarketAPIService._parse_json_string_array(
+        raw.get("umaResolutionStatuses")
+    )
+    if (
+        raw.get("umaResolutionStatus")
+        or proposals
+        or any(part.get("closed") is not False for part in (event, raw))
+        or event.get("active") is not True
+    ):
+        return "unclear"
+    if raw.get("active") is False and _never_traded(
+        raw, "volume", "volumeNum", "lastTradePrice", "bestBid", ask="bestAsk"
+    ):
+        return "never_opened"
+    shut = (
+        raw.get("active") is not True
+        or raw.get("acceptingOrders") is False
+        or any(part.get("archived") for part in (event, raw))
+    )
+    return "unclear" if shut else "open"
+
+
+def _kalshi_state(raw: Mapping[str, Any]) -> str:
+    """Where Kalshi says one option stands. A result it can still change is no result."""
+    status = raw.get("status")
+    won = gradeable_winner(status, raw.get("result"))
+    if won:
+        return "won"
+    if won is False and status == "finalized":
+        return "lost"
+    if raw.get("result"):
+        return "unclear"
+    if status == "active":
+        return "open"
+    if status in ("initialized", "inactive") and _never_traded(
+        raw,
+        "volume_fp",
+        "open_interest_fp",
+        "last_price_dollars",
+        "yes_bid_dollars",
+        ask="yes_ask_dollars",
+    ):
+        return "never_opened"
+    return "unclear"
+
+
 async def _ask_polymarket(
     api: PolymarketAPIService, rows: Mapping[str, dict[str, Any]]
 ) -> dict[str, dict[str, Any]]:
@@ -705,15 +994,35 @@ async def _ask_polymarket(
         for option in rows[event_id]["outcomes"]:
             if key := contract_key(option["external_id"]):
                 held[key[0]].append((option["external_id"], key[1]))
-        legs = answers[event_id] = {}
-        for market in event.get("markets") or ():
-            condition = market.get("conditionId")
+        legs: dict[str, dict[str, Any]] = {}
+        read: set[str] = set()
+        listed = event.get("markets") or ()
+        for market in listed:
+            condition = market.get("conditionId") if isinstance(market, dict) else None
+            if not isinstance(condition, str):
+                continue
+            read.add(condition)
             tokens = api._parse_json_string_array(market.get("clobTokenIds"))
-            text = _rules_text(market.get("description"), event.get("description"))
+            told = {
+                "name": _first_text(
+                    market.get("groupItemTitle"), market.get("question")
+                ),
+                "state": _polymarket_state(event, market),
+                "rules": _rules_text(
+                    market.get("description"), event.get("description")
+                ),
+                "bid": None,
+                "ask": None,
+            }
             for leg_id, side in held.get(condition, [(condition, 0)]):
-                legs[leg_id] = {"rules": text, "bid": None, "ask": None}
+                legs[leg_id] = dict(told)
+                if side:
+                    legs[leg_id]["state"] = _OTHER_SIDE.get(
+                        told["state"], told["state"]
+                    )
                 for token in tokens[side : side + 1]:
                     of_token[token].append(legs[leg_id])
+        answers[event_id] = {"legs": legs, "unread": len(listed) - len(read)}
     tokens = list(of_token)
     for start in range(0, len(tokens), CLOB_TOKENS_PER_REQUEST):
         batch = tokens[start : start + CLOB_TOKENS_PER_REQUEST]
@@ -730,8 +1039,11 @@ async def _ask_kalshi(
     event = await api.get_event(ticker)
     if event is None:
         return {}
+    # One it cannot parse is dropped there without a word, so the raw list is counted too.
     legs = {
         market.ticker: {
+            "name": _first_text(raw.get("yes_sub_title"), raw.get("title")),
+            "state": _kalshi_state(raw),
             "rules": _rules_text(raw.get("rules_primary"), raw.get("rules_secondary")),
             "bid": market.yes_bid,
             "ask": market.yes_ask,
@@ -739,7 +1051,7 @@ async def _ask_kalshi(
         for raw in event["markets"]
         for market in api.parse_markets([raw])
     }
-    return {ticker: legs}
+    return {ticker: {"legs": legs, "unread": len(event["markets"]) - len(legs)}}
 
 
 async def ask_venues(
@@ -779,8 +1091,8 @@ async def ask_venues(
                         break
                     continue
                 in_a_row = 0
-                for event_id, legs in answers.items():
-                    answer = {"read_at": read_at, "legs": legs}
+                for event_id, told in answers.items():
+                    answer = {"read_at": read_at, **told}
                     try:
                         VenueAnswer.model_validate(answer)
                     except ValidationError:
