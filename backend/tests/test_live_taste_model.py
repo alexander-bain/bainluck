@@ -1318,11 +1318,11 @@ def test_whole_pair_provenance_sha_tamper_and_grader_attribution(tmp_path: Path)
     assert len(rep_half["verified_pairs"]) == 5
 
 
-def test_default_off_switch_gates_all_three_call_sites(
+def test_explicit_opt_out_gates_all_three_call_sites(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """LIVE_TASTE_SCORING_ENABLED defaults off and neutralizes all three surfaces."""
-    monkeypatch.delenv(LIVE_TASTE_SCORING_ENABLED_ENV, raising=False)
+    """Explicitly switching off restores the legacy order on the next read."""
+    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "0")
     assert is_live_taste_scoring_enabled() is False
 
     marquee = {"kind": "side", "topic": "Stars", "prompt": "Oscars Best Picture Winner", "ours": False}

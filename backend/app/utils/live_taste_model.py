@@ -32,12 +32,12 @@ LIVE_TASTE_SCORING_ENABLED_ENV = "LIVE_TASTE_SCORING_ENABLED"
 
 
 def is_live_taste_scoring_enabled() -> bool:
-    """Return True only when live taste reranking is explicitly enabled via env."""
-    return os.getenv(LIVE_TASTE_SCORING_ENABLED_ENV, "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
+    """Read the default-on ranking switch each time so an opt-out takes effect immediately."""
+    return os.getenv(LIVE_TASTE_SCORING_ENABLED_ENV, "").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
     }
 
 # Broadly recognized household people, companies, franchises, leagues, awards, and topics.

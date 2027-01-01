@@ -755,6 +755,11 @@ async def test_read_path_never_calls_llm_and_freezes_evening_draft_with_morning_
     assert day_entry is not None
     assert metrics["plain_restatement_share"] < 1.0
     assert metrics["our_cards_count"] >= 4
+    # Ranking may move the repriced single away from the opening slot.
+    priced_id = next(
+        card["id"] for card in day_entry["step_cards"]["easy"]
+        if card.get("source", {}).get("market_id") == 900001
+    )
     await gd_mod.stage_written_daily_draft(
         async_db, target_day, day_entry, written_at=evening_now, writer_metrics=metrics
     )
@@ -797,7 +802,7 @@ async def test_read_path_never_calls_llm_and_freezes_evening_draft_with_morning_
         body = resp.json()
         assert body["day"] == "2026-12-05"
         assert len(body["pack"]["cards"]) == 15
-        assert body["pack"]["cards"][0]["answer"] == 81
+        assert next(card["answer"] for card in body["pack"]["cards"] if card["id"] == priced_id) == 81
         row = db_sess.scalar(select(GuessDailyEdition).where(GuessDailyEdition.day_pt == target_day))
         meta = gd_mod.extract_edition_writer_meta(row)
         assert meta.get("draft_used") is True

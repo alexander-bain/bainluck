@@ -375,8 +375,18 @@ function spreadTake<T extends SpreadDealCard>(
   }
 }
 
+/** Randomize peers without letting a tail card jump ahead of a better band. */
+function shuffleRankedBands<T>(cards: readonly T[], random: () => number): T[] {
+  const shuffled: T[] = [];
+  for (let start = 0; start < cards.length; start += SPREAD_DEAL_BLOCK) {
+    const count = Math.min(SPREAD_DEAL_BLOCK, cards.length - start);
+    for (const offset of dealOrder(count, random)) shuffled.push(cards[start + offset]);
+  }
+  return shuffled;
+}
+
 /**
- * Partition shuffled `bank` into unplayed (`first`) and already-seen (`rest`),
+ * Partition the ranked `bank` into unplayed (`first`) and already-seen (`rest`),
  * preserving an `id -> card` lookup for cross-round cluster history. A card
  * the person voted down counts as seen, and is left out of `rest` unless the
  * deal would fall under `MIN_DEAL_WITHOUT_VOTED_DOWN` cards.
@@ -393,11 +403,14 @@ function partitionUnplayedCards(
 } {
   const votedDown = new Set(votedDownIds);
   const played = new Set([...playedIds, ...votedDownIds]);
-  const shuffled = dealOrder(bank.length, random);
+  // Short, ID-only decks use the original seeded order shared with the app.
+  // Served cards carry metadata and always take the ranked path.
+  const unranked = bank.length < 2 * SPREAD_DEAL_BLOCK && bank.every((card) => typeof card === "string");
+  const indices = unranked ? dealOrder(bank.length, random) : bank.keys();
   const first: (SpreadDealCard & { bankIdx: number })[] = [];
   const rest: (SpreadDealCard & { bankIdx: number })[] = [];
   const byId = new Map<string, SpreadDealCard>();
-  for (const idx of shuffled) {
+  for (const idx of indices) {
     const raw = bank[idx];
     const card: SpreadDealCard & { bankIdx: number } =
       typeof raw === "string" ? { id: raw, bankIdx: idx } : { ...raw, bankIdx: idx };
@@ -410,7 +423,15 @@ function partitionUnplayedCards(
   }
   const kept = rest.filter((card) => !votedDown.has(card.id));
   const enough = first.length + kept.length >= MIN_DEAL_WITHOUT_VOTED_DOWN;
-  return { first, rest: enough ? kept : rest, byId };
+  const returning = enough ? kept : rest;
+  if (unranked) return { first, rest: returning, byId };
+  // Form bands after filtering so history and downvotes never leave holes.
+  // Keep the pools whole for spreadDeal to find the next eligible cluster/topic.
+  return {
+    first: shuffleRankedBands(first, random),
+    rest: shuffleRankedBands(returning, random),
+    byId,
+  };
 }
 
 /**
@@ -456,7 +477,7 @@ export function spreadDeal<T extends SpreadDealCard>(
 
 /**
  * The order to deal in for someone who has played before: the cards they have
- * not seen yet first, then the ones they have. Each half is shuffled and
+ * not seen yet first, then the ones they have. Each half is shuffled in bands and
  * passed through `spreadDeal` (Call 384), and every card still comes once
  * before any card comes twice. The order holds positions in `bank`; with
  * `votedDownIds` (solo Rodeo only, #16312) it can be shorter than the bank.
