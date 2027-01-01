@@ -407,9 +407,13 @@ def _name(member):
     changed. Two things have to hold. The span is typed as a team or club: a person's or a
     company's name is never touched. And the title itself has the code in capitals: a word
     the title writes small or as a name stays one ("no", "la", "ne", "Cal", "Utah").
+
+    The title is the wording Tier 1 was given. For a field's option that is the option and
+    its field's title together, and the code is most often in the field's title.
     """
     name = str(member.get("primary_entity") or "")
-    return _as_titled(name, str(member.get("raw_title") or "")) if _team_span(member) else name
+    given = str(member.get("canonical_proposition") or member.get("raw_title") or "")
+    return _as_titled(name, given) if _team_span(member) else name
 
 
 @lru_cache(maxsize=65536)

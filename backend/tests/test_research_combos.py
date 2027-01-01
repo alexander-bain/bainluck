@@ -657,8 +657,11 @@ _PLAYOFFS = ("playoff_qualification", 1)
 _COACH = ("ceo_or_coach_exit", -1)
 
 
-def _club_atoms(db, rows, *, reverse=False, prices=(0.32, 0.40, 0.48), kind="team", domains=("sports",) * 3):
-    """Rows are (title, primary, (predicate, polarity)), read as Tier 1 reads them."""
+def _club_atoms(db, rows, *, reverse=False, prices=(0.32, 0.40, 0.48), kind="team", domains=("sports",) * 3, option=()):
+    """Rows are (title, primary, (predicate, polarity)), read as Tier 1 reads them.
+
+    A title in `option` is a field's option, "Option — the field's title", as the atomizer writes it.
+    """
     from tools.research_loop.atomize import _make_alias_subject_id
     from tools.research_loop.gemini_adapter import _ground_frame
 
@@ -689,11 +692,12 @@ def _club_atoms(db, rows, *, reverse=False, prices=(0.32, 0.40, 0.48), kind="tea
             pred=frame["predicate_family"],
             domain=frame["life_domain"],
             p=p,
+            kind="field_outcome_leg" if title in option else "binary_market",
         )
         with closing(sqlite3.connect(db)) as conn, conn:
             conn.execute(
                 "UPDATE market_atoms SET alias_subject_id=? WHERE atom_id=?",
-                (_make_alias_subject_id(title), key),
+                (_make_alias_subject_id(title.split(" — ")[-1]), key),
             )
             conn.execute(
                 "UPDATE atom_semantics SET primary_entity_type=?, polarity=? WHERE atom_id=?",
@@ -1148,6 +1152,30 @@ def test_a_code_the_frame_put_in_small_letters_is_still_its_club(db, league, clu
             _assign_real_stories(path)
 
 
+@pytest.mark.parametrize("prices", _PRICES)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("club", ["San Fran 49ers", "San Francisco 49ers"])
+@pytest.mark.parametrize("code, frame, apart", [("SFO", "sfo", False), ("SFO", "SFO", False), ("LAC", "lac", True), ("LAC", "LAC", True)])
+def test_a_code_in_the_title_of_a_field_is_read_for_each_of_its_options(db, club, code, frame, apart, prices, reverse):
+    """The Checker's case: an option's own title is the option alone. Its code is in the field's title,
+
+    which is the wording Tier 1 was given, and a frame may have it in small letters there too.
+    """
+    from tools.research_loop.combo_engine import semantic_shortlist
+
+    field = f"How will {code} qualify for the NFL playoffs?"
+    options = [f"{name} — {field}" for name in ("Division winner", "Wild card berth", "Miss the playoffs")]
+    rows = [(f"Will {club} reach the NFL playoffs?", club, _PLAYOFFS), *((title, frame, _PLAYOFFS) for title in options)]
+    rest = round((1 - prices[1]) / 2, 2)
+    _club_atoms(db, rows, reverse=reverse, prices=(prices[0], prices[1], rest, rest), kind=("team",) * 4, domains=("sports",) * 4, option=options)
+    with closing(sqlite3.connect(db)) as conn:
+        binary = conn.execute("SELECT atom_id FROM market_atoms WHERE atom_kind='binary_market'").fetchone()[0]
+        assert conn.execute("SELECT DISTINCT raw_title FROM market_atoms WHERE atom_kind='field_outcome_leg' ORDER BY 1").fetchall() == [
+            ("Division winner",), ("Miss the playoffs",), ("Wild card berth",)]
+    assert any(binary in pair for pair in _pairs(db, "G1b_cross_format")) is apart
+    assert any(binary in c.atom_ids for c in semantic_shortlist(db)) is apart
+
+
 @pytest.mark.parametrize("league", ["nba", "nfl", "mlb", "nhl"])
 def test_every_code_in_small_letters_is_read_as_its_title_has_it(league):
     """Each code as a frame may give it, beside every name, cut-short name and code of its league.
@@ -1243,6 +1271,12 @@ def test_only_what_the_title_has_in_capitals_is_put_back():
     }
     assert {key: _name(_team(*key)) for key in as_read} == as_read
     assert _name({"primary_entity": "sfo", "primary_entity_type": "team"}) == "sfo"
+    # A field's option: the wording Tier 1 was given has the field's title, and its own title has not.
+    option = {"primary_entity": "sfo", "primary_entity_type": "team", "raw_title": "Division winner"}
+    assert _name({**option, "canonical_proposition": "Division winner — How will SFO qualify?"}) == "SFO"
+    assert _name({**option, "canonical_proposition": "Division winner — How will sfo qualify?"}) == "sfo"
+    assert _name({**option, "raw_title": "SFO", "canonical_proposition": "SFO — Which club will sfo be?"}) == "sfo"
+    assert _name({**option, "raw_title": "SFO", "canonical_proposition": ""}) == "SFO"
     # "Cal" and "the Bears" may be one college. A code is a pro club's, and the title has no code here.
     pair = [_team("cal", "Will Cal win the Big Game?"), _team("Bears", "Will the Bears win the Big Game?")]
     assert not _distinct_subjects(pair) and not _distinct_subjects(pair[::-1])
