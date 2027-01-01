@@ -44,16 +44,23 @@ _NAMED_DAY = re.compile(
     rf"\b(by|before)\s+({MONTH_PATTERN})\.?\s+(\d{{1,2}}),?\s+(\d{{4}})\b",
     re.IGNORECASE,
 )
-_NAMED_YEAR = re.compile(r"\b(in|before|by\s+(?:the\s+)?end\s+of)\s+(\d{4})\b", re.IGNORECASE)
+_NAMED_YEAR = re.compile(
+    r"\b(in|before|by\s+(?:the\s+)?end\s+of)\s+(\d{4})\b", re.IGNORECASE
+)
 #: Venues stamp a market's end in UTC, which can already be the next day at home.
 _DEADLINE_ZONE = ZoneInfo("America/New_York")
+_CLOSES = "closes"
+
+
+def _day(day: date) -> str:
+    return f"{_MONTHS[day.month - 1]} {day.day}, {day.year}"
 
 
 def _last_day_phrase(last_day: date) -> str:
     """Say the last day that counts. The last day of a year reads as "before" the next one."""
     if (last_day.month, last_day.day) == (12, 31):
         return f"before {last_day.year + 1}"
-    return f"by {_MONTHS[last_day.month - 1]} {last_day.day}, {last_day.year}"
+    return f"by {_day(last_day)}"
 
 
 def deadline_phrase(
@@ -62,8 +69,10 @@ def deadline_phrase(
     """The period a market's name covers, said one way however the venue wrote it.
 
     "in 2025", "this year", "by end of 2025", "by December 31, 2025" and "before 2026" are one
-    period, so all five read "before 2026". A name with no date uses the day the market ends.
-    Returns "" when neither says.
+    period, so all five read "before 2026", whenever each market closes. A name with no date
+    promises no period, so it says the day its market closes and never reads like one that does:
+    a market closing late on January 1 is not one that ends on December 31. Returns "" when
+    neither says.
     """
     named = _NAMED_DAY.search(name)
     if named:
@@ -93,10 +102,7 @@ def deadline_phrase(
         )
     if resolves_at is None:
         return ""
-    last_day = resolves_at.astimezone(_DEADLINE_ZONE).date()
-    if (last_day.month, last_day.day) == (1, 1):
-        last_day -= timedelta(days=1)
-    return _last_day_phrase(last_day)
+    return f"{_CLOSES} {_day(resolves_at.astimezone(_DEADLINE_ZONE).date())}"
 
 
 def rows_need_their_deadline(rows: Sequence[tuple[str, str]], *, now: datetime) -> bool:
@@ -107,9 +113,13 @@ def rows_need_their_deadline(rows: Sequence[tuple[str, str]], *, now: datetime) 
     """
     deadlines = {deadline for _who, deadline in rows if deadline}
     one_row_each = len({who for who, _deadline in rows}) == len(rows)
-    return bool(deadlines) and not (
-        deadlines == {f"before {now.year + 1}"} and one_row_each
-    )
+    year_end = {f"before {now.year + 1}", f"{_CLOSES} December 31, {now.year}"}
+    return bool(deadlines) and not (deadlines.issubset(year_end) and one_row_each)
+
+
+def label_with_deadline(label: str, deadline: str) -> str:
+    """Ana & Ben by June 30, 2025. With no date in the name: Ana & Ben, closes June 30, 2025."""
+    return f"{label}{',' if deadline.startswith(_CLOSES) else ''} {deadline}"
 
 
 @dataclass(frozen=True)

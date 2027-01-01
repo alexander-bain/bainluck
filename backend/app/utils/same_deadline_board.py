@@ -1379,7 +1379,3 @@ def build_same_deadline_board_producer(
         children=definition.get("children"),
         enabled=enabled,
     )
-
-
-# A definition that loads first may have waited for this module to finish.
-_rc()._register_builtin_producers()

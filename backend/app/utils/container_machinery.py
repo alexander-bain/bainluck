@@ -51,6 +51,7 @@ from app.utils.grouped_card_deadlines import (
     card_expiry_warning,
     deadline_phrase,
     keep_furthest_deadline_per_group,
+    label_with_deadline,
     rows_need_their_deadline,
 )
 from app.utils.lopsided_group_guard import ALL_CALL_217_TRAITS, repair_lopsided_group
@@ -5163,7 +5164,15 @@ def _name_engagement_deadlines(items: Sequence[dict[str, Any]], *, now_dt: datet
         return
     for it in rows:
         if it.get("_engaged_by") and not re.search(r"\b20\d{2}\b", str(it["title"])):
-            it["title"] = f"{it['title']} {it['_engaged_by']}"
+            it["title"] = label_with_deadline(str(it["title"]), str(it["_engaged_by"]))
+
+
+def _trades_more(market: Mapping[str, Any], held: Mapping[str, Any]) -> bool:
+    """More money traded, then the newer listing, so one of two twins always wins."""
+    return (float(market.get("_volume") or 0.0), int(market["market_id"])) > (
+        float(held.get("_volume") or 0.0),
+        int(held["market_id"]),
+    )
 
 
 def _dedupe_twin_markets(markets: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -5181,6 +5190,14 @@ def _dedupe_twin_markets(markets: Sequence[dict[str, Any]]) -> list[dict[str, An
         )
         existing = by_key.get(norm_t)
         if existing is not None:
+            if m.get("_couple") and _trades_more(m, existing):
+                # Two venues' chances can differ, so arrival order must not pick the number.
+                m["_twin_market_ids"] = [
+                    *(m.get("_twin_market_ids") or ()),
+                    *(existing.get("_twin_market_ids") or ()),
+                ]
+                out[out.index(existing)] = by_key[norm_t] = m
+                m, existing = existing, m
             twins = existing.setdefault("_twin_market_ids", [])
             mid = m.get("market_id")
             if isinstance(mid, int) and not isinstance(mid, bool) and mid not in twins:

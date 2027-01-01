@@ -215,6 +215,15 @@ def _moved(text: str, years: int) -> str:
     return re.sub(r"\b20\d\d\b", lambda m: str(int(m.group()) + years), text)
 
 
+def _moved_markets(markets: list[dict], years: int) -> list[dict]:
+    for market in markets:
+        market["name"] = _moved(market["name"], years)
+        market["resolution_date"] = (
+            _moved(market["resolution_date"] or "", years) or None
+        )
+    return markets
+
+
 def _two_deadlines_for_one_couple(
     groups: tuple[str | None, str | None], years: int
 ) -> list[dict]:
@@ -230,10 +239,7 @@ def _two_deadlines_for_one_couple(
         _yes(74, "Pia Holt and Sam Reed: Engaged before 2026?", 0.3),
     ]
     rows[0]["group_id"], rows[1]["group_id"] = groups
-    for row in rows:
-        row["name"] = _moved(row["name"], years)
-        row["resolution_date"] = _moved(row["resolution_date"], years)
-    return rows
+    return _moved_markets(rows, years)
 
 
 def _rows(result) -> list[tuple[str, int]]:
@@ -331,20 +337,191 @@ async def test_a_couple_keeps_both_rows_in_every_order(first, second, rows) -> N
         assert result.covered_market_ids == ()
 
 
+DATED = "Nadia Quill and Omar Vess engaged by December 31, 2025?"
+SAME_PERIOD = "Omar Vess and Nadia Quill: Engaged before 2026?"
+OPEN = "Will Nadia Quill and Omar Vess get engaged?"
+LAST_MINUTE_OF_2025 = datetime(
+    2026, 1, 1, 4, 59, tzinfo=timezone.utc
+)  # 8:59 PM Pacific
+NEXT_EVENING = LAST_MINUTE_OF_2025 + timedelta(days=1)  # 1 January, 8:59 PM Pacific
+UTC_MIDNIGHT = datetime(2026, 1, 1, tzinfo=timezone.utc)
+END_OF_JUNE = datetime(2025, 7, 1, 3, 59, tzinfo=timezone.utc)
+OPEN_1_JAN = "Nadia Quill & Omar Vess, closes January 1, 2026"
+OPEN_31_DEC = "Nadia Quill & Omar Vess, closes December 31, 2025"
+OPEN_30_JUN = "Nadia Quill & Omar Vess, closes June 30, 2025"
+BEFORE_2026 = "Nadia Quill & Omar Vess before 2026"
+BY_30_JUN = "Nadia Quill & Omar Vess by June 30, 2025"
+BARE = "Nadia Quill & Omar Vess"
+SWAPPED = "Omar Vess & Nadia Quill"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("years", [0, 2])  # this file's year, and 2027
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize(
+    "slug", ["machinery-who-gets-engaged", "machinery-engagements-and-weddings"]
+)
+async def test_a_market_that_closes_on_january_1_is_not_one_that_ends_december_31(
+    slug, flip, years
+) -> None:
+    """One undated row used to stand for both, at 10% or 80% by which market arrived first."""
+    markets = _moved_markets(
+        [
+            _yes(91, DATED, 0.1, ends=LAST_MINUTE_OF_2025),
+            _yes(92, OPEN, 0.8, ends=NEXT_EVENING),
+            _yes(73, "Ivo Lark and Tess Moor engaged in 2025?", 0.5),
+            _yes(74, "Pia Holt and Sam Reed: Engaged before 2026?", 0.3),
+        ],
+        years,
+    )
+    result = await _build(
+        slug,
+        markets[::-1] if flip else markets,
+        now=datetime(2025 + years, 1, 7, 20, 0, tzinfo=timezone.utc),
+    )
+    rows = [
+        (_moved(label, years), percent)
+        for label, percent in [
+            (OPEN_1_JAN, 80),
+            ("Ivo Lark & Tess Moor before 2026", 50),
+            ("Pia Holt & Sam Reed before 2026", 30),
+            (BEFORE_2026, 10),
+        ]
+    ]
+    assert _rows(result) == rows
+    assert _discover_card_rows(result) == rows[:3]
+    assert {int(m["id"]) for m in result.members} == {91, 92, 73, 74}
+    assert result.covered_market_ids == ()
+    assert result.machinery_card["item_noun"] == "markets"
+
+
+# Each line: two markets on one couple (10%, then 80%), the rows they make when the venue
+# lists them apart, and the one row when it lists them as one group and the later one wins.
+# All trade the same here, so of two that are one contract the newer listing is shown.
+BOTH_DEADLINES = {
+    "one period, two wordings": (
+        (DATED, LAST_MINUTE_OF_2025),
+        (SAME_PERIOD, LAST_MINUTE_OF_2025),
+        {(SWAPPED, 80)},
+        (BARE, 10),
+    ),
+    "one period, closing a day apart": (
+        (DATED, LAST_MINUTE_OF_2025),
+        (SAME_PERIOD, NEXT_EVENING),
+        {(SWAPPED, 80)},
+        (SWAPPED, 80),
+    ),
+    "one period, one closing at midnight UTC": (
+        (DATED, LAST_MINUTE_OF_2025),
+        (SAME_PERIOD, UTC_MIDNIGHT),
+        {(SWAPPED, 80)},
+        (BARE, 10),
+    ),
+    "dated and open, closing together": (
+        (DATED, LAST_MINUTE_OF_2025),
+        (OPEN, LAST_MINUTE_OF_2025),
+        {(BEFORE_2026, 10), (OPEN_31_DEC, 80)},
+        (BARE, 10),
+    ),
+    "dated and open, closing at midnight UTC": (
+        (DATED, LAST_MINUTE_OF_2025),
+        (OPEN, UTC_MIDNIGHT),
+        {(BEFORE_2026, 10), (OPEN_31_DEC, 80)},
+        (BARE, 10),
+    ),
+    "dated and open, closing a day later": (
+        (DATED, LAST_MINUTE_OF_2025),
+        (OPEN, NEXT_EVENING),
+        {(BEFORE_2026, 10), (OPEN_1_JAN, 80)},
+        (OPEN_1_JAN, 80),
+    ),
+    "dated and open, no closing day": (
+        (DATED, LAST_MINUTE_OF_2025),
+        (OPEN, None),
+        {(BEFORE_2026, 10), (BARE, 80)},
+        (BARE, 10),
+    ),
+    "dated and open, both in June": (
+        ("Nadia Quill and Omar Vess engaged by June 30, 2025?", END_OF_JUNE),
+        (OPEN, END_OF_JUNE),
+        {(BY_30_JUN, 10), (OPEN_30_JUN, 80)},
+        (BY_30_JUN, 10),
+    ),
+    "both open, closing together": (
+        (OPEN, LAST_MINUTE_OF_2025),
+        (OPEN, LAST_MINUTE_OF_2025),
+        {(BARE, 80)},
+        (BARE, 10),
+    ),
+    "both open, one day written two ways": (
+        (OPEN, LAST_MINUTE_OF_2025),
+        (OPEN, UTC_MIDNIGHT),
+        {(BARE, 80)},
+        (BARE, 10),
+    ),
+    "both open, closing a day apart": (
+        (OPEN, LAST_MINUTE_OF_2025),
+        (OPEN, NEXT_EVENING),
+        {(OPEN_31_DEC, 10), (OPEN_1_JAN, 80)},
+        (OPEN_1_JAN, 80),
+    ),
+    "both open, one with no closing day": (
+        (OPEN, NEXT_EVENING),
+        (OPEN, None),
+        {(OPEN_1_JAN, 10), (BARE, 80)},
+        (OPEN_1_JAN, 10),
+    ),
+    "both open, neither with a closing day": (
+        (OPEN, None),
+        (OPEN, None),
+        {(BARE, 80)},
+        (BARE, 10),
+    ),
+}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("flip", [False, True])
-async def test_one_deadline_written_two_ways_is_still_one_row(flip) -> None:
+@pytest.mark.parametrize("groups", [("a", "b"), (None, None), ("g", "g")])
+@pytest.mark.parametrize("cell", BOTH_DEADLINES)
+async def test_which_markets_on_one_couple_share_a_row(cell, groups, flip) -> None:
+    first, second, apart, together = BOTH_DEADLINES[cell]
     markets = [
-        _yes(81, "Nadia Quill and Omar Vess engaged by December 31, 2025?", 0.6),
-        _yes(82, "Omar Vess and Nadia Quill: Engaged before 2026?", 0.6),
-        _yes(83, "Ivo Lark and Tess Moor engaged this year?", 0.5),
-        _yes(84, "Will Pia Holt and Sam Reed get engaged?", 0.3),
+        _yes(91, first[0], 0.1, ends=first[1]),
+        _yes(92, second[0], 0.8, ends=second[1]),
+        _yes(73, "Ivo Lark and Tess Moor engaged in 2025?", 0.5),
+        _yes(74, "Pia Holt and Sam Reed: Engaged before 2026?", 0.3),
     ]
+    markets[0]["group_id"], markets[1]["group_id"] = groups
     result = await _build(
         "machinery-who-gets-engaged", markets[::-1] if flip else markets
     )
-    couple = "Omar Vess & Nadia Quill" if flip else "Nadia Quill & Omar Vess"
-    assert _titles(result) == [couple, "Ivo Lark & Tess Moor", "Pia Holt & Sam Reed"]
+    expected = {together} if groups == ("g", "g") else apart
+    rows = [row for row in _rows(result) if "Nadia" in row[0]]
+    assert sorted(rows) == sorted(expected)
+    # A market counts as covered only when another row stands for the very same contract.
+    merged = groups != ("g", "g") and len(apart) == 1
+    assert result.covered_market_ids == ((91,) if merged else ())
+
+
+@pytest.mark.asyncio
+async def test_one_deadline_written_three_ways_is_one_row_with_one_number() -> None:
+    """Venues can price one contract differently. The one that trades most is shown."""
+    markets = [
+        _yes(81, DATED, 0.6, volume=700),
+        _yes(82, SAME_PERIOD, 0.4, volume=900),
+        _yes(83, "Nadia Quill and Omar Vess engaged this year?", 0.2, volume=800),
+        _yes(84, "Ivo Lark and Tess Moor engaged this year?", 0.5),
+        _yes(85, "Will Pia Holt and Sam Reed get engaged?", 0.3),
+    ]
+    for order in itertools.permutations(markets):
+        result = await _build("machinery-who-gets-engaged", list(order))
+        assert _rows(result) == [
+            ("Ivo Lark & Tess Moor", 50),
+            ("Omar Vess & Nadia Quill", 40),
+            ("Pia Holt & Sam Reed", 30),
+        ]
+        assert sorted(result.covered_market_ids) == [81, 83]
 
 
 @pytest.mark.parametrize(
@@ -375,14 +552,15 @@ def test_a_deadline_reads_one_way_however_it_was_written(name, phrase) -> None:
     ("resolves_at", "phrase"),
     [
         (None, ""),
-        (datetime(2025, 7, 1, 3, 59, tzinfo=timezone.utc), "by June 30, 2025"),
-        (datetime(2025, 12, 31, 23, 0, tzinfo=timezone.utc), "before 2026"),
+        (END_OF_JUNE, "closes June 30, 2025"),
         # The evening of 31 December in New York is already 1 January in UTC.
-        (datetime(2026, 1, 1, 4, 59, tzinfo=timezone.utc), "before 2026"),
-        (datetime(2026, 1, 1, 15, 0, tzinfo=timezone.utc), "before 2026"),
+        (UTC_MIDNIGHT, "closes December 31, 2025"),
+        (LAST_MINUTE_OF_2025, "closes December 31, 2025"),
+        (datetime(2026, 1, 1, 15, 0, tzinfo=timezone.utc), "closes January 1, 2026"),
+        (NEXT_EVENING, "closes January 1, 2026"),
     ],
 )
-def test_a_name_without_a_date_uses_the_day_the_market_ends(
+def test_a_name_without_a_date_says_the_day_the_market_closes(
     resolves_at, phrase
 ) -> None:
     name = "Will A and B get engaged?"
