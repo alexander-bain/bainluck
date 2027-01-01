@@ -8,6 +8,7 @@ import {
   MarketMapVerdictChip,
 } from "../MarketMap";
 import { posOnRail } from "@/lib/marketMapUtils";
+import { rankCompactLadderRows } from "@/lib/eventPropRanking";
 
 export default function CompactMarketMap({
   title,
@@ -27,16 +28,12 @@ export default function CompactMarketMap({
   const [expanded, setExpanded] = useState(false);
   const graded = ladderGraded(ladder);
   const gradedRows = gradedLadderVisibleRows(ladder);
-  const nearest = [...ladder]
-    .sort((a, b) => Math.abs(a.probability - 50) - Math.abs(b.probability - 50))
-    .slice(0, 5);
+  const ranked = rankCompactLadderRows(ladder, status).slice(0, 5);
   const shown = expanded
     ? ladder
-    : ladder.filter((row, index) =>
-        graded
-          ? gradedRows == null || gradedRows.has(index)
-          : nearest.includes(row),
-      );
+    : graded
+      ? ladder.filter((_, index) => gradedRows == null || gradedRows.has(index))
+      : ranked;
   // Resolved prices are not a pregame distribution. Final maps compare
   // the supplied expectation and final markers on a plain number line.
   const drawsDensity = bandDrawsShape && status !== "done";
