@@ -126,6 +126,7 @@ export interface InboxSlot {
   place: number;
   start_here: boolean;
   record_only: boolean;
+  optional?: boolean;
 }
 
 export interface UnifiedBatchSummaryOption {
@@ -133,6 +134,7 @@ export interface UnifiedBatchSummaryOption {
   place?: number;
   start_here?: boolean;
   record_only?: boolean;
+  optional?: boolean;
   answered_count?: number;
   skipped_count?: number;
   check_score?: CheckScoreSummary;
