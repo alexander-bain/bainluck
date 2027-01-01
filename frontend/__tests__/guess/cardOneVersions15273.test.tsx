@@ -294,7 +294,7 @@ describe("#15273: the versions of an ad visitor's card 1", () => {
   });
 
   it("d is the split screen with the ad's clover to beat on it", async () => {
-    await open(`/guess${AD}&look=d`);
+    await open(`/guess${AD}&look=d&clover=a`);
     expect(find("ad-visitor-identity")).not.toBeNull();
     expect(find("identity-row-guessing-game")?.textContent).toBe("Beat this clover in 5 guesses");
     expect(find("prompt")?.textContent).toBe(`${versus.prompt} Tap one.`);
@@ -346,7 +346,7 @@ describe("#15273: the versions of an ad visitor's card 1", () => {
       window.sessionStorage.clear();
       resetVersionsForTests();
       resetDailyFunnelAttributionForTests();
-      await open(`/guess${AD}&look=${version}`);
+      await open(`/guess${AD}&look=${version}&clover=a`);
       const split = find("card-one-split");
       expect(find("card")?.dataset.kind).toBe("side");
       expect(split !== null).toBe(version === "c" || version === "d");
