@@ -70,6 +70,24 @@ export function readUnsavedChoices(): UnsavedChoices {
   return snapshot;
 }
 
+/** Whether `accountOwner` currently has unsaved choices of `kind` (optionally filtered by key prefix, e.g. `"event:"`). */
+export function hasUnsavedChoicesFor(
+  kind: AccountSaveKind,
+  accountOwner: string,
+  keyPrefix?: string,
+): boolean {
+  for (const save of unsaved.values()) {
+    if (
+      save.kind === kind &&
+      save.owner === accountOwner &&
+      (!keyPrefix || save.key.startsWith(keyPrefix))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Name the current account (`null` when nobody is signed in). A change drops what was unsaved. */
 export function setAccountSaveOwner(next: string | null): void {
   if (next === owner) return;

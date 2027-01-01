@@ -24,7 +24,7 @@
 
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useAuthContext } from "@/components/AuthProvider";
 import { fetchUserPins, addPin, removePin } from "@/lib/api";
 import { resolveScope, type ClientScope } from "@/lib/clientPrincipal";
@@ -40,7 +40,11 @@ import { parseIds, serializeIds, mergeForMigration } from "@/lib/pinnedIds";
 import { trackPinItem } from "@/lib/analytics/followPin";
 import { notifyAnonymousFirstPin } from "@/lib/accountPitchMoments";
 import { recordFirstFollowOnce } from "@/lib/funnelCount";
-import { saveToAccount } from "@/lib/accountSaveNotice";
+import {
+  saveToAccount,
+  hasUnsavedChoicesFor,
+  subscribeUnsavedChoices,
+} from "@/lib/accountSaveNotice";
 
 export interface UsePinnedIdsResult {
   /** Array of pinned ids for the CURRENT owner (empty while identity resolves) */
@@ -66,6 +70,42 @@ interface BucketState {
 }
 
 const EMPTY: number[] = [];
+/** Minimum gap between server pin re-syncs triggered by tab visibility/focus. */
+export const PIN_RESYNC_MIN_INTERVAL_MS = 15_000;
+
+const inFlightMutationsByBucket = new Map<string, number>();
+const mutationVersionByBucket = new Map<string, number>();
+const pendingFailedByBucket = new Map<string, Map<number, number>>();
+const latestAttemptByBucket = new Map<string, Map<number, number>>();
+const lastSyncAtByBucket = new Map<string, number>();
+let nextMutationAttemptToken = 0;
+
+function bumpMutationVersion(key: string): number {
+  const next = (mutationVersionByBucket.get(key) ?? 0) + 1;
+  mutationVersionByBucket.set(key, next);
+  return next;
+}
+
+function hasPendingUnsavedForBucket(
+  key: string,
+  principal: string,
+  pinType: "event" | "future",
+): boolean {
+  return (
+    hasUnsavedChoicesFor("pin", principal, `${pinType}:`) ||
+    (pendingFailedByBucket.get(key)?.size ?? 0) > 0
+  );
+}
+
+/** Reset module-scoped pin sync tracking state between unit tests. */
+export function _resetPinnedSyncStateForTests(): void {
+  inFlightMutationsByBucket.clear();
+  mutationVersionByBucket.clear();
+  pendingFailedByBucket.clear();
+  latestAttemptByBucket.clear();
+  lastSyncAtByBucket.clear();
+  nextMutationAttemptToken = 0;
+}
 
 export function usePinnedIds(
   policy: BucketPolicy,
@@ -83,6 +123,70 @@ export function usePinnedIds(
   const bucket = bucketKeyFor(policy, scope);
 
   const [state, setState] = useState<BucketState>({ bucket: null, ids: [] });
+  const activeBucketRef = useRef<string | null>(null);
+  const activePrincipalRef = useRef<string | null>(null);
+
+  activeBucketRef.current = scope.kind === "principal" ? bucket : null;
+  activePrincipalRef.current = scope.kind === "principal" ? scope.principal : null;
+
+  const trackMutation = useCallback(
+    async <T,>(key: string, fn: () => Promise<T>, itemId?: number): Promise<T> => {
+      inFlightMutationsByBucket.set(key, (inFlightMutationsByBucket.get(key) ?? 0) + 1);
+      bumpMutationVersion(key);
+      let token: number | undefined;
+      if (itemId !== undefined) {
+        token = ++nextMutationAttemptToken;
+        let attempts = latestAttemptByBucket.get(key);
+        if (!attempts) {
+          attempts = new Map<number, number>();
+          latestAttemptByBucket.set(key, attempts);
+        }
+        attempts.set(itemId, token);
+      }
+      try {
+        const result = await fn();
+        if (itemId !== undefined && token !== undefined && latestAttemptByBucket.get(key)?.get(itemId) === token) {
+          const failed = pendingFailedByBucket.get(key);
+          if (failed) {
+            failed.delete(itemId);
+            if (failed.size === 0) pendingFailedByBucket.delete(key);
+          }
+        }
+        return result;
+      } catch (err) {
+        if (itemId !== undefined && token !== undefined && latestAttemptByBucket.get(key)?.get(itemId) === token) {
+          let failed = pendingFailedByBucket.get(key);
+          if (!failed) {
+            failed = new Map<number, number>();
+            pendingFailedByBucket.set(key, failed);
+          }
+          failed.set(itemId, token);
+        }
+        throw err;
+      } finally {
+        const next = (inFlightMutationsByBucket.get(key) ?? 1) - 1;
+        if (next <= 0) inFlightMutationsByBucket.delete(key);
+        else inFlightMutationsByBucket.set(key, next);
+        bumpMutationVersion(key);
+      }
+    },
+    []
+  );
+
+  // Clear local failed-pin guard when the user dismisses "Try again" or all unsaved pins clear.
+  useEffect(() => {
+    if (scope.kind !== "principal" || !bucket) return;
+    const principal = scope.principal;
+    const prefix = `${pinType}:`;
+    let sawUnsaved = hasUnsavedChoicesFor("pin", principal, prefix);
+    return subscribeUnsavedChoices(() => {
+      const hasUnsaved = hasUnsavedChoicesFor("pin", principal, prefix);
+      if (sawUnsaved && !hasUnsaved && (inFlightMutationsByBucket.get(bucket) ?? 0) === 0) {
+        pendingFailedByBucket.delete(bucket);
+      }
+      sawUnsaved = hasUnsaved;
+    });
+  }, [scope, bucket, pinType]);
 
   // Only this owner's ids are ever visible. A stale bucket reads as empty
   // rather than as the previous account's pins.
@@ -114,13 +218,16 @@ export function usePinnedIds(
 
     const key = bucketKeyFor(policy, scope);
     if (!key) return;
+    const principal = scope.principal;
 
     let cancelled = false;
+    lastSyncAtByBucket.set(key, Date.now());
+    const versionAtStart = mutationVersionByBucket.get(key) ?? 0;
 
     (async () => {
       try {
         const serverPins = await fetchUserPins();
-        if (cancelled) return;
+        if (cancelled || activeBucketRef.current !== key || activePrincipalRef.current !== principal) return;
 
         const serverIds = serverPins[serverField] ?? [];
         const migrateRaw = pendingAnonymousMigration(policy, store);
@@ -128,17 +235,24 @@ export function usePinnedIds(
 
         const { merged, toPush } = mergeForMigration(serverIds, migrateIds, max);
 
-        setState({ bucket: key, ids: merged });
-        store.setItem(key, serializeIds(merged));
+        // Do not overwrite an optimistic/unsaved pin mutation that started or finished while this read was in flight.
+        if (
+          (inFlightMutationsByBucket.get(key) ?? 0) === 0 &&
+          (mutationVersionByBucket.get(key) ?? 0) === versionAtStart &&
+          !hasPendingUnsavedForBucket(key, principal, pinType)
+        ) {
+          setState({ bucket: key, ids: merged });
+          store.setItem(key, serializeIds(merged));
+        }
 
         let allPushed = true;
         for (const id of toPush) {
           // Re-check before EVERY dispatch: the auth-token getter is global, so
           // a request started after the account changed would be written to the
           // new account. Cancel-before-dispatch is the only real guard.
-          if (cancelled) return;
+          if (cancelled || activePrincipalRef.current !== principal) return;
           try {
-            await addPin(pinType, id);
+            await trackMutation(key, () => addPin(pinType, id));
           } catch {
             allPushed = false;
           }
@@ -146,7 +260,7 @@ export function usePinnedIds(
 
         // Mark consumed only on a fully successful merge, so a failed push
         // retries on the next mount instead of silently dropping the pins.
-        if (!cancelled && migrateIds.length > 0 && allPushed) {
+        if (!cancelled && activePrincipalRef.current === principal && migrateIds.length > 0 && allPushed) {
           completeAnonymousMigration(policy, store);
         }
       } catch {
@@ -157,7 +271,69 @@ export function usePinnedIds(
     return () => {
       cancelled = true;
     };
-  }, [scope, policy, store, serverField, pinType, max]);
+  }, [scope, policy, store, serverField, pinType, max, trackMutation]);
+
+  // Cross-device sync: re-fetch server pins when a signed-in user returns to
+  // this tab (`visibilitychange` -> visible) or focuses the window.
+  useEffect(() => {
+    if (!store || scope.kind !== "principal") return;
+
+    const key = bucketKeyFor(policy, scope);
+    if (!key) return;
+    const principal = scope.principal;
+
+    let cancelled = false;
+    let resyncInFlight = false;
+
+    const resyncIfDue = () => {
+      if (cancelled || resyncInFlight) return;
+      if (activeBucketRef.current !== key || activePrincipalRef.current !== principal) return;
+      if ((inFlightMutationsByBucket.get(key) ?? 0) > 0) return;
+      if (hasPendingUnsavedForBucket(key, principal, pinType)) return;
+      if (pendingAnonymousMigration(policy, store)) return;
+      const now = Date.now();
+      const last = lastSyncAtByBucket.get(key) ?? 0;
+      if (now - last < PIN_RESYNC_MIN_INTERVAL_MS) return;
+
+      lastSyncAtByBucket.set(key, now);
+      const versionAtStart = mutationVersionByBucket.get(key) ?? 0;
+      resyncInFlight = true;
+      void (async () => {
+        try {
+          const serverPins = await fetchUserPins();
+          if (cancelled) return;
+          if (activeBucketRef.current !== key || activePrincipalRef.current !== principal) return;
+          if ((inFlightMutationsByBucket.get(key) ?? 0) > 0) return;
+          if ((mutationVersionByBucket.get(key) ?? 0) !== versionAtStart) return;
+          if (hasPendingUnsavedForBucket(key, principal, pinType)) return;
+          const serverIds = serverPins[serverField] ?? [];
+          setState({ bucket: key, ids: serverIds });
+          store.setItem(key, serializeIds(serverIds));
+        } catch {
+          // Offline or transient error: keep current bucket state.
+        } finally {
+          resyncInFlight = false;
+        }
+      })();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        resyncIfDue();
+      }
+    };
+    const handleFocus = () => {
+      resyncIfDue();
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, [scope, policy, store, serverField, pinType]);
 
   // Cross-tab sync, scoped to THIS owner's bucket.
   useEffect(() => {
@@ -203,18 +379,19 @@ export function usePinnedIds(
       });
 
       if (scope.kind === "principal") {
+        bumpMutationVersion(bucket);
         void saveToAccount({
           kind: "pin",
           key: `${pinType}:${id}`,
           owner: scope.principal,
-          send: () => addPin(pinType, id),
+          send: () => trackMutation(bucket, () => addPin(pinType, id), id),
         });
       } else if (scope.kind === "anonymous") {
         notifyAnonymousFirstPin(pinType);
       }
       return true;
     },
-    [bucket, pinnedIds, max, commit, scope, pinType]
+    [bucket, pinnedIds, max, commit, scope, pinType, trackMutation]
   );
 
   const unpin = useCallback(
@@ -230,15 +407,16 @@ export function usePinnedIds(
       }
 
       if (scope.kind === "principal") {
+        bumpMutationVersion(bucket);
         void saveToAccount({
           kind: "pin",
           key: `${pinType}:${id}`,
           owner: scope.principal,
-          send: () => removePin(pinType, id),
+          send: () => trackMutation(bucket, () => removePin(pinType, id), id),
         });
       }
     },
-    [bucket, pinnedIds, commit, scope, pinType]
+    [bucket, pinnedIds, commit, scope, pinType, trackMutation]
   );
 
   const togglePin = useCallback(
@@ -252,17 +430,18 @@ export function usePinnedIds(
   const clearAll = useCallback((): void => {
     if (!bucket) return;
     if (scope.kind === "principal") {
+      bumpMutationVersion(bucket);
       for (const id of pinnedIds) {
         void saveToAccount({
           kind: "pin",
           key: `${pinType}:${id}`,
           owner: scope.principal,
-          send: () => removePin(pinType, id),
+          send: () => trackMutation(bucket, () => removePin(pinType, id), id),
         });
       }
     }
     commit(() => []);
-  }, [bucket, scope, pinnedIds, commit, pinType]);
+  }, [bucket, scope, pinnedIds, commit, pinType, trackMutation]);
 
   return {
     pinnedIds,
