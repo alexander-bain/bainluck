@@ -98,7 +98,7 @@ PANELS: dict[str, Panel] = {
     "database": Panel(lambda db, _now: dashboard.build_database_section(db), dict),
     "source_coverage": Panel(_source_coverage),
     "futures_coverage": Panel(lambda db, _now: dashboard._query_futures_coverage(db)),
-    "coverage_trend": Panel(lambda db, now: dashboard._query_coverage_trend(db, now)),
+    "coverage_trend": Panel(dashboard._query_coverage_trend),
     "game_state_coverage": Panel(
         lambda db, _now: dashboard.build_game_state_section(db)
     ),
