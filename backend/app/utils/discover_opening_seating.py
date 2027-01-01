@@ -296,7 +296,7 @@ def _event_lifecycle(data: dict, now: datetime) -> tuple[str, dict]:
 
 
 def _tournament_lifecycle(data: dict, now: datetime) -> tuple[str, dict]:
-    from app.utils.event_concept import _golf_status
+    from app.utils.golf_status_helpers import _golf_status
 
     evidence = {
         "champion": data.get("champion"),

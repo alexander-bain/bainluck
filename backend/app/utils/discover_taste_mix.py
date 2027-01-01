@@ -46,6 +46,11 @@ from functools import lru_cache, partial
 from itertools import count
 from typing import Any, Optional
 
+from app.utils.discover_card_topics import (
+    PWM_SUBTOPIC_POLITICS_WORLD,
+    classify_discover_pwm_subtopic,
+    classify_served_card_six_topic,
+)
 from app.utils.discover_daily_rotation import (
     DISCOVER_FIRST_PAGE_SIZE,
     MAX_GROUPINGS_IN_FIRST_20,
@@ -56,10 +61,6 @@ from app.utils.discover_odd_filter import (
     NEW_READER_ODD_PROTECTED_SEATS,
     PWM_POLITICS_WORLD_CATEGORIES,
     is_odd_discover_card,
-)
-from app.utils.discover_opening_mix import (
-    PWM_SUBTOPIC_POLITICS_WORLD,
-    classify_discover_pwm_subtopic,
 )
 from app.utils.discover_opening_seating import (
     CONFLICT,
@@ -88,7 +89,6 @@ from app.utils.live_taste_model import (
     _matched_household_entities,
     score_standalone_taste,
 )
-from app.utils.served_six_topic_mix import classify_served_card_six_topic
 from app.utils.surface_rank import discover_base_score
 from app.utils.tonights_games import MARQUEE_PIN_KEY, MAX_LEAD
 

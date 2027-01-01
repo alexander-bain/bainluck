@@ -19,10 +19,12 @@ What can vary, and where each case is tested:
 
 from __future__ import annotations
 
+import ast
 import copy
 import json
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -49,6 +51,7 @@ from app.utils.discover_taste_mix import (
     is_politics_card,
 )
 
+BACKEND = Path(__file__).resolve().parents[1]
 NOW = datetime(2025, 11, 15, 18, 0, tzinfo=timezone.utc)
 TEN = 10
 _ids = iter(range(70_000, 90_000))
@@ -1016,6 +1019,38 @@ def _timed(deck) -> float:
     start = time.perf_counter()
     run(deck)
     return time.perf_counter() - start
+
+
+def _imports(module: str) -> set[str]:
+    """Every app module that ``module`` imports, inside its functions too."""
+
+    def path(name: str) -> Path:
+        base = BACKEND.joinpath(*name.split("."))
+        return base / "__init__.py" if base.is_dir() else base.with_suffix(".py")
+
+    found = set()
+    for node in ast.walk(ast.parse(path(module).read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            found |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            members = {f"{node.module}.{alias.name}" for alias in node.names}
+            files = {name for name in members if path(name).is_file()}
+            found |= files if files == members else files | {node.module}
+    return {name for name in found if name.split(".")[0] == "app"}
+
+
+@pytest.mark.parametrize("module", ["discover_taste_mix", "discover_card_topics"])
+def test_nothing_it_imports_leads_back_to_it(module):
+    """The feed and the grouped-card builder import this, so it may not import them."""
+    start = f"app.utils.{module}"
+    reached, queue = set(), [start]
+    while queue:
+        for name in _imports(queue.pop()) - reached:
+            reached.add(name)
+            queue.append(name)
+    assert len(reached) > 1
+    assert start not in reached
+    assert not reached & {"app.routes.feed", "app.utils.roundup_containers"}
 
 
 # --- through the real feed --------------------------------------------------------------

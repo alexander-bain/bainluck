@@ -43,6 +43,13 @@ from app.utils.container_presentation import (
     market_destination,
     normalize_container_web_href,
 )
+from app.utils.discover_card_topics import (
+    ROUNDUP_PRODUCERS,
+    _CLIENT_SPORT_CATEGORIES,
+    _is_grouped_feed_card,
+    _is_roundup_bundle_card,
+    _roundup_item_slug,
+)
 
 __all__ = [
     "CLOSED_GROUPING_RELATIONS",
@@ -4362,15 +4369,6 @@ def _roundup_covered_market_ids(roundup_item: Mapping[str, Any]) -> set[int]:
     return covered
 
 
-def _is_roundup_bundle_card(card: Any) -> bool:
-    if type(card) is not dict and not isinstance(card, Mapping):
-        return False
-    if card.get("type") != "bundle":
-        return False
-    data = card.get("data")
-    return (type(data) is dict or isinstance(data, Mapping)) and data.get("kind") == "roundup"
-
-
 def _opening_eligible_floor_index(
     items: Sequence[dict[str, Any]],
     seat_floor: int,
@@ -4751,34 +4749,6 @@ def _is_near_identical_sibling_family(
 
 MAX_SIBLING_FAMILY_IN_TOP_20 = 2
 
-_CLIENT_SPORT_CATEGORIES: frozenset[str] = frozenset(
-    {
-        "basketball",
-        "football",
-        "baseball",
-        "hockey",
-        "soccer",
-        "golf",
-        "mma",
-        "boxing",
-        "tennis",
-        "cricket",
-        "motorsports",
-        "americanfootball",
-        "icehockey",
-        "cycling",
-    }
-)
-
-
-def _is_grouped_feed_card(item: Any) -> bool:
-    """Return True when ``item`` is any grouped feed card (bundle, collection, or round-up)."""
-    if type(item) is not dict and not isinstance(item, Mapping):
-        return False
-    if item.get("type") in ("bundle", "collection"):
-        return True
-    return _is_roundup_bundle_card(item)
-
 
 #: The website files a concept card (a fight night, a race weekend) under its
 #: sport: ``conceptDomainToCategory`` in frontend/lib/discoverInteractions.ts.
@@ -5000,21 +4970,6 @@ def _find_non_adjacent_roundup_seat(
         if not any(_spaced_tags_have_adjacent_roundup(deck[:end]) for end in later):
             return pos
     return first_on_its_page if first_on_its_page is not None else first_raw_non_adjacent
-
-
-def _roundup_item_slug(item: Mapping[str, Any]) -> str:
-    data = item.get("data")
-    if not isinstance(data, Mapping):
-        return ""
-    cref = data.get("collection_ref")
-    if isinstance(cref, Mapping):
-        slug = str(cref.get("slug") or "").strip()
-        if slug:
-            return slug
-    raw_id = str(data.get("id") or "").strip()
-    if raw_id.startswith("roundup:"):
-        return raw_id.removeprefix("roundup:")
-    return raw_id
 
 
 def _is_machinery_roundup_item(item: Mapping[str, Any]) -> bool:
@@ -6958,9 +6913,6 @@ def _splice_machinery_in_place(
 
     accepted_ids = {r["data"].get("id") for r in ordered_roundups}
     return _prune_bundles_below_roundups(result, accepted_ids)
-
-
-ROUNDUP_PRODUCERS: dict[str, RoundupProducer] = {}
 
 
 def register_roundup_producer(producer: RoundupProducer) -> RoundupProducer:
