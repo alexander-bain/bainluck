@@ -15,7 +15,7 @@ import json
 import math
 from pathlib import Path
 import re
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
 from app.utils.guess_rodeo_rules import (
     _COPY_BAN_PATTERNS,
@@ -673,6 +673,89 @@ class DerivedRodeoCardSpec:
     default_prompt: str
     default_sub: str
     answer_rp: int
+
+
+def propose_contest_specs(
+    market: Any, phrase: str, *, unnameable: Collection[int] = ()
+) -> list[DerivedRodeoCardSpec]:
+    """Single-market cards whose sentence settles exactly as the source market does.
+
+    ``phrase`` completes "wins ..." and carries its own article. The arithmetic is the
+    same as :func:`propose_derived_market_rodeo_specs`; only the sentences differ:
+
+    - *everyone but the favourite* is "X will not win ...". "Someone other than X wins"
+      is false when nobody wins, and wrong English for a film or a country. "Will" reads
+      the same for one player and for a plural team name.
+    - *one of two* is "If A or B wins ..., it is A". The number is A's share given that
+      one of them wins. Who "finishes ahead" is a different event in a table or a draw.
+    - *named outcomes* is "B, C, or D will win ...".
+
+    An option in ``unnameable`` still counts in the arithmetic. No card names it.
+    """
+    specs: list[DerivedRodeoCardSpec] = []
+    priced = [
+        o
+        for o in _get(market, "outcomes") or ()
+        if not _outcome_is_no_bid(o) and _outcome_rp(o) is not None
+    ]
+    priced.sort(key=lambda o: (-int(_outcome_rp(o) or 0), -float(_outcome_prob(o) or 0.0), int(_get(o, "id"))))
+    names = {int(_get(o, "id")): str(_get(o, "name") or "").strip() for o in priced}
+
+    def nameable(ids: Sequence[int], *, listed: bool = False) -> bool:
+        # "A or B" as one option's own name cannot sit in an "A or B" sentence, nor a
+        # name with a comma in a list.
+        return all(
+            names[i]
+            and i not in unnameable
+            and not re.search(r"\bor\b|/", names[i], re.I)
+            and not (listed and "," in names[i])
+            for i in ids
+        )
+
+    def add(kind: str, formula: dict[str, Any], prompt: str, sub: str, answer: int) -> None:
+        specs.append(DerivedRodeoCardSpec(kind, formula, prompt, sub, answer))
+
+    try:
+        answer, favorite, _ = compute_everyone_but_favorite(market)
+        if nameable([favorite]):
+            add(
+                "everyone_but_favorite",
+                {"favorite_outcome_id": favorite},
+                f"{names[favorite]} will not win {phrase}",
+                "Any other result counts.",
+                answer,
+            )
+    except CardEligibilityError:
+        pass  # this kind only; the others have their own arithmetic
+    order = [int(_get(o, "id")) for o in priced]
+    raw = {int(_get(o, "id")): _outcome_prob(o) for o in priced}
+    # A pair or a set chosen by price is only well defined where the prices differ.
+    if len(order) >= 2 and raw[order[0]] != raw[order[1]] and nameable(order[:2]):
+        a, b = order[:2]
+        if len(order) == 2 or raw[b] != raw[order[2]]:
+            try:
+                add(
+                    "one_of_two",
+                    {"outcome_a_id": a, "outcome_b_id": b},
+                    f"If {names[a]} or {names[b]} wins {phrase}, it is {names[a]}",
+                    "This is only about those two.",
+                    compute_one_of_two(market, a, b),
+                )
+            except CardEligibilityError:
+                pass  # this kind only
+    if len(order) >= 4 and nameable(order[1:4], listed=True):
+        b, c, d = order[1:4]
+        try:
+            add(
+                "sum_of_named_outcomes",
+                {"outcome_ids": [b, c, d]},
+                f"{names[b]}, {names[c]}, or {names[d]} will win {phrase}",
+                "Any one of the three counts.",
+                compute_sum_of_named(market, [b, c, d]),
+            )
+        except CardEligibilityError:
+            pass  # this kind only
+    return specs
 
 
 def propose_derived_market_rodeo_specs(
