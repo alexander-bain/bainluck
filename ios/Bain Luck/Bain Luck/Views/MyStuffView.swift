@@ -175,6 +175,31 @@ struct MyStuffView: View {
         return "\(followKey)|\(authKey)|\(feedReadyKey)|\(pinConfirmKey)"
     }
 
+    private func hydratePinnedPinsOnExplicitReturn14337(
+        previousPins: [SavedPin],
+        hydrateContent: Bool
+    ) async -> [SavedPin] {
+        guard pinsConfirmed14460 else { return previousPins }
+        let refreshedPins = pinManager.savedPins
+        let committedPins = landingVM.committedPinnedPins
+        let missingFromCommitted: Bool = {
+            guard let committedPins else { return !refreshedPins.isEmpty }
+            return !Set(refreshedPins).isSubset(of: Set(committedPins))
+        }()
+        let idsChanged = refreshedPins != previousPins
+        guard missingFromCommitted || idsChanged else { return refreshedPins }
+        let refreshedStrip = !supportedFollowSubjects14337.isEmpty || !refreshedPins.isEmpty
+        landingVM.syncPinnedPinsOnExplicitReturn14337(
+            savedPins: refreshedPins,
+            hasTopStrip: refreshedStrip,
+            hasChecklistBanner: checklistStore.state.showsInMyStuff
+        )
+        if hydrateContent, !refreshedPins.isEmpty {
+            await pinContent.load(refreshedPins, refresh: true)
+        }
+        return refreshedPins
+    }
+
     private func handleExplicitReturnToMyStuffTab14337() {
         liveFeedRefreshTask14363?.cancel()
         liveFeedRefreshTask14363 = nil
@@ -194,14 +219,20 @@ struct MyStuffView: View {
             Task {
                 isExplicitFeedReloadInFlight14363 = true
                 defer { isExplicitFeedReloadInFlight14363 = false }
+                var activePins = pinsToReload
                 if authManager.isAuthenticated {
+                    _ = await pinManager.refreshPinsIfStale()
+                    activePins = await hydratePinnedPinsOnExplicitReturn14337(
+                        previousPins: activePins,
+                        hydrateContent: true
+                    )
                     vm.viewDidStart()
                     await vm.startLoad(bypassCache: true)
                     lastConsumedFeedPublishRevision14363 = vm.feedPublishRevision
                 }
                 await landingVM.refresh(
                     followedSubjects: followManager.subjects,
-                    savedPins: pinsToReload,
+                    savedPins: activePins,
                     pinContent: pinContent.content,
                     signedInItems: authManager.isAuthenticated ? vm.items : [],
                     signedInTeamFutures: authManager.isAuthenticated ? vm.teamFutures : nil,
@@ -269,6 +300,9 @@ struct MyStuffView: View {
                             liveFeedRefreshTask14363 = nil
                             isExplicitFeedReloadInFlight14363 = true
                             defer { isExplicitFeedReloadInFlight14363 = false }
+                            if authManager.isAuthenticated {
+                                await pinManager.refreshPinsIfStale(force: true)
+                            }
                             let pinsToRefresh = pinManager.savedPins
                             let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinsToRefresh.isEmpty
                             landingVM.prepareForExplicitReturn14337(
@@ -573,6 +607,22 @@ struct MyStuffView: View {
         .onAppear {
             vm.setHasPins(hasPins)
             AnalyticsService.trackScreen(name: "my_stuff", type: "my_stuff")
+            if authManager.isAuthenticated {
+                let previousCommitted = landingVM.committedPinnedPins
+                Task {
+                    let didRefresh = await pinManager.refreshPinsIfStale()
+                    guard pinsConfirmed14460,
+                          let settledCommitted = landingVM.committedPinnedPins ?? previousCommitted else {
+                        return
+                    }
+                    if didRefresh || !Set(pinManager.savedPins).isSubset(of: Set(settledCommitted)) {
+                        _ = await hydratePinnedPinsOnExplicitReturn14337(
+                            previousPins: settledCommitted,
+                            hydrateContent: true
+                        )
+                    }
+                }
+            }
             let nonSetCount = followManager.nonFirstRunSetFollowCount14488
             checklistStore.syncFollowCount(nonSetCount, markFollowCompleted: nonSetCount > 0)
             checklistStore.syncAuthState(isAuthenticated: authManager.isAuthenticated)
@@ -1210,6 +1260,9 @@ struct MyStuffView: View {
             #endif
             .refreshable {
                 vm.prepareForExplicitRefresh()
+                if authManager.isAuthenticated {
+                    await pinManager.refreshPinsIfStale(force: true)
+                }
                 async let pins: Void = pinContent.load(pinManager.savedPins, refresh: true)
                 await vm.startLoad()
                 await pins

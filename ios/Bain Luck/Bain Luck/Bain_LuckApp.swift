@@ -25,6 +25,7 @@ struct Bain_LuckApp: App {
     #endif
     @StateObject private var authManager = AuthManager()
     @StateObject private var navCoordinator = NavigationCoordinator()
+    @Environment(\.scenePhase) private var scenePhase
     #if os(macOS)
     @FocusedObject private var focusedMacNavigation: NavigationCoordinator?
     @FocusedValue(\.macBrowsingCommandsEnabled) private var macBrowsingCommandsEnabled: Bool?
@@ -363,12 +364,18 @@ struct Bain_LuckApp: App {
             .onReceive(NotificationCenter.default.publisher(for: ASAuthorizationAppleIDProvider.credentialRevokedNotification)) { _ in
                 authManager.checkCredentialState()
             }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active && authManager.isAuthenticated {
+                    Task { await pinManager.refreshPinsIfStale() }
+                }
+            }
             #if os(iOS)
             .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { _ in
                 authManager.checkCredentialState()
                 authManager.retrySessionIfNeeded()
                 if authManager.isAuthenticated {
                     Task { await authManager.refreshAccessLevel(trigger: .foreground) }
+                    Task { await pinManager.refreshPinsIfStale() }
                 }
                 AnonymousLifecycleCounts424A.shared.markSessionBecameActive()
                 Task {
@@ -414,6 +421,7 @@ struct Bain_LuckApp: App {
                 authManager.retrySessionIfNeeded()
                 if authManager.isAuthenticated {
                     Task { await authManager.refreshAccessLevel(trigger: .foreground) }
+                    Task { await pinManager.refreshPinsIfStale() }
                 }
                 AnonymousLifecycleCounts424A.shared.markSessionBecameActive()
             }
