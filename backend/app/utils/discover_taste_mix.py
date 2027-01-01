@@ -1,4 +1,4 @@
-"""Order Discover's first page by taste, with at most two politics cards in the first ten.
+"""Order Discover's first page by taste, with at most four politics cards on it.
 
 Everything here runs on cards the feed has already chosen, checked and priced. It reads
 the cards, puts the first twenty in a better order and hands the same cards back. It does
@@ -13,9 +13,10 @@ about a standing political story gets no grouped bonus unless something in it mo
 
 What the order must respect
 ---------------------------
-* At most :data:`OPENING_POLITICS_CAP` politics and world cards in the first ten seats
-  while another card may sit there. When page one alone can't supply them, the best other
-  cards from further down come up and the surplus politics cards go just below the page.
+* At most :data:`OPENING_POLITICS_CAP` politics and world cards in the first ten seats and
+  :data:`SECOND_HALF_POLITICS_CAP` in seats 11 to 20, while another card may sit there.
+  When page one alone can't supply them, the best other cards from further down come up.
+  The politics cards they replace follow right after page one, one at every second seat.
 * No subject appears more than :data:`ENTITY_CAP` times in the first ten.
 * Grouped cards are kept apart while there is a single card to put between them.
 * A card the opening rules keep out of the first ten (an ordinary live game, a standing
@@ -25,7 +26,8 @@ What the order must respect
 * Finished games, pinned cards, the games that lead the page and major or marquee cards
   keep the seats they came with.
 * An opening the grouped-card mix has already composed is left as it is, unless it holds
-  too many politics cards. Then only the cards that mix did not seat may move.
+  too many politics cards. Then only the cards that mix did not seat may move. Seats 11
+  to 20 are put in order either way.
 * Yesterday's first card does not lead again, and a card pulled onto the page is one that
   was not there yesterday if there is such a card.
 
@@ -38,9 +40,10 @@ from __future__ import annotations
 import logging
 import os
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
+from functools import lru_cache, partial
+from itertools import count
 from typing import Any, Optional
 
 from app.utils.discover_daily_rotation import (
@@ -96,6 +99,9 @@ DISCOVER_TASTE_MIX_ENV = "DISCOVER_TASTE_MIX_ENABLED"
 
 PAGE_SEATS = DISCOVER_FIRST_PAGE_SIZE
 OPENING_POLITICS_CAP = 2
+SECOND_HALF_POLITICS_CAP = 2
+#: The most grouped cards seats 11 to 20 can hold with a single card between each two.
+SECOND_HALF_GROUPS = (PAGE_SEATS - OPENING_SEATS) // 2
 ENTITY_CAP = MAX_ENTITY_REPEATS
 #: Seats 11 and 12 also prefer another topic. When a game in the first ten goes live
 #: after this order was made, it leaves its seat and the card in seat 11 moves up.
@@ -190,7 +196,7 @@ def card_topic(card: Mapping[str, Any]) -> str:
 
 
 def is_politics_card(card: Mapping[str, Any]) -> bool:
-    """Politics or world affairs: the kind the first ten seats hold at most two of."""
+    """Politics or world affairs: the kind each half of page one holds at most two of."""
     return card_topic(card) == POLITICS
 
 
@@ -320,6 +326,8 @@ class _Seat:
         self.fixed = self.weak = False
         try:
             self.topic = card_topic(card)
+            if self.politics and index >= PAGE_SEATS:
+                return  # It never comes up, so nothing else about it matters.
             self.subjects = card_subjects(card)
             self.opens = _may_open(card, now=now, by_event_id=by_event_id)
             self.fixed = _keeps_its_seat(card, index) and (
@@ -391,6 +399,20 @@ def _may_open(card: dict, *, now: datetime, by_event_id: dict) -> bool:
     return True
 
 
+def _may_follow(card: dict, *, now: datetime, by_event_id: dict) -> bool:
+    """May this card come up to seats 11 to 20?
+
+    An ordinary live game or a standing round-up may, though neither may open. A card whose
+    own fields disagree, or a group nobody can read, is not brought up to be seen sooner.
+    """
+    seating = classify_card(card, now=now)
+    if seating.lifecycle == CONFLICT and not seating.exempt_by:
+        return False
+    if card.get("type") in GROUP_KINDS:
+        return _group_members(card, by_event_id, now=now)[0] is None
+    return True
+
+
 def _keeps_its_seat(card: Mapping[str, Any], index: int) -> bool:
     return bool(
         card.get(MARQUEE_PIN_KEY)
@@ -414,49 +436,76 @@ def _mix_seated(card: Mapping[str, Any]) -> bool:
 
 def _pull_from_below(
     page: list[_Seat],
-    tail: Sequence[dict],
+    below: Callable[[int], Optional[_Seat]],
     *,
-    shortage: int,
-    make: Any,
+    need: int,
+    leaving: list[_Seat],
+    may_come: Callable[[_Seat], bool],
+    most_groups: int,
     seen_yesterday: frozenset[str],
 ) -> list[_Seat]:
-    """Bring up to ``shortage`` other cards onto the page, each in a politics card's place.
+    """Bring up to ``need`` other cards onto the page, each in a politics card's place.
 
-    Returns the politics cards that gave up their place. ``page`` is changed in place.
+    ``below`` reads the card that many places under page one. ``leaving`` holds the
+    politics cards that may give up their place. Returns the ones that did. ``page`` is
+    changed in place. A card that may not open comes only when no other card is left.
     """
+    on_page = {id(s) for s in page}
     given_up: list[_Seat] = []
+    leaving = list(leaving)
     pool: list[_Seat] = []
-    for start in range(0, len(tail), PULL_DEPTH):
-        for offset, card in enumerate(tail[start : start + PULL_DEPTH], start=start):
-            seat = make(card, PAGE_SEATS + offset)
-            if seat.topic and not seat.politics and seat.opens and not seat.weak:
-                pool.append(seat)
-        if len(pool) >= shortage:
+    for offset in count():
+        # Groups may not fit on the page, so only single cards count as enough.
+        enough = sum(s.opens and not s.grouped for s in pool) >= need
+        if offset % PULL_DEPTH == 0 and enough:
             break
+        seat = below(offset)
+        if seat is None:
+            break
+        if (
+            seat.topic
+            and not seat.politics
+            and not seat.weak
+            and id(seat) not in on_page
+            and may_come(seat)
+        ):
+            pool.append(seat)
     pool.sort(
-        key=lambda s: (s.key in seen_yesterday, not s.says_why, -s.worth, s.index)
+        key=lambda s: (
+            not s.opens,
+            s.key in seen_yesterday,
+            not s.says_why,
+            -s.worth,
+            s.index,
+        )
     )
     for seat in pool:
-        if len(given_up) >= shortage:
-            break
-        leaving = [s for s in page if s.politics and not s.fixed]
-        if not leaving:
+        if len(given_up) >= need or not leaving:
             break
         out = min(
             leaving, key=lambda s: (s.key not in seen_yesterday, s.worth, -s.index)
         )
         groups = sum(s.grouped for s in page) - out.grouped + seat.grouped
-        if seat.grouped and groups > MAX_GROUPINGS_IN_FIRST_20:
+        if seat.grouped and groups > most_groups:
             continue
         page[page.index(out)] = seat
+        leaving.remove(out)
         given_up.append(out)
     return given_up
 
 
 def _seat_page(
-    page: list[_Seat], *, first_yesterday: Optional[str], defer_odd: bool
+    page: list[_Seat],
+    *,
+    first_yesterday: Optional[str],
+    defer_odd: bool,
+    swap_out: Callable[..., None],
 ) -> list[_Seat]:
-    """Fill the seats one at a time with the best card the rules allow there."""
+    """Fill the seats one at a time with the best card the rules allow there.
+
+    Once the first ten are seated, ``swap_out`` is asked to replace the politics cards that
+    are more than seats 11 to 20 may hold. It changes ``page`` in place.
+    """
     size = len(page)
     seats: list[Optional[_Seat]] = [None] * size
     for seat in page:
@@ -467,6 +516,7 @@ def _seat_page(
 
     opening = [s for s in seats[:OPENING_SEATS] if s is not None]
     politics = sum(s.politics for s in opening)
+    later_politics = sum(s.politics for s in seats[OPENING_SEATS:] if s is not None)
     subjects = Counter(name for s in opening for name in s.subjects)
     topics = Counter(s.topic for s in opening)
     in_second_half = False
@@ -478,6 +528,19 @@ def _seat_page(
             # A first ten full of one subject must not bunch up the others here.
             in_second_half = True
             topics = Counter(s.topic for s in seats[OPENING_SEATS:] if s is not None)
+            waiting = [s for s in queue if s.politics]
+            surplus = len(waiting) + later_politics - SECOND_HALF_POLITICS_CAP
+            if surplus > 0:
+                groups = sum(s.grouped for s in seats[:OPENING_SEATS] if s is not None)
+                swap_out(
+                    need=surplus,
+                    leaving=waiting,
+                    most_groups=min(
+                        MAX_GROUPINGS_IN_FIRST_20, groups + SECOND_HALF_GROUPS
+                    ),
+                )
+                seated = {id(s) for s in seats if s is not None}
+                queue = [s for s in page if id(s) not in seated]
         before = seats[i - 1] if i else None
         two_back = seats[i - 2] if i > 1 else None
         after = seats[i + 1] if i + 1 < size else None
@@ -491,6 +554,9 @@ def _seat_page(
 
         def under_cap(s: _Seat) -> bool:
             return not s.politics or politics < OPENING_POLITICS_CAP
+
+        def under_later_cap(s: _Seat) -> bool:
+            return not s.politics or later_politics < SECOND_HALF_POLITICS_CAP
 
         def not_repeated(s: _Seat) -> bool:
             return all(subjects[name] < ENTITY_CAP for name in s.subjects)
@@ -520,12 +586,20 @@ def _seat_page(
                 (*base, not_repeated),
                 base,
                 (lambda s: s.opens, under_cap),
+                (lambda s: s.opens, apart),
                 (lambda s: s.opens,),
             )
         elif i < OPENING_SEATS + POLITICS_BUFFER_SEATS:
-            rules = ((under_cap, apart), (apart,), ())
+            later = (under_later_cap,)
+            rules = (
+                (*later, under_cap, apart),
+                (*later, apart),
+                later,
+                (apart,),
+                (),
+            )
         else:
-            rules = ((apart,), ())
+            rules = ((under_later_cap, apart), (under_later_cap,), (apart,), ())
 
         # Seat a group now if the seats left after this one can't keep the rest apart.
         groups_left = sum(s.grouped for s in queue)
@@ -548,7 +622,15 @@ def _seat_page(
             politics += pick.politics
         if in_opening:
             subjects.update(pick.subjects)
+        else:
+            later_politics += pick.politics
     return [s for s in seats if s is not None]
+
+
+def _every_second_seat(given_up: list[dict], tail: list[dict]) -> list[dict]:
+    """Page two's start: the cards that left page one, each after one card from ``tail``."""
+    spread = [card for pair in zip(tail, given_up) for card in pair]
+    return spread + tail[len(given_up) :] + given_up[len(tail) :]
 
 
 def apply_discover_taste_mix(
@@ -609,7 +691,13 @@ def _apply(
             deck = seated.items
             page = [make(card, index) for index, card in enumerate(deck[:PAGE_SEATS])]
     tail = deck[PAGE_SEATS:]
+
+    @lru_cache(maxsize=None)
+    def below(offset: int) -> Optional[_Seat]:
+        return make(tail[offset], PAGE_SEATS + offset) if offset < len(tail) else None
+
     politics_before = sum(s.politics for s in page[:OPENING_SEATS])
+    page_politics_before = sum(s.politics for s in page)
 
     composed = any(_mix_seated(s.card) for s in page[:OPENING_SEATS])
     if composed:
@@ -618,22 +706,41 @@ def _apply(
                 seat.fixed = True
 
     given_up: list[_Seat] = []
+    pull = partial(_pull_from_below, page, below, seen_yesterday=seen_yesterday)
+
+    def may_follow(seat: _Seat) -> bool:
+        return seat.opens or _may_follow(seat.card, now=now, by_event_id=by_event_id)
+
+    def swap_out(**limits: Any) -> None:
+        given_up.extend(pull(may_come=may_follow, **limits))
+
     opening_size = min(OPENING_SEATS, len(page))
-    movable_politics = sum(s.politics and s.opens for s in page)
-    others = sum(not s.politics and s.opens and not s.weak for s in page)
+    # A card that keeps a seat after the tenth can't help the first ten.
+    may_sit = [
+        s for s in page if s.opens and not (s.fixed and s.index >= OPENING_SEATS)
+    ]
+    movable_politics = sum(s.politics for s in may_sit)
+    others = sum(not s.politics and not s.weak for s in may_sit)
     shortage = opening_size - others - min(OPENING_POLITICS_CAP, movable_politics)
     if shortage > 0 and not (composed and politics_before <= OPENING_POLITICS_CAP):
-        given_up = _pull_from_below(
-            page, tail, shortage=shortage, make=make, seen_yesterday=seen_yesterday
+        given_up += pull(
+            need=shortage,
+            leaving=[s for s in page if s.politics and not s.fixed],
+            may_come=lambda s: s.opens,
+            most_groups=MAX_GROUPINGS_IN_FIRST_20,
         )
 
     ordered = _seat_page(
-        page, first_yesterday=yesterday.get("first_key"), defer_odd=defer_odd
+        page,
+        first_yesterday=yesterday.get("first_key"),
+        defer_odd=defer_odd,
+        swap_out=swap_out,
     )
     given_up.sort(key=lambda s: s.index)
     on_page = {id(s.card) for s in ordered}
-    result = [s.card for s in ordered] + [s.card for s in given_up]
-    result += [card for card in tail if id(card) not in on_page]
+    result = [s.card for s in ordered] + _every_second_seat(
+        [s.card for s in given_up], [c for c in tail if id(c) not in on_page]
+    )
     result = _put_back(result, refused)
     if sorted(map(id, result)) != sorted(map(id, items)):
         raise ValueError("the reordered page does not hold the same cards")
@@ -642,6 +749,8 @@ def _apply(
         "applied": any(a is not b for a, b in zip(result, items)),
         "politics_in_first_ten_before": politics_before,
         "politics_in_first_ten_after": sum(s.politics for s in ordered[:OPENING_SEATS]),
+        "politics_on_first_page_before": page_politics_before,
+        "politics_on_first_page_after": sum(s.politics for s in ordered),
         "pulled_from_below": len(given_up),
         "opening_already_composed": composed,
     }

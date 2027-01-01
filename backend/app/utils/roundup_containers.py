@@ -6515,6 +6515,13 @@ def render_machinery_prewarm_bundle(
         spliced_items,
         page_window=DISCOVER_COMPOSITION_WINDOW,
     )
+    # The groups push cards from the saved page's first ten into seats 11 to 20, so the
+    # politics limit there is applied again to the page this build will serve.
+    from app.utils.discover_taste_mix import apply_discover_taste_mix
+
+    spliced_items, _ = apply_discover_taste_mix(
+        spliced_items, now=now_dt, defer_odd_from_first_three=True
+    )
     for item in spliced_items:
         _publish_feed_item(item)
 

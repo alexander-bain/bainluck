@@ -6282,6 +6282,14 @@ async def get_feed(
                         apply_opening_mix=bool(_opening_seating),
                         defer_odd_from_first_three=_defer_odd_for_new_reader,
                     )
+                    # The groups push cards into seats 11 to 20: apply the limit again.
+                    from app.utils.discover_taste_mix import apply_discover_taste_mix
+
+                    _spliced_items, _ = apply_discover_taste_mix(
+                        _spliced_items,
+                        now=_request_now or _feed_request_clock(),
+                        defer_odd_from_first_three=_defer_odd_for_new_reader,
+                    )
                     _base_body = {
                         **_base_body,
                         "items": _spliced_items,

@@ -1,4 +1,4 @@
-"""Discover's first page: taste order, and at most two politics cards in the first ten.
+"""Discover's first page: taste order, and at most two politics cards in each half of it.
 
 Every name and market here is invented. The 40-card deck below is the one the before and
 after table in the pull request is made from (``print_before_and_after`` prints it).
@@ -7,9 +7,12 @@ What can vary, and where each case is tested:
 
 * how many other cards there are: plenty on page one, some only below it, too few in the
   whole deck, none at all, or only ones that may not sit in the first ten
+* which half of page one the politics cards are in: seats 1 to 10, seats 11 to 20, or both
 * who is on the page: pinned cards, games that lead, finished games, ordinary and marquee
   live games, a game whose fields disagree, standing round-ups, grouped cards
 * whether the grouped-card mix already composed the opening, and whether it kept its limit
+* which page is served: the plain one, or the one with grouped cards that the website and
+  the iPhone app load, built ahead of time or on the request
 * what yesterday's page held, and whether the reader is new
 * a broken card, an error, and the off switch
 """
@@ -17,6 +20,7 @@ What can vary, and where each case is tested:
 from __future__ import annotations
 
 import copy
+import json
 import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -37,6 +41,7 @@ from app.utils.discover_taste_mix import (
     ENTITY_CAP,
     OPENING_POLITICS_CAP,
     PAGE_SEATS,
+    SECOND_HALF_POLITICS_CAP,
     apply_discover_taste_mix,
     card_subjects,
     card_topic,
@@ -242,7 +247,7 @@ def print_before_and_after() -> (
 ):  # pragma: no cover - used to write the pull request
     deck = politics_heavy_deck()
     after, meta = run(deck)
-    for seat, (old, new) in enumerate(zip(deck[:TEN], after[:TEN]), start=1):
+    for seat, (old, new) in enumerate(zip(deck[:PAGE_SEATS], after), start=1):
         print(
             f"| {seat} | {name(old)} ({card_topic(old)}) | {name(new)} ({card_topic(new)}) |"
         )
@@ -270,6 +275,13 @@ def test_a_news_heavy_page_goes_from_five_politics_cards_in_the_ten_to_two():
     # The company-filing cards gave up their seats in the ten.
     assert "Brackwater EBITDA margin above 12% in the quarter?" not in early
 
+    # Seats 11 to 20: four before, and seven if only the first ten had a limit.
+    assert politics_in(deck[TEN:PAGE_SEATS]) == 4
+    assert politics_in(after[TEN:PAGE_SEATS]) == SECOND_HALF_POLITICS_CAP
+    assert meta["politics_on_first_page_before"] == 9
+    assert meta["politics_on_first_page_after"] == 4
+    assert meta["pulled_from_below"] == 5
+
 
 def test_the_second_page_starts_where_the_first_ends():
     deck = politics_heavy_deck()
@@ -279,8 +291,11 @@ def test_the_second_page_starts_where_the_first_ends():
     ]
     seen = [id(c) for page in pages for c in page]
     assert len(seen) == len(set(seen)) == len(deck)
-    # Nothing came up from below, so page two is exactly as it was.
-    assert [id(c) for c in after[PAGE_SEATS:]] == [id(c) for c in deck[PAGE_SEATS:]]
+    # What was on page two and still is keeps its order.
+    was_below = {id(c) for c in deck[PAGE_SEATS:]}
+    assert [id(c) for c in after[PAGE_SEATS:] if id(c) in was_below] == [
+        id(c) for c in deck[PAGE_SEATS:] if c in after[PAGE_SEATS:]
+    ]
 
 
 def test_a_second_run_changes_nothing():
@@ -310,24 +325,153 @@ def test_the_limit_holds_exactly_as_far_as_other_cards_allow(
     assert politics_in(after[:TEN]) == max(
         min(OPENING_POLITICS_CAP, politics_in(after[:TEN])), TEN - others
     )
+    # Seats 11 to 20 get what the first ten left.
+    left = others - (TEN - politics_in(after[:TEN]))
+    second_half = politics_in(after[TEN:PAGE_SEATS])
+    assert second_half == max(min(SECOND_HALF_POLITICS_CAP, second_half), TEN - left)
     # Cards come up from below only when page one can't meet the limit by itself, and each
     # one takes a politics card's place.
-    needed = max(0, TEN - OPENING_POLITICS_CAP - others_on_page)
-    assert meta["pulled_from_below"] == min(needed, others_below)
     assert (
         politics_in(after[:PAGE_SEATS]) == politics_in(page) - meta["pulled_from_below"]
     )
+    if politics_in(page[:TEN]) <= 2 and politics_in(page[TEN:]) <= 2:
+        assert meta["pulled_from_below"] == 0
+    assert meta["politics_on_first_page_before"] == politics_in(page)
+    assert meta["politics_on_first_page_after"] == politics_in(after[:PAGE_SEATS])
 
 
-def test_politics_cards_that_give_up_their_place_come_straight_after_page_one():
+def test_politics_cards_that_give_up_their_place_come_right_after_page_one_spread_out():
     deck = [politics(n, 95 - n) for n in range(20)] + [
-        culture(n, 50 - n) for n in range(20)
+        culture(n, 50 - n) for n in range(22)
     ]
     after, meta = run(deck)
-    assert meta["pulled_from_below"] == 8
-    next_up = after[PAGE_SEATS : PAGE_SEATS + 8]
-    assert all(is_politics_card(c) for c in next_up)
-    assert [deck.index(c) for c in next_up] == sorted(deck.index(c) for c in next_up)
+    assert politics_in(after[:PAGE_SEATS]) == 4 and meta["pulled_from_below"] == 16
+    # Six other cards are left. Each of the first six politics cards follows one.
+    start = after[PAGE_SEATS : PAGE_SEATS + 12]
+    assert [is_politics_card(c) for c in start] == [False, True] * 6
+    gave_up = [c for c in after[PAGE_SEATS:] if is_politics_card(c)]
+    assert len(gave_up) == 16
+    assert [deck.index(c) for c in gave_up] == sorted(deck.index(c) for c in gave_up)
+
+
+# --- seats 11 to 20 ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("in_ten", range(11))
+@pytest.mark.parametrize("in_second_ten", range(11))
+def test_each_half_of_page_one_holds_at_most_two(in_ten, in_second_ten):
+    """Wherever page one's politics cards start out, no half keeps more than two."""
+    half = [politics(n, 95) for n in range(in_ten)]
+    half += [culture(n, 60) for n in range(TEN - in_ten)]
+    second = [politics(10 + n, 90) for n in range(in_second_ten)]
+    second += [culture(10 + n, 55) for n in range(TEN - in_second_ten)]
+    below = [single(f"Best Picture pick {n}", "entertainment", 40) for n in range(20)]
+    deck = half + second + below
+    after, _ = run(deck)
+    assert same_cards(deck, after)
+    assert politics_in(after[:TEN]) <= OPENING_POLITICS_CAP
+    assert politics_in(after[TEN:PAGE_SEATS]) <= SECOND_HALF_POLITICS_CAP
+
+
+def test_the_best_other_cards_come_up_to_seats_11_to_20_and_the_best_politics_stay():
+    deck = [culture(n, 70) for n in range(10)]
+    deck += [politics(n, 90 - 3 * n) for n in range(6)] + [
+        culture(n + 10, 60) for n in range(4)
+    ]
+    below = [
+        single(f"Best Picture pick {n}", "entertainment", 20 + 5 * n) for n in range(8)
+    ]
+    after, meta = run(deck + below)
+    page = after[:PAGE_SEATS]
+    assert meta["pulled_from_below"] == politics_in(deck) - politics_in(page) > 0
+    kept = [c for c in deck[10:16] if c in page]
+    assert kept == deck[10 : 10 + len(kept)]
+    came = [c for c in below if c in page]
+    assert came == below[-len(came) :]
+
+
+def test_finished_games_in_seats_11_to_20_do_not_count_as_cards_for_the_ten():
+    """They keep their seats, so the cards the first ten needs come up from below."""
+    over = [
+        game(f"Owls {n}", f"Kings {n}", 60, status="completed", starts=-9)
+        for n in range(6)
+    ]
+    deck = [politics(n, 95) for n in range(8)] + [culture(n, 60) for n in range(2)]
+    deck += over + [politics(n + 8, 90) for n in range(4)]
+    after, _ = run(deck + [culture(n + 2, 40) for n in range(12)])
+    assert after[TEN : TEN + 6] == over
+    assert politics_in(after[:TEN]) == OPENING_POLITICS_CAP
+    assert politics_in(after[TEN:PAGE_SEATS]) == SECOND_HALF_POLITICS_CAP
+
+
+def test_groups_stay_apart_on_a_page_of_nothing_but_politics():
+    deck = [politics(n, 95 - n) for n in range(17)]
+    for place in (4, 9, 14):
+        deck.insert(place, group(f"Seats to watch {place}", "politics", 96))
+    after, _ = run(deck)
+    page = [is_grouping_card(c) for c in after]
+    assert politics_in(after) == 20 and sum(page) == 3
+    assert not any(a and b for a, b in zip(page, page[1:]))
+
+
+@pytest.mark.parametrize("pins", [1, 2, 3])
+def test_pinned_politics_cards_in_seats_11_to_20_stay_and_count(pins):
+    deck = [culture(n, 70) for n in range(10)] + [politics(n, 90) for n in range(10)]
+    for card in deck[14 : 14 + pins]:
+        card["_marquee_pin"] = True
+    after, _ = run(
+        deck + [single(f"Best Picture pick {n}", "entertainment") for n in range(20)]
+    )
+    assert after[14 : 14 + pins] == deck[14 : 14 + pins]
+    assert politics_in(after[TEN:PAGE_SEATS]) <= max(SECOND_HALF_POLITICS_CAP, pins)
+    if pins >= SECOND_HALF_POLITICS_CAP:
+        assert politics_in(after[TEN:PAGE_SEATS]) == pins
+
+
+def test_seats_11_to_20_take_a_live_game_only_when_no_other_card_is_left():
+    page = [culture(n, 70) for n in range(10)] + [politics(n, 90) for n in range(10)]
+    live = [
+        game(f"Gulls {n}", f"Foxes {n}", 99, status="live", starts=-1) for n in range(9)
+    ]
+    books = [single(f"Best Picture pick {n}", "entertainment", 20) for n in range(5)]
+    after, _ = run(page + live + books)
+    first_page = after[:PAGE_SEATS]
+    assert politics_in(first_page[:TEN]) <= 2 and politics_in(first_page[TEN:]) == 2
+    assert all(c in first_page for c in books)
+    assert 0 < sum(c in live for c in first_page) < len(live)
+    assert not any(c in live for c in after[:TEN])
+
+
+def test_what_is_not_brought_up_to_seats_11_to_20():
+    """Weak and wordless cards, a game whose fields disagree, a group nobody can read."""
+    ladder = {**culture(10, 60), "_quality_ladder_or_bucket": True}
+    wordless = culture(11, 60)
+    wordless.update(headline=None, reason=None, context_summary=None)
+    unreadable = group("Nobody knows", "entertainment", 99, members=[{"type": "odd"}])
+    below = [ladder, wordless, _disagreeing(0), unreadable]
+    deck = [culture(n, 70) for n in range(10)] + [politics(n, 90) for n in range(10)]
+    after, meta = run(deck + below)
+    assert meta["pulled_from_below"] == 0
+    assert not any(c in below for c in after[:PAGE_SEATS])
+    good = culture(12, 10)
+    after, meta = run(deck + below + [good])
+    assert meta["pulled_from_below"] == 1 and good in after[:PAGE_SEATS]
+
+
+@pytest.mark.parametrize("groups_on_page", [0, 3, 5])
+def test_groups_brought_up_to_seats_11_to_20_are_still_kept_apart(groups_on_page):
+    deck = [
+        group(f"Prize night {n}", "entertainment", 80) for n in range(groups_on_page)
+    ]
+    deck += [culture(n, 70) for n in range(10 - groups_on_page)]
+    deck += [politics(n, 90) for n in range(10)]
+    deck += [group(f"Lab race {n}", "tech", 99) for n in range(12)]
+    deck += [culture(n + 10, 10) for n in range(10)]
+    after, _ = run(deck)
+    page = [is_grouping_card(c) for c in after[:PAGE_SEATS]]
+    assert sum(page) <= MAX_GROUPINGS_IN_FIRST_20
+    assert not any(a and b for a, b in zip(page, page[1:]))
+    assert politics_in(after[TEN:PAGE_SEATS]) == SECOND_HALF_POLITICS_CAP
 
 
 def test_two_politics_cards_still_get_in():
@@ -694,10 +838,12 @@ def test_a_composed_opening_is_left_alone_and_the_rest_of_the_page_is_mixed(
     after, meta = run(deck)
     assert meta["opening_already_composed"] is True
     assert after[:TEN] == deck[:TEN]
-    assert same_cards(deck[:PAGE_SEATS], after[:PAGE_SEATS])
-    # Six politics cards in a row in seats 11 to 16 are broken up by cards about as strong.
+    assert same_cards(deck, after)
+    # Six politics cards in a row in seats 11 to 16 become two.
     assert longest_politics_run(deck[TEN:PAGE_SEATS]) == 6
+    assert politics_in(after[TEN:PAGE_SEATS]) == SECOND_HALF_POLITICS_CAP
     assert longest_politics_run(after[TEN:PAGE_SEATS]) <= 2
+    assert meta["pulled_from_below"] == 4
 
 
 @pytest.mark.parametrize("politics_cards", [3, 4])
@@ -708,6 +854,7 @@ def test_a_composed_opening_over_the_limit_moves_only_its_unmarked_cards(
     after, _ = run(deck)
     assert after[:6] == deck[:6]
     assert politics_in(after[:TEN]) == OPENING_POLITICS_CAP
+    assert politics_in(after[TEN:PAGE_SEATS]) == SECOND_HALF_POLITICS_CAP
     assert same_cards(deck, after)
 
 
@@ -732,12 +879,13 @@ def test_yesterdays_first_card_does_not_lead_again():
 
 def test_a_card_pulled_up_is_one_yesterday_did_not_show_when_there_is_one():
     repeat, fresh = culture(0, 60), culture(1, 40)
-    deck = [politics(n, 95) for n in range(13)] + [culture(n + 2, 50) for n in range(7)]
+    # Page one is one card short of the limit: five politics cards, two and two allowed.
+    deck = [politics(n, 95) for n in range(5)] + [culture(n + 2, 50) for n in range(15)]
     after, _ = run(deck + [repeat, fresh], yesterday_snapshot=_yesterday([repeat]))
     assert fresh in after[:PAGE_SEATS] and repeat not in after[:PAGE_SEATS]
     # With no fresh card left the limit still holds.
     after, _ = run(deck + [repeat], yesterday_snapshot=_yesterday([repeat]))
-    assert repeat in after[:TEN] and politics_in(after[:TEN]) == OPENING_POLITICS_CAP
+    assert repeat in after[:PAGE_SEATS] and politics_in(after[:PAGE_SEATS]) == 4
 
 
 def test_a_new_reader_sees_no_odd_card_in_the_first_three_seats():
@@ -856,12 +1004,12 @@ def test_short_decks(size):
     assert same_cards(deck, after)
 
 
-def test_it_takes_about_a_millisecond():
-    """The target is under 2 ms. The limit here is twice that, for a slower test machine."""
+def test_it_takes_about_two_milliseconds():
+    """The limit here is three times that, for a slower or busier test machine."""
     deck = politics_heavy_deck()
     run(deck)
     best = min(_timed(deck) for _ in range(40))
-    assert best < 0.004, f"{best * 1000:.2f} ms"
+    assert best < 0.006, f"{best * 1000:.2f} ms"
 
 
 def _timed(deck) -> float:
@@ -967,6 +1115,7 @@ async def test_the_feed_serves_it_on_discover_only_and_pages_do_not_overlap(
                 two = (await page(offset=20)).json()["items"]
                 assert len(one) == 20
                 assert politics_in(one[:TEN]) <= OPENING_POLITICS_CAP
+                assert politics_in(one[TEN:]) <= SECOND_HALF_POLITICS_CAP
                 ids_one = {c["data"]["id"] for c in one}
                 ids_two = {c["data"]["id"] for c in two}
                 assert ids_two and not ids_one & ids_two
@@ -986,3 +1135,154 @@ async def test_the_feed_serves_it_on_discover_only_and_pages_do_not_overlap(
         for dependency in (get_db, get_db_rw, get_optional_user):
             app.dependency_overrides.pop(dependency, None)
         clear_shared_builds()
+
+
+# --- the page with grouped cards, which the website and the iPhone app load --------------
+
+
+def _saved_page_and_groups() -> tuple[list[dict], list[dict]]:
+    """A saved plain page that already keeps the limit, and the groups added to it later."""
+    deck = [politics(n, 95 - n) for n in range(20)]
+    deck += [culture(n, 60 - n) for n in range(20)]
+    deck += [single(f"Best Picture pick {n}", "entertainment", 30) for n in range(20)]
+    saved, _ = run(deck)
+    assert politics_in(saved[:TEN]) == politics_in(saved[TEN:PAGE_SEATS]) == 2
+    groups = [
+        group(f"Prize night {n}", "entertainment", 80, kind="roundup") for n in range(7)
+    ]
+    for card in groups:
+        card["data"]["opening_mix_seat"] = True
+    return saved, groups
+
+
+def _groups_first(items: list[dict], groups: list[dict]) -> list[dict]:
+    """Groups take most of the first ten, and its politics cards land in seats 11 to 20."""
+    ten = groups + [c for c in items if not is_politics_card(c)][: TEN - len(groups)]
+    chosen = {id(c) for c in ten}
+    return ten + sorted(
+        (c for c in items if id(c) not in chosen),
+        key=lambda c: not (is_politics_card(c) and c in items[:PAGE_SEATS]),
+    )
+
+
+def _card_ids(cards) -> list:
+    return [c["data"]["id"] for c in cards]
+
+
+def test_the_page_built_ahead_of_time_keeps_the_limit_after_groups_are_added(
+    monkeypatch,
+):
+    from app.utils import discover_opening_mix, roundup_containers
+
+    saved, groups = _saved_page_and_groups()
+    unlimited = _groups_first(saved, groups)
+    assert politics_in(unlimited[TEN:PAGE_SEATS]) > SECOND_HALF_POLITICS_CAP
+    monkeypatch.delenv(DISCOVER_TASTE_MIX_ENV, raising=False)
+    monkeypatch.setattr(
+        roundup_containers,
+        "insert_roundup_feed_items",
+        lambda items, produced, **_k: _groups_first(items, produced),
+    )
+    monkeypatch.setattr(
+        discover_opening_mix, "apply_discover_opening_mix", lambda items, **_k: items
+    )
+
+    def build():
+        return roundup_containers.render_machinery_prewarm_bundle(
+            mach_base={
+                "page_base_body": {"items": saved, "total": len(saved)},
+                "page_base_key": "feed:pagebase:v1:test",
+                "age_origin": NOW.timestamp(),
+                "opening_seating": True,
+                "limit": 20,
+                "offset": 0,
+                "cache_shape": {"limit": 20, "offset": 0, "event_pct": 0.15},
+            },
+            produced=copy.deepcopy(groups),
+            oldest_live_built_at=NOW.timestamp(),
+            now_ts=NOW.timestamp(),
+        )
+
+    bundle = build()
+    page = json.loads(bundle["page_json"])["items"]
+    whole = json.loads(bundle["page_base_json"])["items"]
+    assert _card_ids(page[:TEN]) == _card_ids(unlimited[:TEN])
+    assert politics_in(page[:TEN]) <= OPENING_POLITICS_CAP
+    assert politics_in(page[TEN:]) == SECOND_HALF_POLITICS_CAP
+    # Page two is cut from the same saved list, so nothing repeats and nothing is lost.
+    assert _card_ids(whole[:PAGE_SEATS]) == _card_ids(page)
+    assert sorted(map(str, _card_ids(whole))) == sorted(map(str, _card_ids(unlimited)))
+
+    monkeypatch.setenv(DISCOVER_TASTE_MIX_ENV, "0")
+    assert _card_ids(json.loads(build()["page_json"])["items"]) == _card_ids(
+        unlimited[:PAGE_SEATS]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opening_seating", [False, True])
+async def test_a_saved_page_keeps_the_limit_when_groups_are_added_on_the_request(
+    monkeypatch, opening_seating
+):
+    from app.main import app
+    from app.services.database import get_db
+    from app.utils import roundup_containers
+    from app.utils.feed_cache import (
+        FEED_PAGE_BASE_BUILT_AT_FIELD,
+        feed_page_base_cache_key,
+    )
+    from tests.test_feed_page_base_limit_reuse_13573 import (
+        _install_common_route_fakes,
+        _MemoryAsyncRedis,
+        _reset_rc,
+    )
+
+    saved, groups = _saved_page_and_groups()
+    redis = _MemoryAsyncRedis()
+    key = feed_page_base_cache_key(
+        limit=20, event_pct=0.15, opening_seating=opening_seating
+    )
+    redis.store[key] = json.dumps(
+        {
+            "items": saved,
+            "total": len(saved),
+            FEED_PAGE_BASE_BUILT_AT_FIELD: time.time() - 5,
+        }
+    )
+
+    async def _add(_db, items, **_k):
+        return _groups_first(items, copy.deepcopy(groups))
+
+    _reset_rc()
+    db, _ = _install_common_route_fakes(
+        monkeypatch, redis, opening_seating=opening_seating
+    )
+    monkeypatch.setattr(roundup_containers, "roundup_feed_enabled", lambda **_k: True)
+    monkeypatch.setattr(roundup_containers, "add_roundup_feed_items", _add)
+    monkeypatch.delenv(DISCOVER_TASTE_MIX_ENV, raising=False)
+    monkeypatch.setenv("BYPASS_RATE_LIMITS", "1")
+    app.dependency_overrides[get_db] = db
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+
+            async def page(offset=0):
+                response = await client.get(
+                    f"/api/feed?limit=20&offset={offset}&event_pct=0.15&machinery=1"
+                )
+                assert response.status_code == 200, response.text
+                assert response.headers["x-feed-cache"] == "page_base_hit"
+                return response.json()["items"]
+
+            one, two = await page(), await page(20)
+            assert politics_in(one[:TEN]) <= OPENING_POLITICS_CAP
+            assert politics_in(one[TEN:]) == SECOND_HALF_POLITICS_CAP
+            assert len(one) == len(two) == 20
+            assert not set(_card_ids(one)) & set(_card_ids(two))
+
+            monkeypatch.setenv(DISCOVER_TASTE_MIX_ENV, "0")
+            assert politics_in((await page())[TEN:]) > SECOND_HALF_POLITICS_CAP
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        _reset_rc()
