@@ -81,6 +81,16 @@ export interface WorkerReport {
   overall_health?: string;
   critical_tasks?: string[];
   degraded_tasks?: string[];
+  /** The same jobs, each as a plain sentence. An older answer does not have them. */
+  critical_words?: string[];
+  degraded_words?: string[];
+}
+
+/** Jobs as sentences, never as code names. `most` keeps a small tile short. */
+export function jobList(words: string[] | undefined, names: string[], most = names.length): string {
+  const said = words ?? names.map((name) => `${name.replace(/_/g, " ")} keeps failing`);
+  const more = said.length - most;
+  return said.slice(0, most).join(". ") + (more > 0 ? `. And ${more} more` : "");
 }
 
 export function workersGlance(worker: WorkerReport | null | undefined): Glance {
@@ -90,9 +100,8 @@ export function workersGlance(worker: WorkerReport | null | undefined): Glance {
   }
   const failing = worker.critical_tasks ?? [];
   const shaky = worker.degraded_tasks ?? [];
-  const names = (tasks: string[]) => `${tasks.slice(0, 2).join(", ")}${tasks.length > 2 ? ` and ${tasks.length - 2} more` : ""}`;
-  if (failing.length > 0) return { tone: "bad", headline: `${failing.length} failing`, detail: `${names(failing)}.` };
-  if (shaky.length > 0) return { tone: "warn", headline: `${shaky.length} struggling`, detail: `${names(shaky)}.` };
+  if (failing.length > 0) return { tone: "bad", headline: `${failing.length} failing`, detail: `${jobList(worker.critical_words, failing, 2)}.` };
+  if (shaky.length > 0) return { tone: "warn", headline: `${shaky.length} struggling`, detail: `${jobList(worker.degraded_words, shaky, 2)}.` };
   if (worker.overall_health !== "healthy") {
     return { tone: "warn", headline: "Needs a look", detail: `Reported as ${worker.overall_health ?? "unknown"}.` };
   }

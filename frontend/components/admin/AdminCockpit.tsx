@@ -9,6 +9,9 @@ import { trackEvent } from "@/lib/analytics";
 import FileThisButton from "@/components/admin/FileThisButton";
 import { killSwitchView, interpretToggleStatus } from "@/lib/evalPromoteSwitch";
 import { adminHref, adminSection } from "@/lib/adminSections";
+import { adminErrorSummary } from "@/lib/adminHealthStatus";
+import { verdictFailureText } from "@/lib/labelPassSession";
+import { adminClock } from "@/lib/adminDashboardPanels";
 
 // --- Types (matches GET /api/admin/cockpit) ---
 
@@ -28,6 +31,12 @@ interface HealthTile {
   numeric: number | null;
   status: "green" | "amber" | "red" | "unknown";
   detail?: string | null;
+  /** One plain sentence on what is wrong. Null when nothing is. */
+  plain?: string | null;
+  /** What to do about it. Null when nothing is wrong. */
+  next_step?: string | null;
+  /** Code names, for the issue "File this" opens. Never shown on the page. */
+  technical?: string | null;
   context?: TileContext[];
   href: string;
 }
@@ -45,10 +54,14 @@ interface EvalSample {
   category: string | null;
   decision: string;
   created_at: string | null;
+  ends_at?: string | null;
+  /** What the server checks an answer against. Sent back exactly as it came. */
+  features?: Record<string, unknown>;
 }
 
 interface FlowSentinelFlow {
   flow: string;
+  plain?: string;
   passed: boolean;
   skipped: boolean;
   checked: number | null;
@@ -79,6 +92,7 @@ interface FlowSentinelData {
 // doesn't render.
 interface DataQualityWatchdogCheck {
   name: string;
+  plain?: string;
   severity: string; // "P0" | "P1"
   message: string; // the action sentence
   value: number | null;
@@ -185,35 +199,52 @@ function ContextBadge({ c }: { c: TileContext }) {
   );
 }
 
-// L2-128 Item 2c — THE ACTION RULE: no non-green tile is allowed to be a dead
-// end. Every amber/red/unknown tile gets a sentence — what it means + what to do
-// + the tracked issue if one exists. An untracked RED sub-signal is the true
-// four-alarm state and says so; "needs attention" with no pointer is banned.
+// L2-128 Item 2c — THE ACTION RULE: no non-green tile is allowed to be a dead end.
+// The tile already says what is wrong (`detail`), so this says only what to do about
+// it. It used to start with `detail` again, which printed every problem twice.
 function tileAction(t: HealthTile): { text: string; tone: "danger" | "warn" | "muted" } | null {
   if (t.status === "green") return null;
   const ctx = t.context ?? [];
   const tracked = ctx.filter((c) => c.kind === "tracked");
   const untracked = ctx.filter((c) => c.kind === "untracked");
   if (t.status === "unknown") {
-    return { text: `No data yet — open ${t.label} to confirm the source is reporting.`, tone: "muted" };
+    return { text: t.next_step || `Open ${t.label} to check.`, tone: "muted" };
   }
   if (untracked.length > 0) {
     return {
-      text: `Untracked: ${untracked.map((c) => `${c.label} ${c.value}`).join(", ")} — investigate and file an issue. This isn't explained yet.`,
+      text: `Nobody is working on this yet: ${untracked.map((c) => `${c.label} ${c.value}`).join(", ")}. File it so it gets looked at.`,
       tone: "danger",
     };
   }
   if (tracked.length > 0) {
     const refs = tracked.map((c) => c.ref).filter(Boolean).join(", ");
     return {
-      text: `Being worked${refs ? ` — see ${refs} above` : " — see the tracked issue above"}.`,
+      text: `Already being worked on${refs ? ` in ${refs}` : ""}.`,
       tone: "warn",
     };
   }
   return {
-    text: `${t.detail ? `${t.detail} — ` : ""}Open ${t.label} to investigate.`,
+    text: t.next_step || `Open ${t.label} for the details.`,
     tone: t.status === "red" ? "danger" : "warn",
   };
+}
+
+/** The one line "Needs attention" shows for a tile. */
+function tilePlain(t: HealthTile): string {
+  return t.plain || t.detail || `${t.label} needs a look.`;
+}
+
+/** Code names with the underscores out, for a server that has not sent words yet. */
+function spaced(name: string): string {
+  return name.replace(/_/g, " ");
+}
+
+/** "ends Jan 12", in the reader's own time zone. */
+function endsText(iso: string | null | undefined): string {
+  const when = iso ? new Date(iso) : null;
+  return when && !Number.isNaN(when.getTime())
+    ? ` · ends ${when.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
+    : "";
 }
 
 // A red/amber tile "lacking a linked issue" (L2-142 Item 1) = one with no
@@ -234,6 +265,7 @@ function tileFileBody(t: HealthTile): string {
   return [
     `**${t.label}** is ${t.status.toUpperCase()} — ${t.value}.`,
     t.detail ? `\n${t.detail}` : "",
+    t.technical ? `\n\nJobs: ${t.technical}` : "",
     a ? `\n\n${a.text}` : "",
     `\n\nSurfaced by the Alex cockpit (${t.href}).`,
   ].join("");
@@ -247,21 +279,8 @@ export default function AdminCockpit() {
     { refreshInterval: 300000 }
   );
 
-  // L2-173: team-identity clusters awaiting human adjudication (the 189 #247
-  // skipped). Its own lightweight fetch so the tile is panel-adjacent without
-  // coupling to the cockpit payload; fails silent (0) if the endpoint is absent.
-  const { data: clustersData } = useSWR<{ awaiting: number }>(
-    secret ? ["team-clusters-awaiting", secret] : null,
-    () =>
-      adminFetchJSON<{ awaiting: number }>(
-        "/api/admin/team-clusters/pending?summary=true",
-        secret
-      ).catch(() => ({ awaiting: 0 })),
-    { refreshInterval: 300000 }
-  );
-  const clustersAwaiting = clustersData?.awaiting ?? 0;
-
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [verdictNotice, setVerdictNotice] = useState<string | null>(null);
   // Kill switch (Item 1). `toggleUnavailable` is set when the toggle endpoint
   // 404s (#232 not deployed yet) so the button hides instead of crashing.
   const [toggleBusy, setToggleBusy] = useState(false);
@@ -311,11 +330,12 @@ export default function AdminCockpit() {
   ) {
     if (!secret) return;
     setBusyId(item.id);
+    setVerdictNotice(null);
     try {
       const res = (await adminFetchJSON("/api/admin/label-pass/verdict", secret, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision_id: item.id, verdict, features: {} }),
+        body: JSON.stringify({ decision_id: item.id, verdict, features: item.features ?? {} }),
       })) as { applied?: boolean } | null;
       // Cockpit (Alex-ops) funnel (measurement_spec §2). #222: `applied` reflects
       // whether the Accept applied a live Discover-ranking term (kill switch on).
@@ -329,17 +349,29 @@ export default function AdminCockpit() {
         surface: "cockpit",
       });
       await mutate();
-    } catch {
-      // Non-fatal: leave the row; next refresh reconciles.
+    } catch (e) {
+      // Say so, and ask for the list again. An answer the server turned down used to leave
+      // the row sitting there as if the button did nothing.
+      setVerdictNotice(verdictFailureText(e));
+      await mutate().catch(() => undefined);
     } finally {
       setBusyId(null);
     }
   }
 
-  if (error) {
+  // Only when there is nothing to show. A failed refresh keeps the last answer on screen,
+  // with its time beside the heading.
+  if (error && !data) {
     return (
-      <div className="rounded-xl border border-accent-danger/20 bg-accent-danger/10 p-4 text-sm text-accent-danger">
-        Cockpit failed to load: {error.message}
+      <div role="alert" className="rounded-xl border border-accent-danger/20 bg-accent-danger/10 p-4 text-sm text-accent-danger">
+        This part of the page could not be loaded. {adminErrorSummary(error)}
+        <button
+          type="button"
+          onClick={() => void mutate()}
+          className="ml-2 font-medium underline underline-offset-2"
+        >
+          Try again
+        </button>
       </div>
     );
   }
@@ -370,7 +402,8 @@ export default function AdminCockpit() {
       <div className="flex items-baseline justify-between">
         <h2 className="text-lg font-bold text-text-primary">Cockpit</h2>
         <span className="text-micro text-text-muted">
-          {data.cached ? "cached" : "fresh"} · {new Date(data.generated_at).toLocaleTimeString()}
+          Checked at {adminClock(data.generated_at)}
+          {error ? ". The latest try failed." : ""}
         </span>
       </div>
 
@@ -395,12 +428,11 @@ export default function AdminCockpit() {
         </div>
         {attentionCount === 0 ? (
           <div className="text-sm text-text-muted">
-            Nothing red or amber — the site is doing what it&apos;s supposed to.
+            Nothing is red or amber. The site is doing what it&apos;s supposed to.
           </div>
         ) : (
           <ul className="space-y-2">
             {attentionTiles.map((t) => {
-              const a = tileAction(t);
               const tracked = (t.context ?? []).find((c) => c.kind === "tracked" && !!c.ref);
               return (
                 <li key={`tile-${t.key}`} className="flex items-start gap-2 text-sm">
@@ -409,7 +441,7 @@ export default function AdminCockpit() {
                     <Link href={t.href} className="text-text-primary font-medium hover:underline">
                       {t.label}: {t.value}
                     </Link>
-                    {a && <span className="text-micro text-text-muted block leading-relaxed">{a.text}</span>}
+                    <span className="text-micro text-text-muted block leading-relaxed">{tilePlain(t)}</span>
                   </span>
                   {tracked ? (
                     <a
@@ -438,10 +470,9 @@ export default function AdminCockpit() {
               <li key={`check-${c.name}`} className="flex items-start gap-2 text-sm">
                 <span className="h-2 w-2 rounded-full shrink-0 mt-1.5 bg-accent-danger" />
                 <span className="flex-1 min-w-0">
-                  <span className="text-text-primary font-medium block">
-                    {c.severity} · {c.name.replace(/_/g, " ")}
+                  <span className="text-text-primary font-medium block" title={c.message}>
+                    {c.plain || spaced(c.name)}.
                   </span>
-                  <span className="text-micro text-text-muted block leading-relaxed">{c.message}</span>
                 </span>
                 {c.issue_url ? (
                   <a
@@ -470,11 +501,13 @@ export default function AdminCockpit() {
                 <span className="h-2 w-2 rounded-full shrink-0 mt-1.5 bg-accent-danger" />
                 <span className="flex-1 min-w-0">
                   <span className="text-text-primary font-medium block">
-                    Flow failing · {f.flow.replace(/_/g, " ")}
+                    {f.plain || spaced(f.flow)}.
                   </span>
-                  <span className="text-micro text-text-muted block leading-relaxed">
-                    {f.failing} failing of {f.checked ?? "?"} checked.
-                  </span>
+                  {f.failing != null && f.checked != null && (
+                    <span className="text-micro text-text-muted block leading-relaxed">
+                      {f.failing} of the {f.checked} checked failed.
+                    </span>
+                  )}
                 </span>
                 {f.issue_url ? (
                   <a
@@ -556,7 +589,7 @@ export default function AdminCockpit() {
         <div className="flex items-center justify-between mb-2">
           <h3 className="text-sm font-semibold text-text-primary">Waiting on you</h3>
           <span className="text-micro text-text-muted">
-            {data.waiting_on_you.source === "github" ? "live from GitHub" : "standing items"}
+            {data.waiting_on_you.source === "github" ? "live from GitHub" : ""}
           </span>
         </div>
         {data.waiting_on_you.items.length === 0 ? (
@@ -595,16 +628,6 @@ export default function AdminCockpit() {
             >
               Review {evalQ.pending_eval_count} pending →
             </Link>
-            {/* L2-173: the #247 team-identity clusters that need a human call. */}
-            {clustersAwaiting > 0 && (
-              <Link
-                href={adminHref(adminSection("data"), "team-duplicates")}
-                className="text-kit-accent hover:underline font-medium"
-                title="Ambiguous team-identity clusters #247's merge skipped"
-              >
-                Team clusters: {clustersAwaiting} awaiting →
-              </Link>
-            )}
             {evalQ.applied_boosts_count != null && (
               <span
                 className={
@@ -664,9 +687,17 @@ export default function AdminCockpit() {
           Accept makes the suggested change in Discover for 14 days. Reject leaves the
           market where it is. Either answer teaches the scorer.
         </p>
+        {verdictNotice && (
+          <p
+            role="status"
+            className="mb-2 rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-sm text-text-secondary"
+          >
+            {verdictNotice}
+          </p>
+        )}
 
         {evalQ.pending_eval_sample.length === 0 ? (
-          <div className="text-sm text-text-muted">No LLM proposals waiting for your call.</div>
+          <div className="text-sm text-text-muted">Nothing is waiting for your answer.</div>
         ) : (
           <ul className="space-y-1.5">
             {evalQ.pending_eval_sample.map((item) => (
@@ -681,6 +712,7 @@ export default function AdminCockpit() {
                   <span className="text-micro text-text-muted">
                     Suggested: move {item.decision.includes("promote") ? "up" : "down"}
                     {item.category ? ` · ${item.category}` : ""}
+                    {endsText(item.ends_at)}
                   </span>
                 </span>
                 <div className="flex gap-1 shrink-0">
@@ -728,31 +760,30 @@ export default function AdminCockpit() {
           <div className="flex items-center justify-between mb-2">
             <h3 className="text-sm font-semibold text-text-primary flex items-center gap-2">
               <span className={"h-2 w-2 rounded-full shrink-0 " + dotBg(dqw.status)} />
-              Data-quality watchdog
+              Data checks
             </h3>
             <span className={"text-micro font-medium " + statusText(dqw.status)}>
               {dqw.status === "red"
                 ? `${dqw.alerts_fired ?? dqw.per_check.filter((c) => c.status === "red").length} alert${
                     (dqw.alerts_fired ?? dqw.per_check.length) === 1 ? "" : "s"
-                  } firing`
+                  } on`
                 : dqw.checks_run != null
                 ? `${dqw.checks_passed ?? 0}/${dqw.checks_run} checks passing`
                 : dqw.status === "unknown"
-                ? "no run cached"
+                ? "no reading"
                 : "all clear"}
             </span>
           </div>
           {dqw.self_error && (
             <div className="mb-2 text-micro text-kit-warn leading-relaxed">
-              ⚠ Watchdog self-error — the monitor may be unreliable right now.
-              Treat GREEN with suspicion until this clears.
+              ⚠ The checker itself had an error, so a green result here may be wrong until the next run.
             </div>
           )}
           {dqw.per_check.length === 0 ? (
             <div className="text-sm text-text-muted">
               {dqw.detail ||
                 (dqw.status === "unknown"
-                  ? "No watchdog run cached yet — it runs every 2h."
+                  ? "No result yet. The checks run every 2 hours."
                   : "All data-quality checks passing.")}
             </div>
           ) : (
@@ -773,9 +804,7 @@ export default function AdminCockpit() {
                     {c.severity}
                   </span>
                   <span className="flex-1 min-w-0">
-                    <span className="text-text-primary block truncate">
-                      {c.name.replace(/_/g, " ")}
-                    </span>
+                    <span className="text-text-primary block">{c.plain || spaced(c.name)}</span>
                     {/* THE ACTION SENTENCE — what's wrong, from the check's message. */}
                     <span className="text-micro text-text-muted leading-relaxed block">
                       {c.message}
@@ -816,16 +845,16 @@ export default function AdminCockpit() {
       {fs && (
         <div className="rounded-xl border border-surface-border bg-surface-card p-4">
           <div className="flex items-center justify-between mb-2">
-            <h3 className="text-sm font-semibold text-text-primary">Flow Sentinel</h3>
+            <h3 className="text-sm font-semibold text-text-primary">Page tests</h3>
             <span className={"text-micro font-medium " + statusText(fs.status)}>
               {fs.flows_total != null
-                ? `${fs.flows_passed ?? 0}/${fs.flows_total} flows passing`
-                : "no run cached"}
+                ? `${fs.flows_passed ?? 0} of ${fs.flows_total} passing`
+                : "no reading"}
             </span>
           </div>
           {fs.per_flow.length === 0 ? (
             <div className="text-sm text-text-muted">
-              {fs.detail || "No Flow Sentinel run cached yet."}
+              {fs.detail || "No result yet."}
             </div>
           ) : (
             <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
@@ -833,7 +862,7 @@ export default function AdminCockpit() {
                 <li key={f.flow} className="flex items-center gap-2 text-sm py-0.5">
                   <span className={"h-2 w-2 rounded-full shrink-0 " + dotBg(f.status)} />
                   <span className="text-text-secondary flex-1 truncate">
-                    {f.flow.replace(/_/g, " ")}
+                    {f.status === "green" || f.skipped ? spaced(f.flow) : f.plain || spaced(f.flow)}
                     {f.skipped ? " (skipped)" : ""}
                   </span>
                   <span className="text-micro text-text-muted shrink-0">

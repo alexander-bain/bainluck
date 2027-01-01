@@ -10,11 +10,20 @@ import {
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
 import { adminErrorStatus, adminErrorSummary } from "@/lib/adminHealthStatus";
+import {
+  adminClock,
+  dashboardRefreshMs,
+  panelObject,
+  panelRows,
+  panelSentence,
+  type PanelsReport,
+} from "@/lib/adminDashboardPanels";
 import { readLastPolls } from "@/lib/adminLastPolls";
 import AdminAuthNotice from "@/components/admin/AdminAuthNotice";
 import AdminCockpit from "@/components/admin/AdminCockpit";
 import { AdminSectionHeader } from "@/components/admin/AdminSectionPage";
 import HealthStrip from "@/components/admin/HealthStrip";
+import { jobList } from "@/components/admin/atAGlance";
 import AdminEvalsStrip, { AdminFunnelSummarySection, AdminLatencySampleSection } from "@/components/admin/AdminEvalsStrip";
 import SentinelsCard from "@/components/admin/SentinelsCard";
 import PageHeader from "@/components/admin/PageHeader";
@@ -89,7 +98,8 @@ interface SourceCoverage {
   mlb: number;
   kalshi: number;
   polymarket: number;
-  snapshots_24h: number;
+  /** Null when this one count failed: unknown, which is not none. */
+  snapshots_24h: number | null;
   expected_sources?: Record<string, boolean>;
 }
 
@@ -214,11 +224,26 @@ interface DashboardData {
     overall_health: string;
     critical_tasks: string[];
     degraded_tasks: string[];
+    critical_words?: string[];
+    degraded_words?: string[];
     tasks: TaskMetric[];
   };
   database: DatabaseHealth;
   matching_metrics?: MatchingMetricsEntry[];
   game_state_coverage?: GameStateSportRow[];
+  panels?: PanelsReport;
+}
+
+/** Under a panel: when it was counted. In the place of one: why there are no numbers. */
+function PanelNote({ title, text }: { title?: string; text: string | null }) {
+  if (!text) return null;
+  if (!title) return <p className="mt-1 text-micro text-text-muted">{text}</p>;
+  return (
+    <div className="rounded-xl border border-surface-border bg-surface-card p-4">
+      <h3 className="text-sm font-semibold text-text-primary">{title}</h3>
+      <p className="mt-1 text-sm text-text-secondary">{text}</p>
+    </div>
+  );
 }
 
 // --- Helpers ---
@@ -322,7 +347,15 @@ function CardAction({ tone, children }: { tone: "danger" | "warn" | "muted"; chi
   );
 }
 
-function KeyTakeaways({ data }: { data: DashboardData }) {
+function KeyTakeaways({
+  data,
+  database,
+  coverage,
+}: {
+  data: DashboardData;
+  database: DatabaseHealth | null;
+  coverage: SourceCoverage[] | null;
+}) {
   const items: { icon: string; text: string; severity: "ok" | "warn" | "crit" }[] = [];
 
   // Quota
@@ -381,13 +414,13 @@ function KeyTakeaways({ data }: { data: DashboardData }) {
 
 
   // Database
-  if (data.database.plan) {
-    const pct = data.database.plan.storage_pct;
-    const daysLeft = data.database.days_until_full;
+  if (database?.plan) {
+    const pct = database.plan.storage_pct;
+    const daysLeft = database.days_until_full;
     if (pct >= 85) {
       items.push({
         icon: "!",
-        text: "Database at " + pct + "% capacity (" + data.database.plan.storage_used_gb + " / " + data.database.plan.storage_limit_gb + " GB). " +
+        text: "Database at " + pct + "% capacity (" + database.plan.storage_used_gb + " / " + database.plan.storage_limit_gb + " GB). " +
           (daysLeft ? "~" + daysLeft + " days until full at current write rate." : "Growth rate unknown.") +
           " Consider running snapshot collapse or upgrading plan.",
         severity: pct >= 95 ? "crit" : "warn",
@@ -399,17 +432,17 @@ function KeyTakeaways({ data }: { data: DashboardData }) {
   if (data.worker.critical_tasks.length > 0) {
     items.push({
       icon: "!",
-      text: "Critical task failures: " + data.worker.critical_tasks.join(", ") + ". These have failed 5+ times consecutively.",
+      text: jobList(data.worker.critical_words, data.worker.critical_tasks) + ".",
       severity: "crit",
     });
   }
   if (data.worker.worker_status !== "healthy") {
-    items.push({ icon: "!", text: "Worker is " + data.worker.worker_status + ". Tasks may not be running.", severity: "crit" });
+    items.push({ icon: "!", text: "The background workers are not answering, so prices and scores may have stopped updating.", severity: "crit" });
   }
 
   // Source coverage gaps for major sports
   const majorSports = ["basketball_nba", "americanfootball_nfl", "icehockey_nhl", "baseball_mlb", "basketball_ncaab"];
-  for (const row of data.source_coverage) {
+  for (const row of coverage ?? []) {
     if (majorSports.includes(row.sport)) {
       const kalshiPct = row.total > 0 ? Math.round((row.kalshi / row.total) * 100) : 0;
       const polyPct = row.total > 0 ? Math.round((row.polymarket / row.total) * 100) : 0;
@@ -1201,7 +1234,13 @@ function SourceCoverageTable({ data }: { data: SourceCoverage[] }) {
                   {row.live > 0 && <span className="text-kit-accent font-medium">{row.live}</span>}
                 </td>
                 <td className="text-right py-1.5 px-1 text-text-muted">
-                  {row.snapshots_24h > 0 ? formatNum(row.snapshots_24h) : "-"}
+                  {row.snapshots_24h == null ? (
+                    <span title="This could not be counted in time">?</span>
+                  ) : row.snapshots_24h > 0 ? (
+                    formatNum(row.snapshots_24h)
+                  ) : (
+                    "-"
+                  )}
                 </td>
                 {sources.map((s) => (
                   <CoverageCell key={s.key} val={row[s.key]} total={row.total} expected={row.expected_sources?.[s.key] ?? true} />
@@ -1339,14 +1378,25 @@ export default function AdminDashboard() {
 
   const { secret } = useAdminAuth();
 
-  const { data, error, isLoading } = useSWR<DashboardData>(
+  const { data, error, mutate } = useSWR<DashboardData>(
     ["admin-dashboard", secret],
     () =>
       adminFetchJSON<DashboardData>("/api/admin/dashboard", secret),
-    { refreshInterval: 60000 }
+    { refreshInterval: (latest) => dashboardRefreshMs(latest?.panels) }
   );
 
   const authFailed = isAdminAuthError(error);
+  // SWR goes on retrying after a failure, and calls that "loading" too. The page used to show
+  // the error and "Loading dashboard..." side by side, for ever. Loading is the first wait only.
+  const isLoading = !data && !error;
+
+  const database = panelObject(data?.database);
+  const coverage = panelRows(data?.source_coverage);
+  const trend = panelRows(data?.coverage_trend);
+  const futures = panelRows(data?.futures_coverage);
+  const gameState = panelRows(data?.game_state_coverage);
+  const note = (name: string) => panelSentence(data?.panels, name);
+  const noOdds = (coverage ?? []).filter((s) => s.odds_api === 0 && s.total > 0);
 
   return (
     <div className="space-y-6 max-w-5xl">
@@ -1359,22 +1409,23 @@ export default function AdminDashboard() {
           question="Is the system healthy?"
           status={
             // #6024: a 403 is a statement about the credential, not the system.
-            error ? adminErrorStatus(error)
+            error && !data ? adminErrorStatus(error)
             : isLoading ? "loading"
             : data?.worker?.overall_health === "critical" ? "critical"
             : data?.worker?.overall_health !== "healthy" || (data?.quota?.budget?.projected_surplus ?? 1) < 0 ? "warning"
             : "good"
           }
           summary={
-            isLoading ? "Loading dashboard..."
-            : error ? adminErrorSummary(error)
-            : `${data?.source_coverage?.length ?? 0} sports tracked · ${data?.quota?.current?.health ?? "unknown"} quota`
+            isLoading ? "Loading the numbers…"
+            : error && !data ? adminErrorSummary(error)
+            : `${coverage ? `${coverage.length} sports tracked · ` : ""}${data?.quota?.current?.health ?? "unknown"} quota`
           }
           ideal="All workers healthy, quota on budget, all sources reporting."
         />
         {data && (
           <span className="text-micro text-text-muted">
-            Auto-refreshes every 60s &middot; Updated {new Date(data.generated_at).toLocaleTimeString()}
+            {error ? "The latest try failed. Showing" : "Updates itself. Showing"} numbers from{" "}
+            {adminClock(data.generated_at)}
           </span>
         )}
       </div>
@@ -1399,19 +1450,30 @@ export default function AdminDashboard() {
 
           {/* #14082: unified eval strip ("What Bain Luck has to be good at") */}
           <AdminEvalsStrip
-            dashboardData={data}
+            dashboardData={
+              data && { ...data, source_coverage: coverage ?? undefined, futures_coverage: futures ?? undefined }
+            }
             dashboardLoading={isLoading}
             dashboardError={Boolean(error)}
             secret={secret}
           />
           <AdminFunnelSummarySection secret={secret} />
 
-          {error && (
-            <div className="text-sm text-accent-danger bg-accent-danger/10 p-3 rounded-lg">{error.message}</div>
+          {error && !data && (
+            <div role="alert" className="text-sm text-accent-danger bg-accent-danger/10 p-3 rounded-lg">
+              The detailed numbers could not be loaded. {adminErrorSummary(error)}
+              <button
+                type="button"
+                onClick={() => void mutate()}
+                className="ml-2 font-medium underline underline-offset-2"
+              >
+                Try again
+              </button>
+            </div>
           )}
         </>
       )}
-      {isLoading && <div className="text-sm text-text-muted animate-pulse">Loading dashboard...</div>}
+      {isLoading && <div className="text-sm text-text-muted animate-pulse">Loading the detailed numbers…</div>}
 
       {data && (
         <>
@@ -1419,7 +1481,7 @@ export default function AdminDashboard() {
               first (inside <AdminCockpit /> above), Key Takeaways second, and the
               System Diagnosis + full detail sections below. The first screenful
               answers "what needs anyone's attention." */}
-          <KeyTakeaways data={data} />
+          <KeyTakeaways data={data} database={database} coverage={coverage} />
 
           <DiagnosisCard />
 
@@ -1486,11 +1548,13 @@ export default function AdminDashboard() {
 
           <MetricSection
             question="Are infrastructure and markets healthy?"
-            status={data.database?.days_until_full !== null && (data.database?.days_until_full ?? 999) < 30 ? "warning" : "good"}
-            summary={`DB: ${data.database?.db_size_mb ?? '?'}MB · ${data.database?.plan?.connections_limit ?? '?'} max connections`}
+            status={(database?.days_until_full ?? 999) < 30 ? "warning" : "good"}
+            summary={database
+              ? `DB: ${database.db_size_mb ?? "?"}MB · ${database.plan?.connections_limit ?? "?"} max connections`
+              : "The database numbers are not ready."}
             ideal="Database growing sustainably, all markets linked."
-            action={data.database?.days_until_full !== null && (data.database?.days_until_full ?? 999) < 30
-              ? `Database is ~${data.database?.days_until_full} days from full at the current write rate. Do this: prune odds_snapshots / win_prob_snapshots retention or bump the Heroku Postgres plan. The Snapshots/hr and WinProb/hr tiles below show what's driving growth.`
+            action={(database?.days_until_full ?? 999) < 30
+              ? `Database is ~${database?.days_until_full} days from full at the current write rate. Do this: prune odds_snapshots / win_prob_snapshots retention or bump the Heroku Postgres plan. The Snapshots/hr and WinProb/hr tiles below show what's driving growth.`
               : undefined}
           >
           {/* Database + coverage side by side */}
@@ -1499,43 +1563,78 @@ export default function AdminDashboard() {
               <MatchingCoverageChart data={data.matching_metrics} />
             )}
             <LinkRateCard secret={secret} />
-            {data.game_state_coverage && data.game_state_coverage.length > 0 && (
-              <GameStateCoverageChart data={data.game_state_coverage} />
-            )}
-            <DatabaseCard db={data.database} />
+            {gameState === null ? (
+              <PanelNote title="Game state coverage" text={note("game_state_coverage")} />
+            ) : gameState.length > 0 ? (
+              <div>
+                <GameStateCoverageChart data={gameState} />
+                <PanelNote text={note("game_state_coverage")} />
+              </div>
+            ) : null}
+            {database === null ? (
+              <PanelNote title="Database storage" text={note("database") ?? "The database numbers could not be read."} />
+            ) : (
+            <>
+            <div>
+              <DatabaseCard db={database} />
+              <PanelNote text={note("database")} />
+            </div>
             <div className="space-y-4">
               <StatCard
                 label="Snapshots/hr"
-                value={formatMaybeNum(data.database?.snapshots_last_hour)}
+                value={formatMaybeNum(database.snapshots_last_hour)}
                 sub="Odds readings written to DB per hour"
-                detail={"At ~500 bytes/row, this adds roughly " + Math.round(safeNumber(data.database?.snapshots_last_hour) * 500 / 1024 / 1024 * 24) + " MB/day to the database."}
+                detail={"At ~500 bytes/row, this adds roughly " + Math.round(safeNumber(database.snapshots_last_hour) * 500 / 1024 / 1024 * 24) + " MB/day to the database."}
               />
               <StatCard
                 label="WinProb/hr"
-                value={formatMaybeNum(data.database?.winprob_last_hour)}
+                value={formatMaybeNum(database.winprob_last_hour)}
                 sub="Win probability snapshots per hour"
                 detail="From ESPN, stat model, Kalshi, Polymarket, and MLB sources during live games."
               />
             </div>
+            </>
+            )}
           </div>
 
           </MetricSection>
 
           {/* Source coverage trend */}
-          <CoverageTrendChart data={data.coverage_trend || []} />
+          {trend === null ? (
+            <PanelNote title="Source coverage trend" text={note("coverage_trend")} />
+          ) : (
+            <div>
+              <CoverageTrendChart data={trend} />
+              <PanelNote text={note("coverage_trend")} />
+            </div>
+          )}
 
           <MetricSection
             id="source-coverage"
             question="Do we have data from all sources?"
-            status={data.source_coverage.some((s: SourceCoverage) => s.odds_api === 0 && s.total > 0) ? "warning" : "good"}
-            summary={`${data.source_coverage.length} sports tracked`}
+            status={noOdds.length > 0 ? "warning" : coverage ? "good" : "loading"}
+            summary={coverage ? `${coverage.length} sports tracked` : "No count to show yet."}
             ideal="All expected sources reporting for each sport."
-            action={data.source_coverage.some((s: SourceCoverage) => s.odds_api === 0 && s.total > 0)
-              ? `Zero Odds API coverage for: ${data.source_coverage.filter((s: SourceCoverage) => s.odds_api === 0 && s.total > 0).map((s: SourceCoverage) => s.sport).join(", ") || "see the table below"}. Do this: check that sport's polling tier and the quota circuit breaker — a genuinely dark Odds API source means ingestion is dropping games, not a matching bug.`
+            action={noOdds.length > 0
+              ? `Zero Odds API coverage for: ${noOdds.map((s) => s.sport).join(", ")}. Do this: check that sport's polling tier and the quota circuit breaker — a genuinely dark Odds API source means ingestion is dropping games, not a matching bug.`
               : undefined}
           >
-          <SourceCoverageTable data={data.source_coverage} />
-          <FuturesCoverageTable data={data.futures_coverage} />
+          {coverage === null ? (
+            <PanelNote title="Event source coverage" text={note("source_coverage")} />
+          ) : (
+            <div>
+              <SourceCoverageTable data={coverage} />
+              <PanelNote text={note("source_coverage")} />
+            </div>
+          )}
+          {futures === null ? (
+            <PanelNote title="Futures source coverage" text={note("futures_coverage")} />
+          ) : (
+            <div>
+              <FuturesCoverageTable data={futures} />
+              <PanelNote text={note("futures_coverage")} />
+            </div>
+          )}
 
           </MetricSection>
 
@@ -1562,12 +1661,12 @@ export default function AdminDashboard() {
           <MetricSection
             question="Are all workers healthy?"
             status={data.worker.overall_health === "critical" ? "critical" : data.worker.overall_health !== "healthy" ? "warning" : "good"}
-            summary={`${data.worker.critical_tasks.length} critical · ${data.worker.degraded_tasks.length} degraded`}
+            summary={`${data.worker.critical_tasks.length} failing · ${data.worker.degraded_tasks.length} struggling`}
             ideal="All essential tasks running successfully every cycle."
             action={data.worker.critical_tasks.length > 0
-              ? `Critical (no recent success): ${data.worker.critical_tasks.join(", ")}. Do this: check the Celery dashboard for the last error + a SIGKILL/soft-timeout (global task_time_limit=300, gotcha), and purge a backed-up queue if depth is high. The task table below shows last-run + success counts.`
+              ? `${jobList(data.worker.critical_words, data.worker.critical_tasks)}. The table below shows each job's last good run.`
               : data.worker.degraded_tasks.length > 0
-                ? `Degraded (intermittent failures): ${data.worker.degraded_tasks.join(", ")}. Do this: check the task table below for each one's last error and success rate; a task run < once/24h is usually beat-schedule starvation, not a crash.`
+                ? `${jobList(data.worker.degraded_words, data.worker.degraded_tasks)}. The table below shows each job's last good run.`
                 : undefined}
           >
           <TasksTable tasks={data.worker.tasks} />

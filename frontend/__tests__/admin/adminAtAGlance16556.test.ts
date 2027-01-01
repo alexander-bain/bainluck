@@ -99,12 +99,26 @@ describe("the other three", () => {
     expect(budgetGlance(undefined)).toMatchObject({ tone: "wait", headline: "No reading" });
   });
 
-  it("workers: a job that fails is named", () => {
+  it("workers: a job that fails is named in words, never by its code name", () => {
+    const words = ["Filling in fight charts has failed 4 times in a row", "B has failed once", "C has failed once"];
+    const names = ["backfill_combat_wps", "b_job", "c_job"];
+    for (const [tone, sent] of [
+      ["bad", { critical_tasks: names, critical_words: words }],
+      ["warn", { degraded_tasks: names, degraded_words: words }],
+    ] as const) {
+      const glance = workersGlance({ worker_status: "healthy", overall_health: "critical", ...sent });
+      expect([glance.tone, glance.detail]).toEqual([tone, `${words[0]}. ${words[1]}. And 1 more.`]);
+    }
+    // A server that does not send the sentences yet.
+    expect(
+      workersGlance({ worker_status: "healthy", overall_health: "critical", critical_tasks: names.slice(0, 1) }).detail
+    ).toBe("backfill combat wps keeps failing.");
+
     expect(workersGlance({ worker_status: "healthy", overall_health: "healthy" }).tone).toBe("good");
     expect(workersGlance({ worker_status: "healthy", overall_health: "critical", critical_tasks: ["a", "b", "c"] })).toEqual({
       tone: "bad",
       headline: "3 failing",
-      detail: "a, b and 1 more.",
+      detail: "a keeps failing. b keeps failing. And 1 more.",
     });
     expect(workersGlance({ worker_status: "offline" }).tone).toBe("bad");
     expect(workersGlance({ worker_status: "healthy", overall_health: "unknown" }).tone).toBe("warn");

@@ -18,7 +18,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # only — it is NOT a request deadline on a user-facing route (LAT-P002 was
 # reverted for adding one of those, and this queue's guardrails forbid it).
 _PANEL_STATEMENT_TIMEOUT = "10s"
-_GAME_STATE_STATEMENT_TIMEOUT = "15s"
 
 
 def _expected_sources_for_sport(sport_key: str) -> dict[str, bool]:
@@ -390,21 +389,26 @@ async def _query_coverage_trend(
 
 
 async def _query_futures_coverage(db: AsyncSession) -> list[dict[str, Any]]:
-    """2b. Futures-level source coverage (by sport category)."""
+    """2b. Open futures markets by sport category and source.
+
+    The page has always called these "open", but the query counted every market ever
+    stored, settled ones included.
+    """
     futures_q = await db.execute(text("""
         SELECT
             COALESCE(s.key, fm.llm_sport_category, 'unknown') AS sport_key,
-            COUNT(DISTINCT fm.id) AS total_markets,
-            COUNT(DISTINCT CASE WHEN fm.source = 'odds_api' THEN fm.id END) AS odds_api,
-            COUNT(DISTINCT CASE WHEN fm.source = 'kalshi' THEN fm.id END) AS kalshi,
-            COUNT(DISTINCT CASE WHEN fm.source = 'polymarket' THEN fm.id END) AS polymarket,
-            COUNT(DISTINCT CASE WHEN fm.source = 'datagolf' THEN fm.id END) AS datagolf
+            COUNT(*) AS total_markets,
+            COUNT(*) FILTER (WHERE fm.source = 'odds_api') AS odds_api,
+            COUNT(*) FILTER (WHERE fm.source = 'kalshi') AS kalshi,
+            COUNT(*) FILTER (WHERE fm.source = 'polymarket') AS polymarket,
+            COUNT(*) FILTER (WHERE fm.source = 'datagolf') AS datagolf
         FROM futures_markets fm
         LEFT JOIN sports s ON fm.sport_id = s.id
-        WHERE (fm.market_type IS NULL OR fm.market_type != 'game')
+        WHERE fm.status = 'open'
+          AND (fm.market_type IS NULL OR fm.market_type != 'game')
           AND fm.event_id IS NULL
         GROUP BY COALESCE(s.key, fm.llm_sport_category, 'unknown')
-        ORDER BY COUNT(DISTINCT fm.id) DESC
+        ORDER BY COUNT(*) DESC
     """))
     return [
         {
@@ -462,59 +466,6 @@ async def run_db_panel(
     return result
 
 
-async def build_source_coverage_section(
-    db: AsyncSession, now: datetime
-) -> tuple[list[dict], list[dict], list[dict]]:
-    """Build all source-coverage data.
-
-    Returns ``(source_coverage, coverage_trend, futures_coverage)``.
-
-    LAT-P017 (#1608): these three outputs are now isolated from each other.
-    Previously ONE try wrapped all of them, so a single timeout produced
-    ``[{"error": e}], [], [{"error": e}]`` — meaning (a) ``futures_coverage``
-    reported a failure it never actually suffered, its error string a copy of a
-    neighbour's, and (b) ``coverage_trend`` degraded to a BARE EMPTY LIST with
-    no marker at all, indistinguishable from "there is genuinely no trend data".
-    That silent one is gotcha #53 exactly, and it is the reason this class went
-    unnoticed: the endpoint returned HTTP 200 and the panel just looked empty.
-    Each query now fails on its own behalf or not at all, and no failure can
-    present as absence.
-    """
-    source_coverage = await run_db_panel(
-        db, "source_coverage",
-        lambda: _query_event_source_coverage(db),
-        on_error=lambda e: [{"error": e}],
-        statement_timeout=_PANEL_STATEMENT_TIMEOUT,
-    )
-    if source_coverage and "error" not in source_coverage[0]:
-        sport_activity = await run_db_panel(
-            db, "sport_activity",
-            lambda: _query_sport_activity(db),
-            on_error=lambda e: {},
-            statement_timeout=_PANEL_STATEMENT_TIMEOUT,
-        )
-        for row in source_coverage:
-            row["snapshots_24h"] = sport_activity.get(row["sport"], 0)
-
-    coverage_trend = await run_db_panel(
-        db, "coverage_trend",
-        lambda: _query_coverage_trend(db, now),
-        # NEVER a bare [] on failure: an empty trend is a legitimate answer, so
-        # a failure that returned one would be silently indistinguishable from
-        # it. The marker is what makes the difference visible.
-        on_error=lambda e: [{"error": e}],
-        statement_timeout=_PANEL_STATEMENT_TIMEOUT,
-    )
-    futures_coverage = await run_db_panel(
-        db, "futures_coverage",
-        lambda: _query_futures_coverage(db),
-        on_error=lambda e: [{"error": e}],
-        statement_timeout=_PANEL_STATEMENT_TIMEOUT,
-    )
-
-    return source_coverage, coverage_trend, futures_coverage
-
-
 # ---------------------------------------------------------------------------
 # 3. Worker Task Metrics
 # ---------------------------------------------------------------------------
@@ -530,6 +481,17 @@ _ESSENTIAL_TASKS = {
     "discover_events",
     "transition_statuses",
 }
+
+
+def _failing_words(task: dict[str, Any]) -> str:
+    """"Reading Kalshi prices has failed 5 times in a row"."""
+    from app.utils.owner_words import job_words, times_in_a_row
+
+    try:
+        count = int(task.get("consecutive_failures"))
+    except (TypeError, ValueError):
+        count = None
+    return f"{job_words(task.get('task'))} {times_in_a_row(count)}"
 
 
 def build_worker_section(now: datetime) -> dict[str, Any]:
@@ -573,6 +535,9 @@ def build_worker_section(now: datetime) -> dict[str, Any]:
         ),
         "critical_tasks": [t["task"] for t in critical_tasks],
         "degraded_tasks": [t["task"] for t in degraded_tasks],
+        # The same jobs as a person would say them. The names above are code.
+        "critical_words": [_failing_words(t) for t in critical_tasks],
+        "degraded_words": [_failing_words(t) for t in degraded_tasks],
         "tasks": tasks,
     }
 
@@ -787,7 +752,7 @@ async def build_game_state_section(db: AsyncSession) -> list[dict[str, Any]]:
     """
     from app.utils.sport_keys import EXPECTED_GAME_STATE_INDICATORS
 
-    # The 15s bound now comes from run_db_panel, which issues its SET LOCAL
+    # The time limit comes from run_db_panel, which issues its SET LOCAL
     # inside this panel's own transaction. asyncpg cannot run
     # "SET LOCAL ...; SELECT ..." as one prepared statement (gotcha #45 class —
     # #232), so it stays a separate execute in the same transaction.
@@ -842,8 +807,7 @@ async def _fill_fixed_sport_buckets(
     game_state_section: list[dict[str, Any]],
 ) -> None:
     """For fixed-period sports, add met/under/over bucket counts in place."""
-    # Separate SET LOCAL from the CTE query — asyncpg rejects multi-command
-    # prepared statements (gotcha #45 class — #232).
+    # Same transaction as the first pass, so run_db_panel's time limit still applies.
     bucket_sql = text(
         _INDICATORS_BASE_SQL
         + """
@@ -853,7 +817,6 @@ async def _fill_fixed_sport_buckets(
         ORDER BY sport_key, indicator_count
     """
     )
-    await db.execute(text("SET LOCAL statement_timeout = '15s'"))
     bucket_result = await db.execute(bucket_sql)
     bucket_rows = bucket_result.fetchall()
 

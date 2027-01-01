@@ -508,6 +508,42 @@ async def _load_markets(db, targets):
     return {m.id: m for m in res.scalars().all()}
 
 
+async def _load_pending_proposals(db, now):
+    """The proposals waiting for a verdict, and the live rows their cards are drawn from.
+
+    Returns ``(partition, markets, outcomes_by_market)``. One function for both readers,
+    the full queue below and the cockpit's short one, so they always agree on what is
+    waiting."""
+    result = await db.execute(
+        select(DiscoverReviewDecision)
+        .where(DiscoverReviewDecision.decision.in_(_PROPOSAL_DECISIONS))
+        .order_by(DiscoverReviewDecision.created_at.desc())
+        .limit(500)
+    )
+    proposals = result.scalars().all()
+
+    # Filter out already-verdicted targets (a matching accepted/rejected/skipped row).
+    verdicted_ids = set()
+    if proposals:
+        verdict_result = await db.execute(
+            select(
+                DiscoverReviewDecision.item_type,
+                DiscoverReviewDecision.item_id,
+            ).where(DiscoverReviewDecision.decision.in_(_VERDICT_DECISIONS))
+        )
+        for row in verdict_result.all():
+            verdicted_ids.add((row[0], row[1]))
+
+    candidates = [
+        p for p in proposals if (p.item_type, p.item_id) not in verdicted_ids
+    ]
+
+    markets = await _load_markets(db, [(p.item_type, p.item_id) for p in candidates])
+    outcomes_by_market = await _load_outcomes(db, markets.keys())
+    part = _partition_candidates(candidates, markets, now, outcomes_by_market)
+    return part, markets, outcomes_by_market
+
+
 async def _stale_applied_review(db, now):
     """Item 1: identify existing applied verdicts whose market has since gone
     stale, for REVIEW ONLY. Never deletes or re-grades historical verdicts."""
@@ -583,33 +619,7 @@ async def label_pass_pending(
     _check_admin_secret(secret, request=request)
     now = datetime.now(timezone.utc)
 
-    result = await db.execute(
-        select(DiscoverReviewDecision)
-        .where(DiscoverReviewDecision.decision.in_(_PROPOSAL_DECISIONS))
-        .order_by(DiscoverReviewDecision.created_at.desc())
-        .limit(500)
-    )
-    proposals = result.scalars().all()
-
-    # Filter out already-verdicted targets (a matching accepted/rejected/skipped row).
-    verdicted_ids = set()
-    if proposals:
-        verdict_result = await db.execute(
-            select(
-                DiscoverReviewDecision.item_type,
-                DiscoverReviewDecision.item_id,
-            ).where(DiscoverReviewDecision.decision.in_(_VERDICT_DECISIONS))
-        )
-        for row in verdict_result.all():
-            verdicted_ids.add((row[0], row[1]))
-
-    candidates = [
-        p for p in proposals if (p.item_type, p.item_id) not in verdicted_ids
-    ]
-
-    markets = await _load_markets(db, [(p.item_type, p.item_id) for p in candidates])
-    outcomes_by_market = await _load_outcomes(db, markets.keys())
-    part = _partition_candidates(candidates, markets, now, outcomes_by_market)
+    part, markets, outcomes_by_market = await _load_pending_proposals(db, now)
 
     items = []
     snapshot_tally: dict[str, int] = {}

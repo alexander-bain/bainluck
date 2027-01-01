@@ -220,9 +220,14 @@ describe("refusalMessage", () => {
       "card_fingerprint_missing",
       "duplicate_verdict",
       "lifecycle_terminal",
+      "lifecycle_past",
       "market_missing",
+      "proposal_superseded",
+      "posted_generation_mismatch",
     ] as const) {
       expect(refusalMessage(r).toLowerCase()).toContain("nothing was recorded");
+      // The reason is for the code. The reader gets words.
+      expect(refusalMessage(r)).not.toMatch(/_|stale/);
     }
   });
 

@@ -108,12 +108,13 @@ class TestCeleryHealthTile:
         tile = self._run(tasks, hb_age=42)
         assert tile["status"] == "green"
         assert tile["value"] == "Healthy"
-        assert "2 tasks tracked" in tile["detail"]
+        assert tile["detail"] == "All 2 background jobs are running normally."
+        assert tile["plain"] is None and tile["next_step"] is None
         assert tile["href"] == "/admin"
         assert tile["key"] == "celery_health"
 
     def test_critical_tasks_named_with_consecutive_counts(self):
-        # The acceptance criterion: the 3 failing tasks show RED, named, with counts.
+        # The acceptance criterion: the 3 failing jobs show RED, named in words, with counts.
         tasks = [
             {"task": "both_winner_guess_flip", "health": "critical", "consecutive_failures": "19"},
             {"task": "compute_fair_fight_comparison", "health": "critical", "consecutive_failures": "12"},
@@ -122,11 +123,35 @@ class TestCeleryHealthTile:
         ]
         tile = self._run(tasks, hb_age=30)
         assert tile["status"] == "red"
-        assert tile["value"] == "Critical"
-        assert "3 failing" in tile["detail"]
-        assert "both_winner_guess_flip ×19" in tile["detail"]
-        assert "compute_fair_fight_comparison ×12" in tile["detail"]
-        assert "discover_candidate_snapshot ×6" in tile["detail"]
+        assert tile["value"] == "3 failing"
+        assert tile["plain"] == tile["detail"]
+        for count in (19, 12, 6):
+            assert f"has failed {count} times in a row." in tile["plain"]
+        assert "_" not in tile["plain"]
+        # The code names still reach the issue that "File this" opens.
+        assert "both_winner_guess_flip ×19" in tile["technical"]
+        assert "compute_fair_fight_comparison ×12" in tile["technical"]
+        assert "discover_candidate_snapshot ×6" in tile["technical"]
+
+    def test_only_the_worst_three_are_spelled_out(self):
+        tasks = [
+            {"task": f"poll_{name}", "health": "critical", "consecutive_failures": str(n)}
+            for name, n in (("odds", 5), ("kalshi", 9), ("polymarket", 7), ("futures", 6))
+        ]
+        tile = self._run(tasks, hb_age=30)
+        assert tile["value"] == "4 failing"
+        assert tile["plain"].startswith("Reading Kalshi prices has failed 9 times in a row.")
+        assert tile["plain"].endswith("1 more has too.")
+        assert "sportsbook prices" not in tile["plain"]
+
+    def test_unreadable_job_records_are_unknown_not_healthy(self):
+        # `get_all_task_metrics` answers a Redis error with this one row. It has no
+        # `health`, so the tile used to read "Healthy, 1 tasks tracked" in an outage.
+        unreadable = [{"status": "error", "error": "connection refused"}]
+        for hb_age in (None, 30):
+            tile = self._run(unreadable, hb_age=hb_age)
+            assert tile["status"] == "unknown"
+            assert "could not be read" in tile["detail"]
 
     def test_degraded_is_amber(self):
         tasks = [
@@ -135,8 +160,8 @@ class TestCeleryHealthTile:
         ]
         tile = self._run(tasks, hb_age=30)
         assert tile["status"] == "amber"
-        assert tile["value"] == "Degraded"
-        assert "poll_polymarket ×3" in tile["detail"]
+        assert tile["value"] == "1 struggling"
+        assert tile["plain"] == "Reading Polymarket prices has failed 3 times in a row."
 
     def test_worker_down_is_red_regardless_of_task_health(self):
         # Stale heartbeat (>180s) → red even when every task reads healthy: the
@@ -144,8 +169,8 @@ class TestCeleryHealthTile:
         tasks = [{"task": "poll_kalshi", "health": "healthy"}]
         tile = self._run(tasks, hb_age=600)
         assert tile["status"] == "red"
-        assert tile["value"] == "Worker down"
-        assert "no heartbeat for 600s" in tile["detail"]
+        assert tile["value"] == "Stopped"
+        assert "have not answered for 10m" in tile["plain"]
 
     def test_idle_and_retired_tasks_do_not_turn_it_red(self):
         # get_task_metrics reports idle→no_data and retired→retired; neither is
@@ -168,8 +193,8 @@ class TestCeleryHealthTile:
         tasks = [{"task": "weird_task", "health": "critical", "consecutive_failures": "n/a"}]
         tile = self._run(tasks, hb_age=30)
         assert tile["status"] == "red"
-        assert "weird_task" in tile["detail"]
-        assert "×" not in tile["detail"].split("weird_task")[1][:2]
+        assert tile["detail"] == "A background job (weird task) keeps failing."
+        assert tile["technical"] == "weird_task"
 
 
 class TestHelpers:
@@ -187,13 +212,15 @@ class TestHelpers:
         result = _waiting_on_you()
         assert result["source"] == "fallback"
         assert result["items"] == _WAITING_FALLBACK
-        assert len(result["items"]) == 3
+        # One link to the list that is kept, never a hand-kept task (#997 and #1055 were
+        # both closed while this page went on asking for them).
+        assert [item["ref"] for item in result["items"]] == ["#16470"]
 
     def test_feed_quality_empty_detail_no_run(self):
         # L2-106: no run row → explain the daily beat + how to seed it, not a
         # bare "no eval run recorded yet".
         detail = _feed_quality_empty_detail(None)
-        assert "daily label-eval beat" in detail
+        assert detail.startswith("Nothing scored yet.")
         assert "09:55 UTC" in detail
         assert "Discover Quality" in detail
 
@@ -204,7 +231,7 @@ class TestHelpers:
             captured_at = datetime.now(timezone.utc) - timedelta(hours=3)
 
         detail = _feed_quality_empty_detail(_Row())
-        assert "0 human labels" in detail
+        assert "no grades from you" in detail
         assert "3.0h ago" in detail
         assert "Discover Quality" in detail
 
@@ -237,8 +264,9 @@ class TestAutopilotTile:
         )
         assert tile["key"] == "autopilot:calibration_prices"
         assert tile["status"] == "green"
-        assert "4/4 fires/24h" in tile["detail"]
-        assert "12 rescued" in tile["detail"]
+        assert "4 of 4 runs in the last day" in tile["detail"]
+        assert "12 prices filled in" in tile["detail"]
+        assert tile["plain"] is None
 
     def test_fresh_but_below_cadence_is_amber(self):
         # r178 signature: last fire recent, but only 1 fire in 24h vs 4 expected —
@@ -248,7 +276,8 @@ class TestAutopilotTile:
             {"last_success_at": _iso_hours_ago(1), "successes_24h": 1, "last_result_summary": {"rescued": 3}},
         )
         assert tile["status"] == "amber"
-        assert "1/4 fires/24h" in tile["detail"]
+        assert "1 of 4 runs in the last day" in tile["detail"]
+        assert tile["plain"]
 
     def test_stale_past_cadence_is_red(self):
         # No scheduled fire in >8h → red (the queue's explicit acceptance).
@@ -261,10 +290,10 @@ class TestAutopilotTile:
     def test_never_fired_is_red(self):
         tile = _autopilot_tile(_CAL_BEAT, {"status": "no_data"})
         assert tile["status"] == "red"
-        assert tile["value"] == "never fired"
+        assert tile["value"] == "never ran"
 
     def test_approaching_stale_is_amber(self):
-        # 7h since last fire (> 8 * 0.75 = 6) but not yet past 8h → amber warning.
+        # 7h since the last run: past its own 6.5h, not yet past 8h → amber warning.
         tile = _autopilot_tile(
             _CAL_BEAT,
             {"last_success_at": _iso_hours_ago(7), "successes_24h": 4},
@@ -278,7 +307,7 @@ class TestAutopilotTile:
             {"last_success_at": _iso_hours_ago(3), "successes_24h": 1, "last_result_summary": {"written": 40}},
         )
         assert tile["status"] == "green"
-        assert "40 rescued" in tile["detail"]
+        assert "rescued" not in tile["detail"] and "40" in tile["detail"]
 
     def test_pre_first_fire_is_pending_not_red(self):
         # A beat whose first scheduled fire is in the future is pending, never red.
@@ -286,7 +315,7 @@ class TestAutopilotTile:
         beat["first_fire"] = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
         tile = _autopilot_tile(beat, {"status": "no_data"})
         assert tile["status"] == "unknown"
-        assert "awaiting first fire" in tile["detail"]
+        assert "Waiting for its first run" in tile["detail"]
 
     def test_pre_first_fire_ignored_once_fired(self):
         # Once a real fire is recorded, the future-first_fire guard no longer applies.
@@ -312,7 +341,7 @@ class TestFlowSentinelGroup:
             group = _flow_sentinel_group()
         assert group["status"] == "unknown"
         assert group["per_flow"] == []
-        assert "flow-sentinel" in group["detail"].lower() or "Flow Sentinel" in group["detail"]
+        assert group["detail"] == "No result yet. The page tests run every day at 07:10 UTC."
 
     def test_scores_per_flow_and_links_filed_issue(self):
         stats = {
@@ -440,21 +469,24 @@ class TestGridSentinelGroup:
         assert per["mlb"]["status"] == "green"
         assert per["nba"]["status"] == "green"
 
-    def test_explained_artifacts_still_amber(self):
-        # Explained artifacts (season-window) ARE a legit amber — unchanged.
+    def test_explained_findings_are_green_as_the_sentinel_says(self):
+        # The sentinel has only three verdicts: red, green_unverified and green. It calls
+        # a league with explained findings green. The tile made its own amber out of them,
+        # so it was amber beside its own words "no real defects ... nhl:green".
         stats = {
             "scorecard": {
                 "leagues_total": 1, "leagues_red": 0,
                 "per_league": [
-                    {"league": "nhl", "verdict": "amber", "phase": "offseason",
+                    {"league": "nhl", "verdict": "green", "phase": "offseason",
                      "real_defects": 0, "explained_artifacts": 2, "watch": 0},
                 ],
             },
         }
         with self._patch_redis(stats):
             group = _grid_sentinel_group()
-        assert group["status"] == "amber"
-        assert group["per_league"][0]["status"] == "amber"
+        assert group["status"] == "green"
+        assert group["per_league"][0]["status"] == "green"
+        assert group["explained_total"] == 2
 
     def test_real_defect_is_red(self):
         stats = {
@@ -471,9 +503,8 @@ class TestGridSentinelGroup:
         assert group["status"] == "red"
         assert group["per_league"][0]["status"] == "red"
 
-    def test_mixed_watch_and_artifacts_overall_amber_watch_green(self):
-        # The live prod shape (2026-07-22): mlb/nba watch-only, nhl artifacts.
-        # Overall AMBER from nhl's real artifacts; mlb/nba per-league GREEN.
+    def test_mixed_watch_and_explained_is_green_and_counted(self):
+        # The live prod shape (2026-07-22): mlb/nba watch-only, nhl explained.
         stats = {
             "scorecard": {
                 "leagues_total": 3, "leagues_red": 0,
@@ -482,19 +513,16 @@ class TestGridSentinelGroup:
                      "real_defects": 0, "explained_artifacts": 0, "watch": 1},
                     {"league": "nba", "verdict": "green", "phase": "in_season",
                      "real_defects": 0, "explained_artifacts": 0, "watch": 2},
-                    {"league": "nhl", "verdict": "amber", "phase": "offseason",
+                    {"league": "nhl", "verdict": "green", "phase": "offseason",
                      "real_defects": 0, "explained_artifacts": 2, "watch": 0},
                 ],
             },
         }
         with self._patch_redis(stats):
             group = _grid_sentinel_group()
-        assert group["status"] == "amber"
+        assert group["status"] == "green"
         assert group["watch_total"] == 3
-        per = {r["league"]: r for r in group["per_league"]}
-        assert per["mlb"]["status"] == "green"
-        assert per["nba"]["status"] == "green"
-        assert per["nhl"]["status"] == "amber"
+        assert {r["status"] for r in group["per_league"]} == {"green"}
 
 
 class TestScheduleTextMatchesCrontab:
@@ -534,6 +562,29 @@ class TestScheduleTextMatchesCrontab:
         assert cron.hour == {9}
         text = _COMBAT_BEAT["schedule"]
         assert "09:50 UTC" in text, f"tile schedule text out of sync: {text!r}"
+
+    def test_every_tile_counts_the_runs_its_own_schedule_makes(self):
+        """The class the calibration false alarm belongs to: the job moved to once a day
+        and its tile went on expecting 24 runs. Each tile's numbers follow the crontab."""
+        from app.tasks import CALIBRATION_BEAT_ENTRY, celery_app
+
+        tasks = {
+            "calibration_prices": "app.tasks.compute_calibration_prices",
+            "backfill_combat_wps": "app.tasks.backfill_combat_wps",
+            "precompute_calibration_main": celery_app.conf.beat_schedule[
+                CALIBRATION_BEAT_ENTRY
+            ]["task"],
+        }
+        assert {b["label"] for b in _AUTOPILOT_BEATS} == set(tasks)
+        for beat in _AUTOPILOT_BEATS:
+            cron = self._crontab_for(tasks[beat["label"]])
+            runs_a_day = len(cron.hour) * len(cron.minute)
+            gap = 24 / runs_a_day
+            assert beat["expected_24h"] == runs_a_day, beat["label"]
+            assert gap < beat["fresh_hours"] < beat["stale_hours"], beat["label"]
+            assert f":{min(cron.minute):02d}" in beat["schedule"], beat["label"]
+            if runs_a_day == 1:
+                assert "(daily)" in beat["display"] and "daily" in beat["schedule"]
 
 
 # ---------------------------------------------------------------------------
@@ -578,7 +629,7 @@ class TestCockpitEndpoint:
     ):
         """L2-145 Item 1: the link tile's HEADLINE is matured-linkage (below-100
         MEANS a real defect); the raw market link-rate is folded into the tile's
-        diagnostic subtitle. RED grids carry tracked/artifact/untracked badges."""
+        diagnostic subtitle. A raw grid score with no verdict raises no alarm."""
         monkeypatch.setenv("ADMIN_TOKEN", "right-token")
         monkeypatch.delenv("GITHUB_TOKEN", raising=False)
 
@@ -624,22 +675,19 @@ class TestCockpitEndpoint:
         assert link["label"] == "Link rate"
         assert link["value"] == "100%"
         assert link["status"] == "green"
-        assert "every matured event fully linked" in link["detail"]
-        # Raw link-rate folded into the diagnostic subtitle.
-        assert "raw link rate 99.6% open" in link["detail"]
-        assert "90.3% all-status" in link["detail"]
-        assert "gotcha #35" in link["detail"]
+        assert "has its market behind it" in link["detail"]
+        # The raw link rate is the second line. The all-status share stays off the page: it
+        # falls by itself as settled markets age out, and asks for nothing.
+        assert "99.6% of all open game markets are linked" in link["detail"]
+        assert "90.3" not in link["detail"]
         assert "matured_linkage" not in tiles  # the separate tile is gone
 
-        # Grid RED context: mlb untracked (four-alarm, sorted first), nba tracked,
-        # golf artifact; nhl (94, amber) is NOT flagged.
+        # No verdict from the grid check, only raw scores: no colour, no alarm.
         grid = tiles["grid_health"]
-        ctx = {c["label"]: c for c in grid["context"]}
-        assert set(ctx) == {"nba", "mlb", "golf"}
-        assert ctx["nba"]["kind"] == "tracked" and ctx["nba"]["ref"] == "#1059"
-        assert ctx["golf"]["kind"] == "artifact"
-        assert ctx["mlb"]["kind"] == "untracked"
-        assert grid["context"][0]["kind"] == "untracked"
+        assert grid["status"] == "unknown"
+        assert "context" not in grid
+        assert grid["raw_scores"]["nba"] == 6
+        assert "42" not in grid["detail"] and "42" not in grid["value"]
 
 
 class TestLinkTileStateChange:

@@ -39,6 +39,7 @@ from app.models.models import (
 from app.routes.admin_utils import _check_admin_secret
 from app.services import get_db
 from app.utils import health_reads
+from app.utils.owner_words import check_words, flow_words, job_words, times_in_a_row
 
 logger = logging.getLogger(__name__)
 
@@ -47,26 +48,16 @@ router = APIRouter(prefix="/admin", tags=["Admin Cockpit"])
 _CACHE_KEY = "bainluck:admin:cockpit"
 _CACHE_TTL = 300  # 5 minutes
 
-# The known items that need Alex's judgment when GitHub isn't reachable
-# server-side. Kept in sync with the queue's "court" notes.
+# What "Waiting on you" shows when this server cannot ask GitHub. It used to name three
+# tasks by hand, and two of them had been closed for weeks while the page went on asking
+# for them. A hand-kept list goes out of date in silence, so this is one link to the list
+# that is kept (#16470) and never a task of its own.
 _WAITING_FALLBACK = [
     {
-        "ref": "#997",
-        "title": "Walk /calibration through the D5 App Store gate",
-        "action": "Walk /calibration D5 — the App Store submission gate",
-        "url": "https://github.com/alexander-bain/bainluck/issues/997",
-    },
-    {
-        "ref": "#1055",
-        "title": "Set the two production tokens (GITHUB_TOKEN + one more)",
-        "action": "Set GITHUB_TOKEN on Heroku so backend issue-filing works",
-        "url": "https://github.com/alexander-bain/bainluck/issues/1055",
-    },
-    {
-        "ref": "L2-82",
-        "title": "Run xcodebuild archive to confirm the iOS build is green",
-        "action": "Run xcodebuild archive — confirm iOS build before TestFlight",
-        "url": "https://github.com/alexander-bain/bainluck/issues",
+        "ref": "#16470",
+        "title": "Everything that waits only on you, in one list",
+        "action": "Open your list on GitHub. This page could not read it from here.",
+        "url": "https://github.com/alexander-bain/bainluck/issues/16470",
     },
 ]
 
@@ -146,74 +137,89 @@ def _parse_iso(value) -> datetime | None:
 # L2-105 autopilot visibility: scheduled beats that silently stop firing are
 # invisible until someone digs. r178 found ``calibration_prices`` had ZERO
 # scheduled fires for weeks (it kept missing its 6-hourly slot under background-
-# worker contention) while occasional manual triggers masked it — see memory
-# [[project_cal_price_beat_not_firing]]. These tiles put last-fire age, fires/24h,
-# and the rescued count on the dashboard Alex actually looks at. Task metrics have
+# worker contention) while occasional manual triggers masked it. Task metrics have
 # NO scheduled-vs-manual flag, so successes_24h vs the beat's cadence
-# (``expected_24h``) is the honest proxy: fires/24h below cadence reads AMBER even
-# when the last fire was recent — that is exactly the r178 "only-manual" signature.
+# (``expected_24h``) is the honest proxy: fewer runs than the cadence reads AMBER even
+# when the last run was recent, which is exactly the r178 "only-manual" signature.
+#
+# ``fresh_hours`` and ``stale_hours`` are the two edges, both in hours since the last
+# SUCCESS: green up to and including the first, amber up to and including the second,
+# red after it. A job has to be allowed its whole cadence plus the time a run takes
+# before it is anything but green; ``TestScheduleTextMatchesCrontab`` holds both edges
+# against the real crontab, so a job that changes cadence cannot leave its tile behind.
 _AUTOPILOT_BEATS = [
     {
         "label": "calibration_prices",  # metric label from _tracked_run (NOT the beat name)
-        "display": "Cal-price beat",
+        "display": "Calibration prices (every 6 hours)",
         "schedule": "every 6h (02/08/14/20:10 UTC)",
         "expected_24h": 4,
+        "fresh_hours": 6.5,
         "stale_hours": 8,  # 6h cadence → >8h means a scheduled slot was missed
         "rescued_field": "rescued",
+        "count_words": "prices filled in",
         "href": "/admin",
     },
     {
         "label": "backfill_combat_wps",
-        "display": "Combat WPS backfill",
+        "display": "Fight charts (daily)",
         "schedule": "daily 09:50 UTC",
         "expected_24h": 1,
+        "fresh_hours": 26,
         "stale_hours": 28,  # daily → allow slack past 24h before RED
         "rescued_field": "written",
+        "count_words": "readings filled in",
         "first_fire": "2026-07-14T09:50:00+00:00",
         "href": "/admin",
     },
     {
-        # #5001 (THRU-B) — THE MISSING-RUN ALERT FOR THE HOURLY CALIBRATION
-        # REBUILD, and it is part of that ship rather than a nice-to-have.
+        # The missing-run alert for the calibration rebuild (#5001). The rebuild ran every
+        # hour until Nov 16 2026 and has run once a day at 12:15 UTC since (215-B, #14845).
+        # This tile kept the hourly cadence for six weeks after that, so it was red for 22
+        # hours of every healthy day.
         #
-        # Moving the rebuild to a Heroku Scheduler one-off means
-        # `CALIBRATION_BEAT_DISABLED=1` removes the beat entry — and removing a
-        # beat entry silently removes whatever was noticing that it had not
-        # fired. Without this tile the cutover's failure mode is the worst kind:
-        # the Scheduler job is never created, or is created and errors every
-        # hour, and nothing anywhere says so while /calibration quietly ages.
+        # It keys on the metric label `_tracked_run` writes, not on the beat, so it stays
+        # true whichever process runs the rebuild (`scripts/run_calibration_hourly.py`
+        # calls `_tracked_run` with the same label).
         #
-        # THIS TILE IS CARRIER-AGNOSTIC ON PURPOSE. It keys on the metric label
-        # `_tracked_run` writes, NOT on the beat schedule, and
-        # `scripts/run_calibration_hourly.py` calls `_tracked_run` with the SAME
-        # label the beat uses. So it reads true before the cutover (beat), after
-        # it (one-off), and after a rollback (beat again) — nobody has to
-        # remember to move it, and it cannot be made vacuous by flipping the
-        # switch it exists to cover.
+        # One missed day is amber. Two is red, and 50 h is also how long the page's cached
+        # answer lives (`_MAIN_CACHE_TTL`), so red is the point where a reader is affected.
         #
         # No `rescued_field`: this build reports through a nested `phase_ledger`
         # and has no top-level count to show. See `_autopilot_tile`.
         "label": "precompute_calibration_main",  # metric label, NOT the beat name
-        "display": "Calibration rebuild (hourly)",
-        "schedule": "hourly (:15 UTC)",
-        "expected_24h": 24,
-        # Hourly cadence with a p95 of ~1353 s. >2 h since the last SUCCESS means
-        # a scheduled slot produced nothing — one missed hour is inside the
-        # amber band (2 × 0.75 = 1.5 h), two is RED.
-        "stale_hours": 2,
+        "display": "Calibration rebuild (daily)",
+        "schedule": "daily 12:15 UTC",
+        "expected_24h": 1,
+        "fresh_hours": 26,
+        "stale_hours": 50,
         "href": "/admin",
     },
 ]
 
 
+#: The same next step for every tile about a background job.
+_SEE_TASKS = "The task table further down this page shows each job's last error."
+
+
+def _cadence(expected_24h: int | None) -> str:
+    """``1`` is "once a day", ``4`` is "every 6 hours"."""
+    if not expected_24h or expected_24h == 1:
+        return "once a day"
+    return f"every {24 // expected_24h} hours"
+
+
 def _autopilot_tile(beat: dict, metrics: dict) -> dict:
-    """Site-health tile for one scheduled beat (last-fire age, fires/24h, rescued).
+    """Site-health tile for one scheduled beat (age of the last run, runs in a day).
 
     Pure over ``metrics`` (a ``get_task_metrics`` dict) so it unit-tests without
-    Redis. RED = never fired, or stale past the beat's cadence. AMBER = fresh but
-    firing below cadence (the r178 "only-manual, beat not scheduled-firing"
-    signature) or inside the approaching-stale window. A beat scheduled to start
-    in the future reads "awaiting first fire" and is never RED.
+    Redis. RED = never ran, or older than ``stale_hours``. AMBER = past
+    ``fresh_hours``, or recent but running below cadence (the r178 "only-manual, beat
+    not scheduled-firing" signature). A beat scheduled to start in the future is
+    waiting for its first run and is never RED.
+
+    The below-cadence arm is skipped for a once-a-day job. Its only run leaves the 24 h
+    window a moment before the next one finishes, so the count reads 0 on a healthy day;
+    for that cadence the age of the last run is the whole answer.
     """
     label = beat["label"]
     key = f"autopilot:{label}"
@@ -234,7 +240,9 @@ def _autopilot_tile(beat: dict, metrics: dict) -> dict:
         else None
     )
     expected = beat.get("expected_24h")
+    fresh = beat["fresh_hours"]
     stale = beat["stale_hours"]
+    words = job_words(label)
 
     # Pre-first-fire: a beat scheduled to begin later isn't broken — it's pending.
     first_fire = _parse_iso(beat.get("first_fire"))
@@ -246,37 +254,52 @@ def _autopilot_tile(beat: dict, metrics: dict) -> dict:
             "numeric": None,
             "status": "unknown",
             "detail": (
-                f"awaiting first fire · {beat['schedule']} · "
+                f"Waiting for its first run · {beat['schedule']} · "
                 f"starts {first_fire.strftime('%b %d %H:%MZ')}"
             ),
             "href": beat["href"],
         }
 
+    below_cadence = bool(
+        expected and expected > 1 and successes is not None and successes < expected
+    )
     if hrs is None or hrs > stale:
         status = "red"
-    elif hrs > stale * 0.75:
-        status = "amber"
-    elif expected and successes is not None and successes < expected:
+    elif hrs > fresh or below_cadence:
         status = "amber"
     else:
         status = "green"
 
     detail_bits = [beat["schedule"]]
     if successes is not None:
-        exp = f"/{expected}" if expected else ""
-        detail_bits.append(f"{successes}{exp} fires/24h")
+        of = f" of {expected}" if expected else ""
+        one = (expected or successes) == 1
+        detail_bits.append(f"{successes}{of} {'run' if one else 'runs'} in the last day")
     else:
-        detail_bits.append("no fires/24h recorded")
+        detail_bits.append("no runs counted in the last day")
     if rescued is not None:
-        detail_bits.append(f"{rescued} rescued")
+        detail_bits.append(f"{rescued} {beat.get('count_words') or 'done'}")
+
+    plain = None
+    if hrs is None:
+        plain = f"{words} has never finished."
+    elif hrs > fresh:
+        plain = f"{words} last finished {hrs} hours ago. It should run {_cadence(expected)}."
+    elif below_cadence:
+        plain = (
+            f"{words} ran {successes} of {expected} times in the last day, "
+            "so some runs are being missed."
+        )
 
     return {
         "key": key,
         "label": beat["display"],
-        "value": f"{hrs}h ago" if hrs is not None else "never fired",
+        "value": f"{hrs}h ago" if hrs is not None else "never ran",
         "numeric": hrs,
         "status": status,
         "detail": " · ".join(detail_bits),
+        "plain": plain,
+        "next_step": _SEE_TASKS if plain else None,
         "href": beat["href"],
     }
 
@@ -299,16 +322,15 @@ def _feed_quality_empty_detail(eval_row) -> str:
     """
     if eval_row is None:
         return (
-            "No gold-set eval recorded yet — the daily label-eval beat "
-            "(09:55 UTC) writes one from human labels. If it hasn't run since the "
-            "last deploy, wait a cycle; otherwise grade markets in Discover Quality "
-            "to seed it."
+            "Nothing scored yet. Every day at 09:55 UTC a job scores Discover against "
+            "your grades. Grade some markets in Discover Quality to give it something "
+            "to score."
         )
     captured_age = _hours_since(getattr(eval_row, "captured_at", None))
     age_str = f"{captured_age}h ago" if captured_age is not None else "recently"
     return (
-        f"Last eval ran {age_str} but scored 0 human labels — grade markets in "
-        "Discover Quality to populate boring-rate."
+        f"The last score ran {age_str} and found no grades from you. Grade some "
+        "markets in Discover Quality to fill this in."
     )
 
 
@@ -321,6 +343,9 @@ _GH_ISSUE_URL = "https://github.com/alexander-bain/bainluck/issues/{}"
 # — a copied constant with no equality test is how a tile silently stops matching
 # the verdict it renders.
 _SCHEDULE_GREEN_UNVERIFIED = "green_unverified"
+# The Grid Sentinel's own ``GREEN_UNVERIFIED``, copied for the same reason and bounded by
+# the same kind of test.
+_GRID_GREEN_UNVERIFIED = "green_unverified"
 
 
 def _flow_sentinel_group() -> dict:
@@ -338,16 +363,13 @@ def _flow_sentinel_group() -> dict:
     if read.degraded:
         # Unreadable is UNKNOWN-with-cause, not "hasn't run yet" — the operator
         # needs to know the difference before trusting any other tile.
-        return _unknown_group(read, "Flow Sentinel", {"per_flow": []})
+        return _unknown_group(read, "The page tests", {"per_flow": []})
     raw = read.value if read.ok else None
     if not raw or raw.get("status") == "no_run_cached" or "scorecard" not in raw:
         return {
             "status": "unknown",
             "unreadable": False,
-            "detail": (
-                "No Flow Sentinel run cached yet — it runs daily (07:10 UTC) or "
-                "on POST /api/admin/flow-sentinel/run."
-            ),
+            "detail": "No result yet. The page tests run every day at 07:10 UTC.",
             "generated_at": None,
             "per_flow": [],
         }
@@ -379,6 +401,7 @@ def _flow_sentinel_group() -> dict:
         rows.append(
             {
                 "flow": flow,
+                "plain": flow_words(flow),
                 "passed": passed,
                 "skipped": skipped,
                 "checked": pf.get("checked"),
@@ -423,13 +446,19 @@ def _grid_sentinel_group() -> dict | None:
     for the grid tile. The whole point (the mlb-66 lesson): a grid's tile status
     is its VERDICT — RED only when a REAL defect survives the artifact registry —
     not the raw penalty score, which cried wolf on blend-hidden source
-    disagreement. RED if any league has real defects; AMBER if none do but a
-    league carries explained artifacts; GREEN when every league is clean.
-    WATCH items (source disagreement / illiquid extremes — blend-hidden, "never
-    RED" by design per CLAUDE.md) do NOT escalate the tile: a clean-but-watch grid
-    stays GREEN and surfaces a watch COUNT instead (L2-157 — amber misread as
-    trouble). Returns None (not a stale tile) before the first run is cached, so
-    the caller falls back to the raw audit score.
+    disagreement. The colour is the sentinel's own verdict:
+
+    * RED: a league has a real defect.
+    * AMBER: no real defect, but a check could not run, so "no errors" is not proven
+      (LAT-P017). That includes a run that stopped before it reached every league.
+    * GREEN: every check ran and found no real defect.
+
+    Two kinds of finding are counted and never change the colour, because the sentinel
+    itself calls a league green with them: WATCH (sources that disagree behind the blend,
+    L2-157) and EXPLAINED (known and expected, such as an empty cell out of season). The
+    tile used to turn AMBER for an explained finding while its own text said "no real
+    defects" and every league said green. Returns None (not a stale tile) before the first
+    run is cached, so the caller falls back to the raw audit score.
 
     C102: that fallback is legitimate ONLY for a genuine never-run. When the
     verdict cannot be READ, this returns an explicit unreadable group instead of
@@ -438,7 +467,7 @@ def _grid_sentinel_group() -> dict | None:
     the false-green this queue exists to kill."""
     read = _read_state("bainluck:grid_sentinel:last")
     if read.degraded:
-        return _unknown_group(read, "Grid Sentinel verdict", {"per_league": []})
+        return _unknown_group(read, "The grid check", {"per_league": []})
     raw = read.value if read.ok else None
     if not raw or "scorecard" not in raw:
         return None
@@ -456,12 +485,17 @@ def _grid_sentinel_group() -> dict | None:
 
     rows = []
     any_real = False
-    any_artifact = False
-    any_unverified = False
+    # A run that hit its deadline lists the leagues it reached and says where it stopped.
+    stopped_early = any(
+        isinstance(err, dict) and err.get("deadline") for err in raw.get("errors") or []
+    )
+    any_unverified = stopped_early
     for lg in per:
         if not isinstance(lg, dict):
             continue
         real = int(lg.get("real_defects") or 0)
+        if not real and lg.get("verdict") == "red":
+            real = 1  # never paint over the sentinel's own red
         arts = int(lg.get("explained_artifacts") or 0)
         watch = int(lg.get("watch") or 0)
         # LAT-P017 (#1608): the tile recomputed its own status from real_defects
@@ -470,11 +504,9 @@ def _grid_sentinel_group() -> dict | None:
         # A skipped check is AMBER: not a REAL defect (so "RED means REAL"
         # holds), but not something we are entitled to call green either.
         skipped = list(lg.get("checks_skipped") or [])
+        unverified = bool(skipped) or lg.get("verdict") == _GRID_GREEN_UNVERIFIED
         any_real = any_real or real > 0
-        # L2-157: watch is blend-hidden ("never RED") — it does NOT escalate to
-        # amber. Only genuine explained artifacts do.
-        any_artifact = any_artifact or arts > 0
-        any_unverified = any_unverified or bool(skipped)
+        any_unverified = any_unverified or unverified
         league = str(lg.get("league") or "?")
         issue = filed_by_league.get(league)
         rows.append({
@@ -485,18 +517,12 @@ def _grid_sentinel_group() -> dict | None:
             "explained_artifacts": arts,
             "watch": watch,
             "checks_skipped": skipped,
-            "status": (
-                "red" if real else "amber" if (arts or skipped) else "green"
-            ),
+            "status": "red" if real else "amber" if unverified else "green",
             "issue": issue,
             "issue_url": _GH_ISSUE_URL.format(issue) if issue else None,
         })
 
-    overall = (
-        "red" if any_real
-        else "amber" if (any_artifact or any_unverified)
-        else "green"
-    )
+    overall = "red" if any_real else "amber" if any_unverified else "green"
     return {
         "status": overall,
         "mode": raw.get("mode"),
@@ -505,11 +531,51 @@ def _grid_sentinel_group() -> dict | None:
         # L2-157: total blend-hidden watch items across leagues — surfaced as a
         # count on a GREEN tile instead of misreading as amber "trouble".
         "watch_total": sum(r["watch"] for r in rows),
+        "explained_total": sum(r["explained_artifacts"] for r in rows),
+        "stopped_early": stopped_early,
         "duration_seconds": raw.get("duration_seconds"),
         # #232/Queue #234 Item 3: per-sentinel run stamp (see _flow_sentinel_group).
         "generated_at": raw.get("generated_at"),
         "per_league": rows,
     }
+
+
+def _league_words(league: str) -> str:
+    """``nba`` is NBA; ``golf`` stays a word."""
+    return league.upper() if len(league) <= 4 and league != "golf" else league
+
+
+def _grid_words(group: dict) -> tuple[str, str]:
+    """``(value, detail)`` for the grid tile, in words.
+
+    The raw 0-to-100 audit average used to be pasted on the end. It counts sources that
+    disagree behind the blend, so it sits well under 100 on a grid with nothing wrong, and
+    nobody could say what it was asking for. It stays in the payload, off the tile.
+    """
+    rows = group["per_league"]
+    reds = [r for r in rows if r["status"] == "red"]
+    unsure = [r for r in rows if r["status"] == "amber"]
+    ran = _hours_since(_parse_iso(group.get("generated_at")))
+    checked = f" Checked {ran}h ago." if ran is not None else ""
+    if reds:
+        total = sum(r["real_defects"] for r in reds)
+        named = ", ".join(f"{_league_words(r['league'])} ({r['real_defects']})" for r in reds)
+        return (
+            f"{total} {'error' if total == 1 else 'errors'}",
+            f"Real errors in the playoff grids: {named}.{checked}",
+        )
+    if group["status"] == "amber":
+        who = ", ".join(_league_words(r["league"]) for r in unsure)
+        what = f"{who} could not be fully checked" if who else "the check stopped early"
+        return "Not fully checked", f"No errors found, but {what}.{checked}"
+    named = ", ".join(_league_words(r["league"]) for r in rows)
+    expected = (group.get("watch_total") or 0) + (group.get("explained_total") or 0)
+    note = (
+        f" {expected} small {'difference' if expected == 1 else 'differences'}, all expected."
+        if expected
+        else ""
+    )
+    return "All clear", f"No errors in the playoff grids: {named}.{note}{checked}"
 
 
 def _schedule_sentinel_group() -> dict | None:
@@ -536,7 +602,7 @@ def _schedule_sentinel_group() -> dict | None:
     READ (C102 — a tile must not borrow green from an outage)."""
     read = _read_state("bainluck:schedule_sentinel:last")
     if read.degraded:
-        return _unknown_group(read, "Schedule Sentinel verdict", {"per_league": []})
+        return _unknown_group(read, "The schedule check", {"per_league": []})
     raw = read.value if read.ok else None
     if not raw or "scorecard" not in raw:
         return None
@@ -646,22 +712,20 @@ def _data_quality_group() -> dict:
     with an empty per_check so the tile renders 'unknown', never a false green."""
     read = _read_state("bainluck:data_quality_watchdog:last")
     if read.degraded:
-        return _unknown_group(read, "Data-quality watchdog", {"per_check": []})
+        return _unknown_group(read, "The data checks", {"per_check": []})
     raw = read.value if read.ok else None
     if not raw or "status" not in raw:
         return {
             "status": "unknown",
             "unreadable": False,
-            "detail": (
-                "No data-quality watchdog run cached yet — it runs on its schedule "
-                "or on POST /api/admin/data-quality/check."
-            ),
+            "detail": "No result yet. The data checks run by themselves every few hours.",
             "per_check": [],
         }
 
     per_check = [
         {
             "name": f.get("name"),
+            "plain": check_words(f.get("name")),
             "severity": f.get("severity"),
             "message": f.get("message"),
             "value": f.get("value"),
@@ -716,9 +780,9 @@ def _unknown_group(read: health_reads.RedisRead, label: str, extra: dict | None 
         "source": read.key,
         "error_class": read.error_class,
         "detail": (
-            f"{label} state is unreadable ({read.status}"
-            + (f": {read.error}" if read.error else "")
-            + ") — this is UNKNOWN, not healthy."
+            f"{label} could not be read, so this is unknown, not healthy"
+            + (f" ({read.error_class})" if read.error_class else "")
+            + "."
         ),
         "generated_at": None,
     }
@@ -794,9 +858,8 @@ def _celery_health_tile() -> dict:
     critical), but the cockpit still had NO overall celery/worker tile — the
     only place worker health rendered was buried in the full ops dashboard.
     This tile mirrors the celery dashboard's ``overall_health`` banding
-    (``admin_celery.py``) so both agree, and surfaces the failing tasks WITH
-    their consecutive-failure counts as the tile detail (the honest first render:
-    the genuinely-failing tasks show RED and named).
+    (``admin_celery.py``) so both agree, and says in words which jobs are failing and how
+    many times in a row (``owner_words.job_words``). The raw labels ride in ``technical``.
 
     Banding (celery-dashboard parity → cockpit green/amber/red/unknown):
       - worker heartbeat stale (>180s) → red ("worker down"): metrics untrustworthy
@@ -813,45 +876,62 @@ def _celery_health_tile() -> dict:
     from app.tasks.redis_state import get_all_task_metrics
 
     tasks = get_all_task_metrics()
+    # A failed read comes back as one row, `{"status": "error"}`. It has no health, so it
+    # used to count as one job with nothing wrong and paint this tile green in an outage.
+    unreadable = any(t.get("status") == "error" and not t.get("task") for t in tasks)
+    if unreadable:
+        tasks = []
     critical = [t for t in tasks if t.get("health") == "critical"]
     degraded = [t for t in tasks if t.get("health") == "degraded"]
 
-    def _label(t: dict) -> str:
-        name = t.get("task", "?")
-        c = t.get("consecutive_failures")
+    def _count(t: dict) -> int | None:
         try:
-            c = int(c)
+            return int(t.get("consecutive_failures"))
         except (TypeError, ValueError):
-            c = None
-        return f"{name} ×{c}" if c else name
+            return None
+
+    def _sentences(failing: list[dict]) -> str:
+        """The worst three in words, then how many more."""
+        worst = sorted(failing, key=lambda t: -(_count(t) or 0))
+        said = [
+            f"{job_words(t.get('task'))} {times_in_a_row(_count(t))}." for t in worst[:3]
+        ]
+        if len(worst) > 3:
+            said.append(f"{len(worst) - 3} more {'has' if len(worst) == 4 else 'have'} too.")
+        return " ".join(said)
 
     worker_down = hb_age is not None and hb_age > 180
+    plain = None
     if hb_age is None and not tasks:
         status, value = "unknown", "—"
+        detail = (
+            "The job records could not be read, so this is unknown."
+            if unreadable
+            else "No job has reported yet."
+        )
     elif worker_down:
-        status, value = "red", "Worker down"
+        status, value = "red", "Stopped"
+        plain = (
+            f"The background workers have not answered for {_fmt_duration(hb_age)}, "
+            "so prices and scores may have stopped updating."
+        )
+        detail = plain
     elif critical:
-        status, value = "red", "Critical"
+        status, value = "red", f"{len(critical)} failing"
+        plain = detail = _sentences(critical)
     elif degraded:
-        status, value = "amber", "Degraded"
+        status, value = "amber", f"{len(degraded)} struggling"
+        plain = detail = _sentences(degraded)
     elif not tasks:
         status, value = "unknown", "—"
+        detail = (
+            "The workers are answering, but the job records could not be read."
+            if unreadable
+            else "The workers are answering, but no job has reported yet."
+        )
     else:
         status, value = "green", "Healthy"
-
-    detail_bits: list[str] = []
-    if worker_down:
-        detail_bits.append(f"⚠ no heartbeat for {round(hb_age)}s — tasks may not be running")
-    if critical:
-        detail_bits.append(f"{len(critical)} failing: " + ", ".join(_label(t) for t in critical[:4]))
-    if degraded:
-        detail_bits.append(f"{len(degraded)} degraded: " + ", ".join(_label(t) for t in degraded[:4]))
-    if not detail_bits:
-        if tasks:
-            hb_str = f"heartbeat {round(hb_age)}s ago" if hb_age is not None else "heartbeat —"
-            detail_bits.append(f"{len(tasks)} tasks tracked · all healthy · {hb_str}")
-        else:
-            detail_bits.append("no task metrics recorded yet — workers idle or cache cold")
+        detail = f"All {len(tasks)} background jobs are running normally."
 
     return {
         "key": "celery_health",
@@ -859,34 +939,34 @@ def _celery_health_tile() -> dict:
         "value": value,
         "numeric": None,
         "status": status,
-        "detail": " · ".join(detail_bits),
+        "detail": detail,
+        "plain": plain,
+        "next_step": _SEE_TASKS if plain else None,
+        # The raw labels, for the issue "File this" opens. An engineer needs them and the
+        # page does not show them.
+        "technical": ", ".join(
+            f"{t.get('task')} ×{_count(t)}" if _count(t) else str(t.get("task"))
+            for t in critical + degraded
+        )
+        or None,
         "href": "/admin",
     }
 
 
 def _raw_link_rate_subtitle() -> str | None:
-    """The raw market link-rate, worded as the link tile's diagnostic subtitle
-    (L2-145 Item 1). Never its own tile — it cried wolf (below-100 for non-defect
-    reasons), so it rides along under the matured-linkage headline as context.
-    Returns None when the cache is cold (the tile then omits the subtitle)."""
+    """How many open game markets are linked, as the link tile's second line
+    (L2-145 Item 1). Never its own tile: it sits below 100 for reasons nobody can fix, so
+    on its own it cried wolf. Returns None when the cache is cold (the tile then leaves
+    the line out).
+
+    Open markets only. The all-status share is pulled down by settled markets that the
+    venue has since deleted (gotcha #35), so it falls on its own and asks for nothing."""
     link = _read_redis_json("bainluck:admin:link_rate")
     if link and isinstance(link.get("overall"), dict):
         overall = link["overall"]
         open_pct = overall.get("link_rate_pct")
-        all_pct = overall.get("link_rate_all_pct")
-        open_linked = overall.get("open_linked")
-        open_total = overall.get("open_total")
-        bits: list[str] = []
         if open_pct is not None:
-            head = f"raw link rate {open_pct}% open"
-            if open_linked is not None and open_total is not None:
-                head += f" ({open_linked}/{open_total} game markets)"
-            bits.append(head)
-        if all_pct is not None:
-            bits.append(
-                f"{all_pct}% all-status — capped by the aged-out settled-market flood (gotcha #35)"
-            )
-        return " · ".join(bits) if bits else None
+            return f"{open_pct}% of all open game markets are linked to their game"
     return None
 
 
@@ -1016,12 +1096,18 @@ async def _health_group(db: AsyncSession) -> list[dict]:
         ml_status = (
             "green" if ml_pct == 100 else _status_from_pct(ml_pct, green=100, amber=90)
         )
+        plain = None
         if ml_pct == 100:
-            detail_bits = ["every matured event fully linked"]
+            detail_bits = ["Every price in the next day's games has its market behind it"]
         else:
-            detail_bits = [f"{ml.get('backed')}/{checkable} imminent blend sources linked"]
-        if phantom:
-            detail_bits.append(f"{phantom} phantom (in blend, no linked market)")
+            detail_bits = [
+                f"{ml.get('backed')} of {checkable} prices in the next day's games have "
+                "their market behind them"
+            ]
+            plain = (
+                f"{phantom or checkable - (ml.get('backed') or 0)} of {checkable} prices in "
+                "the next day's games have no linked market behind them, so they may be wrong."
+            )
         # L2-146 Item 3: surface how long the tile has held this state so a
         # recovery to 100% (when Lane 1's matcher fix lands) is self-evident.
         _apply_link_tile_state_change(detail_bits, ml_status, ml_pct)
@@ -1035,11 +1121,13 @@ async def _health_group(db: AsyncSession) -> list[dict]:
                 "numeric": ml_pct,
                 "status": ml_status,
                 "detail": " · ".join(detail_bits),
+                "plain": plain,
+                "next_step": "Open Link rate to see which games." if plain else None,
                 "href": "/admin/matching",
             }
         )
     elif ml and ml.get("status") == "insufficient_slate":
-        detail_bits = ["no imminent Kalshi/Poly blend sources to check (off-brand slate)"]
+        detail_bits = ["No Kalshi or Polymarket prices in the next day's games to check"]
         if raw_subtitle:
             detail_bits.append(raw_subtitle)
         tiles.append(
@@ -1054,7 +1142,7 @@ async def _health_group(db: AsyncSession) -> list[dict]:
             }
         )
     else:
-        detail_bits = ["cache cold — matured-linkage beat has not run yet"]
+        detail_bits = ["Not checked yet. It is checked every hour"]
         if raw_subtitle:
             detail_bits.append(raw_subtitle)
         tiles.append(
@@ -1088,7 +1176,7 @@ async def _health_group(db: AsyncSession) -> list[dict]:
             {
                 "key": "grid_health",
                 "label": "Grid health",
-                "value": "UNKNOWN",
+                "value": "Unknown",
                 "numeric": None,
                 "status": "unknown",
                 "detail": grid_group["detail"],
@@ -1099,32 +1187,23 @@ async def _health_group(db: AsyncSession) -> list[dict]:
     elif grid_group:
         reds = [r for r in grid_group["per_league"] if r["status"] == "red"]
         scores = (audit or {}).get("scores") or {}
-        watch_total = grid_group.get("watch_total") or 0
-        if reds:
-            detail = "real defects: " + ", ".join(
-                f"{r['league']}({r['real_defects']})" for r in reds
-            )
-        else:
-            # L2-157: GREEN-with-watch reads as GREEN + a watch count, not amber.
-            watch_note = f"{watch_total} watch (blend-hidden)" if watch_total else "clean"
-            detail = f"no real defects · {watch_note} — " + ", ".join(
-                f"{r['league']}:{r['verdict']}" for r in grid_group["per_league"]
-            )
+        value, detail = _grid_words(grid_group)
         grid_context = [
             _red_sub_context("grid_health", r["league"],
                              f"{r['real_defects']} real defect(s), phase {r['phase']}")
             for r in reds
         ]
+        calm = grid_group["status"] == "green"
         tiles.append(
             {
                 "key": "grid_health",
                 "label": "Grid health",
-                "value": ("GREEN" if grid_group["status"] == "green"
-                          else grid_group["status"].upper()),
+                "value": value,
                 "numeric": (audit or {}).get("avg_score"),
                 "status": grid_group["status"],
-                "detail": detail
-                + (f"  ·  raw avg {audit['avg_score']}/100" if audit and audit.get("avg_score") is not None else ""),
+                "detail": detail,
+                "plain": None if calm else detail,
+                "next_step": None if calm else "Open Grid health to see each league.",
                 "context": grid_context,
                 "sentinel": grid_group,
                 "raw_scores": scores,
@@ -1132,27 +1211,18 @@ async def _health_group(db: AsyncSession) -> list[dict]:
             }
         )
     elif audit and audit.get("avg_score") is not None:
-        avg = audit["avg_score"]
-        scores = audit.get("scores") or {}
-        # L2-104: annotate each RED grid (below the amber band) so a tracked or
-        # expected RED reads as context, not a fresh alarm; untracked REDs stay
-        # four-alarm and sort to the front for the frontend to surface distinctly.
-        grid_context = [
-            _red_sub_context("grid_health", g, f"{s}/100")
-            for g, s in scores.items()
-            if isinstance(s, (int, float))
-            and _status_from_pct(s, green=99, amber=90) == "red"
-        ]
-        grid_context.sort(key=lambda c: 0 if c["kind"] == "untracked" else 1)
+        # No verdict, only the raw score. It sits well under 100 on a grid with nothing
+        # wrong, so it is not allowed to raise an alarm by itself.
         tiles.append(
             {
                 "key": "grid_health",
                 "label": "Grid health",
-                "value": f"{avg}/100",
-                "numeric": avg,
-                "status": _status_from_pct(avg, green=99, amber=90),
-                "detail": ", ".join(f"{g}:{s}" for g, s in scores.items()) or "no grids",
-                "context": grid_context,
+                "value": "Not checked",
+                "numeric": audit["avg_score"],
+                "status": "unknown",
+                "detail": "The daily check of the playoff grids has no result yet.",
+                "next_step": "Open Grid health to run it.",
+                "raw_scores": audit.get("scores") or {},
                 "href": "/admin/matching",
             }
         )
@@ -1164,7 +1234,7 @@ async def _health_group(db: AsyncSession) -> list[dict]:
                 "value": "—",
                 "numeric": None,
                 "status": "unknown",
-                "detail": "cache cold — open Matching Review to warm it",
+                "detail": "Not checked yet. Open Matching Review to start the check.",
                 "href": "/admin/matching",
             }
         )
@@ -1180,20 +1250,26 @@ async def _health_group(db: AsyncSession) -> list[dict]:
         q_status = "amber"
     else:
         q_status = "green"
-    q_detail = (
-        f"realtime: {depths.get('realtime')}"
-        if depths.get("realtime") is not None
-        else "realtime: —"
+    live = depths.get("realtime")
+    q_detail = "Jobs waiting to run." + (
+        f" {live} more in the live-score queue." if live is not None else ""
     )
+    q_plain = (
+        f"{bg} background jobs are waiting, so some numbers may update late."
+        if q_status in ("red", "amber")
+        else None
+    )
+    q_technical = None
     # C102: a depth we could not READ is not a quiet queue. Name the failure so
     # the "—" is legible as an outage rather than as calm.
     depth_errors = depths.get("errors") or {}
     if depth_errors:
         q_status = "unknown"
         first_err = next(iter(depth_errors.values()))
+        q_plain = None
         q_detail = (
-            f"⚠ queue depth unreadable ({first_err.get('error_class') or 'error'}) · "
-            + q_detail
+            "The queue could not be read, so this is unknown "
+            f"({first_err.get('error_class') or 'error'})."
         )
     # L2-116 companion signal: the phase-heartbeat watchdog flags a poll that is
     # WEDGED mid-fetch (a `running_phase` marker unchanged past PHASE_STUCK_SECONDS
@@ -1204,15 +1280,15 @@ async def _health_group(db: AsyncSession) -> list[dict]:
     stuck_phases = _watchdog_stuck_phases()
     if stuck_phases:
         q_status = "red"
-        first = stuck_phases[0]
-        marker = first.get("marker") or first.get("key") or "poll"
-        secs = first.get("stuck_seconds")
-        more = f" (+{len(stuck_phases) - 1} more)" if len(stuck_phases) > 1 else ""
-        q_detail = (
-            f"⚠ stuck fetch: {marker}"
-            + (f" — {secs}s no progress" if secs is not None else "")
-            + more
-            + f" · {q_detail}"
+        secs = stuck_phases[0].get("stuck_seconds")
+        q_plain = (
+            "A price update is stuck"
+            if len(stuck_phases) == 1
+            else f"{len(stuck_phases)} price updates are stuck"
+        ) + (f". It has not moved for {_fmt_duration(secs)}." if secs is not None else ".")
+        q_detail = f"{q_plain} {q_detail}"
+        q_technical = ", ".join(
+            str(p.get("marker") or p.get("key") or "poll") for p in stuck_phases
         )
     tiles.append(
         {
@@ -1222,6 +1298,9 @@ async def _health_group(db: AsyncSession) -> list[dict]:
             "numeric": bg,
             "status": q_status,
             "detail": q_detail,
+            "plain": q_plain,
+            "next_step": _SEE_TASKS if q_plain else None,
+            "technical": q_technical,
             "href": "/admin",
         }
     )
@@ -1251,13 +1330,26 @@ async def _health_group(db: AsyncSession) -> list[dict]:
         tiles.append(
             {
                 "key": "feed_quality",
-                "label": f"Feed boring-rate@{eval_row.top_k}",
+                "label": f"Dull cards in Discover's top {eval_row.top_k}",
                 "value": f"{boring_pct}%",
                 "numeric": boring_pct,
                 "status": fq_status,
                 "detail": (
-                    f"dup {round((eval_row.duplicate_family_rate_at_k or 0) * 100)}% · "
-                    f"bad-expl {round((eval_row.bad_explanation_rate_at_k or 0) * 100)}%"
+                    "From your own grades · "
+                    f"{round((eval_row.duplicate_family_rate_at_k or 0) * 100)}% repeats · "
+                    f"{round((eval_row.bad_explanation_rate_at_k or 0) * 100)}% "
+                    "with a poor explanation"
+                ),
+                "plain": (
+                    None
+                    if fq_status == "green"
+                    else f"{boring_pct}% of the top {eval_row.top_k} cards in Discover "
+                    "are ones you graded as dull."
+                ),
+                "next_step": (
+                    None
+                    if fq_status == "green"
+                    else "Open Discover Quality to see which cards."
                 ),
                 "href": "/admin/discover-quality",
             }
@@ -1266,7 +1358,7 @@ async def _health_group(db: AsyncSession) -> list[dict]:
         tiles.append(
             {
                 "key": "feed_quality",
-                "label": "Feed boring-rate",
+                "label": "Dull cards in Discover",
                 "value": "—",
                 "numeric": None,
                 "status": "unknown",
@@ -1293,9 +1385,15 @@ async def _health_group(db: AsyncSession) -> list[dict]:
         f_status = "amber"
     else:
         f_status = "green"
-    detail = ", ".join(
-        f"{s}: {h}h" if h is not None else f"{s}: —"
+    detail = " · ".join(
+        f"{_SOURCE_WORDS[s]} {h}h ago" if h is not None else f"{_SOURCE_WORDS[s]} unknown"
         for s, h in freshness.items()
+    )
+    f_plain = (
+        f"The newest {_SOURCE_WORDS[worst_src]} arrived {worst_hours} hours ago. "
+        "New ones normally arrive every hour."
+        if f_status in ("red", "amber")
+        else None
     )
     # #219E Item 2(b): honor the watchdog's active creation-stall flag. The
     # newest-age numeric is fooled by a TRICKLE — the poly freeze kept creating
@@ -1305,19 +1403,23 @@ async def _health_group(db: AsyncSession) -> list[dict]:
     stall = _read_redis_json("bainluck:watchdog:creation_stale")
     if isinstance(stall, list) and stall:
         f_status = "red"
-        _stalled = ", ".join(
-            f"{a.get('source')} {a.get('age_hours')}h>{a.get('threshold_hours')}h"
+        _stalled = " and ".join(
+            _SOURCE_WORDS.get(str(a.get("source")), str(a.get("source")))
             for a in stall
+            if isinstance(a, dict)
         )
-        detail = f"STALL ALERT: {_stalled} | newest-age {detail}"
+        f_plain = f"Almost no new {_stalled} are arriving, even though a few still trickle in."
+        detail = f"{f_plain} Newest: {detail}"
     tiles.append(
         {
             "key": "creation_freshness",
-            "label": "Newest market age",
-            "value": f"{worst_hours}h" if worst_hours is not None else "—",
+            "label": "Newest market",
+            "value": f"{worst_hours}h ago" if worst_hours is not None else "—",
             "numeric": worst_hours,
             "status": f_status,
             "detail": detail,
+            "plain": f_plain,
+            "next_step": "Open Newest market to see each source." if f_plain else None,
             "href": "/admin/matching?tab=sources",
         }
     )
@@ -1341,31 +1443,54 @@ async def _health_group(db: AsyncSession) -> list[dict]:
     return tiles
 
 
+_SOURCE_WORDS = {
+    "kalshi": "Kalshi markets",
+    "polymarket": "Polymarket markets",
+    "odds": "games",
+}
+
+#: Ids are handed out in order, so the newest row is among the last few ids. More than one
+#: row, because a slow transaction can commit a lower id after a higher one.
+_NEWEST_ROWS = 50
+_FRESHNESS_STATEMENT_TIMEOUT = "4s"
+
+
 async def _creation_freshness(db: AsyncSession) -> dict:
     """Hours since the newest created row per ingestion source.
 
     Catches the Kalshi create-freeze class (gotcha #35/create-freeze memo):
     updates can stay fresh while creation silently stops.
+
+    Reads the newest ids instead of ``MAX(created_at)``. Neither table has an index on
+    ``created_at``, so the maximum read every row: 10.8 s for markets and 12.0 s for games
+    in production on 2027-01-01, 23 of the 25 seconds this page took, five short of the
+    server's limit.
     """
-    out: dict[str, float | None] = {"kalshi": None, "polymarket": None, "odds": None}
-    try:
-        rows = await db.execute(
-            select(FuturesMarket.source, func.max(FuturesMarket.created_at))
-            .where(FuturesMarket.source.in_(["kalshi", "polymarket"]))
-            .group_by(FuturesMarket.source)
+    from app.utils.admin_dashboard import run_db_panel
+
+    newest_rows = {
+        src: select(FuturesMarket.created_at)
+        .where(FuturesMarket.source == src)
+        .order_by(FuturesMarket.id.desc())
+        for src in ("kalshi", "polymarket")
+    }
+    newest_rows["odds"] = select(Event.created_at).order_by(Event.id.desc())
+
+    out: dict[str, float | None] = {}
+    for src, rows in newest_rows.items():
+        newest = rows.limit(_NEWEST_ROWS).subquery()
+
+        async def _read(newest=newest):
+            result = await db.execute(select(func.max(newest.c.created_at)))
+            return _hours_since(result.scalar_one_or_none())
+
+        # Its own transaction and limit, so one slow read costs its own number and not
+        # the page.
+        out[src] = await run_db_panel(
+            db, f"creation_freshness:{src}", _read,
+            on_error=lambda _e: None,
+            statement_timeout=_FRESHNESS_STATEMENT_TIMEOUT,
         )
-        for src, newest in rows.all():
-            if src in out:
-                out[src] = _hours_since(newest)
-    except Exception:
-        logger.debug("cockpit: futures freshness query failed", exc_info=True)
-
-    try:
-        newest_event = await db.execute(select(func.max(Event.created_at)))
-        out["odds"] = _hours_since(newest_event.scalar_one_or_none())
-    except Exception:
-        logger.debug("cockpit: event freshness query failed", exc_info=True)
-
     return out
 
 
@@ -1419,53 +1544,55 @@ def _waiting_on_you() -> dict:
 
 
 async def _eval_queue(db: AsyncSession) -> dict:
-    """Pending LLM proposals (for inline accept/reject) + new bug report count."""
-    # Pending llm_proposed_* rows, minus any that already have a human verdict —
-    # same semantics as /admin/label-pass/pending, kept lightweight here.
-    proposals_res = await db.execute(
-        select(DiscoverReviewDecision)
-        .where(
-            DiscoverReviewDecision.decision.in_(
-                ["llm_proposed_promote", "llm_proposed_downrank"]
-            )
-        )
-        .order_by(DiscoverReviewDecision.created_at.desc())
-        .limit(500)
+    """Pending LLM proposals (for inline accept/reject) + new bug report count.
+
+    The list and the count are the ones ``/admin/label-pass/pending`` serves, through the
+    same function, so this card never offers a market the full page has already retired:
+    one that is closed, past its end date, replaced by a newer proposal, or older than
+    ``MAX_PROPOSAL_AGE_DAYS``. This used to be a lighter copy with none of those checks,
+    which is how a market that ended on Dec 18 was still up for a 14-day boost in January.
+    """
+    from app.routes.admin_label_pass import (
+        _is_market_id,
+        _live_features,
+        _load_pending_proposals,
     )
-    proposals = proposals_res.scalars().all()
 
-    verdicted: set[tuple[str, str]] = set()
-    if proposals:
-        verdict_res = await db.execute(
-            select(
-                DiscoverReviewDecision.item_type,
-                DiscoverReviewDecision.item_id,
-            ).where(
-                DiscoverReviewDecision.decision.in_(
-                    [
-                        "accepted_promote",
-                        "rejected_promote",
-                        "accepted_downrank",
-                        "rejected_downrank",
-                        "skipped",
-                    ]
-                )
-            )
+    now = datetime.now(timezone.utc)
+    part, markets, outcomes_by_market = await _load_pending_proposals(db, now)
+    actionable = part["actionable"]
+    sample: list[dict] = []
+    for p, generation in actionable:
+        if len(sample) == _EVAL_SAMPLE_SIZE:
+            break
+        market = (
+            markets.get(int(p.item_id)) if _is_market_id(p.item_type, p.item_id) else None
         )
-        for row in verdict_res.all():
-            verdicted.add((row[0], row[1]))
-
-    pending = [p for p in proposals if (p.item_type, p.item_id) not in verdicted]
-    sample = [
-        {
-            "id": p.id,
-            "item_name": p.item_name,
-            "category": p.category,
-            "decision": p.decision,
-            "created_at": p.created_at.isoformat() if p.created_at else None,
-        }
-        for p in pending[:8]
-    ]
+        try:
+            card = _live_features(
+                p, market, outcomes_by_market.get(getattr(market, "id", None)) or []
+            )
+        except Exception:
+            # One market that cannot be drawn must not take the whole page down.
+            logger.warning("cockpit: proposal %s could not be drawn", p.id, exc_info=True)
+            continue
+        # The two tokens the verdict route checks before it writes. This card posted an
+        # empty `features`, so every Accept, Reject and Skip made here was refused with a
+        # 409 that the page never showed.
+        tokens = {"card_fingerprint": card.get("card_fingerprint")}
+        if generation is not None:
+            tokens["generation"] = generation
+        sample.append(
+            {
+                "id": p.id,
+                "item_name": card.get("title") or p.item_name,
+                "category": p.category,
+                "decision": p.decision,
+                "created_at": p.created_at.isoformat() if p.created_at else None,
+                "ends_at": card.get("resolution_date"),
+                "features": tokens,
+            }
+        )
 
     new_bugs = (
         await db.execute(
@@ -1514,7 +1641,7 @@ async def _eval_queue(db: AsyncSession) -> dict:
         eval_promote_enabled = is_enabled_value(switch.value if switch.ok else None)
 
     payload = {
-        "pending_eval_count": len(pending),
+        "pending_eval_count": len(actionable),
         "pending_eval_sample": sample,
         "new_bug_reports": int(new_bugs or 0),
         "applied_boosts_count": int(applied_boosts or 0),
@@ -1536,6 +1663,10 @@ async def _eval_queue(db: AsyncSession) -> dict:
     return payload
 
 
+#: How many proposals the card shows at once. The rest are one link away.
+_EVAL_SAMPLE_SIZE = 8
+
+
 @router.get("/cockpit")
 async def cockpit(
     request: Request,
@@ -1555,6 +1686,15 @@ async def cockpit(
             # where did it come from.
             cached["cache_source"] = "redis"
             cached["cache_age_s"] = health_reads.payload_age_seconds(cached)
+            # The queue is the one part of this page that the owner changes from it. Served
+            # from the 5-minute copy, a market they had just answered came straight back,
+            # and the off switch went back to saying "on".
+            try:
+                cached["eval_queue"] = await _eval_queue(db)
+            except Exception:
+                logger.warning("cockpit: live eval queue failed, serving the cached one",
+                               exc_info=True)
+                await db.rollback()
             return cached
 
     payload = {

@@ -10,6 +10,8 @@
 // module directly (accept → applied-count bump, undo → revert, key bindings,
 // kill-switch-off leaves the applied count unchanged).
 
+import { saveFailure } from "@/lib/adminHealthStatus";
+
 export type Verdict = "accept" | "reject" | "skip";
 export type SessionAction = Verdict | "undo" | "prev" | "next";
 
@@ -212,7 +214,19 @@ export function refusalMessage(reason: VerdictRefusal): string {
       return "This page was loaded before the card it posted — nothing was recorded. Reload to grade the current card.";
     case "duplicate_verdict":
       return "This card already has a verdict — nothing was recorded.";
-    default:
-      return `This card went stale before the verdict landed (${reason}) — nothing was recorded.`;
+    case "lifecycle_terminal":
+    case "lifecycle_past":
+      return "This market has ended, so there is nothing left to change. Nothing was recorded.";
+    case "market_missing":
+      return "This market is no longer in the database. Nothing was recorded.";
+    case "proposal_superseded":
+    case "posted_generation_mismatch":
+      return "A newer suggestion has replaced this one. Nothing was recorded.";
   }
+}
+
+/** The line under the quick queue when an answer did not go through. */
+export function verdictFailureText(err: unknown): string {
+  const reason = verdictRefusal(err);
+  return reason ? `Not saved. ${refusalMessage(reason)}` : saveFailure("Not saved.", err);
 }
