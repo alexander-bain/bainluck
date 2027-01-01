@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from .checkpoints import StageError, warehouse_path
+from .club_codes import CLUB_CODES, halves
 from .contract_keys import contract_keys
 from .schema import init_warehouse, sha256_file, sha256_json, sha256_text
 from .split_guard import QUESTION_START_RE as _QUESTION_START_RE
@@ -63,14 +64,120 @@ TRAIT_NAMES = (
     "surprise",
 )
 
-_CRYPTO_RE = re.compile(
-    r"\b(?:bitcoin|btc|ethereum|eth|solana|sol|dogecoin|doge|xrp|ripple|"
-    r"crypto(?:currency|currencies)?|memecoin|meme\s+coin|altcoin|cardano|"
-    r"ada|bnb|avalanche|avax|litecoin|ltc|shiba(?:\s+inu)?|pepe|stablecoin|"
-    r"defi|tether|usdt|usdc|chainlink|polygon|matic|uniswap|satoshi|halving|"
-    r"web3|nft|nfts|bonk|sui|toncoin)\b",
+# Crypto is kept out of the loop. A title is read in three steps, because several coin
+# names are also a hockey club, a country's code, a person or a plain word.
+#
+# 1. Words that name nothing but crypto, in any case. A coin with its own ticker in
+#    brackets is one of them: "Solana (SOL)", "Stellar (XLM)".
+_CRYPTO_ONLY_RE = re.compile(
+    r"\b(?:bitcoin|btc|ethereum|dogecoin|xrp|crypto(?:currency|currencies)?|memecoin|"
+    r"meme\s+coin|altcoin|cardano|bnb|avax|litecoin|ltc|stablecoin|defi|usdt|usdc|"
+    r"chainlink|matic|uniswap|web3|nft|nfts|toncoin|lightning\s+network)\b",
     re.IGNORECASE,
 )
+_COIN_WITH_TICKER_RE = re.compile(
+    r"\b(?:(?i:solana)\s*\(\s*\$?SOL|(?i:sui)\s*\(\s*\$?SUI|(?i:pepe)\s*\(\s*\$?PEPE|"
+    r"(?i:polygon)\s*\(\s*\$?(?:POL|MATIC)|(?i:bonk)\s*\(\s*\$?BONK|(?i:shiba(?:\s+inu)?)\s*\(\s*\$?SHIB|"
+    r"(?i:doge)\s*\(\s*\$?DOGE|(?i:stellar)\s*\(\s*\$?XLM|(?i:cosmos)\s*\(\s*\$?ATOM|"
+    r"(?i:magic)\s*\(\s*\$?MAGIC)\s*\)"
+)
+# 2. Coin names the filter has always had that are also something else. Such a word is a
+#    coin unless the title makes clear that it is not.
+_COIN_NAME_RE = re.compile(
+    r"\b(?:avalanche|solana|doge|ripple|pepe|polygon|tether|halving|bonk|shiba(?:\s+inu)?|satoshi)\b",
+    re.IGNORECASE,
+)
+#    Tickers that are also a word, a name or a country's code. A ticker is in capitals.
+_COIN_TICKER_RE = re.compile(r"\b(?:sol|eth|ada|sui)\b", re.IGNORECASE)
+#    Names with the word in them that are never the coin. They are read out of the title first,
+#    so "Avalanche above $40 the night the Colorado Avalanche play" still has a coin in it.
+#    Snow is written small: "an avalanche" is snow and "an Avalanche ETF" is not.
+_NOT_THE_COIN_RE = re.compile(
+    r"\b(?:colorado\s+avalanche|(?:an|deadly|fatal|snow)\s+(?-i:avalanche)|"
+    r"(?-i:avalanche)\s+(?:warnings?|danger|deaths?|victims?|fatalit(?:y|ies))|"
+    r"del\s+sol|sol\s+de\s+\w+|eth\s+z(?:u|ü)rich|sui\s+generis|ripple\s+effects?|"
+    r"halving\s+(?:the|its|their|of)|solana\s+beach|doge\s+of\s+venice|coin\s+(?:toss|flip))\b",
+    re.IGNORECASE,
+)
+#    Wording that only a coin's market has. Beside one of those words it decides, whatever
+#    the category says: the rules categorizer files "Avalanche above $40" under hockey.
+_COIN_SIGN_RE = re.compile(
+    r"[$€£]\s?\d|\b(?:usd|dollars?|cents?|price[ds]?|tokens?|coins?|blockchains?|on-?chain|mainnet|testnet|"
+    r"airdrops?|staking|staked|market\s+cap|all[- ]time\s+high|new\s+highs?|etfs?|tvl|"
+    r"validators?|hard\s+fork|depeg\w*|up\s+or\s+down|coinbase|binance|bybit|okx|upbit|"
+    r"robinhood|listing|list(?:s|ed)?\s+(?:on|by)|delist\w*|"
+    r"(?:trad(?:e|es|ed|ing)|clos(?:e|es|ed|ing)|settl(?:e|es|ed|ing))\s+(?:above|below|over|under|at|near|higher|lower))\b",
+    re.IGNORECASE,
+)
+#    What makes clear that it is not a coin: the catalog's own sport category, or a league
+#    or competition in the title. The category is no help for Avalanche, because it comes
+#    from rules that read that very word as hockey. There the title has to show the club:
+#    its full name, a league or competition, or another NHL club beside it.
+_SPORT_CATEGORIES = frozenset({
+    "sports", "athletics", "aussierules", "baseball", "basketball", "boxing", "chess", "cricket",
+    "darts", "esports", "football", "golf", "hockey", "horse_racing", "lacrosse", "mma",
+    "motorsports", "olympics", "poker", "rugby", "snooker", "soccer", "tennis",
+})
+_SPORT_SIGN_RE = re.compile(
+    r"\b(?:nhl|nba|nfl|mlb|mls|wnba|nwsl|ncaa|stanley\s+cup|super\s+bowl|world\s+series|"
+    r"playoffs?|postseason|(?:western|eastern)\s+conference|premier\s+league|champions\s+league|"
+    r"la\s+liga|laliga|serie\s+a|bundesliga|ligue\s+1|world\s+cup|olympics?|wimbledon|"
+    r"roland\s+garros|(?:us|french|australian)\s+open|atp|wta|grand\s+slam|ufc|pga|"
+    r"formula\s+(?:1|one)|f1|grand\s+prix)\b",
+    re.IGNORECASE,
+)
+_BESIDE_ANOTHER_NHL_CLUB_RE = re.compile(
+    r"\b(?:" + "|".join(sorted(
+        {re.escape(halves(club)[1]) for club in CLUB_CODES["nhl"].values()} - {"Avalanche", "Kraken", "Lightning"}
+    )) + r")\b"  # as a club writes its name, with capitals. Kraken and Lightning are an exchange and a network too.
+)
+#    Three words have one more plain meaning each: snow in a weather market, a dog beside
+#    dog words, and the department whose initials are DOGE where its full name is given.
+_ALSO_CLEAR = {
+    "avalanche": lambda text, cats: "weather" in cats,
+    "shiba": lambda text, cats: bool(re.search(r"\b(?:dogs?|pupp(?:y|ies)|breeds?|kennel|best\s+in\s+show)\b", text, re.I)),
+}
+_DOGE_THE_DEPARTMENT_RE = re.compile(r"\bdepartment\s+of\s+government\s+efficiency\b", re.IGNORECASE)
+# 3. Names the filter never had, which are far more often a club or a plain word: Kraken,
+#    Lightning, Magic, Galaxy, Cosmos, Genesis, Stellar. One of them is crypto only beside
+#    a word that nothing but a coin's market uses. A price is not enough: clubs have payrolls.
+_SOMETIMES_COIN_RE = re.compile(r"\b(?:kraken|lightning|magic|galaxy|cosmos|genesis|stellar)\b", re.IGNORECASE)
+_COIN_WORD_RE = re.compile(r"\b(?:tokens?|coins?|blockchains?|on-?chain|mainnet|airdrops?|staking)\b", re.IGNORECASE)
+
+
+def _is_crypto(title: str, category: Any = None, llm_cat: Any = None) -> bool:
+    """Whether a market is crypto: the catalog says so, or its title does."""
+    cats = {str(c or "").strip().lower() for c in (category, llm_cat)}
+    if "crypto" in cats or _CRYPTO_ONLY_RE.search(title) or _COIN_WITH_TICKER_RE.search(title):
+        return True
+    text = _NOT_THE_COIN_RE.sub(" ", title)
+    if _DOGE_THE_DEPARTMENT_RE.search(text):
+        text = re.sub(r"\bdoge\b", " ", text, flags=re.IGNORECASE)
+    if _SOMETIMES_COIN_RE.search(text) and _COIN_WORD_RE.search(text):
+        return True
+    names = {m.group(0).split()[0].lower() for m in _COIN_NAME_RE.finditer(text)}
+    tickers = [m for m in _COIN_TICKER_RE.finditer(text)]
+    if not names and not tickers:
+        return False
+    # A ticker in capitals outside brackets. In brackets after a name it is a country: "(SUI)".
+    loose = {
+        m.group(0).lower() for m in tickers
+        if m.group(0).isupper() and not (text[:m.start()].rstrip().endswith("(") and text[m.end():].lstrip().startswith(")"))
+    }
+    # A coin's wording is crypto whatever else the title says, and so is a coin beside a second coin.
+    if _COIN_SIGN_RE.search(text) or (names and len(names | loose) > 1):
+        return True
+    league = bool(_SPORT_SIGN_RE.search(text))
+    sport = league or bool(cats & _SPORT_CATEGORIES)
+    for name in names:
+        if name == "avalanche":
+            plain = league or bool(_BESIDE_ANOTHER_NHL_CLUB_RE.search(text))
+        else:
+            plain = sport
+        if not plain and not _ALSO_CLEAR.get(name, lambda *_: False)(text, cats):
+            return True
+    return not sport and any(m.group(0).isupper() for m in tickers)
+
 
 # Mirrors discover_fun_tags._TASTE_GUARD_RULES (Ruling 273: B & Ruling 623: B).
 # Explicitly KEEPS celebrity engagement, wedding, pregnancy, baby, divorce, trial,
@@ -667,11 +774,7 @@ def atomize_catalog(
         outcome_names = [o[1] for o in outs]
         priced = [(o[0], o[1], o[2]) for o in outs if o[2] is not None and 0.0 <= o[2] <= 1.0]
 
-        is_crypto = 1 if (
-            str(category or "").lower() == "crypto"
-            or str(llm_cat or "").lower() == "crypto"
-            or _CRYPTO_RE.search(title)
-        ) else 0
+        is_crypto = int(_is_crypto(title, category, llm_cat))
         is_short_non_will = 1 if not _QUESTION_START_RE.match(title) else 0
         past_stale = (res_dt is not None and res_dt <= min_res_dt) or _has_past_date_in_title(
             title, as_of_dt
