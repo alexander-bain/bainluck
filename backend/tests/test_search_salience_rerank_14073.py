@@ -69,6 +69,16 @@ def order(query, rows, floor=0):
     ("dax marlow spring open", Row("Spring Open Winner", entity_match=OPTION_WORD_MATCH), 0.5),
     ("nba mvp", Row("WNBA Most Valuable Player", entity_match=TITLE_ENTITY_MATCH), 0.0),  # a tie does not undo it
     ("", Row("Anything at all"), 0.5),
+    # The Checker's case at c69a93fdc6: a registry name that is also the tail of a word in the title.
+    ("ers", Row("Harbor Rovers to win the league?", entity_match=TITLE_ENTITY_MATCH), 1.0),
+    ("ers", Row("Harbor Rovers to win the league?", entity_match=TITLE_MATCH), 1.0),
+    ("ers", Row("Harbor Rovers to win the league?", entity_match=OPTION_ENTITY_MATCH), 0.5),
+    ("ers", Row("Harbor Rovers to win the league?", entity_match=OPTION_WORD_MATCH), 0.5),
+    ("ers", Row("Harbor Rovers to win the league?"), 0.0),  # no tie: the letters alone are a false friend
+    ("ers", Row("Harbor Rovers to win the league?", name_match=True), 0.0),  # the page's substring verdict is no tie
+    ("ers title", Row("Harbor Rovers title race", entity_match=TITLE_ENTITY_MATCH), 1.0),
+    ("ers title", Row("Harbor Rovers title race"), 0.5),
+    ("nba ers", Row("WNBA: Harbor Rovers to win the league?", entity_match=TITLE_ENTITY_MATCH), 0.0),  # the league veto stands
 ])
 def test_entity_level(query, row, level):
     assert parts(query, row)[0] == level
@@ -334,6 +344,35 @@ def test_a_tied_title_rises_over_a_side_market_and_an_option_tie_does_not_pass_a
     assert order("fed", rows) == [rows[1].title, rows[0].title, rows[2].title]
     # With no title over it that names the search better, the option's board rises too.
     assert order("fed", [Row("Will the chair say 'inflation' at the hearing?"), rows[2]])[0] == rows[2].title
+
+
+@pytest.mark.parametrize("held", [0, 3])
+@pytest.mark.parametrize("title_tie", [TITLE_MATCH, TITLE_ENTITY_MATCH])
+@pytest.mark.parametrize("option_tie", [OPTION_ENTITY_MATCH, OPTION_WORD_MATCH])
+@pytest.mark.parametrize("name, title", [
+    ("ers", "Harbor Rovers season outlook"),  # the name is the tail of a longer word of the title
+    ("rov", "Harbor Rovers season outlook"),  # a prefix
+    ("rovers", "Harbor Rovers season outlook"),  # the word itself
+    ("hrv", "Harbor Rovers season outlook"),  # spelled another way: only the tie knows
+])
+def test_a_tied_title_stays_over_a_board_that_only_lists_it(held, title_tie, option_tie, name, title):
+    """The Checker's finding at c69a93fdc6, with its three kinds of control."""
+    page = [Row(f"Tarn Kestrels board {n} for {name}", name_match=True) for n in range(held)]
+    tied = [Row(title, entity_match=title_tie), Row("League award: who takes it?", entity_match=option_tie)]
+    out = order(name, [*page, *tied])
+    assert out.index(title) < out.index("League award: who takes it?")
+    assert out == [row.title for row in (*page, *tied)]  # nothing here is sunk, so nothing moves
+    assert not score(name, tied[0], now=NOW).sunk and score(name, tied[0], now=NOW).entity == 1.0
+
+
+def test_the_route_keeps_a_tied_title_over_an_option_tie_when_the_name_is_inside_a_word():
+    from app.routes import search
+
+    page = [market(1, "Harbor Rovers season outlook"), market(2, "League award: who takes it?")]
+    matched = {1: TITLE_ENTITY_MATCH, 2: OPTION_ENTITY_MATCH}
+    assert [m.id for m in search._salience_order("ers", page, [("ers", None)], matched=matched)] == [1, 2]
+    # Without the tie the letters are only a coincidence, and the row yields as any false friend does.
+    assert [m.id for m in search._salience_order("ers", page, [("ers", None)], matched={2: OPTION_ENTITY_MATCH})] == [2, 1]
 
 
 def test_a_board_that_only_lists_the_club_stays_under_the_clubs_own_game_lines():

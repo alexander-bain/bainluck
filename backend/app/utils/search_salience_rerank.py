@@ -39,6 +39,8 @@ That is the whole move:
   ruled step hoisted, and they are not re-argued here.
 * It never reads a word inside another word. "nba" is not in "WNBA", "ford" is not in
   "Stafford", and the women's league is not a match for a search that names the men's.
+  A row the tie read found is judged by its tie, not by its letters: a title tied to the
+  thing typed names it even when the typed name is also the tail of a word in it.
 
 WHY NOT A SORT BY THE TOTAL. It was built and measured first. Sorting the page by the
 total re-decided orders the page had already settled on purpose: on real Postgres it
@@ -238,17 +240,20 @@ def _entity(query_words: Sequence[str], row: Row) -> tuple[float, str]:
     # A venue's word for a league ("Pro Football") is read as the league's own.
     title_words = (*words(row.title), *words(rewrite_venue_league_vocabulary(row.title)))
     low = row.title.lower()
-    inside = [w for w in query_words if not holds(title_words, w) and w in low]
-    if inside:
-        # A typed word found only inside another word: "nba" in "WNBA".
-        return (0.0 if len(inside) == len(query_words) else 0.5), "a word only inside another"
     if all(holds(title_words, w) for w in query_words):
         return 1.0, "the title holds every word"
+    # What the tie read found is asked BEFORE the words are read for a false friend. A
+    # registry name can be the tail of a longer word of the same title (an alias "ers" and
+    # "Rovers"): the tie is the evidence then, and the letters are a coincidence.
     if row.entity_match in (TITLE_MATCH, TITLE_ENTITY_MATCH):
         return 1.0, "the title names it"
     if row.entity_match in (OPTION_ENTITY_MATCH, OPTION_WORD_MATCH):
         # The tie read says only an option names it: the page's looser verdict does not lift it.
         return 0.5, "an option names it"
+    inside = [w for w in query_words if not holds(title_words, w) and w in low]
+    if inside:
+        # No tie, and a typed word found only inside another word: "nba" in "WNBA".
+        return (0.0 if len(inside) == len(query_words) else 0.5), "a word only inside another"
     if row.name_match:
         return 1.0, "the title names it another way"
     return 0.5, "the title does not hold every word"
