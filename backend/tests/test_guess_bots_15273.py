@@ -14,7 +14,7 @@ import pytest
 
 from app.routes import guess_bots as route
 from app.routes import guess_funnel
-from app.services import get_db_rw, llm_request
+from app.services import durable_snapshots, get_db_rw, llm_request
 from app.services.llm_models import (
     ASTRA_MODEL,
     GEMINI_MODEL,
@@ -26,6 +26,7 @@ from app.services.llm_models import (
 from app.tasks import guess_bots as task
 from app.utils import guess_bots
 from app.utils.durable_state import EnvelopeRead
+from app.utils.guess_daily import full_guess, full_points
 
 NOW = datetime(2025, 6, 15, 20, 0, tzinfo=timezone.utc)  # 1:00 PM PT
 DAY = date(2025, 6, 15)
@@ -146,6 +147,38 @@ def test_a_line_in_betting_words_is_left_out_and_the_answer_stands(line):
 )
 def test_an_ordinary_line_is_kept(line):
     assert guess_bots.read_game(CARDS, reply(c1={"why": line}))["reasons"][0] == line
+
+
+def test_only_a_higher_score_than_every_bot_beats_them():
+    pack = {"cards": CARDS}
+    best = [full_guess(c) for c in CARDS]
+    top = sum(full_points(c) for c in CARDS)
+    games = {"fable": guess_bots.read_game(CARDS, reply()), "astra": {"answers": best, "reasons": [""] * 15}}
+    payload = {"cards": guess_bots.cards_fingerprint(CARDS), "games": games}
+    assert guess_bots.best_score(payload, pack) == top
+    assert guess_bots.record_against([(top, payload, pack), (top + 1, payload, pack), (0, None, pack)]) == {
+        "beat_days": 1,
+        "total_days": 2,
+    }
+    assert guess_bots.record_against([(top, None, pack), (top, payload, {"cards": CARDS[:5]})]) is None
+
+
+async def test_many_stored_days_are_read_at_once_and_a_failure_is_no_absence():
+    asked = ["guess-bots:2025-06-14", "guess-bots:2025-06-15"]
+    rows = SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: []))
+    db = SimpleNamespace(execute=AsyncMock(return_value=rows))
+    reads = await durable_snapshots.read_snapshots(db, asked + asked)
+    assert {one: read.missing for one, read in reads.items()} == dict.fromkeys(asked, True)
+    assert db.execute.await_count == 2  # the time limit, then one query for all of them
+    assert db.execute.await_args.args[1] == {"identities": asked}
+
+    db.execute.side_effect = RuntimeError("no database")
+    reads = await durable_snapshots.read_snapshots(db, asked)
+    assert [read.unavailable for read in reads.values()] == [True, True]
+
+    db.execute.reset_mock()
+    assert await durable_snapshots.read_snapshots(db, []) == {}
+    db.execute.assert_not_awaited()
 
 
 def test_a_game_on_other_cards_is_not_shown():
@@ -407,6 +440,28 @@ def test_the_app_and_the_schedule_have_them():
     beat = celery_app.conf.beat_schedule["play-guess-bots"]
     assert beat["task"] in celery_app.tasks
     assert beat["schedule"].hour == {8, 10, 13}
+
+
+def test_they_play_before_the_backlog_and_never_beside_the_scout():
+    """On `background` the first night's run was still queued hours into the day (#15273)."""
+    from app.tasks import SCOUT_NIGHTLY_QUEUE, _HEAVY_KEEP_ON_BACKGROUND, celery_app
+
+    beats = celery_app.conf.beat_schedule
+    beat, scout = beats["play-guess-bots"], beats["discover-fun-scout-nightly"]
+    assert beat["options"]["queue"] == SCOUT_NIGHTLY_QUEUE == scout["options"]["queue"]
+    assert celery_app.conf.task_routes[beat["task"]] == {"queue": SCOUT_NIGHTLY_QUEUE}
+    assert beat["task"] not in _HEAVY_KEEP_ON_BACKGROUND
+
+    def starts(entry):
+        when = entry["schedule"]
+        return [hour * 60 + minute for hour in when.hour for minute in when.minute]
+
+    def longest(entry):
+        return celery_app.tasks[entry["task"]].time_limit / 60
+
+    for bots_at in starts(beat):
+        for scout_at in starts(scout):
+            assert bots_at + longest(beat) <= scout_at or scout_at + longest(scout) <= bots_at
 
 
 def test_each_bot_is_asked_at_low_effort_in_its_own_makers_shape(monkeypatch):

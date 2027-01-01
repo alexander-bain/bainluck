@@ -21,6 +21,8 @@
 import { duoParts, isValidGuess, packDuo, startGuess } from "@/lib/guess/engine";
 import type { ChanceCard, CountCard, DuoCard, FourCard, LeaderCard, PackCard, SideCard, VersusCard } from "@/lib/guess/types";
 
+import { nudgeClass } from "./useCardOneNudge";
+
 export interface TopicTint {
   panel: string;
   chip: string;
@@ -47,6 +49,8 @@ interface FaceProps {
   big?: boolean;
   /** Each of two answers by its short name, with its full words small under it. */
   short?: boolean;
+  /** Nothing tapped for a while on a card with two answers: they move a little, in turn. */
+  nudged?: boolean;
 }
 
 // ---- tap cards --------------------------------------------------------------
@@ -64,6 +68,7 @@ function Tap({
   children,
   center,
   tall,
+  move = "",
 }: {
   place: number;
   value: number | null;
@@ -72,6 +77,7 @@ function Tap({
   children: React.ReactNode;
   center?: boolean;
   tall?: boolean;
+  move?: string;
 }) {
   const on = value === place;
   return (
@@ -81,10 +87,19 @@ function Tap({
       aria-label={label}
       onClick={() => onChange(place)}
       data-testid={`tap-${place}`}
-      className={`${tall ? "min-h-[112px]" : "min-h-[64px]"} ${TAP_BASE} ${on ? TAP_ON : TAP_OFF} ${center ? "text-center" : ""}`}
+      className={`${tall ? "min-h-[112px]" : "min-h-[64px]"} ${TAP_BASE} ${on ? TAP_ON : TAP_OFF} ${center ? "text-center" : ""}${move}`}
     >
       {children}
     </button>
+  );
+}
+
+/** Beside the answers, not under them, where a short phone's privacy notice would cover it. */
+function TapYourGuess() {
+  return (
+    <span className="relative z-10 rounded-full bg-text-primary px-4 py-1 text-sm font-black normal-case leading-5 tracking-normal text-white" data-testid="nudge-words">
+      Tap your guess
+    </span>
   );
 }
 
@@ -100,19 +115,37 @@ function SubjectPicture({ topic, emoji, extras }: { topic: string; emoji: string
   );
 }
 
-function SideFace({ card, value, onChange, big }: { card: SideCard; value: number | null; onChange: (value: number) => void; big?: boolean }) {
+function SideFace({
+  card,
+  value,
+  onChange,
+  big,
+  nudged = false,
+}: {
+  card: SideCard;
+  value: number | null;
+  onChange: (value: number) => void;
+  big?: boolean;
+  nudged?: boolean;
+}) {
   return (
     <div className="space-y-2">
       <SubjectPicture topic={card.topic} emoji={card.emoji} extras={card.extras} />
-      <div className="grid grid-cols-2 gap-2">
-        <Tap place={0} value={value} onChange={onChange} label="Below 50 percent" center tall={big}>
+      <div className="relative grid grid-cols-2 gap-2">
+        {/* In the gap over the two answers: 28px, of which 14 on the picture's edge and 6 on theirs. */}
+        {nudged && (
+          <div className="absolute -top-[22px] left-1/2 z-10 flex -translate-x-1/2 whitespace-nowrap" aria-hidden="true">
+            <TapYourGuess />
+          </div>
+        )}
+        <Tap place={0} value={value} onChange={onChange} label="Below 50 percent" center tall={big} move={nudgeClass(nudged, false)}>
           <span className="block text-2xl" aria-hidden="true">
             ⬇️
           </span>
           <span className={`block font-black ${big ? "text-xl" : "text-lg"}`}>Below 50%</span>
           <span className={`block text-sm font-semibold ${value === 0 ? "text-white" : "text-text-secondary"}`}>less likely than not</span>
         </Tap>
-        <Tap place={1} value={value} onChange={onChange} label="Above 50 percent" center tall={big}>
+        <Tap place={1} value={value} onChange={onChange} label="Above 50 percent" center tall={big} move={nudgeClass(nudged, true)}>
           <span className="block text-2xl" aria-hidden="true">
             ⬆️
           </span>
@@ -130,12 +163,14 @@ function VersusFace({
   onChange,
   big,
   short,
+  nudged = false,
 }: {
   card: VersusCard;
   value: number | null;
   onChange: (value: number) => void;
   big?: boolean;
   short?: boolean;
+  nudged?: boolean;
 }) {
   return (
     <div className="space-y-1.5">
@@ -143,10 +178,11 @@ function VersusFace({
         <div key={option.label}>
           {i === 1 && (
             <div className="py-0.5 text-center text-sm font-black uppercase tracking-wide text-text-secondary" aria-hidden="true">
-              or
+              {/* As tall as "or", so neither answer moves for it. */}
+              {nudged ? <span className="-my-1 inline-block"><TapYourGuess /></span> : "or"}
             </div>
           )}
-          <Tap place={i} value={value} onChange={onChange} label={short ? `${option.short}. ${option.label}` : option.label} tall={big}>
+          <Tap place={i} value={value} onChange={onChange} label={short ? `${option.short}. ${option.label}` : option.label} tall={big} move={nudgeClass(nudged, i === 1)}>
             <span className="flex items-center gap-3">
               <span className={big ? "text-5xl" : "text-4xl"} aria-hidden="true">
                 {option.emoji}
@@ -430,14 +466,14 @@ function DuoFace({ card, value, onChange }: { card: DuoCard; value: number; onCh
   );
 }
 
-export default function CardFace({ card, value, onChange, big, short }: FaceProps) {
+export default function CardFace({ card, value, onChange, big, short, nudged }: FaceProps) {
   // A guess left over from another card never reaches this one.
   const safe = isValidGuess(card, value) ? value : startGuess(card);
   switch (card.kind) {
     case "side":
-      return <SideFace card={card} value={safe} onChange={onChange} big={big} />;
+      return <SideFace card={card} value={safe} onChange={onChange} big={big} nudged={nudged} />;
     case "versus":
-      return <VersusFace card={card} value={safe} onChange={onChange} big={big} short={short} />;
+      return <VersusFace card={card} value={safe} onChange={onChange} big={big} short={short} nudged={nudged} />;
     case "four":
       return <FourFace card={card} value={safe} onChange={onChange} />;
     case "leader":

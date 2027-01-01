@@ -23,6 +23,7 @@ import { dailyCard } from "./DailyCard";
 import { dailyHome } from "./DailyHome";
 import { dailyResults } from "./DailyResults";
 import { dailyStepEnd } from "./DailyStepEnd";
+import { useCardOneNudge } from "./useCardOneNudge";
 import { useAdAnswersInView, useAdReloadCarryOn } from "./useAdVisitorFit";
 import { type DailyGameProps, useDailyGame } from "./useDailyGame";
 
@@ -32,19 +33,20 @@ export default function DailyGame(props: DailyGameProps) {
   // For a visitor from a paid ad only (#15273): see `useAdVisitorFit.ts`.
   const carryingOn = useAdReloadCarryOn(daily, props.startedFromAd === true);
   useAdAnswersInView(daily);
+  const nudged = useCardOneNudge(daily);
 
   if (daily.autoStartFromDoor && !daily.hydrated) {
     return null;
   }
   // A reloaded ad link goes back to its card, not to a screen with a Carry on button.
-  if (carryingOn) {
+  if (carryingOn || daily.openingOnAdResult) {
     return null;
   }
 
   // Each screen is called, not mounted as a component of its own. A card and its answer
   // share a board and fifteen marks, and this way React keeps those on the page between them.
   if (phase === "home") return dailyHome(daily);
-  if (phase === "play" || phase === "reveal") return dailyCard(daily);
+  if (phase === "play" || phase === "reveal") return dailyCard(daily, nudged);
   if (phase === "round") return dailyStepEnd(daily);
   return dailyResults(daily);
 }

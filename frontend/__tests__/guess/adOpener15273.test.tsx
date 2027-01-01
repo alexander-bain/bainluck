@@ -14,7 +14,7 @@ import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttr
 import { FIRST_DAY_GROUP_STORE, resetFirstDayGroupForTests } from "@/lib/guess/firstDayGroup";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import type { GamePack, VersusCard } from "@/lib/guess/types";
-import { OPENER_SEND_TEST, resetVersionsForTests, SURPRISE_SEND_TEST } from "@/lib/guess/versions";
+import { CARD_ONE_NUDGE_TEST, OPENER_SEND_TEST, resetVersionsForTests, SURPRISE_SEND_TEST } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -145,7 +145,7 @@ describe("#15273: an ad's own question comes before the day's cards", () => {
     expect(steps()).toEqual(["landing:boston_ad", "card_1_tap:boston_ad", "card_1:boston_ad"]);
     expect(JSON.parse(window.localStorage.getItem(FIRST_DAY_GROUP_STORE) ?? "{}").reached).toBe("card_1");
     // They are in no test of how card 1 looks, which would count them beside other ads' visitors.
-    expect(testsDrawn()).toEqual([SURPRISE_SEND_TEST, OPENER_SEND_TEST]);
+    expect(testsDrawn()).toEqual([SURPRISE_SEND_TEST, OPENER_SEND_TEST, CARD_ONE_NUDGE_TEST]);
   });
 
   it("doesn't ask again once it is answered, and still leaves them out of the card 1 test", async () => {
@@ -155,7 +155,7 @@ describe("#15273: an ad's own question comes before the day's cards", () => {
     expect(find("ad-opener")).toBeNull();
     expect(find("card")?.textContent).toContain(versus.options[0].label);
     expect(calls("/api/guess/openers/")).toHaveLength(1);
-    expect(testsDrawn()).toEqual([SURPRISE_SEND_TEST, OPENER_SEND_TEST]);
+    expect(testsDrawn()).toEqual([SURPRISE_SEND_TEST, OPENER_SEND_TEST, CARD_ONE_NUDGE_TEST]);
   });
 
   it.each([
@@ -165,6 +165,17 @@ describe("#15273: an ad's own question comes before the day's cards", () => {
   ])("starts on the day's card 1 when the server %s", async (_, answer) => {
     opener = answer;
     await open(`/guess?${AD}&opener=boston`);
+    expect(find("ad-opener")).toBeNull();
+    expect(find("card")?.textContent).toContain(versus.options[0].label);
+  });
+
+  it.each([
+    ["in the same order", versus.options],
+    ["with its sides swapped", [versus.options[1], versus.options[0]]],
+  ])("starts on card 1 when card 1 asks the ad's question itself, %s", async (_, options) => {
+    opener = async () => reply(200, { name: "boston", card: { ...OPENER, options } });
+    await open(`/guess?${AD}&opener=boston`);
+    expect(calls("/api/guess/openers/")).toHaveLength(1);
     expect(find("ad-opener")).toBeNull();
     expect(find("card")?.textContent).toContain(versus.options[0].label);
   });

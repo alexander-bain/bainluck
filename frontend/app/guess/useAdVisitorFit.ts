@@ -6,7 +6,7 @@
 //  1. THE ANSWERS ARE ON SCREEN WHEN A CARD COMES UP, from card 2 on. On a short phone the board, the marks and
 //     the card's words fill the screen and the answers sit under the bars at the bottom. For an
 //     ad visitor a tap is the answer, so the page moves just far enough to show them. The same
-//     goes for the slider on the last five cards, and for the two buttons under the five-card
+//     goes for the slider on the last five cards, and for the button under the five-card
 //     score. The card's own words never leave the screen for it, and neither does the box on
 //     card 2 that says there is no betting here (ruling 912): where that box and both answers
 //     do not fit together, the box stays and the answers show in part. What is above them can
@@ -30,9 +30,9 @@ const CARD = '[data-testid="card"]';
 const PROMPT = `${CARD} [data-testid="prompt"]`;
 /**
  * What the page never moves off the screen: the box over card 2 that says there is no betting
- * here (ruling 912), and the card's words. The box is drawn on no later card.
+ * here (ruling 912), the five-card score in its bar over card 6, and the card's words.
  */
-const STAYS = `[data-testid="card1-intro-box"], ${PROMPT}`;
+const STAYS = `[data-testid="card1-intro-box"], [data-testid="five-card-bar"], ${PROMPT}`;
 
 /** What has to be reachable on the screen now up, and what must stay above it. Null: leave the page be. */
 export function adScreenToFit(daily: Pick<Daily, "adGame" | "adFiveCards" | "game" | "card">): {
@@ -50,7 +50,7 @@ export function adScreenToFit(daily: Pick<Daily, "adGame" | "adFiveCards" | "gam
   if (game.phase === "round" && adFiveCards) {
     return {
       key: "five",
-      targets: '[data-testid="round-button"], [data-testid="five-card-result"] [data-testid="ask-a-friend-send"]',
+      targets: '[data-testid="round-button"]',
       anchor: '[data-testid="five-card-score"]',
     };
   }

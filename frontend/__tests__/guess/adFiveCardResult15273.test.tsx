@@ -21,8 +21,7 @@ import GuessPageClient from "@/app/guess/GuessPageClient";
 import { PRIMARY } from "@/app/guess/playStyles";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { coinEntry, emptyEntry, stepScore } from "@/lib/guess/engine";
-import { INVITE_TEST } from "@/lib/guess/fiveCardInvite";
-import { friendQuestionFrom, pickInWords, questionShareText } from "@/lib/guess/oneQuestion";
+import { pickInWords } from "@/lib/guess/oneQuestion";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
@@ -39,8 +38,6 @@ const PLAIN = "/guess?from=start";
 const FIRST_CHOICES = { ...emptyEntry(PACK, "You", "here"), guesses: PACK.cards.map((_, i) => (i < 5 ? 0 : null)) };
 const RIGHT = stepScore(PACK, FIRST_CHOICES, 0).right;
 const PURE_LUCK = stepScore(PACK, coinEntry(PACK), 0).right;
-/** Of those five answers, card 2 is the one furthest from the right one: 26% tapped, 48% on the other. */
-const SHARE_TEXT = questionShareText(PACK.cards[1], 0);
 
 function reply(status: number, body: unknown): Response {
   return { ok: status >= 200 && status < 300, status, json: async () => body } as unknown as Response;
@@ -145,13 +142,12 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     window.sessionStorage.clear();
     resetDailyFunnelAttributionForTests();
     saveBetCheckAnswer("no");
-    // This file is about version a of the way on and of the invitation.
-    // `afterFiveVersions15273` and `fiveCardInviteVersions15273` have the others.
+    // This file is about version a of the way on. `afterFiveVersions15273` has the other.
     const versionA = { round: DAY, version: "a", owed: [], told: [] };
     resetVersionsForTests();
     window.sessionStorage.setItem(
       VERSIONS_STORE,
-      JSON.stringify({ [AFTER_FIVE_TEST]: versionA, [INVITE_TEST]: versionA }),
+      JSON.stringify({ [AFTER_FIVE_TEST]: versionA }),
     );
     window.scrollTo = jest.fn();
     mockAuth = null;
@@ -195,17 +191,11 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     expect(host.querySelectorAll('[aria-label$=": right"]')).toHaveLength(RIGHT);
     expect(find("five-card-played")?.textContent).toBe("You've played today's game.");
     expect(find("five-card-stop-note")?.textContent).toBe("You can stop here.");
-    expect(find("five-card-rank-note")?.textContent).toBe("Finish all 15 to get on today's leaderboard.");
-    // The other ten are the main button. One card for a friend comes under it.
+    expect(find("five-card-rank-note")?.textContent).toBe("Then you get your next score. All 15 put you on today's leaderboard.");
+    // The other ten are the one button, and nothing asks for a share.
     expect(find("round-button")?.className).toBe(PRIMARY);
-    expect(find("five-card-ask-line")?.textContent).toBe(
-      "Your biggest miss: A Canadian Stanley Cup, or the Yankees in the World Series. Would a friend get it?",
-    );
-    expect(find("ask-a-friend-send")?.textContent).toBe("Ask a friend that one");
-    expect(find("ask-a-friend-send")?.className).not.toContain(PRIMARY);
-    expect(
-      find("round-button")!.compareDocumentPosition(find("ask-a-friend-send")!) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(find("five-card-result")?.querySelectorAll("button")).toHaveLength(1);
+    expect(find("five-card-result")?.textContent).not.toMatch(/friend/i);
     // The way back tomorrow is an iPhone app, and this browser is not on an Apple device.
     expect(find("five-card-app")).toBeNull();
     expect(find("five-card-remind")).toBeNull();
@@ -219,7 +209,7 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     // Five cards are not a finish.
     expect(steps()).toEqual(["landing", "card_1_tap", "card_1", "card_2", "card_3", "card_4", "card_5", "five_card_result"]);
 
-    expect(find("round-button")?.textContent).toBe("Play 10 more to rank");
+    expect(find("round-button")?.textContent).toBe("Play 5 more");
     await click(find("round-button"));
     expect(find("prompt")?.textContent).toBe(PACK.cards[5].prompt);
 
@@ -233,7 +223,7 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     expect(steps()).not.toContain("card_15_finish");
   });
 
-  it("ends with the way back tomorrow on an iPhone in Facebook, under both buttons and safe from a double tap", async () => {
+  it("ends with the way back tomorrow on an iPhone in Facebook, under the button and safe from a double tap", async () => {
     const agent = jest
       .spyOn(window.navigator, "userAgent", "get")
       .mockReturnValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 [FBAN/FBIOS]");
@@ -244,7 +234,7 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
       await click(find("next-button"));
       const link = find("five-card-app-link");
       expect(
-        find("ask-a-friend-send")!.compareDocumentPosition(link!) & Node.DOCUMENT_POSITION_FOLLOWING,
+        find("round-button")!.compareDocumentPosition(link!) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
       expect(find("round-button")?.className).toBe(PRIMARY);
       // Nothing has a place on the screen here, so it is not seen (`adVisitorFit15273`, `fiveCardAppLink15273`).
@@ -262,7 +252,7 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     }
   });
 
-  it("offers a reminder on Android, under both buttons and safe from a double tap", async () => {
+  it("offers a reminder on Android, under the button and safe from a double tap", async () => {
     const agent = jest
       .spyOn(window.navigator, "userAgent", "get")
       .mockReturnValue("Mozilla/5.0 (Linux; Android 15; Pixel 9; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A]");
@@ -273,7 +263,7 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
       expect(find("five-card-app")).toBeNull();
       const link = find("five-card-remind-link");
       expect(
-        find("ask-a-friend-send")!.compareDocumentPosition(link!) & Node.DOCUMENT_POSITION_FOLLOWING,
+        find("round-button")!.compareDocumentPosition(link!) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
       // The calendar does not open in a test.
       link!.addEventListener("click", (event) => event.preventDefault());
@@ -360,63 +350,9 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     expect(find("next-button")?.textContent).toBe("See how Easy went");
     await click(find("next-button"));
     expect(find("five-card-result")).toBeNull();
-    expect(find("five-card-ask")).toBeNull();
     expect(find("step-headline")?.textContent).toContain("10 cards to go.");
     expect(find("round-button")?.textContent).toBe("On to Medium");
     expect(steps()).toEqual(["landing", "card_1_tap", "card_1", "card_2", "card_3", "card_4", "card_5"]);
-  });
-
-  it("sends the biggest miss in one tap, and counts only a share that went out, apart from one on card 1", async () => {
-    const share = jest
-      .fn()
-      .mockRejectedValueOnce(Object.assign(new Error("closed"), { name: "AbortError" }))
-      .mockResolvedValue(undefined);
-    setSharing(share, undefined);
-    await open(AD);
-    await play(5);
-    await click(find("next-button"));
-
-    await click(find("ask-a-friend-send"));
-    expect(steps()).not.toContain("five_card_share");
-
-    await click(find("ask-a-friend-send"));
-    await settle(() => steps().includes("five_card_share"));
-    expect(steps().filter((step) => step === "five_card_share")).toHaveLength(1);
-    expect(counted().at(-1)).toMatchObject({ step: "five_card_share", utm_source: "meta", utm_content: "card_1" });
-
-    const sent = share.mock.calls[1][0] as { text: string; url: string };
-    expect(sent.text).toBe(SHARE_TEXT);
-    const link = new URL(sent.url);
-    expect(link.pathname).toBe("/guess");
-    expect(link.searchParams.get("day")).toBe(DAY);
-    expect(link.searchParams.get("utm_source")).toBe("share");
-    expect(link.searchParams.get("utm_medium")).toBe("web");
-    expect(link.searchParams.get("utm_content")).toBe("five_card_surprise");
-    // The link opens the question with this player's pick. Their score and other answers stay here,
-    // and so does the news that they missed it: on a card with two answers that gives it away.
-    expect(friendQuestionFrom(link.searchParams, PACK)).toEqual({ index: 1, pick: 0 });
-    expect(sent.text).not.toMatch(/miss|got|wrong|right|surpris|26|48/i);
-    expect(link.hash).toBe("");
-    expect(sent.text).not.toContain(`${RIGHT} of 5`);
-    expect(steps()).not.toContain("question_share");
-  });
-
-  it("copies the message where there is no share sheet, as in an app's own browser", async () => {
-    const writeText = jest.fn().mockRejectedValueOnce(new Error("blocked")).mockResolvedValue(undefined);
-    setSharing(undefined, { writeText });
-    await open(AD);
-    await play(5);
-    await click(find("next-button"));
-
-    await click(find("ask-a-friend-send"));
-    await settle(() => (find("ask-a-friend")?.textContent ?? "").includes("Sharing is blocked here."));
-    expect(find("ask-a-friend")?.querySelector("input")?.value).toContain("utm_content=five_card_surprise");
-    expect(steps()).not.toContain("five_card_share");
-
-    await click(find("ask-a-friend-send"));
-    await settle(() => steps().includes("five_card_share"));
-    expect(find("ask-a-friend-send")?.textContent).toBe("Copied. Now paste it to a friend");
-    expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining(`${SHARE_TEXT}\nhttps://`));
   });
 
   it("opens a friend on the question, counts them on a row of their own, and lets them pass it on", async () => {
@@ -446,37 +382,5 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     [1, 3, "Pure Luck, the pretend player that picks at random, got 3."],
   ])("%s against %s says who did better", (mine, pureLuck, line) => {
     expect(pureLuckLine(mine, pureLuck)).toBe(line);
-  });
-
-  test.each([
-    ["ad_a", "ad_b"],
-    ["ad_b", "ad_a"],
-  ])("Checker #8230601431: resuming %s's five-card score via %s and sharing never credits five_card_share to %s", async (firstAd, secondAd) => {
-    const share = jest.fn().mockResolvedValue(undefined);
-    setSharing(share, undefined);
-
-    const firstUrl = `/guess?utm_source=meta&utm_medium=paid_social&utm_campaign=camp_res&utm_content=${firstAd}`;
-    const secondUrl = `/guess?utm_source=meta&utm_medium=paid_social&utm_campaign=camp_res&utm_content=${secondAd}`;
-
-    // Reach firstAd's five-card result without sharing.
-    await open(firstUrl);
-    await play(5);
-    await click(find("next-button"));
-    expect(find("five-card-score")).not.toBeNull();
-    expect(counted().some((e) => e.step === "five_card_result" && e.utm_content === firstAd)).toBe(true);
-
-    // Open secondAd in the same browser (full reload clears in-memory funnel state), resume to the five-card score, and share once.
-    await close();
-    resetDailyFunnelAttributionForTests();
-    await open(secondUrl);
-    if (find("carry-on")) await click(find("carry-on"));
-    expect(find("five-card-score")).not.toBeNull();
-    await click(find("ask-a-friend-send"));
-    await settle(() => share.mock.calls.length === 1);
-
-    // secondAd never recorded five_card_result, so it must NOT receive five_card_share.
-    const secondAdEvents = counted().filter((e) => e.utm_content === secondAd);
-    expect(secondAdEvents.map((e) => e.step)).not.toContain("five_card_result");
-    expect(secondAdEvents.map((e) => e.step)).not.toContain("five_card_share");
   });
 });

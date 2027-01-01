@@ -84,9 +84,62 @@ class AuditReport:
     event_name: str = ""
     grid_league: str = ""
     findings: list = field(default_factory=list)
+    #: Checks, or whole categories, with no verdict or not all of them: ``skipped`` was
+    #: asked for, ``incomplete`` was not, ``unavailable`` had nothing to compare. A
+    #: finding of theirs that is absent is unknown, not fixed.
+    unchecked: dict = field(default_factory=dict)
+    #: Findings the judge was asked about and would not decide.
+    undecided: list = field(default_factory=list)
+    #: The finding each item past the judge's limit would have been. Nobody looked at them.
+    unasked: list = field(default_factory=list)
 
     def add(self, finding: AuditFinding):
         self.findings.append(finding)
+
+    @property
+    def without_decision(self) -> set[str]:
+        """Items this run holds no decision on, by the fingerprint a finding would have.
+
+        An item flagged in this run was decided, whatever was left open beside it.
+        """
+        return {_fingerprint(f) for f in (*self.undecided, *self.unasked)} - self.finding_fingerprints
+
+    def unverified(self, baseline: dict) -> tuple[set[str], set[str]]:
+        """Fingerprints this run and the last cannot settle between them: ``(gone, first)``.
+
+        ``gone`` was found last time and is absent now with nobody having cleared it.
+        ``first`` is found now where the last run did not look. Neither is a fix, a new
+        fault or a persistent one. Two events with the same kind of finding share a
+        fingerprint and not a finding, so theirs are in both sets (#11042).
+        """
+        now, before = set(self.unchecked), set(baseline.get("unchecked", {}))
+        # Another event or league is another subject, not the same one repaired.
+        elsewhere = set()
+        if baseline.get("event_id") != self.event_id:
+            elsewhere |= {"event_detail", "related_futures"}
+        if baseline.get("grid_league") != self.grid_league:
+            elsewhere.add("grid")
+        if baseline.get("identity_version") != _IDENTITY_VERSION:
+            elsewhere |= _REIDENTIFIED
+        prev = {
+            _fingerprint_from_dict(f): {f.get("check"), f.get("category")}
+            for f in baseline.get("findings", [])
+        }
+        curr = {_fingerprint(f): {f.check, f.category} for f in self.findings}
+        open_now = self.without_decision
+        open_before = {*baseline.get("undecided", []), *baseline.get("unasked", [])}
+        gone = {
+            fp for fp, names in prev.items()
+            if names & elsewhere or (fp not in curr and (names & now or fp in open_now))
+        }
+        first = {
+            fp for fp, names in curr.items()
+            if names & elsewhere or (fp not in prev and (names & before or fp in open_before))
+        }
+        return gone, first
+
+    def same_subject(self, baseline: dict) -> bool:
+        return baseline.get("event_id") == self.event_id and baseline.get("grid_league") == self.grid_league
 
     @property
     def critical_count(self):
@@ -126,7 +179,11 @@ class AuditReport:
         # Health score with delta
         score = self.health_score
         score_line = f"Health Score: {score}/100"
-        if baseline:
+        if self.unchecked or self.undecided or self.unasked:
+            gaps = sorted(self.unchecked) + [f"{len(self.undecided)} undecided"] * bool(self.undecided)
+            gaps += [f"{len(self.unasked)} past the limit"] * bool(self.unasked)
+            score_line += f"  (partial: {', '.join(gaps)} not fully checked)"
+        if baseline and self.same_subject(baseline) and not any(self.unverified(baseline)):
             prev_score = baseline.get("health_score", 100)
             delta = score - prev_score
             arrow = "↑" if delta > 0 else "↓" if delta < 0 else "→"
@@ -142,11 +199,24 @@ class AuditReport:
 
         # Diff against baseline
         if baseline:
-            prev_fps = set(baseline.get("fingerprints", []))
+            prev_fps = {_fingerprint_from_dict(f) for f in baseline.get("findings", [])}
             curr_fps = self.finding_fingerprints
             fixed = prev_fps - curr_fps
             new = curr_fps - prev_fps
             persistent = prev_fps & curr_fps
+
+            # A check that did not finish cannot say a finding is gone, and one the
+            # last run did not finish cannot say a finding is new (#11042).
+            unknown, first = self.unverified(baseline)
+            fixed -= unknown
+            new -= first
+            persistent -= unknown | first
+            if unknown:
+                lines.append(f"❔ NOT RECHECKED: {len(unknown)} (this run could not confirm them either way)")
+                lines.append("")
+            if first:
+                lines.append(f"❔ Not comparable: {len(first)} (the last run did not look at them)")
+                lines.append("")
 
             if fixed:
                 lines.append(f"✅ FIXED since last run: {len(fixed)}")
@@ -194,7 +264,11 @@ class AuditReport:
             "event_id": self.event_id,
             "event_name": self.event_name,
             "grid_league": self.grid_league,
+            "identity_version": _IDENTITY_VERSION,
             "health_score": self.health_score,
+            "unchecked": dict(sorted(self.unchecked.items())),
+            "undecided": sorted({_fingerprint(f) for f in self.undecided}),
+            "unasked": sorted({_fingerprint(f) for f in self.unasked}),
             "summary": {
                 "total": len(self.findings),
                 "critical": self.critical_count,
@@ -215,13 +289,25 @@ class AuditReport:
         }
 
 
+#: What tells two findings of one check apart. A row's own outcome id settles it where
+#: there is one: two sources can list the same outcome under the same words.
+_IDENTITY = (
+    "team", "column", "label", "merge_group", "source", "market", "outcome", "outcome_id", "side",
+    "market_id", "duplicated_id", "later_round", "earlier_round",
+)
+#: Raised when a check starts to tell its findings apart another way. A baseline from
+#: before cannot be compared on the checks named here.
+_IDENTITY_VERSION = 2
+_REIDENTIFIED = {"team_matching", "matchup_prob_sum", "grid_duplicate_team", "grid_monotonicity"}
+
+
 def _fingerprint(finding: AuditFinding) -> str:
     """Stable fingerprint for a finding — same issue produces same hash across runs."""
     # Use check + category + key details (not description, which may vary with LLM)
     key_parts = [finding.check, finding.category]
     # Add stable identifying details
     d = finding.details
-    for k in ("team", "column", "label", "merge_group", "source", "market", "side"):
+    for k in _IDENTITY:
         if k in d:
             key_parts.append(f"{k}={d[k]}")
     raw = "|".join(str(p) for p in key_parts)
@@ -232,7 +318,7 @@ def _fingerprint_from_dict(finding_dict: dict) -> str:
     """Fingerprint from a serialized finding dict (for baseline comparison)."""
     key_parts = [finding_dict.get("check", ""), finding_dict.get("category", "")]
     d = finding_dict.get("details", {})
-    for k in ("team", "column", "label", "merge_group", "source", "market", "side"):
+    for k in _IDENTITY:
         if k in d:
             key_parts.append(f"{k}={d[k]}")
     raw = "|".join(str(p) for p in key_parts)
@@ -268,7 +354,7 @@ def load_baseline() -> Optional[dict]:
 def ask_llm_judge(prompt: str) -> Optional[dict]:
     """Ask the registered matching judge for a structured JSON verdict."""
     from app.services.llm import _get_client
-    from app.services.llm_request import complete_chat
+    from app.services.llm_request import complete_chat, finished_text, stop_reason
 
     client = _get_client()
     if client is None:
@@ -284,8 +370,15 @@ def ask_llm_judge(prompt: str) -> Optional[dict]:
             temperature=0,
             response_format={"type": "json_object"},
         )
-        raw = response.choices[0].message.content.strip()
-        return json.loads(raw)
+        raw = finished_text(response)
+        if raw is None:
+            # Stopped at the limit or a filter: a batch cut short can still close
+            # its JSON, a few judgments short (#11042).
+            raise ValueError(f"no finished verdict (stopped: {stop_reason(response) or 'no text'})")
+        verdict = json.loads(raw.strip())
+        if not isinstance(verdict, dict):
+            raise ValueError("the verdict is not a JSON object")
+        return verdict
     except Exception as e:
         print(f"  LLM error: {e}")
         return None
@@ -361,10 +454,13 @@ def check_hero_probability_sanity(event_data: dict, report: AuditReport):
                 category="event_detail",
                 description="No probabilities available for hero card (current_odds and opening_odds both null)",
             ))
+            report.unchecked["hero_probability_sum"] = "unavailable"
             return
         hp, ap = ohp, oap
 
-    if hp is not None and ap is not None:
+    if hp is None or ap is None:
+        report.unchecked["hero_probability_sum"] = "unavailable"
+    else:
         total = hp + ap
         if abs(total - 1.0) > 0.05:
             report.add(AuditFinding(
@@ -385,7 +481,9 @@ def check_feed_vs_detail_consistency(event_data: dict, report: AuditReport):
     # Get this event from the feed
     try:
         feed = api_get("/api/feed", {"limit": "100"})
-    except Exception:
+    except Exception as e:
+        print(f"  Could not fetch the feed: {e}")
+        report.unchecked["feed_detail_mismatch"] = "incomplete"
         return
 
     feed_event = None
@@ -396,7 +494,9 @@ def check_feed_vs_detail_consistency(event_data: dict, report: AuditReport):
             break
 
     if not feed_event:
-        return  # Event not in current feed, can't compare
+        # Not in the feed now, so there is nothing to compare and nothing is cleared.
+        report.unchecked["feed_detail_mismatch"] = "unavailable"
+        return
 
     feed_odds = feed_event.get("current_odds") or {}
     detail_odds = event_data.get("current_odds") or {}
@@ -404,7 +504,9 @@ def check_feed_vs_detail_consistency(event_data: dict, report: AuditReport):
     feed_hp = feed_odds.get("home_probability")
     detail_hp = detail_odds.get("home_probability")
 
-    if feed_hp is not None and detail_hp is not None:
+    if feed_hp is None or detail_hp is None:
+        report.unchecked["feed_detail_mismatch"] = "unavailable"
+    else:
         diff = abs(feed_hp - detail_hp)
         if diff > 0.05:  # >5pp difference
             report.add(AuditFinding(
@@ -561,6 +663,23 @@ def check_cross_source_display_dupes(all_futures: list, team_name: str, report: 
 # RELATED FUTURES: LLM checks
 # ---------------------------------------------------------------------------
 
+def _batch_judgments(result: Optional[dict], size: int, verdicts: tuple) -> Optional[list]:
+    """The batch's judgments, one per item asked about, or ``None`` when they are not that.
+
+    An item with no judgment, two, or a verdict word the prompt did not offer was not
+    judged. Reading it as fine is how a cut-short batch became a clean one.
+    """
+    rows = result.get("judgments") if isinstance(result, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(j, dict) for j in rows):
+        return None
+    numbers = [j.get("item_number") for j in rows]
+    if any(type(n) is not int for n in numbers) or sorted(numbers) != list(range(1, size + 1)):
+        return None
+    if any(j.get("verdict") not in verdicts for j in rows):
+        return None
+    return rows
+
+
 def check_label_clarity_llm(futures: list, sport_key: str, report: AuditReport, verbose: bool):
     """Ask LLM to evaluate whether market labels are clear to a casual fan."""
     # Collect unique clean_labels
@@ -618,12 +737,14 @@ Return a JSON object with key "judgments" — an array of objects, one per item:
   "reason": string (1 sentence)
 """
 
-        result = ask_llm_judge(prompt)
-        if not result:
+        judgments = _batch_judgments(ask_llm_judge(prompt), len(batch), ("clear", "unclear", "misleading"))
+        if judgments is None:
+            print("  label_clarity: a batch came back without a verdict for every item; not counted")
+            report.unchecked["label_clarity"] = "incomplete"
             continue
 
-        for j in result.get("judgments", []):
-            item_num = j.get("item_number", 0)
+        for j in judgments:
+            item_num = j["item_number"]
             if 1 <= item_num <= len(batch):
                 item = batch[item_num - 1]
                 verdict = j.get("verdict", "clear")
@@ -680,8 +801,26 @@ def check_team_matching_llm(futures: list, home_team: str, away_team: str,
     if not items_to_check:
         return
 
+    def item_finding(f: dict, issue=None, reason: str = "") -> AuditFinding:
+        desc = f"{f.get('_team', '?')}: '{f.get('market_name', '?')}' = {f.get('outcome_name', '?')} ({f.get('source', '?')})"
+        return AuditFinding(
+            check="team_matching",
+            severity=SEVERITY_CRITICAL,
+            category="related_futures",
+            description=f"{desc} — {reason}",
+            details={
+                "issue": issue, "team": f.get("_team"), "market": f.get("market_name"),
+                "outcome": f.get("outcome_name"), "source": f.get("source"), "outcome_id": f.get("outcome_id"),
+            },
+        )
+
+    # The items past the limit are not fine. They are not looked at (#11042).
+    limit = 50
+    report.unasked.extend(item_finding(f) for f in items_to_check[limit:])
+    items_to_check = items_to_check[:limit]
+
     batch_size = 5
-    for i in range(0, min(len(items_to_check), 50), batch_size):
+    for i in range(0, len(items_to_check), batch_size):
         batch = items_to_check[i:i + batch_size]
 
         items_text = []
@@ -725,27 +864,23 @@ Return JSON with key "judgments" — array of objects:
   "reason": string (1 sentence)
 """
 
-        result = ask_llm_judge(prompt)
-        if not result:
+        judgments = _batch_judgments(ask_llm_judge(prompt), len(batch), ("correct", "incorrect", "uncertain"))
+        if judgments is None:
+            print("  team_matching: a batch came back without a verdict for every item; not counted")
+            report.unchecked["team_matching"] = "incomplete"
             continue
 
-        for j in result.get("judgments", []):
-            item_num = j.get("item_number", 0)
+        for j in judgments:
+            item_num = j["item_number"]
             if 1 <= item_num <= len(batch):
                 f = batch[item_num - 1]
-                verdict = j.get("verdict", "uncertain")
-                if verdict == "incorrect":
-                    issue = j.get("issue", "unknown")
-                    desc = f"{f.get('_team', '?')}: '{f.get('market_name', '?')}' = {f.get('outcome_name', '?')} ({f.get('source', '?')})"
-                    report.add(AuditFinding(
-                        check="team_matching",
-                        severity=SEVERITY_CRITICAL,
-                        category="related_futures",
-                        description=f"{desc} — {j.get('reason', '')}",
-                        details={"issue": issue, "team": f.get("_team"), "market": f.get("market_name"), "outcome": f.get("outcome_name")},
-                    ))
-                    if verbose:
-                        print(f"    ✗ {desc}: {j.get('reason', '')}")
+                verdict = j["verdict"]
+                if verdict in ("incorrect", "uncertain"):
+                    finding = item_finding(f, j.get("issue", "unknown"), j.get("reason", ""))
+                    # "Uncertain" raises no fault and clears none.
+                    (report.undecided.append if verdict == "uncertain" else report.add)(finding)
+                    if verbose and verdict == "incorrect":
+                        print(f"    ✗ {finding.description}")
 
         time.sleep(0.5)
 
@@ -903,7 +1038,7 @@ def check_grid_team_identity(grid_data: dict, league: str, report: AuditReport):
                 severity=SEVERITY_CRITICAL,
                 category="grid",
                 description=f"Team ID {tid} appears multiple times in grid",
-                details={"team_id": tid, "name": t.get("name")},
+                details={"team_id": tid, "duplicated_id": tid, "name": t.get("name")},
             ))
         if tid:
             seen_ids.add(tid)
@@ -1093,6 +1228,8 @@ def check_game_state_coverage(event_data: dict, report: AuditReport):
             description=f"Could not fetch history for {away} @ {home} (ID: {event_id})",
             details={"event_id": event_id},
         ))
+        report.unchecked["game_state_missing"] = "incomplete"
+        report.unchecked["game_state_weak_source"] = "incomplete"
         return
 
     # Check all period data sources
@@ -1292,6 +1429,7 @@ def audit_event_detail(event_data: dict, report: AuditReport, verbose: bool, ski
         rf_data = api_get(f"/api/events/{event_id}/related-futures")
     except Exception as e:
         print(f"  Could not fetch related futures: {e}")
+        report.unchecked["related_futures"] = "incomplete"
         return
 
     home_futures = rf_data.get("home_team_futures", [])
@@ -1335,11 +1473,16 @@ def audit_championship_grid(league: str, report: AuditReport, verbose: bool):
         grid_data = api_get(f"/api/playoffs/{league}")
     except Exception as e:
         print(f"  Could not fetch grid for {league}: {e}")
+        report.unchecked["grid"] = "incomplete"
         return
 
     teams = grid_data.get("teams", [])
     columns = grid_data.get("columns", [])
     col_labels = [c.get("label", c.get("key")) for c in columns]
+
+    if not teams or not columns:
+        # An empty grid has nothing wrong in it and nothing right either.
+        report.unchecked["grid"] = "incomplete"
 
     print(f"   {len(teams)} teams × {len(columns)} columns ({', '.join(col_labels)})")
     print(f"   Sources available: {', '.join(grid_data.get('sources_available', []))}")
@@ -1407,6 +1550,12 @@ Examples:
         sys.exit(1)
 
     report = AuditReport(grid_league=args.grid)
+    if args.skip_llm:
+        report.unchecked.update({"label_clarity": "skipped", "team_matching": "skipped"})
+    if args.skip_event:
+        report.unchecked.update({"event_detail": "skipped", "related_futures": "skipped"})
+    if args.skip_grid:
+        report.unchecked["grid"] = "skipped"
 
     # --- Event audit ---
     if not args.skip_event:
@@ -1433,7 +1582,19 @@ Examples:
         print(report.summary(baseline=baseline))
 
     # --- Save baseline ---
-    if args.save:
+    last = load_baseline() if args.save else None
+    if args.save and "incomplete" in report.unchecked.values():
+        print("Baseline NOT saved: a check did not finish, so the last baseline is kept")
+    elif last and last.get("event_id") == report.event_id and any(
+        report.unchecked.get(f.get("check")) == "unavailable" for f in last.get("findings", [])
+    ):
+        # An event leaves the feed on an ordinary day. Only a finding that rested on it holds the baseline.
+        print("Baseline NOT saved: an earlier finding had nothing to compare, so the last baseline is kept")
+    elif last and last.get("event_id") == report.event_id and report.without_decision & {
+        _fingerprint_from_dict(f) for f in last.get("findings", [])
+    }:
+        print("Baseline NOT saved: an earlier finding was left undecided or was not asked about, so the last baseline is kept")
+    elif args.save:
         path = save_baseline(report)
         print(f"Baseline saved: {path}")
 

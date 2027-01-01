@@ -2317,7 +2317,11 @@ def free_background_slots(
 #: (`play-guess-bots`, 08:12, 10:12 & 13:12 UTC on `background`: at most three
 #: LLM requests a day, mostly waiting on the network; the two later runs do
 #: nothing once all three bots have played).
-BACKGROUND_BEAT_COUNT = 163
+#: RE-DERIVED when they moved to `scout_nightly` (#15273): 163 -> 162. On
+#: `background` the 08:12 run was still queued hours into the day.
+#: RE-DERIVED when `precheck-tomorrow-guess-daily` followed them (#15273):
+#: 162 -> 161. Its 03:25 & 05:25 UTC runs came about seven hours late.
+BACKGROUND_BEAT_COUNT = 161
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

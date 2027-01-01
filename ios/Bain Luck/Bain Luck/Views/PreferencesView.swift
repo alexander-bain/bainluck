@@ -117,11 +117,13 @@ struct PreferencesView: View {
         loadedPrefsForTest: PreferencesResponse,
         scrollToActionsForTest: Bool = false,
         deletionCoordinatorForTest: AccountDeletionCoordinator15370? = nil,
-        showEveryInterestForTest: Bool = false
+        showEveryInterestForTest: Bool = false,
+        developerToolsExpandedForTest: Bool = false
     ) {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel(loadedPrefs: loadedPrefsForTest))
         _scrollToActionsForTest = State(initialValue: scrollToActionsForTest)
         _showsEveryInterest14346 = State(initialValue: showEveryInterestForTest)
+        _developerToolsExpanded = State(initialValue: developerToolsExpandedForTest)
         _deletionCoordinator = StateObject(wrappedValue: deletionCoordinatorForTest ?? AccountDeletionCoordinator15370())
         self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
     }
@@ -160,6 +162,7 @@ struct PreferencesView: View {
     @State private var analyticsConsentGranted = TelemetryConsent.shared.isGranted
     @State private var telemetryPersistence = TelemetryConsent.shared.persistence
     @State private var groupingMachineryEnabled = false
+    @State private var developerToolsExpanded = false
     @State private var gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
     @State private var dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
     @State private var labelerReminderEnabled = false
@@ -383,7 +386,6 @@ struct PreferencesView: View {
                 VStack(spacing: 24) {
                     if authManager.isAuthenticated || viewModel.prefs != nil {
                         accountHero
-                        ownerGroupingMachinerySection
                         teamsSection
                         interestsSection
                     } else {
@@ -397,6 +399,7 @@ struct PreferencesView: View {
                     if authManager.isAuthenticated || viewModel.prefs != nil {
                         actionsSection
                             .id("preferences-actions-section")
+                        ownerGroupingMachinerySection
                     }
                 }
                 .padding(.vertical)
@@ -1589,85 +1592,100 @@ struct PreferencesView: View {
         .accessibilityIdentifier("preferences.morningDigestToggle")
     }
 
-    // MARK: - Owner-Only Grouping Machinery Preview (#12288)
+    // MARK: - Owner-Only Developer Tools (#12288, #11920, #17021)
 
-    /// Shown ONLY to the owner account (`id == 364`), default `off`.
-    /// Non-owner and signed-out accounts never see this section or toggle.
+    /// Shown ONLY to the owner account (`id == 364`), default collapsed and switches `off`.
+    /// Tucked at the bottom of Preferences so `Your Teams` leads immediately.
+    /// Non-owner and signed-out accounts never see this section or either toggle.
     @ViewBuilder
     private var ownerGroupingMachinerySection: some View {
         if GroupingMachineryGate12288.isOwnerUser(authManager.user) {
-            VStack(spacing: 10) {
-                sectionHeader(emoji: "\u{1F9EA}", title: "Owner Preview", count: nil)
-                Toggle(isOn: Binding(
-                    get: { groupingMachineryEnabled },
-                    set: { enabled in
-                        groupingMachineryEnabled = enabled
-                        GroupingMachineryGate12288.setSwitchEnabled(enabled, for: authManager.user)
-                    }
-                )) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "rectangle.grid.2x2.fill")
-                            .font(.system(size: 20))
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Grouping machinery preview")
-                                .font(.subheadline)
-                                .fontWeight(.medium)
-                                .foregroundStyle(.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text("Show proposed machinery groupings on Discover (private owner switch, default off)")
-                                .font(.caption2)
-                                .foregroundStyle(Color.secondary.opacity(0.75))
-                                .fixedSize(horizontal: false, vertical: true)
+            DisclosureGroup(isExpanded: $developerToolsExpanded) {
+                VStack(spacing: 12) {
+                    Toggle(isOn: Binding(
+                        get: { groupingMachineryEnabled },
+                        set: { enabled in
+                            groupingMachineryEnabled = enabled
+                            GroupingMachineryGate12288.setSwitchEnabled(enabled, for: authManager.user)
+                        }
+                    )) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "rectangle.grid.2x2.fill")
+                                .font(.system(size: 18))
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Grouping machinery preview")
+                                    .font(.subheadline)
+                                    .fontWeight(.medium)
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text("Show proposed machinery groupings on Discover (default off)")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.secondary.opacity(0.75))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
-                }
-                .toggleStyle(.switch)
-                .tint(Color.accentColor)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .background(Color.cardBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
-                .padding(.horizontal)
-                .accessibilityIdentifier("preferences.ownerGroupingMachineryToggle")
+                    .toggleStyle(.switch)
+                    .tint(Color.accentColor)
+                    .accessibilityIdentifier("preferences.ownerGroupingMachineryToggle")
 
-                Toggle(isOn: Binding(
-                    get: { devSourcesOverlayEnabled },
-                    set: { enabled in
-                        devSourcesOverlayEnabled = enabled
-                        DevSourcesOverlay11920.setSwitchEnabled(enabled, for: authManager.user)
-                    }
-                )) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 20))
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Source breadth overlay")
-                                .font(.subheadline)
-                                .fontWeight(.medium)
-                                .foregroundStyle(.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text("Show source counts and weights in the source sheet (owner dev view, default off)")
-                                .font(.caption2)
-                                .foregroundStyle(Color.secondary.opacity(0.75))
-                                .fixedSize(horizontal: false, vertical: true)
+                    Divider()
+
+                    Toggle(isOn: Binding(
+                        get: { devSourcesOverlayEnabled },
+                        set: { enabled in
+                            devSourcesOverlayEnabled = enabled
+                            DevSourcesOverlay11920.setSwitchEnabled(enabled, for: authManager.user)
+                        }
+                    )) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "info.circle")
+                                .font(.system(size: 18))
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Source breadth overlay")
+                                    .font(.subheadline)
+                                    .fontWeight(.medium)
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text("Show source counts and weights in the source sheet (default off)")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.secondary.opacity(0.75))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
+                    .toggleStyle(.switch)
+                    .tint(Color.accentColor)
+                    .accessibilityIdentifier("preferences.ownerDevSourcesOverlayToggle11920")
                 }
-                .toggleStyle(.switch)
-                .tint(Color.accentColor)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .background(Color.cardBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
-                .padding(.horizontal)
-                .accessibilityIdentifier("preferences.ownerDevSourcesOverlayToggle11920")
+                .padding(.top, 10)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "wrench.and.screwdriver")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Developer Tools")
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                            .foregroundStyle(.primary)
+                        Text("Internal display switches")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary.opacity(0.75))
+                    }
+                }
             }
+            .tint(.secondary)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .background(Color.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
+            .padding(.horizontal)
+            .accessibilityIdentifier("preferences.developerToolsDisclosure")
         }
     }
 

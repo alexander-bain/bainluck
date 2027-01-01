@@ -41,23 +41,36 @@ def _members(candidate: dict) -> tuple[int, ...]:
     return ()
 
 
-def copy_faults(card: dict, candidate: dict) -> set[str]:
-    """Recheck the exact visible text after composing milestones and fields."""
+def copy_faults(card: dict, candidate: dict | None = None) -> set[str]:
+    """Check a raw staged candidate or the exact preview supplied with its evidence."""
+    if candidate is None:
+        candidate = card
+        try:
+            card = review._draft(candidate, synthetic=False)["card"]
+        except (KeyError, TypeError, ValueError):
+            return {"invalid_candidate"}
+
     faults = set()
     sub = card["sub_text"]
     claims = _claims(card)
     duel = candidate["card_kind"] == review.DUEL
     fixed_question = duel and card["prompt_text"] == "Which is more likely?"
     if duel:
-        percents = [candidate[k]["percent"] for k in ("side_a", "side_b")]
+        percents = [candidate[k].get("percent") for k in ("side_a", "side_b")]
         if not fixed_question or len(claims) != 2:
             faults.add("duel_shape")
+    elif candidate["card_kind"] == "group_by_fact" or "answer_rp" in candidate:
+        percents = [candidate.get("answer_rp")]
     else:
-        percents = [candidate["answer_rp"]]
+        # Ordinary Rodeo specs omit the answer. Still forbid every ungrounded number.
+        percents = []
+    if any(type(p) is not int or not 0 <= p <= 100 for p in percents):
+        return {"missing_evidence"}
+
     # The hint guard treats the neutral question's “more likely” as a lean.
     # Validate that fixed question exactly. Screen every variable line, even
     # when a side happens to contain the same words.
-    lines = [sub, *claims, card["category"], card["date_line"]]
+    lines = [sub, *claims, card["category"], card.get("date_line", "")]
     if duel and not fixed_question:
         lines.append(card["prompt_text"])
     for line in lines:

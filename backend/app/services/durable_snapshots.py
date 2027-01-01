@@ -23,9 +23,9 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.durable_snapshot_reads import (
@@ -165,6 +165,15 @@ _SELECT_SQL = text(
     WHERE identity = :identity
     """
 )
+
+_SELECT_MANY_SQL = text(
+    """
+    SELECT identity, schema_version, generation, generated_at,
+           payload, checksum, complete, source
+    FROM durable_state_snapshots
+    WHERE identity IN :identities
+    """
+).bindparams(bindparam("identities", expanding=True))
 
 _OWNED_UPSERT_SQL = text(
     """
@@ -681,6 +690,37 @@ async def read_snapshot(
         return EnvelopeRead(status="missing", tier=TIER_DURABLE)
 
     return decode_durable_row(row, expected_version, max_age_s, now)
+
+
+async def read_snapshots(
+    db: AsyncSession,
+    identities: Iterable[str],
+    *,
+    expected_version: Optional[str] = None,
+    max_age_s: float = DEFAULT_MAX_AGE_S,
+    now: Optional[datetime] = None,
+) -> dict[str, EnvelopeRead]:
+    """:func:`read_snapshot` for several identities in one query.
+
+    Every identity asked for has an answer. A database failure is a failed read for each of
+    them, never "missing". It leaves the transaction unusable, so make this its last query.
+    """
+    asked = sorted(set(identities))
+    if not asked:
+        return {}
+    try:
+        await db.execute(
+            text(f"SET LOCAL statement_timeout = {DURABLE_READ_TIMEOUT_MS}")
+        )
+        rows = (await db.execute(_SELECT_MANY_SQL, {"identities": asked})).mappings().all()
+    except Exception as exc:  # noqa: BLE001
+        return {identity: failed_read(TIER_DURABLE, exc) for identity in asked}
+
+    found = {row["identity"]: decode_durable_row(row, expected_version, max_age_s, now) for row in rows}
+    return {
+        identity: found.get(identity) or EnvelopeRead(status="missing", tier=TIER_DURABLE)
+        for identity in asked
+    }
 
 
 async def read_snapshot_standalone(

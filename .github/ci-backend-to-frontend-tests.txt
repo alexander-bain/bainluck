@@ -18,7 +18,9 @@
 # Adding a website test that reads a path under `backend/` without listing the
 # pair here turns that test red before merge.
 
-# Guess daily schedule, roasts, nicknames, and scoring parity
+# Guess daily schedule, hand-picked questions, roasts, nicknames, and scoring parity
+backend/data/guess/ad_openers.json -> __tests__/guess/adPick15273.test.tsx
+backend/data/guess/daily_lead_questions.json -> __tests__/guess/adPick15273.test.tsx
 backend/data/guess/daily_schedule.json -> __tests__/guess/guessGroupBoard443A.test.tsx
 backend/data/guess/daily_schedule.json -> __tests__/guess/roastEndings.test.ts
 backend/data/guess/nickname_parity_cases.json -> __tests__/guess/guessPublicBoard446B.test.tsx

@@ -161,13 +161,14 @@ describe("#15273: sending a card right after a surprise", () => {
     for (const sent of others) for (const step of ["surprise", "question_share"]) expect(sent.steps).not.toContain(step);
   });
 
-  it("leaves the other half as it was, and counts their surprise too", async () => {
+  it("gives the other half the next card alone, and counts their surprise too", async () => {
     jest.spyOn(Math, "random").mockReturnValue(0);
     await open(AD);
     await answer(WRONG[0]);
     expect(find("send-row-button")).toBeNull();
     expect(find("tap-note")?.textContent).toBe("Not this time.");
-    expect(find("ask-a-friend-send")).not.toBeNull();
+    expect(find("ask-a-friend")).toBeNull();
+    expect(find("next-button")).not.toBeNull();
     await settle(() => versionSteps(SURPRISE_SEND_TEST).includes("surprise"));
     expect(versionSteps(SURPRISE_SEND_TEST)).toContain("surprise");
   });
