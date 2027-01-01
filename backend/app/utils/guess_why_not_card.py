@@ -121,6 +121,7 @@ async def _daily_fun_cap_drop_reason(
     now_utc: datetime,
     target_day: Any,
     daily_per_kind_limit: int,
+    daily_pool_limit: int,
 ) -> Optional[str]:
     """Return Call 399 Daily cap drop reason by reading the Daily writer's own pool."""
     if not fun_ids or int(market_id) not in fun_ids:
@@ -131,12 +132,15 @@ async def _daily_fun_cap_drop_reason(
     )
 
     played_fps = await collect_all_played_fingerprints(db, target_day)
+    # Both cuts affect which flags re-enter ahead of the pool on a tie.
+    # Let the writer apply the active taste order before the fun caps.
     cands, _details = await load_candidate_markets_for_writer(
         db,
         reference_time=now_utc,
         target_day=target_day,
         played_fps=played_fps,
         per_kind_limit=daily_per_kind_limit,
+        limit=daily_pool_limit,
         only_market_ids=set(fun_ids),
     )
     kept_fun = {int(c["id"]): str(c.get("t") or "") for c in cands if int(c["id"]) in fun_ids}
@@ -470,6 +474,7 @@ async def diagnose_market_why_not_card(
                         now_utc=now,
                         target_day=target_day,
                         daily_per_kind_limit=daily_per_kind_limit,
+                        daily_pool_limit=daily_pool_limit,
                     )
                     if int(market_id) in fun_ids and int(market_id) not in past_played
                     else None

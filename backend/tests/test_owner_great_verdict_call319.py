@@ -440,8 +440,9 @@ def test_nightly_reading_prints_share_great_by_game_and_author():
 
 
 @pytest.mark.asyncio
-async def test_three_value_file_preserves_exact_master_most_traded_picker_order(tmp_path):
+async def test_three_value_file_preserves_exact_master_most_traded_picker_order(tmp_path, monkeypatch):
     """With no 'great', liked/unrated/mixed-below-skip kinds keep exact most-traded order."""
+    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "0")
     p_a = "Mapleton Falcons claim district banner"
     p_c = "Cedar Pines capture autumn trophy"
     owner_rows = [
@@ -537,8 +538,19 @@ async def test_three_value_file_preserves_exact_master_most_traded_picker_order(
 
 
 @pytest.mark.asyncio
-async def test_great_promotion_is_bounded_to_half_the_run_so_more_traded_other_kind_gets_slots(tmp_path):
-    """With 'great' present, at most 3 of 6 new cards leave most-traded order; top-traded other kinds keep slots."""
+@pytest.mark.parametrize("taste", [False, True], ids=["volume", "default-on"])
+async def test_great_promotion_is_bounded_to_half_the_run_so_more_traded_other_kind_gets_slots(
+    tmp_path, monkeypatch, taste
+):
+    """Great can promote three of six cards. The other slots follow the underlying ranking."""
+    if taste:
+        monkeypatch.delenv("LIVE_TASTE_SCORING_ENABLED", raising=False)
+        # All four other candidates outrank every Great before promotion.
+        # Reorder both groups independently of the model's weights for numeric titles.
+        scores = {304: 0.9, 302: 0.8, 303: 0.8, 301: 0.7, 406: 0.6, 402: 0.5, 403: 0.4}
+        monkeypatch.setattr(bank_mod, "_rodeo_market_taste_rank_score", lambda m: scores.get(m.id, 0.1))
+    else:
+        monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "0")
     p_great = "Willowbrook Foxes win silver bracket"
     owner_rows = [
         *({"h": ocr.owner_statement_hash(p_great), "topic": "Sports", "v": "great", "why": []} for _ in range(3)),
@@ -621,6 +633,6 @@ async def test_great_promotion_is_bounded_to_half_the_run_so_more_traded_other_k
             stock_cards=(),
             owner_ratings_path=owner_file,
         )
-    assert picked_order[:3] == [401, 402, 403]
-    assert picked_order[3:] == [301, 302, 303]
+    assert picked_order[:3] == ([406, 402, 403] if taste else [401, 402, 403])
+    assert picked_order[3:] == ([304, 302, 303] if taste else [301, 302, 303])
     engine.dispose()

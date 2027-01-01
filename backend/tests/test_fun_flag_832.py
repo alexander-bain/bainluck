@@ -462,8 +462,25 @@ async def test_call399_rodeo_scan_puts_fun_flagged_ahead_of_unflagged(monkeypatc
         assert scanned_ids == [102, 103, 101]
 
 
+@pytest.fixture(params=[False, True], ids=["volume", "default-on"])
+def daily_taste_enabled(monkeypatch, request):
+    if request.param:
+        monkeypatch.delenv("LIVE_TASTE_SCORING_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "0")
+    return request.param
+
+
+def _sports_salience(name, *, flagged):
+    from app.utils.guess_daily_writer import score_daily_candidate_salience
+
+    return score_daily_candidate_salience(
+        name, [{"outcome_name": "Yes", "pct": 45}], topic="Sports", is_fun_flagged=flagged,
+    )
+
+
 @pytest.mark.asyncio
-async def test_call399_daily_pool_puts_fun_ahead_and_caps_1_per_topic_3_total(monkeypatch):
+async def test_call399_daily_pool_puts_fun_ahead_and_caps_1_per_topic_3_total(monkeypatch, daily_taste_enabled):
     """Call 399: in Daily, fun-flagged markets lead their topic's slots, capped at 1 per topic and 3 total."""
     from datetime import date, datetime, timedelta, timezone
     from sqlalchemy import create_engine
@@ -481,8 +498,7 @@ async def test_call399_daily_pool_puts_fun_ahead_and_caps_1_per_topic_3_total(mo
     now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
     res_dt = now + timedelta(days=30)
 
-    # Create 2 fun-flagged markets in Sports, 1 in Tech, 1 in Culture, 1 in Money (4 topics, 5 flagged)
-    # plus 1 high-volume unflagged market in Sports.
+    # Five flags across four source categories map to three Daily topics.
     markets_spec = [
         (201, "KX-UNFLAGGED-SPORTS", "Big Sports Unflagged", "sports", 900000.0, False),
         (202, "KX-FUN-SPORTS-1", "Fun Sports One", "sports", 500.0, True),
@@ -566,14 +582,15 @@ async def test_call399_daily_pool_puts_fun_ahead_and_caps_1_per_topic_3_total(mo
             reference_time=now,
             target_day=date(2024, 6, 11),
         )
-        cand_ids = [int(c["id"]) for c in cands]
-        fun_ids = {202, 203, 204, 205, 206}
-        selected_fun = [cid for cid in cand_ids if cid in fun_ids]
-        # Sports gets 202 ahead of unflagged 201, and 203 is dropped (1 per topic).
-        assert cand_ids.index(202) < cand_ids.index(201)
-        assert 203 not in cand_ids
-        # At most 3 flagged total across all topics.
-        assert len(selected_fun) == 3
+        fun_ids = {mid for mid, *_, flagged in markets_spec if flagged}
+        selected = [c for c in cands if int(c["id"]) in fun_ids]
+        assert len(selected) == 3
+        assert len({c["t"] for c in selected}) == 3
+        sports = [int(c["id"]) for c in cands if c["t"] == "Sports"]
+        expected = 202  # Volume breaks the tie when taste is disabled.
+        if daily_taste_enabled:
+            expected = max((202, 203), key=lambda mid: _sports_salience(s.get(FuturesMarket, mid).name, flagged=True))
+        assert sports == [expected, 201]
 
 
 @pytest.mark.asyncio
@@ -794,7 +811,7 @@ async def test_call399_why_not_card_matches_writer_pool_on_kind_interleave_and_s
 
 
 @pytest.mark.asyncio
-async def test_call399_why_not_card_matches_writer_pool_on_late_and_limit_cutoffs(monkeypatch):
+async def test_call399_why_not_card_matches_writer_pool_on_late_and_limit_cutoffs(monkeypatch, daily_taste_enabled):
     from datetime import date, timedelta
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
@@ -926,40 +943,83 @@ async def test_call399_why_not_card_matches_writer_pool_on_late_and_limit_cutoff
             lambda cands, **_kw: list(cands),
         )
 
-        # Case 5: 901 (top volume) vs 960 (rank 43 behind 41 unflagged) -> writer keeps 960
+        # The diagnostic uses the real writer, including its played-history
+        # check. Keep that history empty for this synthetic catalog.
+        monkeypatch.setattr(guess_daily_writer, "load_daily_schedule", lambda: {"days": {}})
+
+        async def check_pair(late, other, *, kind_cut=40, pool_cut=1500):
+            # A rescued flag comes first on a tie. Taste may override that
+            # order, but the diagnostic must agree on both sides of the cap.
+            pool, _ = await guess_daily_writer.load_candidate_markets_for_writer(
+                _AsyncSessionShim(), reference_time=now, target_day=date(2024, 6, 11),
+                per_kind_limit=kind_cut, limit=pool_cut,
+            )
+            ids = [int(c["id"]) for c in pool]
+            winner = late
+            if daily_taste_enabled:
+                winner = max(
+                    (late, other),
+                    key=lambda mid: _sports_salience(s.get(FuturesMarket, mid).name, flagged=True),
+                )
+            assert [mid for mid in ids if mid in (late, other)] == [winner]
+            assert ids[0] == winner
+            loaded_detail_ids.clear()
+            ranks = {}
+            for mid in (late, other):
+                result = await guess_why_not_card.diagnose_market_why_not_card(
+                    _AsyncSessionShim(), mid, now_utc=now,
+                    daily_per_kind_limit=kind_cut, daily_pool_limit=pool_cut,
+                )
+                steps = result["daily"]["steps"]
+                assert result["daily"]["eligible"] == (mid in ids)
+                rank = steps["volume_rank"]
+                ranks[mid] = rank
+                if mid == winner:
+                    assert rank["status"] == "passed"
+                    assert steps["already_a_card"]["status"] == "passed"
+                    bypass = mid == late or rank["place"] > kind_cut
+                    assert rank.get("reason") == ("skipped_cut_fun_flag" if bypass else None)
+                else:
+                    assert rank["status"] == "dropped"
+                    assert rank["reason"] == "fun_flag_per_topic_cap"
+                    assert steps["already_a_card"]["status"] == "not_reached"
+            assert set(loaded_detail_ids) == {late, other}
+            return ids, ranks
+
+        # 901 is first by volume. Flagged 960 at place 43 bypasses the kind cut.
         s.query(FuturesMarket).filter(FuturesMarket.id.in_([970, 971])).update({"status": "closed"})
         s.commit()
-        cands5, _ = await guess_daily_writer.load_candidate_markets_for_writer(
-            _AsyncSessionShim(), reference_time=now, target_day=date(2024, 6, 11)
-        )
-        kept5_fun = {int(c["id"]) for c in cands5 if int(c["id"]) in {901, 960}}
-        assert kept5_fun == {960}
-        loaded_detail_ids.clear()
-        r901 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 901, now_utc=now)
-        r960 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 960, now_utc=now)
-        assert r901["daily"]["steps"]["volume_rank"]["status"] == "dropped"
-        assert r901["daily"]["steps"]["volume_rank"]["reason"] == "fun_flag_per_topic_cap"
-        assert r960["daily"]["steps"]["volume_rank"]["status"] == "passed"
-        assert r960["daily"]["steps"]["volume_rank"]["reason"] == "skipped_cut_fun_flag"
-        assert r960["daily"]["steps"]["already_a_card"]["status"] == "passed"
-        assert all(mid < 1001 for mid in loaded_detail_ids)
+        ids, ranks = await check_pair(960, 901)
+        assert (ranks[901]["place"], ranks[960]["place"]) == (1, 43)
+        unflagged = list(range(1001, 1040))
+        if daily_taste_enabled:
+            unflagged.sort(
+                key=lambda mid: _sports_salience(f"Unflagged basketball team {mid}", flagged=False),
+                reverse=True,
+            )
+        assert ids[1:] == unflagged
+        # Taste orders admitted rows without moving the per-kind volume cut.
+        for mid, place in ((1039, 40), (1040, 41)):
+            result = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), mid, now_utc=now)
+            assert result["daily"]["eligible"] == (mid in ids)
+            rank = result["daily"]["steps"]["volume_rank"]
+            assert (rank["place"], rank["cut"]) == (place, 40)
+            assert rank.get("reason") == (None if mid in ids else "below_volume_cut")
 
-        # Case 6: 970 (lower id) and 971 (higher volume), both behind 41 unflagged -> writer keeps 970
+        # When both flags miss the cut, a tie favors the lower ID.
         s.query(FuturesMarket).filter(FuturesMarket.id.in_([901, 960])).update({"status": "closed"})
         s.query(FuturesMarket).filter(FuturesMarket.id.in_([970, 971])).update({"status": "open"})
         s.commit()
-        cands6, _ = await guess_daily_writer.load_candidate_markets_for_writer(
-            _AsyncSessionShim(), reference_time=now, target_day=date(2024, 6, 11)
-        )
-        kept6_fun = {int(c["id"]) for c in cands6 if int(c["id"]) in {970, 971}}
-        assert kept6_fun == {970}
-        r970 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 970, now_utc=now)
-        r971 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 971, now_utc=now)
-        assert r970["daily"]["steps"]["volume_rank"]["status"] == "passed"
-        assert r970["daily"]["steps"]["volume_rank"]["reason"] == "skipped_cut_fun_flag"
-        assert r970["daily"]["steps"]["already_a_card"]["status"] == "passed"
-        assert r971["daily"]["steps"]["volume_rank"]["status"] == "dropped"
-        assert r971["daily"]["steps"]["volume_rank"]["reason"] == "fun_flag_per_topic_cap"
+        _, ranks = await check_pair(970, 971)
+        assert (ranks[970]["place"], ranks[971]["place"]) == (43, 42)
+
+        # Force a score tie in both modes. Only the global limit displaces
+        # 970. Replaying the default limit would incorrectly keep 971.
+        s.query(FuturesMarket).filter(FuturesMarket.id.in_([970, 971])).update({"name": "Tied basketball flag"})
+        s.commit()
+        _, ranks = await check_pair(970, 971, kind_cut=43, pool_cut=42)
+        assert ranks[970]["global_place"] == 43
+        assert ranks[970]["global_cut"] == 42
 
         # Case 7: 1,500-row limit cutoff: 40 kinds x 39 unflagged rows (1,560 total, all _rn <= 39).
         # Flagged 901 is updated to golf at _rn=1 (within 1,500); flagged 980 is in golf at _rn=40 (<= 40, but past 1,500).
@@ -1042,20 +1102,8 @@ async def test_call399_why_not_card_matches_writer_pool_on_late_and_limit_cutoff
             )
         s.commit()
 
-        cands7, _ = await guess_daily_writer.load_candidate_markets_for_writer(
-            _AsyncSessionShim(), reference_time=now, target_day=date(2024, 6, 11)
-        )
-        kept7_fun = {int(c["id"]) for c in cands7 if int(c["id"]) in {901, 980}}
-        assert kept7_fun == {980}
-        loaded_detail_ids.clear()
-        r901_lim = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 901, now_utc=now)
-        r980_lim = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 980, now_utc=now)
-        assert r901_lim["daily"]["steps"]["volume_rank"]["status"] == "dropped"
-        assert r901_lim["daily"]["steps"]["volume_rank"]["reason"] == "fun_flag_per_topic_cap"
-        assert r980_lim["daily"]["steps"]["volume_rank"]["status"] == "passed"
-        assert r980_lim["daily"]["steps"]["volume_rank"]["place"] == 40
-        assert r980_lim["daily"]["steps"]["already_a_card"]["status"] == "passed"
-        assert all(mid < 1001 for mid in loaded_detail_ids)
+        _, ranks = await check_pair(980, 901)
+        assert ranks[980]["place"] == 40
 
         # Unflagged market past the per-kind cut is not returned when scoped via only_market_ids
         s.add(
