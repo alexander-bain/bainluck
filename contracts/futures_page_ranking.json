@@ -1,0 +1,184 @@
+{
+ "about": "The order of Games This Week on a futures page. A game is worth the sum of its contenders' probabilities on this board, and half as much again when both are among the board's top six. Higher comes first, compared in whole percentages, and the sooner start breaks a tie. `contenders` are places on `board`, counted from 1. Everything here is made up. The server orders the week before it cuts the list to twenty (backend/app/routes/futures.py, tested in backend/tests/test_futures_page_ranking.py). The page orders what it was served by the numbers it prints (frontend/lib/futuresPageRanking.ts, tested in frontend/__tests__/futuresPageRanking.test.ts). Both answer these cases. `boards` says which boards are one contest between two named sides: their two numbers are the price of that contest and weigh no other game, so their games go by start time.",
+ "cases": [
+  {
+   "name": "the first choice against the third leads two long shots who play sooner",
+   "board": [0.24, 0.16, 0.12, 0.09, 0.07, 0.05, 0.04, 0.03, 0.02, 0.01],
+   "games": [
+    {"id": 1, "starts": "2026-03-02T18:00:00Z", "undecided": true, "contenders": [10, 9]},
+    {"id": 2, "starts": "2026-03-06T18:00:00Z", "undecided": true, "contenders": [3, 1]}
+   ],
+   "order": [2, 1]
+  },
+  {
+   "name": "one strong contender outranks two weak ones",
+   "board": [0.24, 0.16, 0.12, 0.09, 0.07, 0.05, 0.04, 0.03, 0.02, 0.01],
+   "games": [
+    {"id": 1, "starts": "2026-03-02T18:00:00Z", "undecided": true, "contenders": [8, 7]},
+    {"id": 2, "starts": "2026-03-03T18:00:00Z", "undecided": true, "contenders": [2]}
+   ],
+   "order": [2, 1]
+  },
+  {
+   "name": "two of the top six facing each other get a bonus",
+   "board": [0.24, 0.16, 0.12, 0.09, 0.07, 0.05, 0.04, 0.03, 0.02, 0.01],
+   "games": [
+    {"id": 1, "starts": "2026-03-02T18:00:00Z", "undecided": true, "contenders": [2, 7]},
+    {"id": 2, "starts": "2026-03-03T18:00:00Z", "undecided": true, "contenders": [4, 5]}
+   ],
+   "order": [2, 1],
+   "why": "9 and 7 make 16, and half as much again is 24, ahead of 16 and 4."
+  },
+  {
+   "name": "the bonus is half as much again, and no more",
+   "board": [0.3, 0.2, 0.15, 0.1, 0.07, 0.05, 0.04],
+   "games": [
+    {"id": 1, "starts": "2026-03-02T18:00:00Z", "undecided": true, "contenders": [5, 6]},
+    {"id": 2, "starts": "2026-03-03T18:00:00Z", "undecided": true, "contenders": [2]}
+   ],
+   "order": [2, 1],
+   "why": "7 and 5 make 12, and half as much again is 18, behind 20. Twice as much would be 24."
+  },
+  {
+   "name": "the bonus needs both sides in the top six",
+   "board": [0.24, 0.16, 0.12, 0.09, 0.07, 0.05, 0.04, 0.03, 0.02, 0.01],
+   "games": [
+    {"id": 1, "starts": "2026-03-02T18:00:00Z", "undecided": true, "contenders": [3, 7]},
+    {"id": 2, "starts": "2026-03-03T18:00:00Z", "undecided": true, "contenders": [2, 8]}
+   ],
+   "order": [2, 1],
+   "why": "16 against 19. With the bonus on the first it would be 24."
+  },
+  {
+   "name": "contenders level at sixth place are all in the top six",
+   "board": [0.3, 0.2, 0.15, 0.1, 0.06, 0.05, 0.05, 0.02],
+   "games": [
+    {"id": 1, "starts": "2026-03-02T18:00:00Z", "undecided": true, "contenders": [2, 8]},
+    {"id": 2, "starts": "2026-03-03T18:00:00Z", "undecided": true, "contenders": [4, 7]}
+   ],
+   "order": [2, 1],
+   "why": "Five are strictly ahead of 5, so both contenders on 5 count: 10 and 5 make 15, and half as much again is 22.5, ahead of 22."
+  },
+  {
+   "name": "with fewer than six priced contenders, every pair gets the bonus",
+   "board": [0.5, 0.3, 0.1],
+   "games": [
+    {"id": 1, "starts": "2026-03-02T18:00:00Z", "undecided": true, "contenders": [1]},
+    {"id": 2, "starts": "2026-03-03T18:00:00Z", "undecided": true, "contenders": [2, 3]}
+   ],
+   "order": [2, 1],
+   "why": "30 and 10 make 40, and half as much again is 60, ahead of 50."
+  },
+  {
+   "name": "games worth the same go by start time, the sooner first",
+   "board": [0.24, 0.16, 0.12, 0.09, 0.07, 0.05, 0.04, 0.03, 0.02, 0.01],
+   "games": [
+    {"id": 1, "starts": "2026-03-05T18:00:00Z", "undecided": true, "contenders": [7, 8]},
+    {"id": 2, "starts": "2026-03-03T18:00:00Z", "undecided": true, "contenders": [8, 7]}
+   ],
+   "order": [2, 1]
+  },
+  {
+   "name": "games whose worth reads as the same whole percentage are level",
+   "board": [0.3, 0.2, 0.1, 0.09, 0.08, 0.07, 0.044, 0.041],
+   "games": [
+    {"id": 1, "starts": "2026-03-05T18:00:00Z", "undecided": true, "contenders": [7]},
+    {"id": 2, "starts": "2026-03-03T18:00:00Z", "undecided": true, "contenders": [8]}
+   ],
+   "order": [2, 1]
+  },
+  {
+   "name": "a half reads as the percentage above it",
+   "board": [0.3, 0.2, 0.1, 0.09, 0.08, 0.07, 0.05, 0.045],
+   "games": [
+    {"id": 1, "starts": "2026-03-05T18:00:00Z", "undecided": true, "contenders": [7]},
+    {"id": 2, "starts": "2026-03-03T18:00:00Z", "undecided": true, "contenders": [8]}
+   ],
+   "order": [2, 1],
+   "why": "4.5 reads as 5, so the two are level and the sooner game leads."
+  },
+  {
+   "name": "games worth the same at the same time keep a fixed order",
+   "board": [0.24, 0.16, 0.12, 0.09, 0.07, 0.05, 0.04, 0.03, 0.02, 0.01],
+   "games": [
+    {"id": 9, "starts": "2026-03-03T18:00:00Z", "undecided": true, "contenders": [7]},
+    {"id": 4, "starts": "2026-03-03T18:00:00Z", "undecided": true, "contenders": [7]}
+   ],
+   "order": [4, 9]
+  },
+  {
+   "name": "a contender with no price adds nothing, and its game stays on the list",
+   "board": [0.3, 0.2, null, null],
+   "games": [
+    {"id": 1, "starts": "2026-03-02T18:00:00Z", "undecided": true, "contenders": [3, 4]},
+    {"id": 2, "starts": "2026-03-04T18:00:00Z", "undecided": true, "contenders": [2]},
+    {"id": 3, "starts": "2026-03-03T18:00:00Z", "undecided": true, "contenders": [4]}
+   ],
+   "order": [2, 1, 3]
+  },
+  {
+   "name": "a contender the board no longer lists adds nothing",
+   "board": [0.3, 0.2],
+   "games": [
+    {"id": 1, "starts": "2026-03-02T18:00:00Z", "undecided": true, "contenders": [99]},
+    {"id": 2, "starts": "2026-03-04T18:00:00Z", "undecided": true, "contenders": [2, 99]}
+   ],
+   "order": [2, 1]
+  },
+  {
+   "name": "a contender at zero is not one of the top six",
+   "board": [0.6, 0.4, 0.0],
+   "games": [
+    {"id": 1, "starts": "2026-03-04T18:00:00Z", "undecided": true, "contenders": [2, 3]},
+    {"id": 2, "starts": "2026-03-02T18:00:00Z", "undecided": true, "contenders": [2]}
+   ],
+   "order": [2, 1],
+   "why": "Both are worth 40, so the sooner game leads. With the bonus the first would be worth 60."
+  },
+  {
+   "name": "a live game is ranked by the same rule as the ones to come",
+   "board": [0.24, 0.16, 0.12, 0.09, 0.07, 0.05, 0.04, 0.03, 0.02, 0.01],
+   "games": [
+    {"id": 1, "starts": "2026-03-01T12:00:00Z", "undecided": true, "contenders": [9, 10]},
+    {"id": 2, "starts": "2026-03-04T18:00:00Z", "undecided": true, "contenders": [1, 3]}
+   ],
+   "order": [2, 1]
+  },
+  {
+   "name": "finished and unreported games stay behind every game still to be decided, in the order served",
+   "board": [0.24, 0.16, 0.12, 0.09, 0.07, 0.05, 0.04, 0.03, 0.02, 0.01],
+   "games": [
+    {"id": 1, "starts": "2026-03-01T18:00:00Z", "undecided": false, "contenders": [1, 2]},
+    {"id": 2, "starts": "2026-03-01T12:00:00Z", "undecided": false, "contenders": [10]},
+    {"id": 3, "starts": "2026-03-04T18:00:00Z", "undecided": true, "contenders": [10]},
+    {"id": 4, "starts": "2026-03-05T18:00:00Z", "undecided": true, "contenders": [6]}
+   ],
+   "order": [4, 3, 1, 2]
+  },
+  {
+   "name": "one game",
+   "board": [0.24, 0.16, 0.12, 0.09, 0.07, 0.05, 0.04, 0.03, 0.02, 0.01],
+   "games": [
+    {"id": 1, "starts": "2026-03-02T18:00:00Z", "undecided": true, "contenders": [10]}
+   ],
+   "order": [1]
+  },
+  {
+   "name": "no games",
+   "board": [0.24, 0.16, 0.12, 0.09, 0.07, 0.05, 0.04, 0.03, 0.02, 0.01],
+   "games": [],
+   "order": []
+  }
+ ],
+ "boards": [
+  {"name": "a stored duel", "market_type": "duel", "contenders": ["Harbor Lanterns", "Ridge Foxes"], "one_contest": true},
+  {"name": "two named sides with no stored type", "market_type": null, "contenders": ["Harbor Lanterns", "Ridge Foxes"], "one_contest": true},
+  {"name": "two named sides stored as incomplete before the second one arrived", "market_type": "unshaped", "contenders": ["Harbor Lanterns", "Ridge Foxes"], "one_contest": true},
+  {"name": "two named sides under a type this site does not know", "market_type": "head_to_head", "contenders": ["Harbor Lanterns", "Ridge Foxes"], "one_contest": true},
+  {"name": "a stored field with two contenders", "market_type": "field", "contenders": ["Harbor Lanterns", "Ridge Foxes"], "one_contest": false},
+  {"name": "three contenders with no stored type", "market_type": null, "contenders": ["Harbor Lanterns", "Ridge Foxes", "Dune Runners"], "one_contest": false},
+  {"name": "two sides and a draw with no stored type", "market_type": null, "contenders": ["Harbor Lanterns", "Ridge Foxes", "Draw"], "one_contest": false},
+  {"name": "yes and no with no stored type", "market_type": null, "contenders": ["Yes", "No"], "one_contest": false},
+  {"name": "two totals with no stored type", "market_type": null, "contenders": ["Over 45.5", "Under 45.5"], "one_contest": false}
+ ]
+}

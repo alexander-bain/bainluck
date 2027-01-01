@@ -220,7 +220,7 @@ describe("#11182 the section's withholding is unchanged", () => {
     );
     expect(text(html)).toContain(SUSPENDED_LABEL);
     expect(text(html)).not.toMatch(/\d+%/);
-    expect(text(html)).not.toContain("odds in this market");
+    expect(text(html)).not.toContain("chance in this market");
   });
 
   it("a settled market withholds the whole section", () => {

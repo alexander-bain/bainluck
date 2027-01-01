@@ -976,6 +976,9 @@ export interface FuturesOutcome {
   probability_bound?: string;
   /** Venue-graded elimination on an otherwise open field. */
   is_out?: boolean;
+  /** Kalshi rows only: nobody is offering to buy this option, so a number here
+   *  is what a seller asks and an upper limit, not a probability. */
+  kalshi_no_bid?: boolean | null;
   id: number;
   name: string;
   probability: number | null;
@@ -2767,6 +2770,9 @@ export interface RelatedEventLinkedTeam {
   rank: number | null;
   /** #8627: false on a field of players — the price is `outcome_name`'s, not the team's. */
   outcome_is_team?: boolean;
+  /** Never served. The whole percentage this outcome's own row prints on the
+   *  page, set by `gamesOnThisBoard` so one contender has one number. */
+  rendered_percent?: number | null;
 }
 
 export interface RelatedEvent {
@@ -2779,6 +2785,19 @@ export interface RelatedEvent {
   home_score: number | null;
   away_score: number | null;
   linked_teams: RelatedEventLinkedTeam[];
+  /** True for a game that is live or still to come, false for one that has
+   *  finished or whose result nobody has reported. Absent from an older server,
+   *  which also serves the games by start time and not by what they decide. */
+  undecided?: boolean;
+}
+
+/** An open market about the same top contenders as this one. Names only: it is
+ *  another market, so its numbers stay on its own page. */
+export interface RelatedBoard {
+  id: number;
+  name: string;
+  /** The contenders both markets have near the top: their rows on THIS market. */
+  shared: { outcome_id: number; name: string }[];
 }
 
 export interface RelatedEventsResponse {
@@ -2786,6 +2805,8 @@ export interface RelatedEventsResponse {
   market_name: string;
   events: RelatedEvent[];
   total_count?: number;
+  /** Most closely related first. Absent from an older server. */
+  related_boards?: RelatedBoard[];
 }
 
 // Futures browse types (Search tab)

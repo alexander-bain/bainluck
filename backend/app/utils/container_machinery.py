@@ -56,6 +56,13 @@ from app.utils.grouped_card_deadlines import (
 )
 from app.utils.lopsided_group_guard import ALL_CALL_217_TRAITS, repair_lopsided_group
 from app.utils.nfl_division_register import NFL_DIVISION_REGISTER, DivisionClub, DivisionPair
+from app.utils.outcome_answer_shapes import (
+    BARE_MONTH_DAY_RE as _BARE_MONTH_DAY_RE,
+    BARE_MONTH_YEAR_OR_YEAR_RE as _BARE_MONTH_YEAR_OR_YEAR_RE,
+    PREP_DATE_OUTCOME_RE as _PREP_DATE_OUTCOME_RE,
+    is_count_range_or_date_answer as _is_count_range_or_date_answer,
+    is_non_entity_outcome_label,
+)
 from app.utils.resolution_authority import AUTHORITATIVE_SOURCES
 from app.utils.team_short_name import is_college_sport, school_label
 
@@ -652,29 +659,6 @@ _PORTRAIT_DETAIL_SUFFIX_RE = re.compile(
     r"\s+(?:tmdb\s+portrait|espn\s+headshot|wikimedia\s+commons\s+portrait|portrait|headshot)$",
     re.IGNORECASE,
 )
-_NUMERIC_RANGE_OUTCOME_RE = re.compile(r"\d+(?:\s*(?:[-–]|to)\s*\d+)?%?")
-_NON_ENTITY_EXACT_LABELS: frozenset[str] = frozenset(
-    {
-        "yes",
-        "no",
-        "rock",
-        "pop",
-        "country",
-        "rap",
-        "hip-hop",
-        "hip hop",
-        "r&b",
-        "jazz",
-        "metal",
-        "electronic",
-        "indie",
-        "folk",
-        "latin",
-        "classical",
-        "alternative",
-    }
-)
-_NON_ENTITY_PREFIXES: tuple[str, ...] = ("before ", "after ", "by ", "in ", "rank ", "top ", "<", ">")
 # Intentional artist-work and stage-name pairs validated against public sets (#13587).
 _ARTIST_WORK_AND_STAGE_ALLOWLIST: tuple[tuple[str, str], ...] = (
     ("all i want for christmas is you", "mariah carey"),
@@ -699,16 +683,6 @@ def _portrait_name_from_detail(detail: str) -> Optional[str]:
         return None
     prefix = cleaned[: m.start()].strip()
     return prefix or None
-
-
-def is_non_entity_outcome_label(label: str) -> bool:
-    """True when an outcome label is structural (Yes/No, date, rank, genre) rather than a named entity."""
-    cleaned = str(label or "").strip().lower()
-    if not cleaned or cleaned in _NON_ENTITY_EXACT_LABELS:
-        return True
-    if cleaned.startswith(_NON_ENTITY_PREFIXES):
-        return True
-    return bool(_NUMERIC_RANGE_OUTCOME_RE.fullmatch(cleaned))
 
 
 def _monogram_art(subject: str) -> dict[str, Any]:
@@ -2330,48 +2304,8 @@ _FULL_MONTH_RE = re.compile(
     r"\b(January|February|March|April|August|September|October|November|December)\b",
     re.IGNORECASE,
 )
-_MONTH_TOKEN_PATTERN = (
-    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
-    r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
-)
-_PREP_DATE_OUTCOME_RE = re.compile(r"^(before|by|after)\s+(.+)$", re.IGNORECASE)
 _AFTER_DATE_OUTCOME_RE = re.compile(r"^after\s+", re.IGNORECASE)
-_BARE_MONTH_DAY_RE = re.compile(
-    rf"^{_MONTH_TOKEN_PATTERN}\s+\d{{1,2}}(?:,\s*\d{{4}})?$",
-    re.IGNORECASE,
-)
-_BARE_MONTH_YEAR_OR_YEAR_RE = re.compile(
-    rf"^(?:{_MONTH_TOKEN_PATTERN}\s+20\d{{2}}|20\d{{2}})$",
-    re.IGNORECASE,
-)
 _RANK_RANGE_OUTCOME_RE = re.compile(r"^Rank\s+(\d+)\s+to\s+(\d+)$", re.IGNORECASE)
-_COUNT_ANSWER_RE = re.compile(
-    r"^(?:\d+\+?|none|zero|\d+\s*(?:\+|or more|or fewer))$",
-    re.IGNORECASE,
-)
-_RANGE_ANSWER_RE = re.compile(
-    r"^(?:[<>]=?\s*[$€£]?\d"
-    r"|[$€£]?\d[\d,.]*\s*[TBMK%°FC]?\s*(?:-|–|—|\bto\b)\s*[$€£]?\d"
-    r"|(?:under|over|below|above|between|at least|at most|fewer than|more than)\s+[$€£]?\d"
-    r"|Rank\s+\d+(?:\s+to\s+\d+|\s+or\s+(?:lower|higher|worse|better)))",
-    re.IGNORECASE,
-)
-
-
-def _is_count_range_or_date_answer(ans: str) -> bool:
-    """True when ``ans`` is a numeric count, numeric/rank range, or date-ladder outcome."""
-    cleaned = ans.strip().rstrip("?").strip()
-    if not cleaned:
-        return False
-    return bool(
-        _COUNT_ANSWER_RE.match(cleaned)
-        or _RANGE_ANSWER_RE.match(cleaned)
-        or _PREP_DATE_OUTCOME_RE.match(cleaned)
-        or _BARE_MONTH_DAY_RE.match(cleaned)
-        or _BARE_MONTH_YEAR_OR_YEAR_RE.match(cleaned)
-    )
-
-
 def _answer_already_named_in_title(title: str, ans: str) -> bool:
     """True only when a non-numeric named answer already appears as a whole token in ``title``."""
     cleaned = ans.strip().rstrip("?").strip()

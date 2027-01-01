@@ -88,17 +88,17 @@ describe("#8627 a player field names the player, never the team", () => {
     const html = renderToStaticMarkup(<GamesThisWeek events={[CUBS_AT_RED_SOX]} />);
 
     expect(html).toContain("Each team&#x27;s leading player in this market.");
-    expect(html).not.toContain("Each team&#x27;s odds in this market.");
+    expect(html).not.toContain("Each team&#x27;s chance in this market.");
   });
 
   it("CONTROL: a team field keeps the team name and the team-odds caption", () => {
     const html = renderToStaticMarkup(<GamesThisWeek events={[DODGERS_GIANTS]} />);
 
     expect(oddsNames(html)).toEqual(["Los Angeles Dodgers"]);
-    expect(html).toContain("Each team&#x27;s odds in this market.");
+    expect(html).toContain("Each team&#x27;s chance in this market.");
     expect(oddsLabel({ ...DODGERS_GIANTS.linked_teams[0], outcome_is_team: true })).toBe(
       "Los Angeles Dodgers",
     );
-    expect(oddsCaption([DODGERS_GIANTS])).toBe("Each team's odds in this market.");
+    expect(oddsCaption([DODGERS_GIANTS])).toBe("Each team's chance in this market.");
   });
 });
