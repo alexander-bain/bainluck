@@ -199,6 +199,26 @@ async def test_kept_cards_that_fill_the_day_alone_are_reviewed_before_it_is_used
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["nothing", "the same cards again"])
+async def test_with_no_reviewer_kept_cards_make_no_day_even_when_the_writer_was_called(answer):
+    steps, markets = _day_of_singles()
+    options = dict(markets=markets, max_daily_pairs=DAILY_MAX_TWO_MARKET_CARDS)
+    everything = [card for cards in steps.values() for card in cards]
+    _, _, kept, _ = await _one_try(everything, **options)
+    options.update(kept=kept, second_look_enabled=True)
+    again = [] if answer == "nothing" else everything
+
+    entry, metrics, passed, _ = await _one_try(again, second_look_client=None, **options)
+    assert metrics["write_calls"] == 1
+    assert entry is None and metrics["stopped_reason"] == "second_look_unavailable"
+    assert passed == kept  # The next try, with a reviewer, still has them.
+
+    judge = _judge()
+    entry, *_ = await _one_try(again, second_look_client=judge, **options)
+    assert entry is not None and len(judge.reviews) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("space", [" ", "\t", "\n"])
 async def test_a_stray_space_in_a_topic_does_not_stop_the_next_try(space):
     first, second = _halves()

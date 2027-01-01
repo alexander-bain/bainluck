@@ -6944,13 +6944,19 @@ async def write_guess_daily_day(
         return None
 
     def _review_whole_day(day: dict[str, Any], failure_out: dict[str, str]) -> Optional[dict[str, Any]]:
-        """Ask once per try which cards share a subject, drop the later of each two, and build again."""
+        """Ask once per try which cards share a subject, drop the later of each two, and build again.
+
+        Without a reviewer there is no day. Kept cards can make one before this try writes anything.
+        """
         nonlocal day_subject_overlap_checked, second_look_calls, second_look_refused
         nonlocal second_look_prompt_tokens, second_look_completion_tokens, second_look_total_tokens
         nonlocal prompt_tokens, completion_tokens, total_tokens, unknown_cost
-        nonlocal second_look_cost_usd, estimated_cost_usd
-        if not second_look_enabled or second_look_client is None or day_subject_overlap_checked:
+        nonlocal second_look_cost_usd, estimated_cost_usd, stopped_reason
+        if not second_look_enabled or day_subject_overlap_checked:
             return day
+        if second_look_client is None:
+            stopped_reason = "second_look_unavailable"
+            return None
         day_subject_overlap_checked = True
         drafted_pairs: list[tuple[str, dict[str, Any]]] = [
             (sk, c)
@@ -7690,6 +7696,8 @@ async def write_guess_daily_day(
                 if all(len(validated_by_step[s]) >= 7 for s in step_cycle) or spare_write_call_used:
                     break
             else:
+                if stopped_reason == "second_look_unavailable":
+                    break
                 builder_retry_step = failure_info.get("step") or None
                 reason_txt = failure_info.get("reason")
                 if reason_txt:
@@ -7713,12 +7721,7 @@ async def write_guess_daily_day(
         recent_clusters=recent_clusters,
     )
     if day_entry is not None and built_day_entry is None and not day_subject_overlap_checked:
-        # Kept cards can make a full day before this try writes anything. No day goes out unreviewed.
-        if second_look_enabled and second_look_client is None:
-            day_entry = None
-            stopped_reason = "second_look_unavailable"
-        else:
-            day_entry = _review_whole_day(day_entry, final_failure)
+        day_entry = _review_whole_day(day_entry, final_failure)
     if day_entry is None and built_day_entry is not None:
         day_entry = built_day_entry
     if day_entry is not None and stopped_reason == "token_ceiling_reached":
