@@ -10,6 +10,7 @@ import type { SideCard, VersusCard } from "@/lib/guess/types";
 
 import PureLuckFace from "./PureLuckFace";
 import { nudgeClass } from "./useCardOneNudge";
+import { CloverPicks, type CloverPick } from "./useCloverFirst";
 
 const HALVES = ["bg-blue-700", "bg-fuchsia-800"];
 
@@ -54,6 +55,7 @@ export default function CardOneSplit({
   clover = false,
   short = false,
   nudged = false,
+  cloverPick = null,
 }: {
   card: SideCard | VersusCard;
   onAnswer: (place: number) => void;
@@ -62,7 +64,11 @@ export default function CardOneSplit({
   short?: boolean;
   /** Nothing tapped for a while: the halves move a little, and the mark between them says what to do. */
   nudged?: boolean;
+  /** The clover picked first: its pick stands between the halves until the nudge takes the place. */
+  cloverPick?: CloverPick | null;
 }) {
+  const picks = nudged ? null : cloverPick;
+  const inWords = nudged || picks !== null;
   const fullWordsUnder = short && card.kind === "versus";
   // A short name with its full words under it is taller. On a short phone the emoji moves into the name's
   // line and the clover gets less room. Two lines of each are then 122px (32 + 45 + 2 + 35 + 8), under
@@ -112,12 +118,12 @@ export default function CardOneSplit({
       <span
         // With words on it, it looks like a button. A tap on it must not answer for whichever half is under it.
         className={`absolute left-1/2 top-1/2 flex ${clover ? "h-14" : "h-11"} ${
-          nudged ? `gap-1.5 whitespace-nowrap ${clover ? "pl-1.5 pr-4" : "px-4"}` : `pointer-events-none ${clover ? "w-14" : "w-11"}`
+          inWords ? `gap-1.5 whitespace-nowrap ${clover && !picks ? "pl-1.5 pr-4" : "px-4"}` : `pointer-events-none ${clover ? "w-14" : "w-11"}`
         } -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-surface-card text-sm font-black text-text-primary`}
         aria-hidden="true"
         data-testid="between-halves"
       >
-        {clover ? <PureLuckFace pose="picking" size={42} className="clover-picks" /> : nudged ? null : "OR"}
+        {picks ? <CloverPicks pick={picks} /> : clover ? <PureLuckFace pose="picking" size={42} className="clover-picks" /> : nudged ? null : "OR"}
         {nudged && <span className="text-base" data-testid="nudge-words">Tap your guess</span>}
       </span>
     </div>

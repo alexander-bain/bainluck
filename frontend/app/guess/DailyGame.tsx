@@ -24,6 +24,7 @@ import { dailyHome } from "./DailyHome";
 import { dailyResults } from "./DailyResults";
 import { dailyStepEnd } from "./DailyStepEnd";
 import { useCardOneNudge } from "./useCardOneNudge";
+import { useCloverFirst } from "./useCloverFirst";
 import { useAdAnswersInView, useAdReloadCarryOn } from "./useAdVisitorFit";
 import { type DailyGameProps, useDailyGame } from "./useDailyGame";
 
@@ -34,6 +35,7 @@ export default function DailyGame(props: DailyGameProps) {
   const carryingOn = useAdReloadCarryOn(daily, props.startedFromAd === true);
   useAdAnswersInView(daily);
   const nudged = useCardOneNudge(daily);
+  const cloverPick = useCloverFirst(daily);
 
   if (daily.autoStartFromDoor && !daily.hydrated) {
     return null;
@@ -46,7 +48,7 @@ export default function DailyGame(props: DailyGameProps) {
   // Each screen is called, not mounted as a component of its own. A card and its answer
   // share a board and fifteen marks, and this way React keeps those on the page between them.
   if (phase === "home") return dailyHome(daily);
-  if (phase === "play" || phase === "reveal") return dailyCard(daily, nudged);
+  if (phase === "play" || phase === "reveal") return dailyCard(daily, nudged, cloverPick);
   if (phase === "round") return dailyStepEnd(daily);
   return dailyResults(daily);
 }

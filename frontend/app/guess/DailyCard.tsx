@@ -33,6 +33,7 @@ import { recordFunnelStep } from "@/lib/funnelCount";
 import { BoardErrorBanner } from "./BoardErrors";
 import CardFace, { tintFor } from "./CardFace";
 import CardOneSplit from "./CardOneSplit";
+import type { CloverPick } from "./useCloverFirst";
 import { cardMarkOutcome, CardProgressMarks } from "./CardProgressMarks";
 import CardRatingBar from "./CardRatingBar";
 import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
@@ -104,9 +105,10 @@ export function withoutClosingMarket(text: string): string {
 
 /**
  * A card to answer, and the same card once it is answered. `nudged`: an ad visitor has looked at
- * card 1 for a while with no tap (`useCardOneNudge.ts`).
+ * card 1 for a while with no tap (`useCardOneNudge.ts`). `cloverPick`: the clover picked first on that
+ * card (`useCloverFirst.tsx`).
  */
-export function dailyCard(daily: Daily, nudged = false) {
+export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick | null = null) {
   const {
     pack, isLegacyPack, isToday, betCheckYesPct, isDesktop, game, canShare, groupCode, boardError,
     returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, adScoreInBar, adScoreBarUp, betCheckAnswer,
@@ -339,10 +341,11 @@ export function dailyCard(daily: Daily, nudged = false) {
               </p>
             )}
             {cardHead(false)}
+            {cloverPick && <p className="sr-only" role="status" data-testid="clover-said">{cloverPick.said}</p>}
             {splitScreen && hasTwoAnswers(card) ? (
-              <CardOneSplit card={card} onAnswer={answerInOneTap} clover={cloverOnCard} short={shortWords} nudged={nudged} />
+              <CardOneSplit card={card} onAnswer={answerInOneTap} clover={cloverOnCard} short={shortWords} nudged={nudged} cloverPick={cloverPick} />
             ) : (
-              <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} big={look === "b"} short={shortWords} nudged={nudged} />
+              <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} big={look === "b"} short={shortWords} nudged={nudged} cloverPick={cloverPick} />
             )}
           </section>
           {splitScreen ? null : answersInOneTap ? (

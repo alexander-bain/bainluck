@@ -17,10 +17,14 @@ import { noteFirstDayTomorrow } from "./firstDayGroup";
 /**
  * Card 1, for both kinds a day can open on: one question to put above or below 50%, and the more
  * likely of two. a: as it was. b: no small text, bigger answers. c: the ad's own split screen.
- * d (added December 30): c with the clover ad's opponent on it. Compare it from its own start.
+ * d (December 30): c with the clover ad's opponent on it.
+ *
+ * Since January 1 a visit draws only a or c. About one in three of their visitors reached card 5, against
+ * one in four of b's and d's. `&look=b` and `&look=d` still show those, and a tab that drew one keeps it.
  */
 export const CARD_ONE_TEST = "card_one_1";
 export const CARD_ONE_VERSIONS = ["a", "b", "c", "d"] as const;
+export const CARD_ONE_DRAWN = ["a", "c"] as const;
 export type CardOneVersion = (typeof CARD_ONE_VERSIONS)[number];
 
 /**
@@ -42,6 +46,15 @@ export type CardOneWordsVersion = (typeof CARD_ONE_WORDS_VERSIONS)[number];
 export const CARD_ONE_NUDGE_TEST = "card_one_3";
 export const CARD_ONE_NUDGE_VERSIONS = ["a", "b"] as const;
 export type CardOneNudgeVersion = (typeof CARD_ONE_NUDGE_VERSIONS)[number];
+
+/**
+ * The clover picks first on card 1 (`useCloverFirst.tsx`). a: as it was. b: a moment after the card
+ * comes up, the clover says which answer it picked and asks for theirs. Drawn apart from the looks and
+ * the nudge, for the same visitors as the looks.
+ */
+export const CLOVER_FIRST_TEST = "card_one_4";
+export const CLOVER_FIRST_VERSIONS = ["a", "b"] as const;
+export type CloverFirstVersion = (typeof CLOVER_FIRST_VERSIONS)[number];
 
 /**
  * Where the five-card score shows. a: on a screen of its own, before card 6. b: in a slim bar above
@@ -177,14 +190,16 @@ function keep(): void {
 
 /**
  * `?look=b` on an ad's link shows one version, for a picture or a check. Card 1's words have their
- * own, `&words=b`, so that each look can be seen with both, and so has the nudge, `&nudge=b`.
+ * own, `&words=b`, so that each look can be seen with both, and so have the nudge, `&nudge=b`, and the
+ * clover that picks first, `&clover=b`.
  */
-function asked(name: "look" | "words" | "nudge"): string | null {
+const ASKED = ["look", "words", "nudge", "clover"] as const;
+function asked(name: (typeof ASKED)[number]): string | null {
   const params = new URLSearchParams(window.location.search);
   return isPaidAdLink(params) ? params.get(name) : null;
 }
 
-const anyAsked = () => asked("look") !== null || asked("words") !== null || asked("nudge") !== null;
+const anyAsked = () => ASKED.some((name) => asked(name) !== null);
 
 /** A tab that has used any of them stops counting for good, also for a version it drew before. */
 function isLooking(): boolean {
@@ -231,7 +246,8 @@ export function leaveTest(test: string, round: string): void {
 export function versionOf<V extends string>(test: string, versions: readonly V[], round: string): V | "a" {
   if (typeof window === "undefined") return "a";
   const mine = all()[test];
-  const name = test === CARD_ONE_WORDS_TEST ? "words" : test === CARD_ONE_NUDGE_TEST ? "nudge" : "look";
+  const name =
+    test === CARD_ONE_WORDS_TEST ? "words" : test === CARD_ONE_NUDGE_TEST ? "nudge" : test === CLOVER_FIRST_TEST ? "clover" : "look";
   const version = asked(name) ?? (mine?.round === round ? mine.version : "a");
   return versions.find((one) => one === version) ?? "a";
 }
@@ -245,6 +261,7 @@ export function countedVersion(test: string, round: string): string | null {
 export const cardOneVersion = (round: string): CardOneVersion => versionOf(CARD_ONE_TEST, CARD_ONE_VERSIONS, round);
 export const cardOneWords = (round: string): CardOneWordsVersion =>
   versionOf(CARD_ONE_WORDS_TEST, CARD_ONE_WORDS_VERSIONS, round);
+export const cloverFirst = (round: string): CloverFirstVersion => versionOf(CLOVER_FIRST_TEST, CLOVER_FIRST_VERSIONS, round);
 const counted = (one: Drawn, step: string): boolean => one.told.includes(step) || one.owed.includes(step);
 
 /** Null for anyone who isn't in the test, and once this visit has answered its first card. */
