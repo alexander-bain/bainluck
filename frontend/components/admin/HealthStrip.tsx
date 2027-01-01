@@ -11,11 +11,10 @@ import {
   workersGlance,
   type GameReport,
   type Glance,
-  type QuotaReport,
   type ReadyReport,
   type Tone,
-  type WorkerReport,
 } from "@/components/admin/atAGlance";
+import type { QuotaSection, WorkerSection } from "@/lib/adminDashboardReport";
 import { adminFetchJSON } from "@/lib/adminFetch";
 import { adminHref, adminSection } from "@/lib/adminSections";
 
@@ -62,7 +61,7 @@ export default function HealthStrip({
   dashboard,
   dashboardFailed,
 }: {
-  dashboard: { quota?: QuotaReport; worker?: WorkerReport } | undefined;
+  dashboard: { quota?: QuotaSection; worker?: WorkerSection } | undefined;
   dashboardFailed: boolean;
 }) {
   const { secret } = useAdminAuth();

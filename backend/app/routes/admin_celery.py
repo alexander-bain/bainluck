@@ -138,12 +138,14 @@ async def celery_dashboard(
     critical_tasks = [t for t in tasks if t.get("health") == "critical"]
     degraded_tasks = [t for t in tasks if t.get("health") == "degraded"]
 
-    if worker_status != "healthy":
+    if worker_status in ("unhealthy", "unknown"):  # "unknown": no check-in for 5 minutes
         overall = "worker_down"
     elif critical_tasks:
         overall = "critical"
     elif degraded_tasks:
         overall = "degraded"
+    elif worker_status == "error" or any(t.get("status") == "error" for t in tasks):
+        overall = "unknown"  # a record nobody could read cannot say "healthy"
     elif not tasks:
         overall = "no_data"
     else:

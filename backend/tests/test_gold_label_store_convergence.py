@@ -384,6 +384,7 @@ class _VerdictSession:
             SimpleNamespace(scalar_one_or_none=lambda: proposal),
             SimpleNamespace(scalar_one_or_none=lambda: market),
             SimpleNamespace(first=lambda: (1,) if duplicate else None),
+            SimpleNamespace(first=lambda: (proposal.id,)),  # the newest proposal is this one
         ]
         self.added: list = []
         self.commits = 0

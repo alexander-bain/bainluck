@@ -1,6 +1,6 @@
 // What the detailed half of /admin does while its numbers are being counted, when one count
 // fails, and when no answer comes at all.
-import { dashboardRefreshMs, panelObject, panelRows, panelSentence, type PanelsReport } from "@/lib/adminDashboardPanels";
+import { dashboardRefreshMs, panelObject, panelRows, panelsAge, panelSentence, type PanelInfo, type PanelsReport } from "@/lib/adminDashboardPanels";
 import { AdminApiError } from "@/lib/adminFetch";
 import { adminErrorSummary } from "@/lib/adminHealthStatus";
 
@@ -53,6 +53,37 @@ describe("panel numbers", () => {
   it("names the day when the numbers are not from today", () => {
     const older = report("ready", { as_of: "2026-01-03T09:00:00Z" });
     expect(panelSentence(older, "database", NOW)).toMatch(/^Counted at \w{3} 3, 9:00 AM UTC\.$/);
+  });
+});
+
+describe("several panels in a few words, while they are folded away", () => {
+  const ready = (as_of: string, note: string | null = null): PanelInfo => ({ state: "ready", as_of, note });
+  const empty = (state: PanelInfo["state"]): PanelInfo => ({ state, as_of: null, note: "x" });
+  const recent = "2026-01-05T14:50:00Z";
+  const earlier = "2026-01-05T14:05:00Z";
+  const old = "2026-01-05T09:00:00Z";
+
+  it.each<[string, PanelInfo[], boolean, string, string | null]>([
+    ["all counted", [ready(recent), ready(earlier)], false, "good", "Oldest count 2:05 PM UTC."],
+    ["a recount that is not due for worry", [ready(recent), ready(earlier)], true, "good", "Oldest count 2:05 PM UTC."],
+    ["a later count failed", [ready(recent), ready(earlier, "x")], false, "warning", "Oldest count 2:05 PM UTC. A later count failed."],
+    ["one never counted because it failed", [ready(recent), empty("failed")], false, "warning", "Oldest count 2:50 PM UTC. One count failed."],
+    ["both failed", [empty("failed"), empty("failed")], false, "warning", "2 counts failed."],
+    ["hours old, and being counted again", [ready(old), ready(recent)], true, "loading", "Oldest count 9:00 AM UTC. Being counted again now."],
+    ["hours old, and nobody is counting", [ready(old), ready(recent)], false, "warning", "Oldest count 9:00 AM UTC."],
+    ["still on the first count", [ready(recent), empty("waiting")], true, "loading", "Oldest count 2:50 PM UTC. Still counting."],
+    ["nothing counted and nobody counting", [empty("waiting"), empty("waiting")], false, "loading", "Not all counted yet."],
+    ["a time nobody can read", [ready("soon"), ready("soon")], false, "loading", null],
+  ])("%s", (_name, [a, b], refreshing, status, text) => {
+    expect(panelsAge({ status: "ready", refreshing, items: { a, b } }, ["a", "b"], NOW)).toEqual({ status, text });
+  });
+
+  it("one panel, one missing from the report, none readable, and an older server", () => {
+    const one = { status: "ready", refreshing: false, items: { a: ready(recent) } } as const;
+    expect(panelsAge(one, ["a"], NOW)).toEqual({ status: "good", text: "Counted at 2:50 PM UTC." });
+    expect(panelsAge(one, ["a", "b"], NOW).status).toBe("loading");
+    expect(panelsAge(report("unavailable"), ["a"], NOW)).toEqual({ status: "warning", text: "The saved counts could not be read." });
+    expect(panelsAge(undefined, ["a"], NOW)).toEqual({ status: "good", text: null });
   });
 });
 

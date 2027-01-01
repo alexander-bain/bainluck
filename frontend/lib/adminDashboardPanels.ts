@@ -71,3 +71,52 @@ export function panelSentence(
   if (!at) return null;
   return info.note ? `Counted at ${at}. A later try failed, so these may be out of date.` : `Counted at ${at}.`;
 }
+
+/** A count older than this is no longer called healthy. They are made every 15 minutes. */
+const CURRENT_MS = 60 * 60_000;
+
+export interface PanelsAge {
+  /** `good` only when every one of them was counted in the last hour and nothing failed since. */
+  status: "good" | "loading" | "warning";
+  text: string | null;
+}
+
+/**
+ * Several panels in a few words, for the places that show while the panels are folded away:
+ * how old the oldest of them is, and whether counting one has failed since.
+ */
+export function panelsAge(
+  report: PanelsReport | undefined,
+  names: string[],
+  now: Date = new Date()
+): PanelsAge {
+  if (!report) return { status: "good", text: null }; // an older server, which does not say
+  if (report.status === "unavailable") return { status: "warning", text: "The saved counts could not be read." };
+  const infos = names.map((name) => report.items[name]);
+  const counted = infos.flatMap((info) => {
+    const at = info?.state === "ready" && info.as_of ? Date.parse(info.as_of) : NaN;
+    return Number.isNaN(at) ? [] : [at];
+  });
+  const failed = infos.filter((info) => info?.state === "failed").length;
+  const waiting = infos.filter((info) => !info || info.state === "waiting").length;
+  const laterFailed = infos.some((info) => info?.state === "ready" && info.note);
+  const oldest = counted.length > 0 ? Math.min(...counted) : null;
+  const old = oldest !== null && now.getTime() - oldest > CURRENT_MS;
+
+  const said: string[] = [];
+  if (oldest !== null) {
+    said.push(`${names.length > 1 ? "Oldest count" : "Counted at"} ${adminClock(new Date(oldest).toISOString(), now)}.`);
+  }
+  if (laterFailed) said.push("A later count failed.");
+  if (failed > 0) said.push(failed === 1 ? "One count failed." : `${failed} counts failed.`);
+  if (waiting > 0) said.push(report.refreshing ? "Still counting." : "Not all counted yet.");
+  else if (old && report.refreshing) said.push("Being counted again now.");
+
+  const status =
+    failed > 0 || laterFailed || (old && !report.refreshing)
+      ? "warning"
+      : waiting > 0 || old || oldest === null
+        ? "loading"
+        : "good";
+  return { status, text: said.join(" ") || null };
+}

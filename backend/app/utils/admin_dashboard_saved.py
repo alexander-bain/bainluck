@@ -8,7 +8,8 @@ reports as "Load failed", and the page retried for ever.
 
 Now a request never counts anything. It serves what was last saved and, when that is more
 than ``FRESH`` old, starts one background count. Each panel is saved as soon as it is
-counted, with its own time. A panel that fails keeps its last good numbers and says so.
+counted, with its own time. A failed count is saved beside the last good numbers and never
+over them, so no failure of anything can lose them, and the page can say both.
 
 ==================  ==============================  =================================
 saved panels        nobody counting                 somebody counting
@@ -118,21 +119,47 @@ def _parse_time(value: Any) -> datetime | None:
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
-def _entry(name: str, raw: Any) -> dict[str, Any] | None:
-    """One saved panel, or None when it is missing or damaged. Damaged means count again."""
+def _failed_field(name: str) -> str:
+    """Where a failed count is saved: beside the good numbers, in a field of its own."""
+    return f"{name}:failed"
+
+
+def _loads(raw: Any) -> dict[str, Any] | None:
+    """A saved field, or None when it is missing or damaged."""
     try:
-        entry = json.loads(raw)
+        value = json.loads(raw)
     except (TypeError, ValueError):
         return None
-    if not isinstance(entry, dict) or _parse_time(entry.get("tried_at")) is None:
+    if not isinstance(value, dict) or _parse_time(value.get("tried_at")) is None:
         return None
-    counted = isinstance(entry.get("data"), PANELS[name].kind) and _parse_time(
-        entry.get("as_of")
-    )
-    if not counted:
-        entry["data"] = entry["as_of"] = None
-        entry["error"] = entry.get("error") or FAILED
-    return entry
+    return value
+
+
+def _entry(name: str, good: Any, failed: Any) -> dict[str, Any] | None:
+    """One panel: its last good numbers, and why the latest try gave none, if it did.
+
+    None when neither is there. Damaged counts as not there, so it is counted again."""
+    counted, failure = _loads(good), _loads(failed)
+    if counted is not None and not (
+        isinstance(counted.get("data"), PANELS[name].kind)
+        and _parse_time(counted.get("as_of"))
+    ):
+        counted = None
+    if (
+        counted
+        and failure
+        and _parse_time(failure["tried_at"]) < _parse_time(counted["tried_at"])
+    ):
+        failure = None  # a good count made after the failure answers it
+    if counted is None and failure is None:
+        return None
+    latest = failure or counted
+    return {
+        "data": counted["data"] if counted else None,
+        "as_of": counted["as_of"] if counted else None,
+        "tried_at": latest["tried_at"],
+        "error": (failure.get("error") or FAILED) if failure else None,
+    }
 
 
 def _read_saved() -> dict[str, dict[str, Any]] | None:
@@ -145,13 +172,16 @@ def _read_saved() -> dict[str, dict[str, Any]] | None:
         )
         return None
     found = {k.decode() if isinstance(k, bytes) else k: v for k, v in raw.items()}
-    entries = {name: _entry(name, found.get(name)) for name in PANELS}
+    entries = {
+        name: _entry(name, found.get(name), found.get(_failed_field(name)))
+        for name in PANELS
+    }
     return {name: entry for name, entry in entries.items() if entry is not None}
 
 
-def _save(name: str, entry: dict[str, Any]) -> None:
+def _save(field: str, value: dict[str, Any]) -> None:
     client = _redis()
-    client.hset(SAVED_KEY, name, json.dumps(entry))
+    client.hset(SAVED_KEY, field, json.dumps(value))
     client.expire(SAVED_KEY, _SAVED_TTL_SECONDS)
 
 
@@ -210,21 +240,12 @@ async def _count_all(names: Iterable[str], token: str) -> None:
             tried_at = datetime.now(timezone.utc).isoformat()
             data, problem = await _count(name)
             if problem is None:
-                entry = {
-                    "data": data,
-                    "as_of": tried_at,
-                    "tried_at": tried_at,
-                    "error": None,
-                }
+                field = name
+                value = {"data": data, "as_of": tried_at, "tried_at": tried_at}
             else:
-                earlier = (await asyncio.to_thread(_read_saved) or {}).get(name) or {}
-                entry = {
-                    "data": earlier.get("data"),
-                    "as_of": earlier.get("as_of"),
-                    "tried_at": tried_at,
-                    "error": problem,
-                }
-            await asyncio.to_thread(_save, name, entry)
+                field = _failed_field(name)
+                value = {"tried_at": tried_at, "error": problem}
+            await asyncio.to_thread(_save, field, value)
     except Exception as exc:  # noqa: BLE001
         logger.warning("admin dashboard: counting stopped: %s", type(exc).__name__)
     finally:

@@ -106,6 +106,7 @@ def _outcome(proposal, market, **kw):
     kw.setdefault("kill_switch", True)
     kw.setdefault("duplicate", False)
     kw.setdefault("posted_gen", "g1")
+    kw.setdefault("superseded", False)
     return _verdict_outcome(proposal, market, NOW, **kw)
 
 

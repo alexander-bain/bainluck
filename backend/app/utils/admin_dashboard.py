@@ -99,7 +99,11 @@ def build_quota_section(now: datetime) -> dict[str, Any]:
         else []
     )
     pace_48h = sum(d["daily_requests"] for d in recent_daily) / max(len(recent_daily), 1)
-    projected_eom = (quota.get("used", 0) or 0) + int(pace_48h * days_remaining)
+    # No count of what is used means no projection. Zero would read as a month unspent.
+    used_so_far = quota.get("used")
+    projected_eom = (
+        None if used_so_far is None else used_so_far + int(pace_48h * days_remaining)
+    )
 
     linear_daily_budget = total_budget / days_in_month
 
@@ -118,7 +122,9 @@ def build_quota_section(now: datetime) -> dict[str, Any]:
             "linear_daily_budget": round(linear_daily_budget),
             "pace_48h_daily": round(pace_48h),
             "projected_eom": projected_eom,
-            "projected_surplus": total_budget - projected_eom,
+            "projected_surplus": (
+                None if projected_eom is None else total_budget - projected_eom
+            ),
         },
     }
 
@@ -485,20 +491,18 @@ _ESSENTIAL_TASKS = {
 
 def _failing_words(task: dict[str, Any]) -> str:
     """"Reading Kalshi prices has failed 5 times in a row"."""
-    from app.utils.owner_words import job_words, times_in_a_row
+    from app.utils.owner_words import job_words, trouble_words
 
-    try:
-        count = int(task.get("consecutive_failures"))
-    except (TypeError, ValueError):
-        count = None
-    return f"{job_words(task.get('task'))} {times_in_a_row(count)}"
+    return f"{job_words(task.get('task'))} {trouble_words(task)}"
 
 
 def build_worker_section(now: datetime) -> dict[str, Any]:
     """Build worker health and task metrics from Redis."""
     from app.tasks.redis_state import get_all_task_metrics, get_redis_client
+    from app.utils.owner_words import unread, unread_words
 
     tasks = get_all_task_metrics()
+    not_read = unread_words(tasks)
 
     # Worker heartbeat
     try:
@@ -524,11 +528,14 @@ def build_worker_section(now: datetime) -> dict[str, Any]:
         "heartbeat_age_seconds": round(heartbeat_age) if heartbeat_age else None,
         "overall_health": (
             "worker_down"
-            if worker_status != "healthy"
+            if worker_status in ("unhealthy", "unknown")  # "unknown": no check-in for 5 min
             else "critical"
             if essential_critical
             else "degraded"
             if critical_tasks or degraded_tasks
+            # A record nobody could read says nothing, so it cannot say "healthy".
+            else "unknown"
+            if not_read or worker_status == "error"
             else "healthy"
             if tasks
             else "no_data"
@@ -538,6 +545,8 @@ def build_worker_section(now: datetime) -> dict[str, Any]:
         # The same jobs as a person would say them. The names above are code.
         "critical_words": [_failing_words(t) for t in critical_tasks],
         "degraded_words": [_failing_words(t) for t in degraded_tasks],
+        "unread_count": sum(unread(t) for t in tasks),
+        "unread_words": not_read,
         "tasks": tasks,
     }
 

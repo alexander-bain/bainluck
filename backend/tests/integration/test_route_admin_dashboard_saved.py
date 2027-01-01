@@ -33,9 +33,10 @@ class FakeRedis:
         self.keys: dict[str, str] = {}
         self.ttls: dict[str, int] = {}
         self.broken, self.broken_writes = broken, broken_writes
+        self.broken_reads = False
 
     def _check(self, write: bool = False):
-        if self.broken or (write and self.broken_writes):
+        if self.broken or (self.broken_writes if write else self.broken_reads):
             raise ConnectionError("redis is down")
 
     def hgetall(self, key):
@@ -66,16 +67,14 @@ class FakeRedis:
         self.keys.pop(key, None)
 
 
-def entry(name, *, age_minutes, error=None, has_data=True):
+def entry(name, *, age_minutes):
     when = (NOW - timedelta(minutes=age_minutes)).isoformat()
-    return json.dumps(
-        {
-            "data": COUNTED[name] if has_data else None,
-            "as_of": when if has_data else None,
-            "tried_at": when,
-            "error": error,
-        }
-    )
+    return json.dumps({"data": COUNTED[name], "as_of": when, "tried_at": when})
+
+
+def failure(*, age_minutes):
+    when = (NOW - timedelta(minutes=age_minutes)).isoformat()
+    return json.dumps({"tried_at": when, "error": saved.TOO_SLOW})
 
 
 @pytest.fixture
@@ -213,6 +212,56 @@ async def test_a_failed_recount_keeps_the_last_good_numbers_and_their_time(
     assert body["panels"]["items"]["database"]["note"] is None
 
 
+@pytest.mark.parametrize("save_fails", [False, True])
+@pytest.mark.parametrize("read_fails", [False, True])
+async def test_no_failure_can_lose_the_last_good_numbers(
+    redis, counts, monkeypatch, read_fails, save_fails
+):
+    """The recount fails, and so may every Redis call after it. Keeping the numbers used to
+    take a second read; when that failed and the save worked, empty ones replaced them.
+    """
+    redis.hash = {name: entry(name, age_minutes=30) for name in COUNTED}
+
+    async def count(name):
+        redis.broken_reads, redis.broken_writes = read_fails, save_fails
+        return None, saved.TOO_SLOW
+
+    monkeypatch.setattr(saved, "_count", count)
+    await saved.saved_panels(NOW)
+    await settle()
+    redis.broken_reads = redis.broken_writes = False
+
+    body = await saved.saved_panels(NOW + timedelta(minutes=1))
+    await settle()
+    assert {name: body[name] for name in COUNTED} == COUNTED
+    for item in body["panels"]["items"].values():
+        assert item["state"] == "ready"
+        assert item["as_of"] == (NOW - timedelta(minutes=30)).isoformat()
+        assert item["note"] == (None if save_fails else saved.TOO_SLOW)
+
+
+async def test_a_good_count_clears_an_earlier_failure(redis, counts):
+    redis.hash = {name: entry(name, age_minutes=60) for name in COUNTED}
+    redis.hash["database:failed"] = failure(age_minutes=20)
+    body = await saved.saved_panels(NOW)
+    assert body["panels"]["items"]["database"]["note"] == saved.TOO_SLOW
+    await settle()
+    item = (await saved.saved_panels(datetime.now(timezone.utc)))["panels"]["items"][
+        "database"
+    ]
+    assert item["note"] is None and item["as_of"] > NOW.isoformat()
+
+
+@pytest.mark.parametrize(
+    "damage", ["not json", "{}", '{"tried_at": "yesterday"}', "null"]
+)
+async def test_a_damaged_failure_note_does_not_hide_the_numbers(redis, counts, damage):
+    redis.hash = {name: entry(name, age_minutes=1) for name in COUNTED}
+    redis.hash["database:failed"] = damage
+    body = await saved.saved_panels(NOW)
+    assert body["database"] == COUNTED["database"] and counts[0] == []
+
+
 async def test_a_first_count_that_fails_is_failed_not_empty(redis, counts):
     counts[1]["game_state_coverage"] = (None, saved.FAILED)
     await saved.saved_panels(NOW)
@@ -267,7 +316,9 @@ async def test_numbers_of_the_wrong_shape_are_never_served(redis, counts):
         {"data": {"sport": "x"}, "as_of": NOW.isoformat(), "tried_at": NOW.isoformat()}
     )
     body = await saved.saved_panels(NOW)
-    assert body["source_coverage"] == [{"error": saved.FAILED}]
+    await settle()
+    assert body["source_coverage"] == [{"error": saved.WAITING}]
+    assert counts[0] == ["source_coverage"]
 
 
 # --- One count ---------------------------------------------------------------------------
