@@ -39,8 +39,9 @@ That is the whole move:
   ruled step hoisted, and they are not re-argued here.
 * It never reads a word inside another word. "nba" is not in "WNBA", "ford" is not in
   "Stafford", and the women's league is not a match for a search that names the men's.
-  A row the tie read found is judged by its tie, not by its letters: a title tied to the
-  thing typed names it even when the typed name is also the tail of a word in it.
+  A row is judged by its tie before its letters, whether the tie read added it or the
+  page already held it: a title tied to the thing typed names it even when the typed
+  name is also the tail of a word in it. A title with no tie to it is read by its letters.
 
 WHY NOT A SORT BY THE TOTAL. It was built and measured first. Sorting the page by the
 total re-decided orders the page had already settled on purpose: on real Postgres it
@@ -85,6 +86,11 @@ WEIGHT_ENTITY = 40.0
 WEIGHT_FLAGSHIP = 30.0
 WEIGHT_MARKET = 20.0
 WEIGHT_TEMPORAL = 10.0
+
+#: For a row the page already held: the registry ties something to its title, and it could
+#: not be asked whether the search names that thing (no time left, or the read was cut
+#: off). Such a row is not sunk for its letters and is not lifted either.
+UNREAD_TITLE_TIE = "title_tie_unread"
 
 #: How many rows one answer may hand in: the 20-row window and the 10 tied rows read past it.
 POOL = 30
@@ -213,6 +219,14 @@ def holds(title_words: Sequence[str], word: str) -> bool:
     return any(other.startswith(word) for other in title_words)
 
 
+def names_by_letters(query: str, title: str) -> bool:
+    """Every word typed is held by the title's own words. Then no tie can add to it."""
+    query_words = asked(query)
+    # A venue's word for a league ("Pro Football") is read as the league's own.
+    title_words = (*words(title), *words(rewrite_venue_league_vocabulary(title)))
+    return bool(query_words) and all(holds(title_words, w) for w in query_words)
+
+
 def _other_league(query_words: Sequence[str], title: str, ticker: str) -> bool:
     """The search names a league and the title is its cousin's: "nba" and a WNBA board."""
     low = title.lower()
@@ -247,6 +261,8 @@ def _entity(query_words: Sequence[str], row: Row) -> tuple[float, str]:
     # "Rovers"): the tie is the evidence then, and the letters are a coincidence.
     if row.entity_match in (TITLE_MATCH, TITLE_ENTITY_MATCH):
         return 1.0, "the title names it"
+    if row.entity_match == UNREAD_TITLE_TIE:
+        return 0.5, "a title tie that could not be read"
     if row.entity_match in (OPTION_ENTITY_MATCH, OPTION_WORD_MATCH):
         # The tie read says only an option names it: the page's looser verdict does not lift it.
         return 0.5, "an option names it"

@@ -567,6 +567,159 @@ async def test_the_fill_says_how_each_row_it_added_was_found(monkeypatch):
     assert [m.id for m in await search._fill_search_page_by_entity(None, "q", ["q"], [held], **common)] == [1, 2, 4, 3]
 
 
+# --- rows the page already holds (the Checker's second finding, at cc752d5b73) -----------------
+
+def tied(id, name, title=(), options=(), **more):
+    return market(id, name, market_metadata={"cu_entity_links": {"title": list(title), "options": list(options)}}, **more)
+
+
+def _registry(monkeypatch, state, named=()):
+    """Stands in for the one read of the registry's names; records what it was asked."""
+    from app.routes import search
+    from app.utils.cu_entity_search import NamedEntities, NamedEntity
+
+    asked = []
+
+    async def named_entities(db, q, among):
+        asked.append((q, frozenset(among)))
+        return NamedEntities(state, tuple(NamedEntity(e, q, frozenset({q})) for e in named if e in among), 1.0)
+
+    monkeypatch.setattr(search, "named_entities", named_entities)
+    return asked
+
+
+def test_a_title_tie_that_could_not_be_read_neither_sinks_nor_lifts_a_row():
+    row = Row("Harbor Rovers season outlook", entity_match=salience.UNREAD_TITLE_TIE)
+    read = score("ers", row, now=NOW)
+    assert read.entity == 0.5 and not read.sunk and "a title tie that could not be read" in read.reasons
+    assert score("rovers", row, now=NOW).entity == 1.0  # its own words still count
+    womens = Row("WNBA: Harbor Rovers season outlook", entity_match=salience.UNREAD_TITLE_TIE)
+    assert score("nba ers", womens, now=NOW).entity == 0.0  # and the league veto still comes first
+
+
+@pytest.mark.parametrize("query, title, held", [
+    ("rovers", "Harbor Rovers season outlook", True), ("rov", "Harbor Rovers season outlook", True),
+    ("ers", "Harbor Rovers season outlook", False), ("hrv", "Harbor Rovers season outlook", False),
+    ("nfl champion", "Pro Football Champion", True), ("rovers odds", "Harbor Rovers season outlook", True),
+    ("", "Harbor Rovers season outlook", False),
+])
+def test_when_a_titles_own_words_already_hold_the_search(query, title, held):
+    assert salience.names_by_letters(query, title) is held
+
+
+@pytest.mark.asyncio
+async def test_the_page_asks_the_registry_only_about_held_rows_it_could_change(monkeypatch):
+    import time
+
+    from app.routes import search
+    from app.utils.cu_entity_search import STATE_BUDGET, STATE_FAILED, STATE_FOUND, STATE_UNKNOWN_NAME
+
+    soon = time.monotonic() + 30
+    a = tied(1, "Harbor Rovers season outlook", title=[7], options=[7])
+    b = tied(2, "League award: who takes it?", options=[7])
+    other = tied(3, "Tarn Kestrels season outlook", title=[8])
+    untied = market(4, "Covers of the year")
+
+    asked = _registry(monkeypatch, STATE_FOUND, named=[7])
+    assert await search._salience_title_ties(None, "ers", [a, b, other, untied], soon) == {1: TITLE_ENTITY_MATCH}
+    assert asked == [("ers", frozenset({7, 8}))]  # title ties only, and never the option ties
+
+    asked = _registry(monkeypatch, STATE_UNKNOWN_NAME)
+    assert await search._salience_title_ties(None, "ers", [a, b, other], soon) == {}  # read, and not named: letters decide
+
+    for cut in (STATE_BUDGET, STATE_FAILED):
+        _registry(monkeypatch, cut)
+        unread = await search._salience_title_ties(None, "ers", [a, b, other], soon)
+        assert unread == {1: salience.UNREAD_TITLE_TIE, 3: salience.UNREAD_TITLE_TIE}
+
+    asked = _registry(monkeypatch, STATE_FOUND, named=[7])
+    assert await search._salience_title_ties(None, "ers", [a, other], time.monotonic() - 1) == {
+        1: salience.UNREAD_TITLE_TIE, 3: salience.UNREAD_TITLE_TIE,
+    }
+    assert asked == []  # out of time: nothing is read, and the rows are marked unread
+    for nothing_to_change in ([b, untied], [], [tied(5, "Harbor Rovers season outlook", title=["7", True, None])]):
+        assert await search._salience_title_ties(None, "ers", nothing_to_change, soon) == {}
+    assert await search._salience_title_ties(None, "rovers", [a], soon) == {}  # its own words hold the search
+    assert asked == []
+
+
+BOARDS = [
+    ("a team", "ers", "Harbor Rovers"),
+    ("a person", "low", "Tessa Marlow"),
+    ("a company", "abs", "Tarn Labs"),
+]
+
+
+def _window(search, kind, alias, canonical, held, a_first):
+    """The page as window ranking leaves it: both boards came in through a leading option."""
+    leading = [SimpleNamespace(name=canonical, current_probability=0.43)]
+    a = tied(1, f"{canonical}: the season ahead", title=[7], options=[7], outcomes=leading, market_tier=2, volume=5000.0)
+    b = tied(2, "League award: who takes it?", options=[7], outcomes=leading, market_tier=2, volume=5000.0)
+    rows = [market(10 + n, f"Kestrel Valley {alias} board {n}", market_tier=2, volume=9000.0 - n) for n in range(held)]
+    ranked = search._rerank_search_futures([*rows, *((a, b) if a_first else (b, a))], [(alias, None)])
+    assert [m.id for m in ranked] == [*(m.id for m in rows), 1, 2]  # what `master` serves: A first, or fourth of five
+    return ranked
+
+
+async def _served(search, monkeypatch, surface, alias, ranked):
+    import time
+
+    from app.utils.cu_entity_search import STATE_NO_ROOM, EntitySearch
+
+    deadline = time.monotonic() + 30
+    if surface == "the dropdown":
+        matched = await search._salience_title_ties(None, alias, ranked, deadline)
+    else:
+        async def fill_page(db, q, existing, **kw):  # both boards are on the page: the tie read adds nothing
+            return list(existing), EntitySearch(STATE_NO_ROOM)
+
+        async def topic_word_hits(db, terms, deadline):
+            return [], "absent"
+
+        async def fill_page_by_words(db, q, existing, hits, **kw):
+            return list(existing)
+
+        monkeypatch.setattr(search, "fill_page", fill_page)
+        monkeypatch.setattr(search, "_topic_word_hits", topic_word_hits)
+        monkeypatch.setattr(search, "fill_page_by_words", fill_page_by_words)
+        matched = {}
+        ranked = await search._fill_search_page_by_entity(
+            None, alias, [alias], ranked, rows_by_id=None, seen=(set(), {}, []), served_event_ids=set(),
+            withheld_by_market={}, withheld_shed=[], deadline=deadline, matched=matched,
+        )
+    return [m.id for m in search._salience_order(alias, ranked, [(alias, None)], matched=matched, window=ranked)], matched
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["the page", "the dropdown"])
+@pytest.mark.parametrize("a_first", [True, False], ids=["A read first", "B read first"])
+@pytest.mark.parametrize("held", [0, 3], ids=["an empty page", "three rows on the page"])
+@pytest.mark.parametrize("kind, alias, canonical", BOARDS, ids=[board[0] for board in BOARDS])
+async def test_a_board_tied_in_its_title_and_already_on_the_page_stays_over_one_tied_only_in_its_options(
+    monkeypatch, surface, a_first, held, kind, alias, canonical
+):
+    """The Checker's 24 variants at cc752d5b73: window ranking, the fill, the final order."""
+    from app.routes import search
+    from app.utils.cu_entity_search import STATE_BUDGET, STATE_FOUND, STATE_UNKNOWN_NAME
+
+    assert alias in canonical.lower() and alias not in salience.words(canonical)  # the tail of a longer word
+    ranked = _window(search, kind, alias, canonical, held, a_first)
+    as_master = [m.id for m in ranked]
+
+    asked = _registry(monkeypatch, STATE_FOUND, named=[7])
+    served, matched = await _served(search, monkeypatch, surface, alias, ranked)
+    assert served == as_master and matched == {1: TITLE_ENTITY_MATCH}  # A first, or fourth behind three rows
+    assert asked == [(alias, frozenset({7}))]  # one read, about the title tie alone
+
+    _registry(monkeypatch, STATE_BUDGET)  # the read cut off: still no worse than `master`
+    served, matched = await _served(search, monkeypatch, surface, alias, ranked)
+    assert served == as_master and matched == {1: salience.UNREAD_TITLE_TIE}
+
+    _registry(monkeypatch, STATE_UNKNOWN_NAME)  # the control: the registry does not know the name
+    served, matched = await _served(search, monkeypatch, surface, alias, ranked)
+    assert matched == {} and served == [*as_master[:-2], 2, 1]  # then the letters are a false friend, as before
+
+
 def _calls(function, name):
     import ast
     import inspect
@@ -603,15 +756,22 @@ def test_the_dropdown_asks_for_the_order_once_before_it_picks_its_five_and_keeps
     from app.routes import search
 
     (order_,) = _calls(search.typeahead_search, "_salience_order")
-    assert _keywords(order_) == {"window": "_ta_futures_rows", "floor": "_ta_hoisted"}
+    assert _keywords(order_) == {"matched": "_ta_title_ties", "window": "_ta_futures_rows", "floor": "_ta_hoisted"}
+    (ties,) = _calls(search.typeahead_search, "_salience_title_ties")
+    assert [ast.unparse(a) for a in ties.args] == ["db", "q", "ta_futures_ranked", "_ta_deadline"] and ties.lineno < order_.lineno
     assert [ast.unparse(a) for a in order_.args] == ["q", "ta_futures_ranked", "ta_expanded"]
     source = textwrap.dedent(inspect.getsource(search.typeahead_search))
     asked = source.index("ta_futures_ranked = _salience_order(")
     assert source.index("_dedup_verified_title_markets(ta_futures_ranked, {})") < asked < source.index("if len(futures_pool) >= 5:")
     counted = source[source.index("_ta_hoisted = 0"):asked]
     assert "not in _ta_headline_ids" in counted and "break" in counted and "_ta_hoisted += 1" in counted
-    # The dropdown has no tie read of its own, and no row is sunk there for its price (#3412).
+    # The dropdown adds no tied rows, and no row is sunk there for its price (#3412).
     assert not _calls(search.typeahead_search, "_fill_search_page_by_entity")
+    # The page asks about the rows it holds inside the fill, before the fill can run out of time.
+    (held,) = _calls(search._fill_search_page_by_entity, "_salience_title_ties")
+    assert [ast.unparse(a) for a in held.args] == ["db", "q", "page", "deadline"]
+    source = textwrap.dedent(inspect.getsource(search._fill_search_page_by_entity))
+    assert source.index("_salience_title_ties(") < source.index("if time.monotonic() > deadline:")
     assert "priced" not in inspect.getsource(search._salience_facts).split('"""')[2]
 
 

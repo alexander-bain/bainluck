@@ -44,8 +44,12 @@ from app.utils.card_projected_pair import (
 )
 from app.utils import search_matched_outcome, search_typo_fallback
 from app.utils import search_salience_rerank as salience
+from app.utils.futures_liveness import ENTITY_LINKS_METADATA_KEY
 from app.utils.cu_entity_search import (
     OPTION_WORD_MATCH,
+    STATE_BUDGET,
+    STATE_FAILED,
+    TITLE_ENTITY_MATCH,
     TOPIC_WORDINGS,
     EntityHit,
     fill_page,
@@ -634,6 +638,51 @@ def _salience_facts(
     )
 
 
+def _title_tied_entities(market) -> frozenset[int]:
+    """The registry's things tied to this market's title (#13903), or none."""
+    links = (getattr(market, "market_metadata", None) or {}).get(ENTITY_LINKS_METADATA_KEY)
+    title = links.get("title") if isinstance(links, dict) else None
+    if not isinstance(title, (list, tuple)):
+        return frozenset()
+    return frozenset(e for e in title if isinstance(e, int) and not isinstance(e, bool))
+
+
+async def _salience_title_ties(db: AsyncSession, q: str, markets, deadline: float) -> dict[int, str]:
+    """For rows the page ALREADY HOLDS: which of them the registry ties, in the title, to what ``q`` names.
+
+    The tie read (`fill_page`) only looks for markets the page lacks, so a board the words
+    found through its options came to the order with no record that its title is tied to
+    the thing typed. A registry name that is the tail of a longer word of that title then
+    read as a false friend, and a board that only lists the thing passed it (#14073).
+
+    One small read of the registry's names (`named_entities`: no market row, its own bound,
+    its own savepoint), and only when it can change something: a held row has a title tie
+    and its title does not already hold every word typed. Named: the row is recorded as a
+    title match. Not named: nothing is recorded, and the letters decide as before. Out of
+    time, cut off or failed: the row is recorded as unread, which neither sinks nor lifts it.
+    """
+    asking = {}
+    for m in markets:
+        tied = _title_tied_entities(m)
+        if tied and not salience.names_by_letters(q, futures_reader_name(m) or m.name or ""):
+            asking[m.id] = tied
+    if not asking:
+        return {}
+    unread = dict.fromkeys(asking, salience.UNREAD_TITLE_TIE)
+    if time.monotonic() >= deadline:
+        return unread
+    found = await named_entities(db, q, frozenset().union(*asking.values()))
+    # Never the search text.
+    logger.info(
+        "search title ties state=%s elapsed_ms=%s asked=%d named=%d",
+        found.state, found.elapsed_ms, len(asking), len(found.entities),
+    )
+    if found.state in (STATE_BUDGET, STATE_FAILED):
+        return unread
+    named = {entity.entity_id for entity in found.entities}
+    return {mid: TITLE_ENTITY_MATCH for mid, tied in asking.items() if tied & named}
+
+
 def _salience_order(
     q: str,
     markets: list,
@@ -682,7 +731,9 @@ async def _fill_search_page_by_entity(
     """The finished page, then markets about the thing that was named, in its free slots (#14073).
 
     ``matched`` is filled with how each added row was found (`EntityHit.provenance`), for
-    the one order the caller then gives the whole page (`search_salience_rerank`).
+    the one order the caller then gives the whole page (`search_salience_rerank`). It is
+    filled for the rows the page ALREADY HELD too (`_salience_title_ties`), and first, so
+    that a page out of time still says which of its rows it could not ask about.
 
     Two reads, the tied markets first: `fill_page` asks the registry for the name, and
     `_topic_word_hits` reads by words for a name it does not hold, when the search also
@@ -707,6 +758,8 @@ async def _fill_search_page_by_entity(
 
     A read that is cut off leaves today's page, so it is logged and not reported as ``degraded``.
     """
+    if matched is not None:
+        matched.update(await _salience_title_ties(db, q, page, deadline))
     if time.monotonic() > deadline:
         return page
     shown = list(page)
@@ -7936,13 +7989,16 @@ async def typeahead_search(
     # the dropdown may show are the five the page would lead with. No read and no row
     # dropped from the candidates; the rows the headline step hoisted keep their places.
     # An answerless row stays an honest title here (#3412), so no row is sunk for its price.
+    # The dropdown adds no tied rows; it does ask which of its own rows are tied in the title.
+    _ta_title_ties = await _salience_title_ties(db, q, ta_futures_ranked, _ta_deadline)
     _ta_hoisted = 0
     for market in ta_futures_ranked:
         if getattr(market, "id", None) not in _ta_headline_ids:
             break
         _ta_hoisted += 1
     ta_futures_ranked = _salience_order(
-        q, ta_futures_ranked, ta_expanded, window=_ta_futures_rows, floor=_ta_hoisted
+        q, ta_futures_ranked, ta_expanded,
+        matched=_ta_title_ties, window=_ta_futures_rows, floor=_ta_hoisted,
     )
     _ta_mark("futures_salience")
     for market in ta_futures_ranked:
