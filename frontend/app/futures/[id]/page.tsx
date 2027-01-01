@@ -22,10 +22,11 @@ import {
   fetchPairedMetricByMarket,
 } from "@/lib/api";
 import AwardCategoryPairedCard from "@/components/discover/forms/AwardCategoryPairedCard";
-import type { FuturesOutcome } from "@/lib/types";
+import type { FuturesHistoryResponse, FuturesOutcome } from "@/lib/types";
+import { FuturesMoverSpotlight } from "@/components/futures/FuturesMoverSpotlight";
 import { NoRecentProbabilityOutcomes } from "@/components/futures/NoRecentProbabilityOutcomes";
 import { ParentLadderNotice } from "@/components/futures/ParentLadderNotice";
-import { RelatedBoardLine } from "@/components/futures/RelatedBoardLine";
+import { RelatedBoardLine, RelatedMarkets } from "@/components/futures/RelatedBoardLine";
 import {
   marketEventKey,
   eventPath,
@@ -117,6 +118,7 @@ import {
 } from "@/lib/futuresDetailDisplay";
 import type { FuturesSortField, FuturesSortDirection } from "@/lib/futuresDetailDisplay";
 import { historyFillPending } from "@/lib/futuresHistoryFill";
+import { gamesOnThisBoard, pickBiggestMoves } from "@/lib/futuresPageRanking";
 import { useFuturesHistoryFillRetry } from "@/hooks/useFuturesHistoryFillRetry";
 import { PinButton } from "@/components/PinButton";
 import PageShareControl from "@/components/PageShareControl";
@@ -392,8 +394,14 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // is the only moment this record moves. A late answer for a rung the reader
   // has already left fills its own cache key and never reaches this line.
   const shownHistory = useRef<{ marketId: number; range: FuturesRangeKey } | null>(null);
+  // The history of the range this page opened on, for the biggest move above the
+  // standings: a tap on another range changes the chart, not who moved most.
+  const openedHistory = useRef<{ marketId: number; range: FuturesRangeKey; body: FuturesHistoryResponse } | null>(null);
   if (historyData && !historyMalformed && !historyLoading && !historyError) {
     shownHistory.current = { marketId, range: effectiveRange };
+    if (openedHistory.current?.marketId !== marketId || openedHistory.current.range === effectiveRange) {
+      openedHistory.current = { marketId, range: effectiveRange, body: historyData };
+    }
   }
   // A body kept from another market is never drawn under this one's title.
   const historyIsForeign = shownHistory.current != null && shownHistory.current.marketId !== marketId;
@@ -725,6 +733,19 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     [normalizedOutcomes, market?.lead_outcome_id, market?.status],
   );
 
+  // The week's games, the ones that decide most on this board first, each side
+  // with the number its row prints. A duel's two numbers belong to its one
+  // contest (#2553), so its games are not worth more or less: they stay as served.
+  const gamesThisWeek =
+    marketShape === SHAPE_DUEL
+      ? { events: relatedEvents, ranked: false }
+      : gamesOnThisBoard(
+          relatedEvents,
+          normalizedOutcomes.map(({ id, probability }) => ({
+            id, probability, rendered: renderedById.get(id)?.current,
+          })),
+        );
+
   // The leader is the outcome with highest probability (independent of sort),
   // unless the server named a lead leg (#8892).
   const leader = useMemo(() => {
@@ -868,6 +889,16 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   const foldedOutOutcomes = openFieldNoLivePrices
     ? pricedOutcomes.map(toFoldedOutcomeItem)
     : [];
+  // Who moved most, for the strip above the standings. Lines are matched to rows by
+  // outcome id, so another market's history, kept until this one's loads, names nobody.
+  const openedHistoryBody = openedHistory.current?.body;
+  const biggestMoves = useMemo(
+    () =>
+      market
+        ? pickBiggestMoves({ market, outcomes: normalizedOutcomes, history: openedHistoryBody, now: Date.now() })
+        : null,
+    [market, normalizedOutcomes, openedHistoryBody],
+  );
   const atlasSelectableOutcomes = market?.status === "resolved" ? sortedOutcomes : pricedOutcomes;
   const atlasSelectedOutcome = atlasSelectableOutcomes.find((outcome) => outcome.id === atlasSelectedOutcomeId) ?? null;
 
@@ -2259,6 +2290,12 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           </p>
         )}
 
+        <FuturesMoverSpotlight
+          moves={biggestMoves}
+          marketName={market.name}
+          renderedPercent={(id) => renderedById.get(id)?.current ?? null}
+        />
+
         {/* Sort controls — #6989: three chips that reorder an empty list are a
             control panel with nothing behind it. Suppressed, not disabled: a
             greyed chip still invites the tap. */}
@@ -2351,9 +2388,18 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
 
       {/* #14341 + #883 Step F4: late-arriving auxiliary sections sit AFTER All Outcomes
           (headline -> journey -> body -> all outcomes -> related games/markets -> attribution)
-          so resolving `relatedEvents` or `RelatedByTag` never shifts All Outcomes below. */}
+          so resolving `relatedEvents` or `RelatedByTag` never shifts All Outcomes below.
+          At most four markets go above the week's games, which can be twenty. */}
+      {!isResolved && !isWithdrawn && (
+        <RelatedMarkets
+          boards={relatedEventsData?.related_boards}
+          outcomes={normalizedOutcomes}
+          marketName={market.name}
+        />
+      )}
       <GamesThisWeek
-        events={relatedEvents}
+        events={gamesThisWeek.events}
+        ranked={gamesThisWeek.ranked}
         marketResolved={isResolved || isWithdrawn}
         marketIsDuel={marketShape === SHAPE_DUEL}
       />

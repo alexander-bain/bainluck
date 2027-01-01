@@ -2,10 +2,11 @@
 
 import asyncio
 import logging
+import math
 import os
 import re
 from contextvars import ContextVar
-from functools import wraps
+from functools import lru_cache, wraps
 from hashlib import sha256
 from time import perf_counter
 from collections import defaultdict
@@ -18,7 +19,7 @@ from typing import NamedTuple, Optional, Sequence
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import select, and_, or_, func, exists, union, true, case
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import aliased, defer, joinedload, selectinload
 
 from app.models import (
     Event,
@@ -46,11 +47,16 @@ from app.utils import futures_page_cache as _futures_page_cache
 from app.utils.discover_image_policy import filter_refused_image_url
 from app.utils import futures_price_screen, movement_pool, probability_to_american
 from app.utils.futures_dated_trades import TRADE_DISPLAY_MAX_AGE
-from app.utils.futures_league_key import resolved_futures_sport_key
+from app.utils.futures_chart_series import question_identity
+from app.utils.futures_league_key import (
+    resolve_futures_league_sport_key,
+    resolved_futures_sport_key,
+)
 from app.utils.futures_chart_budget import (
     BYPASS_OFF_PATH_CHART_GATE,
     CURRENT_CHART_DEADLINE,
     ChartBudgetExceeded,
+    apply_chart_statement_timeout,
     new_chart_deadline,
     remaining_budget_ms,
     run_bounded_db_stage,
@@ -126,7 +132,7 @@ from app.utils.futures_price_screen import (
     project_dated_trade_market,
     served_outcome_probability,
 )
-from app.utils.futures_categorization import correct_rate_decision_category
+from app.utils.futures_categorization import correct_rate_decision_category, detect_league
 from app.utils.futures_verified_title import (
     CONTRIBUTOR_SOURCES as VERIFIED_TITLE_SOURCES,
     SOURCE as REPRESENTATION_SOURCE,
@@ -189,17 +195,29 @@ from app.utils.futures_unsupported_price import (
 )
 from app.utils.series_card_labels import market_threshold_label, reader_outcome_name
 from app.utils.hook_staleness import hook_names_unpriced_outcome, is_hook_stale
+from app.utils.container_machinery import (
+    _is_count_range_or_date_answer,
+    is_non_entity_outcome_label,
+)
 from app.utils.leader_order import leader_first_outcomes
 from app.utils.market_display_name import (
     clean_market_display_name,
     fill_market_display_name_blank,
     futures_reader_name,
 )
+from app.utils.market_team_sport import (
+    _ONE_LEAGUE_TEAM_CATEGORIES,
+    market_league_sport_key,
+    market_names_womens_play,
+)
+from app.utils.name_normalization import normalize_team_name_for_matching
+from app.utils.outcome_display import is_field_outcome, is_placeholder_outcome_name
 from app.utils.plain_total_title import (
     plain_total_lead_id,
     plain_total_title,
     total_title_sport,
 )
+from app.utils.event_completion import event_has_never_been_observed, started_without_result
 from app.utils.event_rails import live_scheduled_settled_order
 from app.utils.event_twin_fold import fold_twin_events
 from app.utils.lifecycle import served_event_status
@@ -6700,21 +6718,27 @@ async def _finish_verified_timeline(
 
 
 #: How many cards "Games This Week" shows. Was the bare `.limit(20)` on the
-#: query itself until #5905/#5918 — see `RELATED_EVENTS_FOLD_HEADROOM`.
+#: query itself until #5905/#5918 — see `RELATED_EVENTS_POOL`.
 RELATED_EVENTS_LIMIT = 20
 
-#: Extra rows fetched so the twin fold has something to spend.
+#: How many rows the week is read from. The games are put in order of how much
+#: they decide on this board BEFORE the list is cut, so the query has to reach the
+#: end of the week and not its first twenty starts: on a basketball title board read
+#: 2027-01-01, those twenty stopped halfway through the seven days.
 #:
-#: The same bargain `teams.py` reasons out for its five-card rail, and it is
-#: available here for the same reason: this strip has no `offset` and no
-#: cursor, so over-fetching cannot make page one consume rows a page two would
-#: then re-serve. `list_events` folds AFTER its limit precisely because it IS
-#: offset-paginated; that hazard does not exist on a fixed strip.
-#:
-#: Folding after a DB limit of 20 would instead spend a card slot on a row it
-#: then drops: the three duplicate pairs measured below would leave the reader
-#: seventeen games instead of twenty.
-RELATED_EVENTS_FOLD_HEADROOM = RELATED_EVENTS_LIMIT
+#: The twin fold spends some of them too: folding after a DB limit of 20 would use
+#: a card slot on a row it then drops (#5918's three pairs would leave seventeen
+#: games). Reading ahead is safe here because this strip has no `offset` and no
+#: cursor, so page one cannot consume rows a page two would re-serve.
+RELATED_EVENTS_POOL = 160
+
+#: A college board's week can hold more games than the pool. The games of this many
+#: leading contenders are read first, so none that could lead the list is left out.
+RELATED_EVENTS_FRONT_RUNNERS = 40
+
+#: A game between two of the board's top six is worth half as much again.
+RELATED_EVENTS_TOP_CONTENDERS = 6
+RELATED_EVENTS_TOP_PAIR_BONUS = 1.5
 
 
 def _outcome_names_its_team(outcome_name: Optional[str], team_name: Optional[str]) -> bool:
@@ -6731,20 +6755,615 @@ def _outcome_names_its_team(outcome_name: Optional[str], team_name: Optional[str
     return bool(o) and (o == t or (len(o) >= 4 and t.endswith(o)))
 
 
+def _game_is_undecided(event, now: datetime) -> bool:
+    """Is this game being played or still to come?
+
+    The first two groups of ``live_scheduled_settled_order``, asked of one row with
+    the same shared rules. A game that is over is not, and neither is one that
+    should have started and that nobody has reported on.
+    """
+    status = served_event_status(event.status, event.commence_time, now)
+    if status == "live":
+        return not event_has_never_been_observed(
+            event.home_score,
+            event.away_score,
+            event.period,
+            event.espn_id,
+            event.statpal_fixture_id,
+            None,
+            event.sport.key if event.sport else None,
+        )
+    return status == "scheduled" and not started_without_result(
+        event.status, event.commence_time, now, event.win_probability_sources
+    )
+
+
+def _games_that_decide_most_first(rows: list[dict], board: Sequence[float | None]) -> list[dict]:
+    """The week's games in order of how much they decide on this board.
+
+    A game is worth the sum of its contenders' probabilities here, and half as much
+    again when both are among the board's top six. Worth is compared in whole
+    percentages, so games a reader cannot tell apart go by start time. What is over
+    or unreported stays at the end, in the order it came.
+
+    The website orders the games it is served by the same rule, on the numbers it
+    prints (``frontend/lib/futuresPageRanking.ts``). Both answer
+    ``contracts/futures_page_ranking.json``.
+    """
+    priced = [p for p in board if p]
+
+    def worth(row: dict) -> int:
+        sides = [team["probability"] or 0.0 for team in row["linked_teams"]]
+        top_pair = len(sides) == 2 and all(
+            p > 0 and sum(other > p for other in priced) < RELATED_EVENTS_TOP_CONTENDERS
+            for p in sides
+        )
+        bonus = RELATED_EVENTS_TOP_PAIR_BONUS if top_pair else 1.0
+        return math.floor(sum(sides) * bonus * 100 + 0.5 + 1e-9)
+
+    undecided = sorted(
+        (row for row in rows if row["undecided"]),
+        key=lambda row: (
+            -worth(row),
+            datetime.fromisoformat(row["commence_time"]),
+            row["event_id"],
+        ),
+    )
+    return undecided + [row for row in rows if not row["undecided"]]
+
+
+#: Related boards: how many a page lists, how many of the topic's biggest open boards
+#: are read, and how many of the best of those have their numbers checked the way their
+#: own pages check them. The games are served with this list and wait for it, so each of
+#: its reads is given only what is left of the budget.
+RELATED_BOARDS_LIMIT = 4
+RELATED_BOARDS_POOL = 200
+RELATED_BOARDS_CHECKED = 16
+RELATED_BOARDS_BUDGET_MS = 2_000
+
+#: A board is about its top six at 1% or more. One at 95% or more on the OTHER board
+#: is settled there, so it is no reason to go and look.
+RELATED_BOARDS_TOP = 6
+RELATED_BOARDS_ROWS = 12
+RELATED_BOARDS_FLOOR = 0.01
+RELATED_BOARDS_SETTLED = 0.95
+
+#: What a board is worth beside 100 points for sharing this board's whole top six: its
+#: tier, each further venue that lists it, and how far it moved with this one today.
+RELATED_BOARDS_TIER_POINTS = {1: 40, 2: 30, 3: 20, 4: 10}
+RELATED_BOARDS_VENUE_POINTS = 5
+RELATED_BOARDS_MOST_EXTRA_POINTS = 10
+
+#: A place in the list goes first to a board about contenders who hold this much of this
+#: one and whom no board above it mentions.
+RELATED_BOARDS_NEW_SHARE = 0.25
+
+
+class _Contender(NamedTuple):
+    """One answer on a board. ``moved`` is in points since this time yesterday."""
+
+    outcome_id: int
+    name: str
+    team_id: int | None
+    probability: float
+    moved: float | None = None
+
+
+class _RelatedBoard(NamedTuple):
+    """A board as the related-boards ranking reads it."""
+
+    id: int
+    title: str
+    category: str
+    rows: list[_Contender]
+    source: str
+    tier: int | None
+    volume: float
+    one_winner: bool
+
+
+#: Answers that say what happens and not who does it: "Divisional Round", "No Change",
+#: "Wins presidency", "1+ majors", "$5,000". Boards about different clubs share them.
+#: The middle arm is a phrase in sentence case, which a club's or a person's name is not.
+_ANSWER_IS_NOT_A_CONTENDER = re.compile(
+    r"(?i:\b(?:round|stage|season|championship|playoffs?|bowl|(?:semi|quarter)?-?finals?)$"
+    r"|^round of \d|^(?:tie|draw|no change)$|\bpoint (?:cut|hike)$)"
+    r"|^[A-Z\d].*\s[a-z]{4,}\b"
+    r"|\d\+|^[$€£<>≤≥↑↓]"
+)
+
+
+@lru_cache(maxsize=8192)
+def _names_a_contender(name: str) -> bool:
+    """Is this answer a club, a person or a work, which another board can also hold?"""
+    return not (
+        is_field_outcome(name)
+        or is_placeholder_outcome_name(name)
+        or is_non_entity_outcome_label(name)
+        or _is_count_range_or_date_answer(name)
+        or _ANSWER_IS_NOT_A_CONTENDER.search(name)
+    )
+
+
+@lru_cache(maxsize=8192)
+def _contender_key(name: str) -> str:
+    """One spelling for each contender: "J.D. Ostrander" and "JD Ostrander" are one."""
+    return normalize_team_name_for_matching(name.replace(".", ""))
+
+
+def _is_the_same_contender(one: _Contender, other: _Contender) -> bool:
+    """The same name on two boards, or one club's long and short name.
+
+    A player's row carries the club too, so sharing a club is not enough by itself.
+    """
+    here, there = _contender_key(one.name), _contender_key(other.name)
+    if here == there:
+        return not (one.team_id and other.team_id and one.team_id != other.team_id)
+    if not one.team_id or one.team_id != other.team_id:
+        return False
+    here_words, there_words = (
+        {word for word in re.split(r"[^a-z0-9]+", key) if len(word) > 1} for key in (here, there)
+    )
+    return here_words <= there_words or there_words <= here_words
+
+
+def _leading_contenders(
+    board: _RelatedBoard, limit: int = RELATED_BOARDS_TOP, *, below: float = math.inf
+) -> list[_Contender]:
+    """A board's contenders, most likely first, leaving out any settled at ``below``."""
+    named = (
+        row
+        for row in board.rows
+        if RELATED_BOARDS_FLOOR <= row.probability < below and _names_a_contender(row.name)
+    )
+    return sorted(named, key=lambda row: (-row.probability, row.outcome_id))[:limit]
+
+
+#: Words in a title that do not say which market it is. Boards compared here are in one
+#: league already, so its name does not say either.
+_TITLE_WORDS_THAT_NAME_NO_MARKET = frozenset(
+    {"pro", "nfl", "nba", "mlb", "nhl", "national", "ap", "who", "will", "be", "next"}
+)
+_TITLE_WORDS_FOR_COLLEGE = frozenset({"college", "ncaaf", "ncaab"})
+_TITLE_SEASON = re.compile(r"\b((?:19|20)\d\d)(-\d\d)?\b")
+
+#: What one venue shortens or words its own way, written one way before titles are
+#: compared. The initials of what the title has just said ("Points Per Game (PPG)") go.
+_TITLE_WORDINGS = (
+    (re.compile(r"\([A-Z\d]{2,5}\)"), " "),
+    (re.compile(r"(?i)\b(?:EPL|English Premier League)\b"), "Premier League"),
+    (re.compile(r"(?i)\bLALIGA\b"), "La Liga"),
+    (re.compile(r"(?i)\bUEFA\b"), " "),
+    (re.compile(r"\bWNBA\b"), "Women's"),
+    (
+        re.compile(
+            r"(?i)\b(?:which )?teams (?:to|will) (?:make|reach)\b(.*)\b(?:playoffs?|postseason)\b"
+        ),
+        r"\1 playoff qualifiers",
+    ),
+)
+
+
+def _title_identity(board: _RelatedBoard) -> tuple[tuple[frozenset[str], str], set[int]]:
+    """What a title says the market is, and the years it names ("2019-20" names two)."""
+    years: set[int] = set()
+
+    def _take_season(match: re.Match) -> str:
+        first = int(match[1])
+        years.update((first, first + 1) if match[2] else (first,))
+        return " "
+
+    title = _TITLE_SEASON.sub(_take_season, board.title)
+    for wording, plain in _TITLE_WORDINGS:
+        title = wording.sub(plain, title)
+    words, gender = question_identity(title, category=board.category)
+    said = {
+        word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+        for word in words
+    }
+    said = {"ncaa" if word in _TITLE_WORDS_FOR_COLLEGE else word for word in said}
+    said -= _TITLE_WORDS_THAT_NAME_NO_MARKET
+    return (frozenset(said - {"division"} or said), gender or "men"), years
+
+
+def _stands_alike(one: _RelatedBoard, other: _RelatedBoard) -> bool:
+    """Is each of ``one``'s three leaders within four points of its row on ``other``?"""
+    leaders = _leading_contenders(one, 3, below=RELATED_BOARDS_SETTLED)
+    rows = _leading_contenders(other, RELATED_BOARDS_ROWS, below=RELATED_BOARDS_SETTLED)
+    return len(leaders) == 3 and all(
+        any(
+            round(abs(leader.probability - row.probability), 4) <= 0.04
+            and _is_the_same_contender(leader, row)
+            for row in rows
+        )
+        for leader in leaders
+    )
+
+
+def _is_the_same_market(one: _RelatedBoard, other: _RelatedBoard) -> bool:
+    """Are these two listings of ONE market, which is then not a related one?
+
+    A pair reviewed by hand, or titles that say the same thing about the same season,
+    or, where the titles are worded differently ("Super Bowl Winner" and "Pro Football
+    Champion"), another venue's board with the same numbers on top. Numbers are asked
+    only in team leagues: tournaments on one tour share their favorites, and two of
+    them can stand that close. A mistake here costs one related board or lists one
+    market twice. Nothing is ever blended on it.
+    """
+    pair = get_registered_futures_pair(one.id)
+    if pair is not None and pair.peer_for(one.id).market_id == other.id:
+        return True
+    in_a_team_league = one.category in _ONE_LEAGUE_TEAM_CATEGORIES
+    (said, years), (also_said, other_years) = _title_identity(one), _title_identity(other)
+    same_season = not years or not other_years or bool(years & other_years)
+    if same_season and said == also_said and (said[0] or in_a_team_league):
+        return True
+    return (
+        in_a_team_league
+        and one.source != other.source
+        and _stands_alike(one, other)
+        and _stands_alike(other, one)
+    )
+
+
+def _points_moved_together(one: _Contender, other: _Contender) -> float:
+    """The smaller of two moves the same way since yesterday, both of a point or more."""
+    if not one.moved or not other.moved or (one.moved > 0) != (other.moved > 0):
+        return 0.0
+    points = min(abs(one.moved), abs(other.moved))
+    return points if points >= 1 else 0.0
+
+
+def _boards_with_the_same_contenders(
+    board: _RelatedBoard, others: Sequence[_RelatedBoard]
+) -> list[tuple[float, _RelatedBoard, list[_Contender]]]:
+    """``(points, board, the contenders of this board it shares)``, most points first.
+
+    Related means sharing two of this board's top six, or one that holds a third of
+    their probability. A board with one winner who is all but certain has nothing left
+    to decide, and this market on another venue is not a related one.
+    """
+    mine = _leading_contenders(board)
+    held = sum(row.probability for row in mine)
+    found = []
+    for other in others:
+        if other.one_winner and any(
+            row.probability >= RELATED_BOARDS_SETTLED for row in other.rows
+        ):
+            continue
+        theirs = _leading_contenders(other, below=RELATED_BOARDS_SETTLED)
+        pairs = []
+        for row in mine:
+            match = next((each for each in theirs if _is_the_same_contender(row, each)), None)
+            if match is not None:
+                pairs.append((row, match))
+        share = sum(row.probability for row, _ in pairs) / held if pairs else 0.0
+        if (len(pairs) < 2 and share < 1 / 3) or _is_the_same_market(board, other):
+            continue
+        points = (
+            100 * share
+            + RELATED_BOARDS_TIER_POINTS.get(other.tier, 0)
+            + min(
+                sum(_points_moved_together(row, match) for row, match in pairs),
+                RELATED_BOARDS_MOST_EXTRA_POINTS,
+            )
+        )
+        found.append((points, other, [row for row, _ in pairs]))
+    return sorted(found, key=lambda entry: (-entry[0], -entry[1].volume, entry[1].id))
+
+
+def _rank_related_boards(
+    board: _RelatedBoard, others: Sequence[_RelatedBoard]
+) -> list[tuple[_RelatedBoard, list[_Contender]]]:
+    """The related boards, most closely related first, each market once.
+
+    Two venues' copies of a market are one entry, and it is worth a little more because
+    both list it.
+    """
+    markets: list[tuple[float, _RelatedBoard, list[_Contender], set[str]]] = []
+    for points, other, shared in _boards_with_the_same_contenders(board, others):
+        listed = next((entry for entry in markets if _is_the_same_market(entry[1], other)), None)
+        if listed is None:
+            markets.append((points, other, shared, {other.source}))
+        else:
+            listed[3].add(other.source)
+
+    def _worth(entry) -> float:
+        points, _, _, venues = entry
+        more = RELATED_BOARDS_VENUE_POINTS * (len(venues) - 1)
+        return points + min(more, RELATED_BOARDS_MOST_EXTRA_POINTS)
+
+    markets.sort(key=lambda entry: (-_worth(entry), -entry[1].volume, entry[1].id))
+    return [(other, shared) for _, other, shared, _ in markets]
+
+
+def _boards_to_list(
+    board: _RelatedBoard, ranked: Sequence[tuple[_RelatedBoard, list[_Contender]]]
+) -> list[tuple[_RelatedBoard, list[_Contender]]]:
+    """The four boards a page lists, in ranked order.
+
+    They are the first four, except where those leave a quarter of this board out. Four
+    of a basketball title's top six can play in the West, and the West has four boards of
+    its own: listing those says nothing about the East's favorites.
+    """
+    held = sum(row.probability for row in _leading_contenders(board))
+    left, listed, named = list(ranked), [], set()
+
+    def _brings_in_enough(entry) -> bool:
+        new = sum(row.probability for row in entry[1] if row.outcome_id not in named)
+        return new >= RELATED_BOARDS_NEW_SHARE * held
+
+    while left and len(listed) < RELATED_BOARDS_LIMIT:
+        best = next(filter(_brings_in_enough, left), left[0])
+        left.remove(best)
+        listed.append(best)
+        named.update(row.outcome_id for row in best[1])
+    return sorted(listed, key=ranked.index)
+
+
+async def _related_boards(db: AsyncSession, market_id: int) -> list[dict]:
+    """The open boards about this board's top contenders, most closely related first.
+
+    Each is ``{"id", "name", "shared": [{"outcome_id", "name"}]}``, and ``shared`` is
+    this board's own rows, so a page can name them as its standings do.
+
+    FAILS OPEN: an error, or a database too slow for the budget, costs the list and
+    never the games it is served beside. The savepoint is always rolled back and never
+    released, because only a rollback gives the connection its own statement limit back.
+    """
+    try:
+        savepoint = await db.begin_nested()
+        try:
+            return await _read_related_boards(
+                db, market_id, new_chart_deadline(RELATED_BOARDS_BUDGET_MS)
+            )
+        finally:
+            await savepoint.rollback()
+    except Exception:
+        logger.warning("related boards not read for market %s", market_id, exc_info=True)
+        return []
+
+
+async def _read_related_boards(db: AsyncSession, market_id: int, deadline: float) -> list[dict]:
+    # events.py imports this module at load time, so the reverse import is lazy.
+    from app.routes.events import _related_futures_withheld_ids, _search_next_team_key
+
+    listing = select(
+        FuturesMarket.id,
+        FuturesMarket.name,
+        FuturesMarket.source,
+        FuturesMarket.external_id,
+        FuturesMarket.status,
+        FuturesMarket.event_id,
+        FuturesMarket.market_type,
+        FuturesMarket.market_tier,
+        FuturesMarket.mutually_exclusive,
+        FuturesMarket.volume,
+        FuturesMarket.llm_league,
+        FuturesMarket.llm_sport_category,
+        FuturesMarket.market_metadata["polymarket_event_slug"].astext.label("event_slug"),
+        Sport.key.label("sport_key"),
+    ).outerjoin(Sport, Sport.id == FuturesMarket.sport_id)
+    await apply_chart_statement_timeout(db, deadline)
+    here = (await db.execute(listing.where(FuturesMarket.id == market_id))).first()
+    if (
+        here is None
+        or here.status != "open"
+        or here.event_id is not None
+        or here.market_type != "field"
+        or here.llm_sport_category in (None, NO_SPORT_CATEGORY)
+        or _search_next_team_key(here) is not None
+    ):
+        return []
+    play = _play_of_board(here)
+    if play is None:
+        return []
+
+    now = datetime.now(timezone.utc)
+    await apply_chart_statement_timeout(db, deadline)
+    pool = await db.execute(
+        listing.where(
+            # What `/browse` offers, so every board listed is one the site lists.
+            FuturesMarket.status == "open",
+            FuturesMarket.event_id.is_(None),
+            or_(FuturesMarket.resolution_date.is_(None), FuturesMarket.resolution_date >= now),
+            ~FuturesMarket.name.ilike("% vs %"),
+            ~FuturesMarket.name.ilike("% vs. %"),
+            _HAS_AN_OPTION,
+            FuturesMarket.market_type == "field",
+            FuturesMarket.llm_sport_category == here.llm_sport_category,
+            FuturesMarket.id != market_id,
+        )
+        .order_by(FuturesMarket.volume.desc().nulls_last(), FuturesMarket.id)
+        .limit(RELATED_BOARDS_POOL)
+    )
+    listings = {
+        row.id: row
+        for row in pool.all()
+        if _play_of_board(row) == play and _search_next_team_key(row) is None
+    }
+    if not listings:
+        return []
+    await apply_chart_statement_timeout(db, deadline)
+    boards = await _boards_with_their_top_rows(db, {here.id: here, **listings})
+    board = boards.pop(here.id, None)
+    if board is None:
+        return []
+
+    # Last season's board can still be open, with numbers its own page no longer
+    # prints. Those go before copies are folded, so that board cannot stand in for this
+    # season's.
+    others = [
+        other for _, other, _ in _boards_with_the_same_contenders(board, list(boards.values()))
+    ][:RELATED_BOARDS_CHECKED]
+    if not others:
+        return []
+    await apply_chart_statement_timeout(db, deadline)
+    withheld = await _related_futures_withheld_ids(db, [board.id, *(o.id for o in others)])
+    board, *others = (
+        each._replace(rows=[row for row in each.rows if row.outcome_id not in withheld])
+        for each in (board, *others)
+    )
+    await apply_chart_statement_timeout(db, deadline)
+    moved = await _points_moved_since_yesterday(db, (board, *others), now)
+    board, *others = (
+        each._replace(rows=[row._replace(moved=moved.get(row.outcome_id)) for row in each.rows])
+        for each in (board, *others)
+    )
+    return [
+        {
+            "id": other.id,
+            "name": other.title,
+            "shared": [{"outcome_id": row.outcome_id, "name": row.name} for row in shared],
+        }
+        for other, shared in _boards_to_list(board, _rank_related_boards(board, others))
+    ]
+
+
+def _play_of_board(row) -> tuple[str, bool] | None:
+    """Whose game a board is about: its league, and whether women play it.
+
+    ``None`` where the league has to be known and is not. It has to be in the four
+    sports whose clubs play in one league each, because "Washington" is a contender in
+    two football leagues. It is read from the venue's own id, the stored sport or the
+    title. In other topics the topic is enough.
+    """
+    league = row.llm_sport_category
+    if league in _ONE_LEAGUE_TEAM_CATEGORIES:
+        sport_key = market_league_sport_key(
+            row.source, row.external_id, row.event_slug
+        ) or resolve_futures_league_sport_key(
+            sport_key=row.sport_key,
+            source=row.source,
+            external_id=row.external_id,
+            market_metadata={"polymarket_event_slug": row.event_slug},
+            llm_league=row.llm_league,
+            llm_sport_category=row.llm_sport_category,
+            name=row.name,
+        )
+        league = detect_league(row.name, sport_key, row.llm_sport_category) or sport_key
+    if league is None:
+        return None
+    return league, market_names_womens_play(row.name, row.sport_key, row.source, row.external_id)
+
+
+async def _boards_with_their_top_rows(db: AsyncSession, listings: dict) -> dict[int, _RelatedBoard]:
+    """Each board with its leading rows: a dozen still in doubt, and a dozen settled."""
+    ranked = (
+        select(
+            FuturesOutcome.id,
+            FuturesOutcome.market_id,
+            FuturesOutcome.name,
+            FuturesOutcome.team_id,
+            FuturesOutcome.current_probability,
+            func.row_number()
+            .over(
+                partition_by=(
+                    FuturesOutcome.market_id,
+                    FuturesOutcome.current_probability >= RELATED_BOARDS_SETTLED,
+                ),
+                order_by=(FuturesOutcome.current_probability.desc(), FuturesOutcome.id),
+            )
+            .label("place"),
+        )
+        .where(
+            FuturesOutcome.market_id.in_(list(listings)),
+            FuturesOutcome.current_probability >= RELATED_BOARDS_FLOOR,
+        )
+        .subquery()
+    )
+    top = await db.execute(select(ranked).where(ranked.c.place <= RELATED_BOARDS_ROWS))
+    rows: dict[int, list[_Contender]] = {}
+    for row in top.all():
+        rows.setdefault(row.market_id, []).append(
+            _Contender(row.id, row.name or "", row.team_id, float(row.current_probability))
+        )
+    return {
+        market_id: _RelatedBoard(
+            id=market_id,
+            title=clean_market_display_name(futures_reader_name(listings[market_id])) or "",
+            category=listings[market_id].llm_sport_category,
+            rows=contenders,
+            source=listings[market_id].source,
+            tier=listings[market_id].market_tier,
+            volume=float(listings[market_id].volume or 0),
+            one_winner=listings[market_id].mutually_exclusive is True,
+        )
+        for market_id, contenders in rows.items()
+    }
+
+
+async def _points_moved_since_yesterday(
+    db: AsyncSession, boards: Sequence[_RelatedBoard], now: datetime
+) -> dict[int, float]:
+    """How far each leading contender has moved since this time yesterday, where known.
+
+    Read from the venue's own stored readings: the one that stood 24 hours ago, if it
+    was confirmed in the day before that. A board's first day is left out, because its
+    first numbers are still settling and are not a move.
+    """
+    day = timedelta(hours=24)
+    standing = {
+        row.outcome_id: row.probability
+        for board in boards
+        if board.source in ("kalshi", "polymarket")
+        for row in _leading_contenders(board)
+    }
+    if not standing:
+        return {}
+    earlier = aliased(FuturesOddsSnapshot)
+    at_this_time_yesterday = (
+        select(earlier.id)
+        .where(
+            earlier.outcome_id == FuturesOutcome.id,
+            earlier.bookmaker == FuturesMarket.source,
+            earlier.captured_at <= now - day,
+        )
+        .order_by(earlier.captured_at.desc())
+        .limit(1)
+        .correlate(FuturesOutcome, FuturesMarket)
+        .scalar_subquery()
+    )
+    readings = await db.execute(
+        select(FuturesOddsSnapshot.outcome_id, FuturesOddsSnapshot.probability)
+        .select_from(FuturesOutcome)
+        .join(FuturesMarket, FuturesMarket.id == FuturesOutcome.market_id)
+        .join(FuturesOddsSnapshot, FuturesOddsSnapshot.id == at_this_time_yesterday)
+        .where(
+            FuturesOutcome.id.in_(list(standing)),
+            FuturesMarket.created_at <= now - 2 * day,
+            FuturesOddsSnapshot.probability.is_not(None),
+            or_(
+                FuturesOddsSnapshot.captured_at >= now - 2 * day,
+                FuturesOddsSnapshot.valid_until >= now - 2 * day,
+            ),
+        )
+    )
+    return {
+        outcome_id: round((standing[outcome_id] - float(then)) * 100, 2)
+        for outcome_id, then in readings.all()
+    }
+
+
 @router.get("/{market_id}/related-events")
 async def get_related_events_cached(
     market_id: int,
     db: AsyncSession = Depends(get_db),
     fresh: bool = False,
 ):
-    """Cached HTTP entry for ``GET /api/futures/{market_id}/related-events`` (<= 60 s)."""
+    """Cached HTTP entry for ``GET /api/futures/{market_id}/related-events`` (<= 60 s).
+
+    The games, and beside them the boards about the same contenders.
+    """
+
+    async def _build() -> dict:
+        games = await get_related_events(market_id=market_id, db=db)
+        return {**games, "related_boards": await _related_boards(db, market_id)}
+
     return await _futures_page_cache.serve_cached_or_build(
         key=_futures_page_cache.related_events_key(market_id),
         fresh=fresh,
-        build=lambda: get_related_events(
-            market_id=market_id,
-            db=db,
-        ),
+        build=_build,
         ttl_for=_futures_page_cache.related_events_ttl,
     )
 
@@ -6757,7 +7376,8 @@ async def get_related_events(
     Get upcoming and live events related to a futures market.
 
     Finds events where home or away team has a linked outcome in this market.
-    Returns events sorted: live first, then upcoming by commence_time.
+    Live and upcoming games come first, the ones that decide most on this board
+    before the rest (``_games_that_decide_most_first``), then the finished ones.
     """
     from app.models import Event, Team
 
@@ -7021,10 +7641,14 @@ async def get_related_events(
             )
         )
 
+    front_runners = sorted(
+        served_team_ids, key=lambda tid: -(team_outcome_map[tid]["probability"] or 0.0)
+    )[:RELATED_EVENTS_FRONT_RUNNERS]
+
     events_result = await db.execute(
         select(Event)
         .join(Sport, Sport.id == Event.sport_id)
-        .options(selectinload(Event.sport))
+        .options(selectinload(Event.sport), defer(Event.box_score_data, raiseload=True))
         .where(
             or_(
                 Event.home_team_id.in_(served_team_ids),
@@ -7039,9 +7663,19 @@ async def get_related_events(
         # above nearer ones and then printed `scheduled` three lines later.
         .order_by(
             live_scheduled_settled_order(now),
+            case(
+                (
+                    or_(
+                        Event.home_team_id.in_(front_runners),
+                        Event.away_team_id.in_(front_runners),
+                    ),
+                    0,
+                ),
+                else_=1,
+            ),
             Event.commence_time.asc(),
         )
-        .limit(RELATED_EVENTS_LIMIT + RELATED_EVENTS_FOLD_HEADROOM)
+        .limit(RELATED_EVENTS_POOL)
     )
     events = list(events_result.scalars().all())
 
@@ -7081,14 +7715,11 @@ async def get_related_events(
     # on a soccer strip while looking like it ran. That is CERT-2805's finding
     # on the league rails, and the test for this change asserts the loader.
     #
-    # Ordering is deliberately NOT recomputed. `live_scheduled_settled_order` is
-    # a five-group SQL authority (#3946, #3211/D107, CERT-1924) with no Python
-    # twin, and hand-rolling one here would make this route a second place that
-    # decides rail order — the exact shape CERT-1924 caught on this very
-    # endpoint. The survivors keep the order the database gave them, which is
-    # what every other folding surface does. Measured for the three pairs above:
-    # the elected survivor is in each case the row already sitting in its
-    # correct chronological slot, so no served row moves.
+    # The fold does not reorder. `live_scheduled_settled_order` is a five-group SQL
+    # authority (#3946, #3211/D107, CERT-1924), and the survivors keep the order
+    # the database gave them. Which games still have something to decide is the one
+    # thing asked again below, of each row and with the rules that clause is made
+    # of (`_game_is_undecided`), because only those are put in order of worth.
     #
     # Gotcha #42 as a whole stage: the fold improves the strip and is never a
     # precondition for having one. If it raises, the reader gets today's strip —
@@ -7109,7 +7740,8 @@ async def get_related_events(
             "futures related events: twin fold failed for market %s", market.id
         )
 
-    # The cap is applied AFTER the fold, which is the point of the headroom.
+    # The cap is applied AFTER the fold and after the games are put in order, which
+    # is the point of reading the whole week.
     #
     # No `set_committed_value` dance for `merged_sources` here, unlike the team
     # rails and the feed: this payload serves no probability for an event — id,
@@ -7117,8 +7749,6 @@ async def get_related_events(
     # number that could disagree with the source list behind it. Taking the
     # union anyway would be a write-shaped operation on a row nothing reads it
     # from.
-    events = events[:RELATED_EVENTS_LIMIT]
-
     formatted_events = []
     for event in events:
         # Determine which team in this event is linked to the market
@@ -7145,8 +7775,17 @@ async def get_related_events(
             "sport": event.sport.key if event.sport else None,
             "home_score": event.home_score,
             "away_score": event.away_score,
+            "undecided": _game_is_undecided(event, now),
             "linked_teams": linked_teams,
         })
+
+    # A duel's two numbers are the price of its one contest (#2553), so they say
+    # nothing about what another game is worth. Its games stay in time order.
+    if market.market_type != "duel":
+        formatted_events = _games_that_decide_most_first(
+            formatted_events, [_served_probability(o) for o in market.outcomes]
+        )
+    formatted_events = formatted_events[:RELATED_EVENTS_LIMIT]
 
     return {
         "market_id": market_id,

@@ -65,7 +65,7 @@ describe("#2553 GamesThisWeek on a duel", () => {
   it("a field still prints each team's price under its caption (control)", () => {
     const html = renderToStaticMarkup(<GamesThisWeek events={ROWS} marketIsDuel={false} />);
     expect(html.match(/42%/g)).toHaveLength(2);
-    expect(html).toContain("Each team&#x27;s odds in this market.");
+    expect(html).toContain("Each team&#x27;s chance in this market.");
   });
 
   it("defaults to a field when the prop is absent (existing callers unchanged)", () => {

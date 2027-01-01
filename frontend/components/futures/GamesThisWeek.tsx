@@ -226,7 +226,7 @@ export function RelatedEventRow({
                 </span>
                 {lt.probability !== null && (
                   <span className="font-mono text-text-muted flex-shrink-0">
-                    {formatProbabilityPercent(lt.probability)}
+                    {formatProbabilityPercent(lt.probability, { rendered: lt.rendered_percent })}
                   </span>
                 )}
               </span>
@@ -259,7 +259,7 @@ export function oddsCaption(events: RelatedEvent[]): string {
   );
   return playerField
     ? "Each team's leading player in this market."
-    : "Each team's odds in this market.";
+    : "Each team's chance in this market.";
 }
 
 /**
@@ -291,10 +291,14 @@ export function oddsCaption(events: RelatedEvent[]): string {
  */
 export default function GamesThisWeek({
   events,
+  ranked = false,
   marketResolved = false,
   marketIsDuel = false,
 }: {
   events: RelatedEvent[];
+  /** The games come in the order of how much they decide here
+   *  (`gamesOnThisBoard`), so the caption says why they are not in time order. */
+  ranked?: boolean;
   marketResolved?: boolean;
   marketIsDuel?: boolean;
 }) {
@@ -312,6 +316,7 @@ export default function GamesThisWeek({
       {showOdds && (
         <p className="text-sm text-text-secondary mb-4">
           {oddsCaption(events)}
+          {ranked && " The games that matter most here come first."}
         </p>
       )}
       <div className="space-y-2">

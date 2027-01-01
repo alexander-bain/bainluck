@@ -3,7 +3,7 @@ import path from "node:path";
 
 /**
  * #14341: Market page (`/futures/[id]`) must render late-arriving auxiliary sections
- * (`<GamesThisWeek />` and `<RelatedByTag />`) below the `All Outcomes` table rather
+ * (`<RelatedMarkets />`, `<GamesThisWeek />` and `<RelatedByTag />`) below the `All Outcomes` table rather
  * than above it, preventing +2,461 px / +2,011 px layout shifts when async queries land.
  */
 describe("#14341 futures market page auxiliary sections below All Outcomes", () => {
@@ -15,21 +15,24 @@ describe("#14341 futures market page auxiliary sections below All Outcomes", () 
     "page.tsx"
   );
 
-  it("places GamesThisWeek and RelatedByTag strictly after the All Outcomes table block", () => {
+  it("places RelatedMarkets, GamesThisWeek and RelatedByTag strictly after the All Outcomes table block", () => {
     const src = fs.readFileSync(pagePath, "utf8");
     const outcomesTableStart = src.indexOf("{!hasOwnLadder && !atlasOwnsOutcomes && (");
     const outcomesFallback = src.indexOf('testId="futures-more-outcomes"', outcomesTableStart);
+    const relatedMarketsIdx = src.indexOf("<RelatedMarkets");
     const gamesThisWeekIdx = src.indexOf("<GamesThisWeek");
     const relatedByTagIdx = src.indexOf("<RelatedByTag");
     const attributionIdx = src.indexOf('data-testid="atlas-attribution-footer"');
 
     expect(outcomesTableStart).toBeGreaterThan(-1);
     expect(outcomesFallback).toBeGreaterThan(outcomesTableStart);
-    expect(gamesThisWeekIdx).toBeGreaterThan(outcomesFallback);
+    expect(relatedMarketsIdx).toBeGreaterThan(outcomesFallback);
+    expect(gamesThisWeekIdx).toBeGreaterThan(relatedMarketsIdx);
     expect(relatedByTagIdx).toBeGreaterThan(gamesThisWeekIdx);
     expect(attributionIdx).toBeGreaterThan(relatedByTagIdx);
 
-    // Ensure no second <GamesThisWeek or <RelatedByTag render remains above All Outcomes.
+    // Ensure no second render of any of the three remains above All Outcomes.
+    expect(src.indexOf("<RelatedMarkets", relatedMarketsIdx + 1)).toBe(-1);
     expect(src.indexOf("<GamesThisWeek", gamesThisWeekIdx + 1)).toBe(-1);
     expect(src.indexOf("<RelatedByTag", relatedByTagIdx + 1)).toBe(-1);
   });

@@ -326,7 +326,7 @@ describe("#7416 the section", () => {
     const html = markup(<GamesThisWeek events={[FALCONS_PANTHERS, BROWNS_BUCS]} />);
 
     expect(html).toContain("Games This Week");
-    expect(html).toContain("Each team&#x27;s odds in this market.");
+    expect(html).toContain("Each team&#x27;s chance in this market.");
   });
 
   it("renders one row per event", () => {
