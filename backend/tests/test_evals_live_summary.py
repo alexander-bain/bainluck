@@ -284,7 +284,11 @@ def test_watchers_failure_advances_run_at_and_preserves_unknown_vs_zero():
     assert by_id["data-quality-watchdog"]["last_failure_at"] is None
     assert "secret.internal" not in json.dumps(section)
     assert by_id["flow-sentinel-daily"]["run_at"] == t_fail_2
+    assert by_id["flow-sentinel-daily"]["execution_health"] == "overdue"
+    assert by_id["flow-sentinel-daily"]["issue_verdict"] is None
+    assert by_id["flow-sentinel-daily"]["has_issue_evidence"] is False
     assert by_id["horizon-sentinel-daily"]["run_at"] == t_fail_1
+    assert by_id["horizon-sentinel-daily"]["execution_health"] == "stopped"
     assert by_id["board-sentinel-daily"]["run_at"] == t_incomplete
     assert by_id["board-sentinel-daily"]["last_success_at"] is None
     assert by_id["board-sentinel-daily"]["consecutive_failures"] is None
@@ -294,16 +298,17 @@ def test_watchers_failure_advances_run_at_and_preserves_unknown_vs_zero():
     assert by_id["schedule-sentinel-daily"]["failures_24h"] is None
     assert by_id["grid-sentinel-daily"]["sentinel_last_run_at"] == (NOW - timedelta(hours=4)).isoformat()
 
-    items_by_id = {item["id"]: item for item in section["items"]}
-    assert set(items_by_id.keys()) == {
-        "data-quality-watchdog",
-        "flow-sentinel-daily",
-        "horizon-sentinel-daily",
+    # Never fabricate closed_fixed / red_reporting / red_stopped without issue/closure/receipt evidence.
+    assert section["execution_health"] == {
+        "working": 1,
+        "overdue": 1,
+        "stopped": 1,
+        "unknown": 9,
     }
-    assert items_by_id["data-quality-watchdog"]["state"] == "closed_fixed"
-    assert items_by_id["flow-sentinel-daily"]["state"] == "red_reporting"
-    assert items_by_id["flow-sentinel-daily"]["run_at"] == t_fail_2
-    assert items_by_id["horizon-sentinel-daily"]["state"] == "red_stopped"
+    assert section["items"] == []
+    for entry in section["entries"]:
+        assert entry["issue_verdict"] is None
+        assert entry["has_issue_evidence"] is False
 
 
 def test_latency_labels_retained_samples_across_methods():
@@ -379,6 +384,68 @@ async def test_card_quality_uses_exact_14_pt_days_and_ignores_label_triage():
         assert "secret-user@example.com" not in json.dumps(payload)
     finally:
         s.close()
+
+
+@pytest.mark.asyncio
+async def test_card_quality_returns_none_independently_for_empty_groups():
+    """Checker case: 15 consecutive editions (writer-only, scheduled-only, alternating)."""
+    for mode in ("writer_only", "scheduled_only", "alternating"):
+        s = _make_sqlite_session()
+        try:
+            for offset in range(15):
+                day = date(2024, 1, 20) - timedelta(days=offset)
+                is_writer = (
+                    True
+                    if mode == "writer_only"
+                    else False
+                    if mode == "scheduled_only"
+                    else (offset % 2 == 0)
+                )
+                s.add(
+                    GuessDailyEdition(
+                        day_pt=day,
+                        edition_code=f"ED{offset:02d}{mode[0].upper()}",
+                        frozen_at=NOW - timedelta(days=offset),
+                        pack_json={"status": "frozen", "cards": []},
+                        source_snapshot=(
+                            [{"_writer_meta": True, "draft_used": True, "fallback_used": False}]
+                            if is_writer
+                            else []
+                        ),
+                    )
+                )
+                s.add(
+                    GuessCardRating(
+                        day_pt=day,
+                        card_id=f"c-{offset}",
+                        card_up=2,
+                        card_down=1,
+                        updated_at=NOW - timedelta(days=offset),
+                    )
+                )
+            s.commit()
+
+            payload = await svc.build_evals_live_summary(
+                _AsyncAdapter(s),
+                now=NOW,
+                get_task_metrics_fn=lambda _name: {"status": "no_data", "health": "no_data"},
+                use_default_redis=False,
+            )
+            cq = payload["card_quality"]
+            assert cq is not None
+            assert cq["start_day_pt"] == "2024-01-07"
+            assert cq["end_day_pt"] == "2024-01-20"
+            if mode == "writer_only":
+                assert cq["writer"] == {"thumbs_up_pct": 66.7, "thumbs_up": 28, "ratings": 42}
+                assert cq["scheduled"] is None
+            elif mode == "scheduled_only":
+                assert cq["writer"] is None
+                assert cq["scheduled"] == {"thumbs_up_pct": 66.7, "thumbs_up": 28, "ratings": 42}
+            else:
+                assert cq["writer"] == {"thumbs_up_pct": 66.7, "thumbs_up": 14, "ratings": 21}
+                assert cq["scheduled"] == {"thumbs_up_pct": 66.7, "thumbs_up": 14, "ratings": 21}
+        finally:
+            s.close()
 
 
 @pytest.mark.asyncio
@@ -596,19 +663,20 @@ def test_http_json_matches_17039_reader_contract(monkeypatch):
         assert isinstance(body["as_of"], str) and len(body["as_of"]) > 0
         datetime.fromisoformat(body["as_of"].replace("Z", "+00:00"))
 
-        # TopScreen watchers selectors + mergeWatchersWithLiveSummary item schema:
+        # TopScreen watchers selectors: live execution-health counts, NO fabricated issue verdicts.
         w = body["watchers"]
         assert isinstance(w, dict)
         for key in ("total", "working", "overdue", "stopped", "unknown"):
             assert isinstance(w[key], int) and not isinstance(w[key], bool)
         assert w["total"] == 12
         assert w["working"] + w["overdue"] + w["stopped"] + w["unknown"] == 12
-        assert isinstance(w["items"], list) and len(w["items"]) == 2
-        for item in w["items"]:
-            assert item["id"] in EXPECTED_12_WATCHER_IDS
-            assert item["state"] in {"red_reporting", "red_stopped", "closed_fixed"}
-            assert isinstance(item["run_at"], str)
-            datetime.fromisoformat(item["run_at"].replace("Z", "+00:00"))
+        assert w["execution_health"] == {
+            "working": w["working"],
+            "overdue": w["overdue"],
+            "stopped": w["stopped"],
+            "unknown": w["unknown"],
+        }
+        assert w["items"] == []
 
         # TopScreen card_quality selectors:
         cq = body["card_quality"]

@@ -44,7 +44,6 @@ LATENCY_SAMPLING_NOTE = (
 OVER_2S_THRESHOLD_MS = 2000.0
 DAILY_RATINGS_WINDOW_DAYS = 14
 PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
-VALID_VERDICT_STATES = frozenset({"red_reporting", "red_stopped", "closed_fixed"})
 
 #: Exact 12 production site watchers matching frontend/lib/evals/data/watchers-2026-11-06.json.
 #: Tuple: (watcher_id, task_name, sentinel_redis_key, cadence_seconds, grace_seconds).
@@ -223,6 +222,9 @@ def build_watchers_section(
                     "id": watcher_id,
                     "task_name": task_name,
                     "health": "unavailable",
+                    "execution_health": "unavailable",
+                    "issue_verdict": None,
+                    "has_issue_evidence": False,
                     "run_at": sentinel_last_run_at,
                     "last_run_at": sentinel_last_run_at,
                     "last_success_at": None,
@@ -258,6 +260,9 @@ def build_watchers_section(
                     "id": watcher_id,
                     "task_name": task_name,
                     "health": "no_data",
+                    "execution_health": "no_data",
+                    "issue_verdict": None,
+                    "has_issue_evidence": False,
                     "run_at": run_at,
                     "last_run_at": run_at,
                     "last_success_at": None,
@@ -279,10 +284,12 @@ def build_watchers_section(
             parsed_run_at is not None
             and (ref - parsed_run_at).total_seconds() > float(cadence_s + grace_s)
         )
-        verdict_state: Optional[str] = None
+        # Task execution health ONLY — never fabricate issue-filing verdicts
+        # (closed_fixed / red_reporting / red_stopped) without linked issues,
+        # closures, or receipt evidence.
         if health == "critical" or (consecutive_failures is not None and consecutive_failures >= 5):
             stopped += 1
-            verdict_state = "red_stopped"
+            exec_bucket = "stopped"
         elif (
             health == "degraded"
             or (consecutive_failures is not None and consecutive_failures > 0)
@@ -290,30 +297,22 @@ def build_watchers_section(
             or is_schedule_overdue
         ):
             overdue += 1
-            verdict_state = "red_reporting"
+            exec_bucket = "overdue"
         elif health == "healthy":
             working += 1
-            verdict_state = "closed_fixed"
+            exec_bucket = "working"
         else:
             unknown += 1
-
-        if verdict_state in VALID_VERDICT_STATES and run_at is not None and _parse_iso_utc(run_at) is not None:
-            items.append(
-                {
-                    "id": watcher_id,
-                    "state": verdict_state,
-                    "run_at": run_at,
-                    "receipt": None,
-                    "issues": [],
-                    "closed": [],
-                }
-            )
+            exec_bucket = "unknown"
 
         entries.append(
             {
                 "id": watcher_id,
                 "task_name": task_name,
                 "health": health,
+                "execution_health": exec_bucket,
+                "issue_verdict": None,
+                "has_issue_evidence": False,
                 "run_at": run_at,
                 "last_run_at": run_at,
                 "last_success_at": last_success_at,
@@ -344,6 +343,12 @@ def build_watchers_section(
         "overdue": overdue,
         "stopped": stopped,
         "unknown": unknown,
+        "execution_health": {
+            "working": working,
+            "overdue": overdue,
+            "stopped": stopped,
+            "unknown": unknown,
+        },
         "items": items,
         "entries": entries,
         "reason": reason,
@@ -527,8 +532,11 @@ def _classify_edition_source_kind(edition: GuessDailyEdition) -> str:
     return "scheduled"
 
 
-def _bucket_summary(thumbs_up: int, ratings: int) -> dict[str, Any]:
-    thumbs_up_pct = round((thumbs_up / ratings) * 100.0, 1) if ratings > 0 else 0.0
+def _bucket_summary(thumbs_up: int, ratings: int) -> Optional[dict[str, Any]]:
+    """Return rate summary for a rated group, or ``None`` when unrated (never 0.0% on 0/0)."""
+    if ratings <= 0:
+        return None
+    thumbs_up_pct = round((thumbs_up / ratings) * 100.0, 1)
     return {
         "thumbs_up_pct": thumbs_up_pct,
         "thumbs_up": thumbs_up,
