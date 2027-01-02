@@ -1090,30 +1090,60 @@ def _extract_entity_groups(source_title: str) -> list[list[str]]:
 
 
 _COMPARATIVE_OPPONENT_RE = re.compile(
-    r"\b(?:over|ahead\s+of|against|versus|vs\.?|beating|defeating|topping|edging|instead\s+of|rather\s+than)\b",
+    r"\b(?:over|ahead\s+of|above|higher\s+than|better\s+than|in\s+front\s+of|"
+    r"against|versus|vs\.?|beating|defeating|topping|edging|instead\s+of|rather\s+than)\b",
+    re.IGNORECASE,
+)
+_INVERTED_COMPARATIVE_RE = re.compile(
+    r"\b(?:below|behind|under|lower\s+than|worse\s+than|trails?|trailing|"
+    r"loses?\s+to|lost\s+to|losing\s+to)\b",
     re.IGNORECASE,
 )
 _WIN_VERB_RE = re.compile(
     r"\b(?:beats?|defeats?|tops?|edges?|outlasts?|upsets?|sweeps?|eliminates?|knocks?\s+out|"
     r"outscores?|outperforms?|outpaces?|wins?\s+over|won\s+over|"
-    r"finishes?\s+ahead\s+of|finished?\s+ahead\s+of|finish\s+ahead\s+of)\b",
+    r"finishes?\s+(?:ahead\s+of|above)|finished?\s+(?:ahead\s+of|above)|finish\s+(?:ahead\s+of|above)|"
+    r"places?\s+(?:ahead\s+of|above)|placed?\s+(?:ahead\s+of|above)|"
+    r"ranks?\s+(?:ahead\s+of|above)|ranked?\s+(?:ahead\s+of|above))\b",
     re.IGNORECASE,
 )
 _SUBJECT_VERB_RE = re.compile(
     r"\b(?:win|wins|won|take|takes|took|claim|claims|clinch|clinches|capture|captures|"
-    r"finish|finishes|finished|lead|leads|reach|reaches|advance|advances)\b",
+    r"finish|finishes|finished|place|places|placed|rank|ranks|ranked|lead|leads|reach|reaches|advance|advances)\b",
     re.IGNORECASE,
 )
 _LEADING_QUESTION_AUX_RE = re.compile(r"^(?:will|does|do|did|can|could|is|are|was|were)\s+", re.IGNORECASE)
+_LEADING_EVENT_CLAUSE_RE = re.compile(
+    r"^(?:in|on|at|for|during|after|before|by|throughout|across)\b[^,]{1,80},\s*",
+    re.IGNORECASE,
+)
+_TRAILING_EVENT_CLAUSE_RE = re.compile(
+    r"\s+(?:in|on|at|for|during|of)\s+(?:the\b|a\b|an\b|\d{4}\b).*$",
+    re.IGNORECASE,
+)
+
+
+def _strip_role_event_phrases(left: str, right: str) -> tuple[str, str]:
+    """Trim leading/trailing event phrases so participant role checks ignore event words (#17023)."""
+    left_clean = _LEADING_EVENT_CLAUSE_RE.sub("", left.strip()).strip()
+    right_clean = _TRAILING_EVENT_CLAUSE_RE.sub("", right.strip()).strip()
+    return left_clean or left.strip(), right_clean or right.strip()
 
 
 def _split_role_clause(text: str) -> Optional[tuple[str, str]]:
     """Split a claim into (primary/winner span, opponent/loser span) when comparative or match verbs appear."""
     cleaned = _LEADING_QUESTION_AUX_RE.sub("", text.strip()).rstrip("?.! ")
     match = _WIN_VERB_RE.search(cleaned) or _COMPARATIVE_OPPONENT_RE.search(cleaned)
-    if not match:
-        return None
-    return cleaned[: match.start()].strip(), cleaned[match.end() :].strip()
+    if match:
+        left, right = cleaned[: match.start()].strip(), cleaned[match.end() :].strip()
+        return _strip_role_event_phrases(left, right)
+    inverted = _INVERTED_COMPARATIVE_RE.search(cleaned)
+    if inverted:
+        # Inverted comparative ("X finishes behind/below Y"): participant on the right is the winner.
+        left, right = cleaned[: inverted.start()].strip(), cleaned[inverted.end() :].strip()
+        l_clean, r_clean = _strip_role_event_phrases(left, right)
+        return r_clean, l_clean
+    return None
 
 
 def _rodeo_primary_subject_role_faults(
@@ -1175,8 +1205,9 @@ def _rodeo_primary_subject_role_faults(
                         faults.append(f"not_grounded:reversed_subject:{ent}")
         else:
             # Single-participant market (e.g. "Will the Quill Otters win...?"): the handed
-            # subject must stay in the winner slot rather than moving after "over" / "ahead of".
+            # subject must stay in the winner slot rather than moving after "over" / "ahead of" / "above".
             m_stripped = _LEADING_QUESTION_AUX_RE.sub("", market_clean.strip()).rstrip("?.! ")
+            m_stripped = _LEADING_EVENT_CLAUSE_RE.sub("", m_stripped).strip()
             verb_match = _SUBJECT_VERB_RE.search(m_stripped)
             m_subj = m_stripped[: verb_match.start()].strip() if verb_match else m_stripped
             for ent in _extract_entities(m_subj):

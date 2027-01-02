@@ -571,6 +571,114 @@ async def test_rodeo_bank_admission_rejects_role_reversal_and_accepts_matching_t
         sync_ok.close()
 
 
+@pytest.mark.parametrize(
+    "market_id, market_name, matching_prompt, reversed_prompt, sub",
+    [
+        (
+            170232,
+            "Will the Marlow Owls finish ahead of the Quill Otters in the 2021 Summit Series?",
+            "The Marlow Owls finish above the Quill Otters in the 2021 Summit Series",
+            "The Quill Otters finish above the Marlow Owls in the 2021 Summit Series",
+            "The Marlow Owls need to win by June 30, 2021.",
+        ),
+        (
+            170232,
+            "Will the Marlow Owls finish ahead of the Quill Otters in the 2021 Summit Series?",
+            "In the 2021 Summit Series, the Marlow Owls finish ahead of the Quill Otters",
+            "In the 2021 Summit Series, the Quill Otters finish ahead of the Marlow Owls",
+            "The Marlow Owls need to win by June 30, 2021.",
+        ),
+        (
+            170232,
+            "Will the Marlow Owls finish ahead of the Quill Otters in the 2021 Summit Series?",
+            "The Quill Otters finish behind the Marlow Owls in the 2021 Summit Series",
+            "The Marlow Owls finish behind the Quill Otters in the 2021 Summit Series",
+            "The Marlow Owls need to win by June 30, 2021.",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_rodeo_bank_admission_handles_above_comparative_and_fronted_event_phrase(
+    market_id, market_name, matching_prompt, reversed_prompt, sub
+):
+    """Checker #8273530077: equivalent/inverted comparatives and fronted event phrases keep role direction honest."""
+    assert (
+        rodeo_statement_grounding_faults(
+            matching_prompt, sub, market_name=market_name, outcome_name="Yes"
+        )
+        == []
+    )
+    assert any(
+        f.startswith("not_grounded:reversed_subject:")
+        for f in rodeo_statement_grounding_faults(
+            reversed_prompt, sub, market_name=market_name, outcome_name="Yes"
+        )
+    )
+
+    now = datetime(2021, 1, 5, 22, 0, 0, tzinfo=timezone.utc)
+    res_dt = datetime(2021, 6, 30, 0, 0, 0, tzinfo=timezone.utc)
+
+    db_ok, sync_ok = _make_session()
+    try:
+        _seed_market(
+            sync_ok,
+            market_id=market_id,
+            name=market_name,
+            resolution_date=res_dt,
+            last_updated=now - timedelta(minutes=10),
+        )
+        summary_ok = await refresh_guess_rodeo_cards_bank(
+            db_ok,
+            now_utc=now,
+            client=_fake_client(
+                lambda _msg: {
+                    "prompt": matching_prompt,
+                    "sub": sub,
+                    "sub_sources": ["market_name", "resolution_date"],
+                }
+            ),
+            max_per_topic=5,
+        )
+        assert summary_ok["llm_rejected"] == 0
+        assert summary_ok["cards_written_new"] == 1
+        row_ok = sync_ok.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == market_id))
+        assert row_ok is not None and row_ok.active is True
+    finally:
+        sync_ok.close()
+
+    db_bad, sync_bad = _make_session()
+    try:
+        _seed_market(
+            sync_bad,
+            market_id=market_id,
+            name=market_name,
+            resolution_date=res_dt,
+            last_updated=now - timedelta(minutes=10),
+        )
+        summary_bad = await refresh_guess_rodeo_cards_bank(
+            db_bad,
+            now_utc=now,
+            client=_fake_client(
+                lambda _msg: {
+                    "prompt": reversed_prompt,
+                    "sub": sub,
+                    "sub_sources": ["market_name", "resolution_date"],
+                }
+            ),
+            max_per_topic=5,
+        )
+        assert summary_bad["llm_rejected"] == 1
+        assert summary_bad["cards_written_new"] == 0
+        row_bad = sync_bad.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == market_id))
+        assert row_bad is not None and row_bad.active is False
+        assert any(
+            f.startswith("not_grounded:reversed_subject:")
+            for f in (row_bad.tags.get("rejected_faults") or [])
+        )
+    finally:
+        sync_bad.close()
+
+
 @pytest.mark.asyncio
 async def test_rodeo_bank_admission_rejects_off_subject_statement_and_admits_grounded_match():
     now = datetime(2021, 1, 5, 22, 0, 0, tzinfo=timezone.utc)
