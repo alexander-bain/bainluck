@@ -72,7 +72,7 @@ export default function LiveCallTonight({
     return () => controller.abort();
   }, [day, changing]);
 
-  const offered = games ? pickForPlayer(games.filter((game) => changeable(game, now)), pack, guesses) : [];
+  const offered = games ? pickForPlayer(games.filter((game) => changeable(game, now)), pack, guesses, call?.event_id) : [];
   const offering = offered.length > 0 && (!call || changing);
   const shown = call !== null || offering;
   const known = call !== null || games !== null;
@@ -98,6 +98,24 @@ export default function LiveCallTonight({
           {words.heading}
         </h2>
         <p className="mt-1 text-sm text-text-secondary">{words.line}</p>
+        {call && (
+          <div className="mt-2 flex items-center justify-between gap-3" data-testid="live-call-now">
+            <p className="min-w-0 text-balance break-words text-sm font-bold text-text-primary">
+              Your call now: {call.name}, {call.percent_display}.
+            </p>
+            <button
+              type="button"
+              className={`${QUIET} shrink-0`}
+              onClick={() => {
+                setChanging(false);
+                setGames(null);
+              }}
+              data-testid="live-call-keep"
+            >
+              Keep it
+            </button>
+          </div>
+        )}
         <ul className="mt-3 space-y-3">
           {offered.map((game) => {
             const starts = `Starts ${startWords(game.starts_at, now)}`;
@@ -134,7 +152,7 @@ export default function LiveCallTonight({
 
   if (!call) return null;
   const waiting = changeable(call, now);
-  const outcome = waiting ? `Starts ${startWords(call.starts_at, now)}.` : callOutcome(call, state, now);
+  const outcome = waiting ? `Starts ${startWords(call.starts_at, now)}.` : callOutcome(call, state, now, true);
   return (
     <section className={`${PANEL} min-w-0`} aria-label="Your live call" data-testid="live-call-tonight" data-state="called">
       <div role="status">

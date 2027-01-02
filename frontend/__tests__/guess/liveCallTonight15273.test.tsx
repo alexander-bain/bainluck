@@ -2,13 +2,20 @@
  * @jest-environment jsdom
  *
  * #15273 — one live call for tonight: on the results screen after the card to send, and under the
- * score after card 5. Paid ads' visitors, groups and a phone that is passed round never get it.
+ * score after card 5, where a paid ad's visitor does not get it. Groups and a phone that is passed
+ * round never do.
  */
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 jest.mock("@/hooks", () => ({ usePageTracking: jest.fn(), useScrollDepth: jest.fn(), useEngagementTime: jest.fn() }));
 jest.mock("@/lib/analytics/core", () => ({ trackEvent: jest.fn() }));
+/** What a test puts over the real game's own state. */
+let mockDaily: Record<string, unknown> = {};
+jest.mock("@/app/guess/useDailyGame", () => {
+  const real = jest.requireActual("@/app/guess/useDailyGame");
+  return { ...real, useDailyGame: (props: unknown) => ({ ...real.useDailyGame(props), ...mockDaily }) };
+});
 
 import ChanceGame from "@/app/guess/ChanceGame";
 import LiveCallTonight from "@/app/guess/LiveCallTonight";
@@ -51,6 +58,8 @@ const PULSE = {
 
 let games: unknown[] | null;
 let state: Record<string, unknown> | null;
+/** The list of games is not answered before this. */
+let held: Promise<void> | null;
 let asked: string[];
 const reply = (body: unknown, status = 200) => ({ ok: status === 200, status, json: async () => body, text: async () => JSON.stringify(body) });
 
@@ -71,10 +80,13 @@ beforeEach(() => {
   window.history.replaceState(null, "", "/guess");
   games = [game(1), game(2), game(3), game(4)];
   state = null;
+  held = null;
+  mockDaily = {};
   asked = [];
   globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input).replace(/^.*\/api/, "/api");
     asked.push(`${init?.method ?? "GET"} ${url}`);
+    if (url.endsWith("/live-calls/tonight")) await held;
     if (url.endsWith("/live-calls/tonight")) return games ? reply({ games }) : reply({}, 503);
     if (url.includes("/live-calls/")) return state ? reply(state) : reply({}, 503);
     if (url.includes("/live-pulse")) return reply(PULSE);
@@ -197,6 +209,42 @@ describe("a call already made", () => {
     expect(text("live-call-tonight")).toContain("No other games to show right now.");
   });
 
+  it("is still named while it is being changed, with a way back to it", async () => {
+    await show(offer);
+    expect(find("live-call-now")).toBeNull();
+    await tap("live-call-1-away");
+    // Its own game is no longer listed, as in the last minutes before the start.
+    games = [game(2), game(3)];
+    await tap("live-call-change");
+    expect(shown()).toBe("offer");
+    expect(find("live-call-game-1")).toBeNull();
+    expect(text("live-call-now")).toBe("Your call now: Cedar Foxes 1, 39%.Keep it");
+    expect(find("live-call-keep")?.className).toContain("min-h-[44px]");
+    await tap("live-call-keep");
+    expect(shown()).toBe("called");
+    expect(text("live-call-made")).toBe("Your call: Cedar Foxes 1, 39%.");
+    expect(readLiveCalls()).toMatchObject([{ event_id: 1, side: "away" }]);
+    // It can be changed again, for what is listed then and not for what was listed before.
+    games = [game(5)];
+    let answerGames = () => {};
+    held = new Promise((done) => (answerGames = done));
+    await tap("live-call-change");
+    expect(find("live-call-game-2")).toBeNull();
+    await act(async () => answerGames());
+    await settle();
+    expect(find("live-call-game-5")).not.toBeNull();
+  });
+
+  it("is among the three games to change to, wherever the server lists it", async () => {
+    games = [game(4)];
+    await show(offer);
+    await tap("live-call-4-away");
+    games = [game(1), game(2), game(3), game(4)];
+    await tap("live-call-change");
+    expect(find("live-call-4-away")?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelectorAll('[data-testid^="live-call-game-"]')).toHaveLength(3);
+  });
+
   it("can't be changed after the start, and says what came of it", async () => {
     await show(offer);
     await tap("live-call-1-away");
@@ -204,8 +252,20 @@ describe("a call already made", () => {
     state = { event_id: 1, status: "settled", winner: "away", starts_at: null, home: null, away: null };
     await reopen(offer);
     expect(find("live-call-change")).toBeNull();
-    expect(text("live-call-detail")).toBe("Cedar Foxes 1 vs Harbor Gulls 1. They won.");
+    expect(text("live-call-detail")).toBe("Cedar Foxes 1 vs Harbor Gulls 1. Cedar Foxes 1 won.");
     expect(calls().slice(1)).toEqual(["GET /api/guess/daily/live-calls/1"]);
+    for (const [more, words] of [
+      [{ status: "settled", winner: "home" }, "Harbor Gulls 1 won."],
+      [{ status: "settled", winner: "draw" }, "It ended in a draw."],
+      [
+        { status: "live", winner: null, home: { name: "Harbor Gulls 1", percent: 64, display: "64%" }, away: { name: "Cedar Foxes 1", percent: 36, display: "36%" } },
+        "Cedar Foxes 1 now 36%.",
+      ],
+    ] as const) {
+      state = { event_id: 1, starts_at: null, home: null, away: null, ...more };
+      await reopen(offer);
+      expect(text("live-call-detail")).toBe(`Cedar Foxes 1 vs Harbor Gulls 1. ${words}`);
+    }
     state = null;
     await reopen(offer);
     expect(text("live-call-detail")?.trim()).toBe("Cedar Foxes 1 vs Harbor Gulls 1.");
@@ -263,17 +323,48 @@ describe("the screen after card 15", () => {
     expect(find("live-calls-pulse-card")).not.toBeNull();
   });
 
+  it("does not show the day's moving numbers for a moment while the games load", async () => {
+    let answerGames = () => {};
+    held = new Promise((done) => (answerGames = done));
+    saved();
+    await show(<ChanceGame pack={PACK} isToday />);
+    expect(find("results")).not.toBeNull();
+    expect(calls()).toHaveLength(1);
+    expect(find("live-calls-pulse-card")).toBeNull();
+    expect(asked.filter((one) => one.includes("live-pulse"))).toEqual([]);
+    await act(async () => answerGames());
+    await settle();
+    expect(shown()).toBe("offer");
+    expect(asked.filter((one) => one.includes("live-pulse"))).toEqual([]);
+  });
+
   it("shows a call made after card 5 there, and no second offer", async () => {
     await show(offer);
     await tap("live-call-1-away");
     saved();
     await reopen(<ChanceGame pack={PACK} isToday />);
     expect(shown()).toBe("called");
+    expect(host.querySelectorAll('[data-testid^="live-call-game-"]')).toHaveLength(0);
+    expect(calls()).toHaveLength(1);
     expect(find("live-calls-pulse-card")).toBeNull();
   });
 
+  it("is the same for a paid ad's visitor: both halves of every ad test see it alike", async () => {
+    saved({ betCheckBeforeCardTwo: true, here: [player("You", [12])] });
+    await show(<ChanceGame pack={PACK} isToday />);
+    expect(text("share-highlight-panel")).toContain("Your hardest card. Would a friend get it?");
+    expect(text("ask-a-friend-send")).toBe("Stump a friend on this one");
+    expect(find("share")!.nextElementSibling).toBe(find("live-call-tonight"));
+    expect(shown()).toBe("offer");
+    expect(find("live-calls-pulse-card")).toBeNull();
+    const before = asked.length;
+    await tap("live-call-1-home");
+    expect(shown()).toBe("called");
+    // Nothing is counted or sent for it.
+    expect(asked).toHaveLength(before);
+  });
+
   it.each([
-    ["a paid ad's visitor", { betCheckBeforeCardTwo: true }, {}],
     ["two people on one phone", { here: [player("Ann"), player("Bo")] }, {}],
     ["an earlier day", {}, { isToday: false }],
     ["an old set", { packId: "legacy-set" }, { pack: { ...PACK, id: "legacy-set" }, isLegacyPack: true }],
@@ -286,13 +377,6 @@ describe("the screen after card 15", () => {
     expect(shown()).toBeNull();
     expect(calls()).toEqual([]);
     expect(find("live-calls-pulse-card") !== null).toBe(!("isLegacyPack" in props));
-  });
-
-  it("keeps a paid ad's visitor's words for the card to send", async () => {
-    saved({ betCheckBeforeCardTwo: true });
-    await show(<ChanceGame pack={PACK} isToday />);
-    expect(text("share-highlight-panel")).toContain("Send your standout call to a friend");
-    expect(text("ask-a-friend-send")).toBe("Send this card to a friend");
   });
 });
 
@@ -320,6 +404,29 @@ describe("the screen after card 5", () => {
     expect(shown()).toBe("called");
     await tap("round-button");
     expect(shown()).toBeNull();
+  });
+
+  it("has only the call, and no second offer, when one was already made today", async () => {
+    await show(offer);
+    await tap("live-call-1-away");
+    asked = [];
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await stepEnd();
+    expect(shown()).toBe("called");
+    expect(text("live-call-made")).toBe("Your call: Cedar Foxes 1, 39%.");
+    expect(host.querySelectorAll('[data-testid^="live-call-game-"]')).toHaveLength(0);
+    expect(calls()).toEqual([]);
+  });
+
+  it("has none when the day's cards were changed after the answers", async () => {
+    saved({ phase: "round", index: 4, here: [firstCards(5)] });
+    await show(<ChanceGame pack={PACK} isToday />);
+    mockDaily = { packChanged: true };
+    await tap("carry-on");
+    expect(find("step-end")?.dataset.step).toBe("1");
+    expect(shown()).toBeNull();
+    expect(calls()).toEqual([]);
   });
 
   it.each([

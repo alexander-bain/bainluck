@@ -266,6 +266,18 @@ describe("which calls a returning player is told about", () => {
     expect(told("2024-07-15", "2024-07-14")).toEqual([]);
   });
 
+  it("tells every earlier call they have not been told about, newest first", () => {
+    // Called on the 13th for the evening of the 14th, then another on the 14th for that evening.
+    keep(called("2024-07-14", "2024-07-15T02:30:00.000Z", 8), called("2024-07-13", "2024-07-15T02:00:00.000Z", 7), called("2024-07-12", "2024-07-13T02:00:00.000Z", 6));
+    expect(told(DAY, "2024-07-14")).toEqual([8, 7]);
+    expect(told(DAY, null)).toEqual([8, 7, 6]);
+  });
+
+  it("tells a game called on two days once, by the later call", () => {
+    keep(called("2024-07-14", "2024-07-15T02:00:00.000Z", 7), called("2024-07-13", "2024-07-15T02:00:00.000Z", 7));
+    expect(callsToTell(DAY, "2024-07-14", NOW).map((call) => call.day)).toEqual(["2024-07-14"]);
+  });
+
   it("tells today's own call first, and only once its game has started", () => {
     keep(called(DAY, at(1), 6), called("2024-07-14", at(-20), 5));
     expect(told(DAY, "2024-07-14")).toEqual([5]);
@@ -301,6 +313,14 @@ describe("which games are offered", () => {
   it("never offers two games between the same teams", () => {
     const games = [game(1, "Ash", "Birch"), game(2, "Birch", "Ash"), game(3, "Ash", "Birch"), game(4)];
     expect(ids(pickForPlayer(games, PACK, answeredFirst(5)))).toEqual([1, 4]);
+  });
+
+  it("always offers the game already called, while the server still lists it", () => {
+    const games = [game(1), game(2), game(3), game(4), game(5, "Ash 1", "Birch 1")];
+    expect(ids(pickForPlayer(games, PACK, answeredFirst(5), 4))).toEqual([4, 1, 2]);
+    // Also where it is the second game between the same teams.
+    expect(ids(pickForPlayer(games, PACK, answeredFirst(5), 5))).toEqual([5, 2, 3]);
+    expect(ids(pickForPlayer(games, PACK, answeredFirst(5), 9))).toEqual([1, 2, 3]);
   });
 });
 
@@ -341,6 +361,16 @@ describe("the words", () => {
     expect(says({ starts_at: null })).toBe("It has no start time yet.");
     expect(says({ status: "unknown" })).toBeNull();
     expect(says(null)).toBeNull();
+    // The side that was called, and not the home team.
+    const visitors: LiveCall = { ...call, side: "away", name: "Birch 1", other: "Ash 1" };
+    expect(callOutcome(visitors, state({ status: "live" }), NOW)).toBe("Now 36%.");
+    expect(callOutcome(visitors, state({ status: "settled", winner: "away" }), NOW)).toBe("They won.");
+    // After both teams' names, "they" could be either.
+    const named = (more: Partial<LiveCallState>) => callOutcome(visitors, state(more), NOW, true);
+    expect(named({ status: "live" })).toBe("Birch 1 now 36%.");
+    expect(named({ status: "settled", winner: "away" })).toBe("Birch 1 won.");
+    expect(named({ status: "settled", winner: "home" })).toBe("Ash 1 won.");
+    expect(named({ status: "settled", winner: "draw" })).toBe("It ended in a draw.");
     expect(matchup(call)).toBe("Birch 1 vs Ash 1");
     expect(matchup({ ...call, side: "away", name: "Birch 1", other: "Ash 1" })).toBe("Birch 1 vs Ash 1");
     const all = [

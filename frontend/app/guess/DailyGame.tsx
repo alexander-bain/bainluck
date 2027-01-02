@@ -57,7 +57,8 @@ export default function DailyGame(props: DailyGameProps) {
   if (phase === "round") {
     const { pack, game } = daily;
     // After the first five cards only, and below the rest of that screen, so its one main button
-    // stays the next card. Paid ads' tests are measured there, so their visitors never get it.
+    // stays the next card. Paid ads' tests are measured there, so their visitors first get it after
+    // card 15.
     const alone = game.here.length === 1 && !daily.groupCode;
     const offersCall =
       daily.step === 0 && daily.isToday && alone && !daily.isLegacyPack && !daily.packChanged && !daily.adGame;

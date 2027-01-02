@@ -70,16 +70,19 @@ const keepCalls = (...calls: LiveCall[]) =>
 
 interface Served {
   cards?: unknown;
+  /** How every called game stands, or a game's own answer by its number. */
   call?: Record<string, unknown> | null;
+  calls?: Record<string, Record<string, unknown>>;
 }
 const asked: string[] = [];
-function serve({ cards, call }: Served) {
+function serve({ cards, call: everyCall, calls }: Served) {
   asked.length = 0;
   globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     asked.push(url.replace(/^.*\/api/, "/api"));
     if (url.includes("/live-pulse")) return reply({ day: YESTERDAY, items: [], ...(cards === undefined ? {} : { cards }) });
     const id = /live-calls\/(\d+)$/.exec(url)?.[1];
+    const call = (id && calls?.[id]) || everyCall;
     if (id) return call ? reply({ event_id: Number(id), starts_at: null, home: null, away: null, winner: null, ...call }) : reply({}, 503);
     return reply({ entries: [], items: [], total_count: 0 });
   }) as unknown as typeof fetch;
@@ -116,6 +119,7 @@ async function show(node: React.ReactNode) {
 }
 const find = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 const text = (id: string) => find(id)?.textContent ?? null;
+const told = () => Array.from(host.querySelectorAll('[data-testid="since-you-played-call"] > span:first-child'), (one) => one.textContent);
 
 describe("every card that changed, from the same address as the three", () => {
   it("reads the cards with their numbers, and leaves out what it can't place", async () => {
@@ -193,6 +197,20 @@ describe("on the page", () => {
     expect(asked).toEqual([`/api/guess/daily/${YESTERDAY}/live-pulse`]);
   });
 
+  it("prints a settled card's chance then and its result as the server wrote them", async () => {
+    answered(YESTERDAY, 5);
+    serve({
+      cards: [
+        card(1, { status: "settled", frozen_percent: 1, frozen_display: "<1%", now_percent: 100, now_display: "100%", delta_pp: 99 }),
+        card(2, { status: "settled", frozen_percent: 84, frozen_display: "84%", now_percent: 0, now_display: "0%", delta_pp: -84 }),
+      ],
+    });
+    await show(<SinceYouPlayed />);
+    expect(find("since-you-played")?.querySelector("h2")?.textContent).toBe("Since you played: 2 settled");
+    expect(text("live-pulse-move-9001")).toBe("Then <1%→Final 100%");
+    expect(text("live-pulse-move-9002")).toBe("Then 84%→Final 0%");
+  });
+
   it("names an older day, and leaves out a part that is zero", async () => {
     answered("2024-07-10", 5);
     serve({ cards: [settled(1)] });
@@ -218,6 +236,46 @@ describe("on the page", () => {
     expect(asked).toEqual(["/api/guess/daily/live-calls/77"]);
   });
 
+  it("gives the chance of the team they called when that is the visiting one", async () => {
+    keepCalls(called({ side: "away", name: "Cedar Foxes", other: "Harbor Gulls", percent_display: "39%" }));
+    serve({ call: { status: "live", home: { name: "Harbor Gulls", percent: 64, display: "64%" }, away: { name: "Cedar Foxes", percent: 36, display: "36%" } } });
+    await show(<SinceYouPlayed />);
+    expect(text("since-you-played-call")).toBe("You called Cedar Foxes. Now 36%.Cedar Foxes vs Harbor Gulls. 39% when you called it.");
+  });
+
+  it("tells every call they have not been told about, and asks for them at once", async () => {
+    // One game was called the day before it was played, and another on the day itself.
+    answered(YESTERDAY, 5);
+    keepCalls(
+      called({ event_id: 78, name: "Oak Hens", other: "Salt Larks" }),
+      called({ day: "2024-07-13", called_at: "2024-07-13T19:00:00.000Z" }),
+    );
+    serve({ cards: [], calls: { 78: { status: "settled", winner: "home" }, 77: { status: "settled", winner: "away" } } });
+    const answer = globalThis.fetch;
+    let release = () => {};
+    const gate = new Promise<void>((done) => (release = done));
+    globalThis.fetch = jest.fn(async (...args: Parameters<typeof fetch>) => {
+      const reply = await answer(...args);
+      await gate;
+      return reply;
+    }) as unknown as typeof fetch;
+    await show(<SinceYouPlayed />);
+    // The second is not kept waiting for the first.
+    expect(asked.filter((url) => url.includes("live-calls"))).toEqual(["/api/guess/daily/live-calls/78", "/api/guess/daily/live-calls/77"]);
+    await act(async () => release());
+    for (let i = 0; i < 10; i += 1) await act(async () => Promise.resolve());
+    expect(told()).toEqual(["You called Oak Hens. They won.", "You called Harbor Gulls. Cedar Foxes won."]);
+    expect(find("since-you-played")?.querySelector("h2")?.textContent).toBe("Your live calls");
+  });
+
+  it("tells three calls at most, and passes over one that nobody can grade", async () => {
+    const days = ["2024-07-14", "2024-07-13", "2024-07-12", "2024-07-11", "2024-07-10"];
+    keepCalls(...days.map((day, i) => called({ event_id: 80 + i, name: `Team ${i}`, day, starts_at: `${day}T23:30:00.000Z`, called_at: `${day}T19:00:00.000Z` })));
+    serve({ call: { status: "settled", winner: "home" }, calls: { 81: { status: "unknown" } } });
+    await show(<SinceYouPlayed />);
+    expect(told()).toEqual(["You called Team 0. They won.", "You called Team 2. They won.", "You called Team 3. They won."]);
+  });
+
   it("says nothing of a call that nobody can grade", async () => {
     keepCalls(called());
     for (const call of [{ status: "unknown" }, null]) {
@@ -227,18 +285,18 @@ describe("on the page", () => {
     }
   });
 
-  it("tells today's own call only once it is settled, and the earlier one until then", async () => {
+  it("tells today's own call only once it is settled, before the earlier one", async () => {
     keepCalls(
       called({ event_id: 78, name: "Oak Hens", day: TODAY, starts_at: `${TODAY}T18:00:00.000Z`, called_at: `${TODAY}T17:00:00.000Z` }),
       called(),
     );
     serve({ call: { status: "live" } });
     await show(<SinceYouPlayed />);
-    expect(text("since-you-played-call")).toContain("You called Harbor Gulls.");
+    expect(told()).toEqual(["You called Harbor Gulls. The game is on."]);
     expect(asked).toEqual(["/api/guess/daily/live-calls/78", "/api/guess/daily/live-calls/77"]);
     serve({ call: { status: "settled", winner: "home" } });
     await show(<SinceYouPlayed key="later" />);
-    expect(text("since-you-played-call")).toContain("You called Oak Hens. They won.");
+    expect(told()).toEqual(["You called Oak Hens. They won.", "You called Harbor Gulls. They won."]);
   });
 
   it("is not there while it loads, on an error, or for someone who has never played", async () => {
@@ -251,6 +309,17 @@ describe("on the page", () => {
     await show(<SinceYouPlayed key="slow" />);
     expect(host.innerHTML).toBe("");
     await act(async () => finish(reply({}, 503)));
+    expect(host.innerHTML).toBe("");
+  });
+
+  it("takes no late answer to what it no longer asks for", async () => {
+    answered(YESTERDAY, 5);
+    let finish: (value: unknown) => void = () => {};
+    globalThis.fetch = jest.fn(() => new Promise((resolve) => (finish = resolve))) as unknown as typeof fetch;
+    await show(<SinceYouPlayed />);
+    await show(<SinceYouPlayed callOnly />);
+    await act(async () => finish(reply({ cards: [settled(1)] })));
+    for (let i = 0; i < 10; i += 1) await act(async () => Promise.resolve());
     expect(host.innerHTML).toBe("");
   });
 

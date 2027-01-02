@@ -217,9 +217,7 @@ function CallSheetShareSection({
 }
 
 /** What the one card to send says. Missed cards are the better dare, and are the ones offered first. */
-function cardDare(card: CallHighlight | null, adGame: boolean) {
-  // Paid ads' visitors keep the words they have while their tests run (#15273).
-  if (adGame) return { heading: "Send your standout call to a friend", button: "Send this card to a friend" };
+function cardDare(card: CallHighlight | null) {
   const missed = card?.kind === "twist" && card.points < card.maxPoints;
   return {
     heading: `${missed ? "Your hardest card" : "Your best call"}. Would a friend get it?`,
@@ -261,7 +259,7 @@ export function dailyResults(
     primaryEntryId, myEntryIds, foreignOrPendingJoinedOwner, handleUnhideEntry, handleUnblockName,
     flushDailyAndForecastPending, persistOddlyFunReminder, startReminderSignIn, activeRefusedBoardName,
     commitUnnamedPlayerName, renameUnnamedBoardEntry, renameConflictAndSave, retrySave, voteFun, hashPart,
-    buildChallengeShareUrl, url, boardAdminModeration, boardReport, boardBlock, bots, adGame,
+    buildChallengeShareUrl, url, boardAdminModeration, boardReport, boardBlock, bots,
   } = daily;
 
   const final = standings(pack, board, total);
@@ -286,9 +284,9 @@ export function dailyResults(
   const solo = visiblePeople.length === 1;
   const me = game.here[0];
   const callSheet = me ? buildCallSheet(pack, me.guesses) : null;
-  // `tomorrow_1` counts who comes back the next day, and a call is a reason to, so a paid ad's
-  // visitors don't get one while it runs (#15273).
-  const offersCall = Boolean(isToday && !isLegacyPack && solo && me && !adGame);
+  // A paid ad's visitors get it here too, though not after card 5: it is the same for both halves of
+  // each of their tests (#15273).
+  const offersCall = Boolean(isToday && !isLegacyPack && solo && me);
   const bestTopic = solo && wins.length > 0
     ? wins.slice().sort((a, b) => b.average - a.average)[0]
     : null;
@@ -990,7 +988,7 @@ export function dailyResults(
           isUnnamedSolo={isUnnamedSolo}
           boardNickname={boardNickname}
           highlightCard={callSheet?.shareableCard ?? null}
-          dare={cardDare(callSheet?.shareableCard ?? null, adGame)}
+          dare={cardDare(callSheet?.shareableCard ?? null)}
           renderAll15={() => (
           <SharePanel
             message={message}

@@ -219,17 +219,15 @@ export function makeLiveCall(game: TonightGame, side: CallSide, day: string, now
 
 /**
  * The calls to tell a returning player about, newest first. Today's own is one once its game has
- * started, and only its result is news. An earlier one is told until they have played on a day after
- * its game began: by then they have seen how it went.
+ * started, and only its result is news. Every earlier one is told until they have played on a day
+ * after its game began: by then they have seen how it went. A game called on two days is told once,
+ * by the later call.
  */
 export function callsToTell(today: string, lastPlayed: string | null, now: number = Date.now()): LiveCall[] {
-  const calls = readLiveCalls(now);
-  const earlier = calls.find((call) => call.day < today);
-  const seen = earlier && lastPlayed !== null && pacificTodayPackId(new Date(earlier.starts_at)) < lastPlayed;
-  return [
-    ...calls.filter((call) => call.day === today && !changeable(call, now)),
-    ...(earlier && !seen ? [earlier] : []),
-  ];
+  const seen = (call: LiveCall) => lastPlayed !== null && pacificTodayPackId(new Date(call.starts_at)) < lastPlayed;
+  return readLiveCalls(now)
+    .filter((call) => (call.day === today ? !changeable(call, now) : call.day < today && !seen(call)))
+    .filter((call, i, calls) => calls.findIndex((one) => one.event_id === call.event_id) === i);
 }
 
 // --- which three games ------------------------------------------------------------------------
@@ -256,26 +254,29 @@ const teamsOf = (game: TonightGame) => [game.home.name, game.away.name].sort().j
 /**
  * Up to three games: first those with a team on a card this player answered, then those in a league
  * named on one, then the rest, each in the server's order. Two games between the same teams would
- * read as one game shown twice, so only the first is offered.
+ * read as one game shown twice, so only the first is offered. A game they have called and can still
+ * change, `called`, comes before them all, so that it is never missing from the three.
  */
 export function pickForPlayer(
   games: readonly TonightGame[],
   pack: GamePack,
   guesses: readonly (number | null)[],
+  called: number | null = null,
 ): TonightGame[] {
   const answered = pack.cards.filter((_, i) => typeof guesses[i] === "number").map(cardWords);
   const rank = (game: TonightGame) => {
+    if (game.event_id === called) return -1;
     if (answered.some((text) => namesTeam(text, game.home.name) || namesTeam(text, game.away.name))) return 0;
     const league = game.sport_name;
     return league && answered.some((text) => text.includes(words(league))) ? 1 : 2;
   };
   const teams = new Set<string>();
   return games
-    .filter((game) => !teams.has(teamsOf(game)) && teams.add(teamsOf(game)))
     .map((game) => ({ game, place: rank(game) }))
     .sort((a, b) => a.place - b.place)
-    .slice(0, MOST_OFFERED)
-    .map(({ game }) => game);
+    .map(({ game }) => game)
+    .filter((game) => !teams.has(teamsOf(game)) && teams.add(teamsOf(game)))
+    .slice(0, MOST_OFFERED);
 }
 
 // --- the words --------------------------------------------------------------------------------
@@ -313,15 +314,25 @@ export function offerWords(games: readonly TonightGame[], now: number = Date.now
 /** A name at the end of a sentence. Some already end with a full stop. */
 export const endWith = (name: string) => (name.endsWith(".") ? name : `${name}.`);
 
-/** What came of a call, as the sentence after its name. Null when nobody can say. */
-export function callOutcome(call: LiveCall, state: LiveCallState | null, now: number = Date.now()): string | null {
+/**
+ * What came of a call, as the sentence after its name. `named` names the team again, for a place
+ * where both teams come before it and "they" could be either. Null when nobody can say.
+ */
+export function callOutcome(
+  call: LiveCall,
+  state: LiveCallState | null,
+  now: number = Date.now(),
+  named = false,
+): string | null {
   switch (state?.status) {
     case "settled":
       if (state.winner === "draw") return "It ended in a draw.";
-      return state.winner === call.side ? "They won." : `${call.other} won.`;
+      if (state.winner !== call.side) return `${call.other} won.`;
+      return named ? `${call.name} won.` : "They won.";
     case "live": {
       const chance = state[call.side]?.display;
-      return chance ? `Now ${chance}.` : "The game is on.";
+      if (!chance) return "The game is on.";
+      return named ? `${call.name} now ${chance}.` : `Now ${chance}.`;
     }
     case "scheduled":
       return state.starts_at ? `Starts ${startWords(state.starts_at, now)}.` : "It has no start time yet.";
