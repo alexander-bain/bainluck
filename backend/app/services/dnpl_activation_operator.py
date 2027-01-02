@@ -1,4 +1,4 @@
-"""Explicit invocation of the reviewed recovery runner; never a startup hook.
+"""Explicit attended invocation of the recovery runner (`dnpl_auto_rebind` handles startup primary-change rebinds separately).
 
 An operation owner supplies a bounded plan after separately qualifying P-EXCL,
 deployed source/migrations, storage cutover and provider assumptions. This CLI
