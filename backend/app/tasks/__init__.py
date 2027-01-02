@@ -1005,6 +1005,7 @@ _HEAVY_KEEP_ON_BACKGROUND = {
 # decorators) so routing is greppable and stable.
 HEAVY_TASKS = {
     "app.tasks.precompute_calibration_main",       # hourly :15 — the frozen one (#223)
+    "app.tasks.rebuild_futures_calibration_bank",  # quiet-hours staged futures restage catch-up
     "app.tasks.compute_calibration_prices",        # cal_price (#183)
     "app.tasks.compute_time_horizon_calibration",  # time_horizon (r228: prior fix didn't take)
     "app.tasks.compute_fair_fight_comparison",
@@ -8020,6 +8021,35 @@ def precompute_calibration_main(self):
             turns.log_memory("precompute_calibration_main", start_mb)
 
 
+@celery_app.task(bind=True, soft_time_limit=1500, time_limit=1560, name="app.tasks.rebuild_futures_calibration_bank")
+def rebuild_futures_calibration_bank(self):
+    """Advance an in-flight staged futures calibration bank restage during quiet hours.
+
+    Exits idle in <10 ms when the served bank is fresh and zero-drift. Shares
+    ``heavy_memory_turns``'s single-flight lease and ``MAIN_BUILD_TASK``'s Postgres
+    advisory lock with ``precompute_calibration_main`` so the two never overlap.
+    """
+    from app.tasks import heavy_memory_turns as turns
+    from app.tasks.precompute_calibration import _rebuild_futures_calibration_bank
+    from app.utils.single_flight import single_flight
+
+    start_mb = turns.rss_mb()
+    with single_flight(turns.LEASE_TASK, ttl_seconds=turns.CALIBRATION_LEASE_TTL_S) as lease:
+        if not lease.acquired:
+            logger.info(
+                "rebuild_futures_calibration_bank: %s held — skipping quiet catch-up beat",
+                lease.key,
+            )
+            return {"status": "skipped", "reason": "heavy_lease_held"}
+        try:
+            return _tracked_run(
+                "rebuild_futures_calibration_bank",
+                _rebuild_futures_calibration_bank(),
+            )
+        finally:
+            turns.log_memory("rebuild_futures_calibration_bank", start_mb)
+
+
 @celery_app.task(bind=True, soft_time_limit=1500, time_limit=1560,
                  name="app.tasks.cohort_cell_census")
 def cohort_cell_census(self, page_size=1000, resume=True):
@@ -11708,6 +11738,16 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(minute=15, hour=12),
         "options": {"queue": "heavy"},
     },
+    "rebuild-futures-calibration-bank": {
+        "task": "app.tasks.rebuild_futures_calibration_bank",
+        # Quiet-hours catch-up beats for an in-flight staged futures restage.
+        # Collisions avoided: 03:07-05:42 Daily card writes, 06:40-08:00 sentinels,
+        # 10:05-10:58 nightly DB backup, 11:00/11:30 heavy admin precomputes,
+        # 12:15 main publish, and 01/07/13/19 time-horizon/fair-fight precomputes.
+        # Self-extinguishing: exits idle in <10 ms once the served bank is caught up.
+        "schedule": crontab(minute=15, hour="2,8,9,14,15,16,17,18"),
+        "options": {"queue": "heavy"},
+    },
     "prewarm-calibration-examples": {
         # #11527 / #14836: keep /api/calibration/examples buckets warm in 50h
         # Redis on `background` independently of `precompute_calibration_main`.
@@ -11986,6 +12026,7 @@ CALIBRATION_BEAT_DISABLED_ENV = "CALIBRATION_BEAT_DISABLED"
 #: rather than retyping the string, so a rename cannot leave the test asserting
 #: something about a key that no longer exists (a vacuously green guard).
 CALIBRATION_BEAT_ENTRY = "precompute-calibration-main"
+CALIBRATION_RESTAGE_BEAT_ENTRY = "rebuild-futures-calibration-bank"
 
 
 def apply_calibration_beat_switch(schedule: dict, env=None) -> dict:
@@ -12008,6 +12049,7 @@ def apply_calibration_beat_switch(schedule: dict, env=None) -> dict:
             "(scripts/run_calibration_hourly.py). Unset it to restore the beat.",
             CALIBRATION_BEAT_DISABLED_ENV, CALIBRATION_BEAT_ENTRY,
         )
+    schedule.pop(CALIBRATION_RESTAGE_BEAT_ENTRY, None)
     return schedule
 
 

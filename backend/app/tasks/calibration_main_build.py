@@ -3073,3 +3073,128 @@ async def build_runner(
 
 def checkpoint_terminal(runner: PhaseRunner) -> str:
     return TERMINAL_COMPLETE if runner.ledger.all_required_done else TERMINAL_PARTIAL
+
+
+#: Age past which a zero-drift served bank still qualifies for a catch-up restage.
+RESTAGE_FRESH_MAX_AGE_S = 86_400
+
+
+def classify_futures_restage_catchup(
+    status: str,
+    payload: Any,
+    *,
+    unavailable: bool = False,
+    now_epoch: float | None = None,
+) -> tuple[bool, str]:
+    """Decide whether a quiet-hours catch-up beat should advance the futures bank.
+
+    Returns ``(should_run, reason)`` using only the durable cursor envelope so an
+    already-fresh, zero-drift bank returns idle in <10 ms with zero 2M-row roster
+    read and zero advisory lock held. Unreadable reads fail closed (never overwrite
+    a cursor we could not read).
+    """
+    if unavailable:
+        return False, "cursor_unreadable"
+    if status != "ok" or not isinstance(payload, dict):
+        return True, f"cursor_{status}"
+
+    served = payload.get("served_units")
+    committed = payload.get("committed_units")
+    planned = payload.get("planned_units")
+    drift = payload.get("roster_drift_units")
+    served_drift = payload.get("served_drift_units")
+    served_at = payload.get("served_at")
+    has_served = isinstance(served, list) and len(served) > 0
+    if not has_served:
+        return True, "no_served_bank"
+
+    planned_set = (
+        {u for u in planned if isinstance(u, str)}
+        if isinstance(planned, list)
+        else set()
+    )
+    committed_set = (
+        {u for u in committed if isinstance(u, str)}
+        if isinstance(committed, list)
+        else set()
+    )
+    # Wait for the next scheduled publish pass once every unit in the current
+    # rebuild plan is banked (never compare against len(served), which misses
+    # refinements that expand a 128-unit served bank into e.g. 131 planned units).
+    if planned_set:
+        if planned_set.issubset(committed_set):
+            return False, "rebuild_ready_to_promote"
+        if committed_set:
+            return True, "restage_in_flight"
+    elif committed_set:
+        return True, "restage_in_flight"
+
+    ref = time.time() if now_epoch is None else float(now_epoch)
+    served_fresh = (
+        isinstance(served_at, (int, float))
+        and not isinstance(served_at, bool)
+        and served_at > 0
+        and (ref - float(served_at)) <= RESTAGE_FRESH_MAX_AGE_S
+    )
+    roster_drift_zero = (
+        isinstance(drift, int) and not isinstance(drift, bool) and drift == 0
+    )
+    # Include served_drift_units alongside roster_drift_units so catch-up recovers
+    # after statement-timeout cancellation saves (128 served, 0 committed, served
+    # digests already moved). Legacy cursors without the key remain compatible.
+    served_drift_zero = served_drift is None or (
+        isinstance(served_drift, int)
+        and not isinstance(served_drift, bool)
+        and served_drift == 0
+    )
+    drift_zero = roster_drift_zero and served_drift_zero
+    if served_fresh and drift_zero and not committed_set:
+        return False, "bank_complete"
+    if not served_fresh or not drift_zero:
+        return True, "restage_in_flight" if committed_set else "served_stale_or_drifted"
+    return True, "served_stale_or_drifted"
+
+
+async def read_futures_restage_catchup_decision(
+    *, max_age_s: float = STATE_MAX_AGE_S
+) -> tuple[bool, str, dict[str, int]]:
+    """Cheap single-row check on ``STAGED_FUTURES_IDENTITY`` before catch-up work."""
+    from app.services.durable_snapshots import read_snapshot_standalone
+    from app.utils.calibration_staged_futures import STAGED_FUTURES_SCHEMA
+
+    try:
+        read = await read_snapshot_standalone(
+            STAGED_FUTURES_IDENTITY,
+            expected_version=STAGED_FUTURES_SCHEMA,
+            max_age_s=max_age_s,
+        )
+    except Exception as exc:  # noqa: BLE001 — fail closed on unreadable cursor
+        logger.warning(
+            "calibration restage catch-up: cursor read failed (%s) — standing down",
+            exc,
+        )
+        return False, "cursor_unreadable", {}
+
+    payload = (
+        read.envelope.payload
+        if read.ok and read.envelope is not None and isinstance(read.envelope.payload, dict)
+        else None
+    )
+    should_run, reason = classify_futures_restage_catchup(
+        read.status, payload, unavailable=bool(read.unavailable)
+    )
+    counts: dict[str, int] = {}
+    if isinstance(payload, dict):
+        if isinstance(payload.get("served_units"), list):
+            counts["served_units"] = len(payload["served_units"])
+        if isinstance(payload.get("committed_units"), list):
+            counts["committed_units"] = len(payload["committed_units"])
+        if isinstance(payload.get("roster_drift_units"), int) and not isinstance(
+            payload.get("roster_drift_units"), bool
+        ):
+            counts["roster_drift_units"] = int(payload["roster_drift_units"])
+        if isinstance(payload.get("served_drift_units"), int) and not isinstance(
+            payload.get("served_drift_units"), bool
+        ):
+            counts["served_drift_units"] = int(payload["served_drift_units"])
+    return should_run, reason, counts

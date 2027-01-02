@@ -7044,7 +7044,10 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
             if not await save_staged_cursor(
                 cursor, terminal=TERMINAL_PARTIAL, banks_a_unit=False
             ):
-                runner.ledger.record_gauge("staged:unit_cancel_not_persisted", 1)
+                runner.ledger.record_gauge(
+                    "staged:unit_cancel_not_persisted",
+                    int(runner.ledger.stages.get("staged:unit_cancel_not_persisted", 0) or 0) + 1,
+                )
                 logger.warning(
                     "calibration staged futures: cursor write failed after unit %s "
                     "cancelled — the cancellation is not remembered", ref,
@@ -7075,10 +7078,19 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
             cursor, chunk.key, unit_rows, owner=runner.owner, lease_expires_at=staged_lease()
         )
         if not await save_staged_cursor(cursor, terminal=TERMINAL_PARTIAL):
-            # The unit's read committed but its cursor did not persist. The work
-            # is not banked, so stop rather than press on: continuing would let
-            # this beat finish a generation whose earlier units the NEXT beat
-            # cannot see, and re-doing one unit is cheap next to that.
+            # The unit's read committed but its cursor did not persist. Record
+            # the durable progress achieved before stopping so operators and
+            # callers see e.g. 128/131 (1 saved this beat) instead of 0/0.
+            _record_convergence_projection(
+                runner,
+                done=done,
+                planned=len(chunks),
+                ran_this_beat=ran_this_beat,
+                unit_ms_this_beat=unit_ms_this_beat,
+                worst_unit_ms=worst_unit_ms,
+            )
+            if rebuild_only:
+                runner.ledger.record_gauge("staged:rebuild_units_this_beat", ran_this_beat)
             logger.warning("calibration staged futures: cursor write failed — stopping")
             return None
         done += 1
@@ -10642,6 +10654,155 @@ async def _precompute_calibration_main():
         "contract": contract,
     }
     return summary
+
+
+async def _rebuild_futures_calibration_bank() -> dict:
+    """Quiet-hours catch-up pass that advances an in-flight staged futures restage.
+
+    ``precompute_calibration_main`` runs once daily at 12:15 UTC (215-B / #14845),
+    spending ~6.7 min on the publish pass and leaving ~18 min (~4 units/beat) for
+    the deferred rebuild. On a 544-unit refined bank, 4 units/day takes ~128 days
+    to finish one restage generation.
+
+    This catch-up pass:
+    - Exits idle in <10 ms (no roster read, no lock) when the served bank is fresh
+      and zero-drift, or when a finished rebuild is awaiting promotion.
+    - Fails closed if the durable cursor cannot be read.
+    - When a restage IS in flight, reuses ``MAIN_BUILD_TASK``'s advisory lock and
+      the full 1,500 s soft-limit window on ``_run_staged_futures(..., rebuild_only=True)``
+      without overwriting ``calibration:main:phase_ledger`` or
+      ``calibration:main:checkpoint``, without shifting any fingerprint, and without
+      softening any staleness/drift disclosure guard.
+    """
+    from app.tasks.base import get_task_session
+    from app.tasks.calibration_main_build import (
+        build_runner,
+        read_futures_restage_catchup_decision,
+        unbanked_unit_completions,
+    )
+    from app.tasks.task_checkpoint import release_overlap_lock, try_acquire_overlap_lock
+    from app.utils.calibration_phase_ledger import MAIN_BUILD_TASK, REFUSE
+
+    should_run, reason, counts = await read_futures_restage_catchup_decision(
+        max_age_s=_CARRY_MAX_AGE_S
+    )
+    if not should_run:
+        status = "skipped" if reason == "cursor_unreadable" else "idle"
+        logger.info(
+            "calibration restage catch-up: %s (%s) counts=%s", status, reason, counts
+        )
+        return {"status": status, "reason": reason, **counts}
+
+    fingerprint = _main_input_fingerprint()
+    runner, action = await build_runner(
+        population_version=CALIBRATION_POPULATION_VERSION,
+        fingerprint=fingerprint,
+        carry_max_age_s=_CARRY_MAX_AGE_S,
+    )
+    if action == REFUSE:
+        logger.info(
+            "calibration restage catch-up: standing down (%s)", runner.checkpoint_reason
+        )
+        return {"status": "skipped", "reason": runner.checkpoint_reason, **counts}
+
+    started = time.monotonic()
+    async with get_task_session() as db:
+        if not await try_acquire_overlap_lock(db, MAIN_BUILD_TASK):
+            logger.info(
+                "calibration restage catch-up: overlap lock held — standing down"
+            )
+            return {"status": "skipped", "reason": "overlap_lock_not_acquired", **counts}
+        try:
+            await db.execute(
+                text(f"SET LOCAL statement_timeout = {_MAIN_COMPUTE_STMT_TIMEOUT_MS}")
+            )
+            await runner.tag_rebuild_session(db)
+            await _run_staged_futures(
+                db, runner, _main_futures_sql, rebuild_only=True
+            )
+        finally:
+            await release_overlap_lock(db, MAIN_BUILD_TASK)
+
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    stages = runner.ledger.stages
+    rebuild_units = int(stages.get("staged:rebuild_units_this_beat", 0) or 0)
+    units_done = int(stages.get("staged:units_done", 0) or 0)
+    units_planned = int(stages.get("staged:units_planned", 0) or 0)
+    if "staged:cursor_refuse" in stages:
+        refuse_reason = next(
+            (
+                key.removeprefix("staged:cursor_reason:")
+                for key in stages
+                if key.startswith("staged:cursor_reason:")
+            ),
+            "cursor_refused",
+        )
+        logger.info(
+            "calibration restage catch-up: skipped after locked reread (%s)",
+            refuse_reason,
+        )
+        return {
+            "status": "skipped",
+            "reason": f"cursor_refused:{refuse_reason}",
+            "elapsed_ms": elapsed_ms,
+            "rebuild_units_this_beat": rebuild_units,
+            "units_done": units_done,
+            "units_planned": units_planned,
+            **counts,
+        }
+
+    unbanked = int(unbanked_unit_completions() or 0)
+    cancel_not_persisted = int(stages.get("staged:unit_cancel_not_persisted", 0) or 0)
+    if unbanked > 0 or "staged:rebuild_units_this_beat" not in stages:
+        logger.warning(
+            "calibration restage catch-up: cursor save failed "
+            "(unbanked=%s, cancel_not_persisted=%s, has_beat_gauge=%s)",
+            unbanked,
+            cancel_not_persisted,
+            "staged:rebuild_units_this_beat" in stages,
+        )
+        return {
+            "status": "failed",
+            "reason": "cursor_save_failed",
+            "elapsed_ms": elapsed_ms,
+            "unbanked_completions": unbanked,
+            "unit_cancel_not_persisted": cancel_not_persisted,
+            "rebuild_units_this_beat": rebuild_units,
+            "units_done": units_done,
+            "units_planned": units_planned,
+            **counts,
+        }
+
+    if cancel_not_persisted > 0:
+        logger.warning(
+            "calibration restage catch-up: cancellation save failed "
+            "(cancel_not_persisted=%s, unbanked=%s, progress=%s/%s)",
+            cancel_not_persisted,
+            unbanked,
+            units_done,
+            units_planned,
+        )
+        return {
+            "status": "failed",
+            "reason": "unit_cancel_not_persisted",
+            "elapsed_ms": elapsed_ms,
+            "unbanked_completions": 0,
+            "unit_cancel_not_persisted": cancel_not_persisted,
+            "rebuild_units_this_beat": rebuild_units,
+            "units_done": units_done,
+            "units_planned": units_planned,
+            **counts,
+        }
+
+    return {
+        "status": "ok",
+        "reason": reason,
+        "elapsed_ms": elapsed_ms,
+        "rebuild_units_this_beat": rebuild_units,
+        "units_done": units_done,
+        "units_planned": units_planned,
+        **counts,
+    }
 
 
 def _time_horizon_payload(horizons_result: dict) -> dict:

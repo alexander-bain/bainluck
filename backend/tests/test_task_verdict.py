@@ -631,6 +631,9 @@ class TestEnforcementScope:
             "generic_market_history",
             # #15963: the same for the tournament charts' job.
             "futures_chart_series",
+            # Quiet-hours staged futures restage catch-up: failed cursor/unit writes
+            # must record FAILED rather than legacy unverified success.
+            "rebuild_futures_calibration_bank",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):
