@@ -26,6 +26,7 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import LiveCallTonight from "@/app/guess/LiveCallTonight";
 import { emptyEntry, fullGuess, isTap } from "@/lib/guess/engine";
 import { LIVE_CALL_STORE, readLiveCalls, resetLiveCallsForTests } from "@/lib/guess/liveCall";
+import { questionInWords } from "@/lib/guess/oneQuestion";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer, saveGame, type SavedGame } from "@/lib/guess/storage";
 import type { GamePack, PackCard, PlayerEntry } from "@/lib/guess/types";
@@ -411,7 +412,7 @@ describe("the screen after card 15", () => {
     Object.defineProperty(navigator, "share", { value: send, configurable: true });
     await tap("ask-a-friend-send");
     delete (navigator as { share?: unknown }).share;
-    expect(send.mock.calls[0][0].text).toBe("Synthetic card 13. I made my call. What's yours?");
+    expect(send.mock.calls[0][0].text).toBe(`${questionInWords(PACK.cards[12])} I made my call. What's yours?`);
     saved();
     await reopen(<ChanceGame pack={PACK} isToday />);
     expect(text("share-highlight-panel")).toContain("Your best call. Would a friend get it?");
