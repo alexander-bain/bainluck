@@ -30,6 +30,8 @@ export interface TaskMetric {
   health?: string;
   successes_24h?: number | null;
   failures_24h?: number | null;
+  incompletes_24h?: number | null;
+  starts_24h?: number | null;
   last_success_at?: string | null;
   last_duration_ms?: string | null;
 }
@@ -164,3 +166,34 @@ export function readWorkers(worker: WorkerSection | null | undefined): Workers {
 /** The workers have stopped: they last checked in too long ago, or not at all. */
 export const workersDown = (status: string | null | undefined): boolean =>
   Boolean(status) && status !== "healthy" && status !== "error";
+
+/**
+ * Plain summary under the Owner dashboard's Worker card (#17067 / #17073).
+ * Counts distinct readable tasks that ran (success, failure, incomplete, or start)
+ * and omits zero totals when the job list itself could not be read.
+ */
+export function workerTasksDetail(workers: Workers): string {
+  const readable = workers.tasks.filter((t) => !isUnread(t));
+  const listUnavailable =
+    readable.length === 0 &&
+    (Boolean(workers.unread) ||
+      workers.status === "error" ||
+      workers.overall === "unknown" ||
+      workers.tasks.some(isUnread));
+  if (listUnavailable) {
+    return workers.unread ?? "The list of jobs could not be read.";
+  }
+  const ran24h = readable.filter(
+    (t) =>
+      (t.successes_24h ?? 0) > 0 ||
+      (t.failures_24h ?? 0) > 0 ||
+      (t.incompletes_24h ?? 0) > 0 ||
+      (t.starts_24h ?? 0) > 0,
+  ).length;
+  return [
+    `${readable.length} ${readable.length === 1 ? "task" : "tasks"} tracked. ${ran24h} ran in last 24h.`,
+    workers.unread,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}

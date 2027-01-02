@@ -36,6 +36,8 @@ export function PinnedNext({ children, className = "", testId }: { children: Rea
   useEffect(() => {
     const measure = () => setCovers(pinnedButtonCovers(ref.current));
     window.addEventListener("resize", measure);
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", measure);
     const notice = typeof MutationObserver === "function" ? new MutationObserver(measure) : null;
     notice?.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
     // Late fonts change how many lines the words take.
@@ -44,6 +46,7 @@ export function PinnedNext({ children, className = "", testId }: { children: Rea
     if (section) words?.observe(section);
     return () => {
       window.removeEventListener("resize", measure);
+      viewport?.removeEventListener("resize", measure);
       notice?.disconnect();
       words?.disconnect();
     };

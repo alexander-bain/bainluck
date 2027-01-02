@@ -36,7 +36,7 @@ const noticeHeight = () => Number.parseFloat(document.documentElement.style.getP
 const box = (top: number, bottom: number) =>
   ({ top, bottom, left: 0, right: 300, width: 300, height: bottom - top, x: 0, y: top, toJSON: () => "" }) as DOMRect;
 
-function screen(height: number, what: "world-number" | "row-percent" | "context" = "world-number") {
+function screen(height: number, what: "world-number" | "row-percent" | "context" | "choices" = "world-number") {
   Object.defineProperty(window, "innerHeight", { value: height, configurable: true });
   act(() => {
     root.render(
@@ -102,7 +102,7 @@ describe("the button under an answer", () => {
     expect(pinned()).toBe(false);
   });
 
-  it.each(["world-number", "row-percent", "context"] as const)("keeps off %s", (what) => {
+  it.each(["world-number", "row-percent", "context", "choices"] as const)("keeps off %s", (what) => {
     setNotice(NOTICE);
     answerEnds = 530;
     screen(667, what);
@@ -218,5 +218,41 @@ describe("the button under an answer", () => {
       expect(code).not.toContain("GAME_STICKY_CTA_CLASS");
     }
     expect(source("CardReveal.tsx")).toContain('data-testid="row-percent"');
+  });
+
+  it("still steps aside at 375x667 when WebKit reports bottom: auto on !static while fixed bars are visible", () => {
+    const prevGetStyle = window.getComputedStyle;
+    const nav = document.createElement("nav");
+    nav.setAttribute("aria-label", "Mobile navigation");
+    const banner = document.createElement("div");
+    banner.setAttribute("data-testid", "consent-banner");
+    document.body.append(nav, banner);
+
+    jest.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this === nav) return box(610, 667);
+      if (this === banner) return box(667, 751); // mid slide-up animation below viewport fold
+      if (this.getAttribute("data-testid") === "next") return box(ownPlace - scrolled, ownPlace + BUTTON - scrolled);
+      return box(answerEnds - 60 - scrolled, answerEnds - scrolled);
+    });
+    jest.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      if (el === nav || el === banner) return { position: "fixed" } as CSSStyleDeclaration;
+      if (el.getAttribute("data-testid") === "next") return { bottom: "auto" } as CSSStyleDeclaration;
+      return prevGetStyle.call(window, el, pseudo);
+    });
+
+    try {
+      // 667 - (57 nav + 84 banner + 8 margin) - 52 button = 466; answer ends at 470 -> must unpin.
+      answerEnds = 470;
+      screen(667);
+      expect(pinned()).toBe(false);
+
+      // Answer ending at 450 clears 466 - 8 margin -> may stay pinned.
+      answerEnds = 450;
+      screen(667);
+      expect(pinned()).toBe(true);
+    } finally {
+      nav.remove();
+      banner.remove();
+    }
   });
 });
