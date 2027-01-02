@@ -31,9 +31,10 @@ export const VERDICT_STATES: readonly VerdictState[] = ["red_reporting", "red_st
 
 export interface WatcherVerdict {
   state: VerdictState;
-  /** The run's instant, from its receipt. */
+  /** The run's instant, from its receipt or live summary. */
   runAt: string;
-  receipt: { label: string; href: string };
+  /** Evidence link for this exact observation; null when a live run carried none. */
+  receipt: { label: string; href: string } | null;
   /** Issues the run filed or added to, or the issue that names its stopped reporting. */
   issues: number[];
   /** Issues the run re-checked, found fixed and closed. */
@@ -260,7 +261,12 @@ export function watcherHealth(list: WatcherList, now: Date | null = new Date()):
     } else if (isWatcherVerdictStale(v, now)) {
       overdue += 1;
     } else if (v.state === "red_reporting") {
-      foundProblems += 1;
+      // A live failed run with no linked issue or receipt is unhealthy (overdue), not a working reporter.
+      if (v.issues.length === 0 && v.receipt === null) {
+        overdue += 1;
+      } else {
+        foundProblems += 1;
+      }
     } else if (v.state === "closed_fixed") {
       foundFixed += 1;
     }

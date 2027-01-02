@@ -3322,6 +3322,74 @@ export async function fetchEvalsGroupings(): Promise<EvalsGroupingsSummary> {
   return apiFetch<EvalsGroupingsSummary>("/api/evals/groupings");
 }
 
+export interface EvalsLiveSummaryWatcher {
+  id: string;
+  state: "red_reporting" | "red_stopped" | "closed_fixed";
+  run_at: string;
+  receipt?: { label: string; href: string } | null;
+  issues?: number[];
+  closed?: number[];
+}
+
+export interface EvalsLiveSummaryResponse {
+  as_of: string;
+  watchers?: {
+    total: number;
+    working: number;
+    overdue: number;
+    reporting?: number;
+    stopped?: number;
+    unknown?: number;
+    execution_health?: {
+      working: number;
+      overdue: number;
+      stopped: number;
+      unknown: number;
+    } | null;
+    items?: EvalsLiveSummaryWatcher[];
+  } | null;
+  speed?: {
+    seven_day?: {
+      share_pct: number;
+      over_two_sec: number;
+      reads: number;
+      max_day_share_pct: number;
+      window_start: string;
+      window_end: string;
+    } | null;
+    discover?: { share_pct: number } | null;
+    search?: { share_pct: number } | null;
+    related_markets?: { share_pct: number } | null;
+  } | null;
+  coverage?: {
+    shown: number;
+    listed: number;
+    held: number;
+    games: number;
+    as_of?: string;
+  } | null;
+  card_quality?: {
+    as_of?: string;
+    writer?: { thumbs_up_pct: number | null; thumbs_up: number; ratings: number } | null;
+    scheduled?: { thumbs_up_pct: number | null; thumbs_up: number; ratings: number } | null;
+  } | null;
+}
+
+/**
+ * Live operational snapshot for public `/evals` (#14082 / #14083).
+ * Gracefully returns `null` when unavailable or unshipped so the page falls
+ * back to its committed records without throwing or showing error alarms.
+ */
+export async function fetchEvalsLiveSummary(): Promise<EvalsLiveSummaryResponse | null> {
+  try {
+    const data = await apiFetch<EvalsLiveSummaryResponse>("/api/evals/live-summary");
+    if (!data || typeof data.as_of !== "string" || !data.as_of.trim()) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
 /** L2-103 Item 2: a real sample of the outcomes inside one calibration bucket,
  *  so a skeptic can click any point and verify what it's made of. */
 export interface CalibrationExample {

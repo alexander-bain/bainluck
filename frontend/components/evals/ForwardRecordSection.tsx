@@ -12,8 +12,10 @@ import { FORWARD_COPY } from "@/lib/evals/copy";
 import {
   CHART_THIN_FLOOR,
   DEFAULT_CURVE_COLOR,
+  NORMAL_CADENCE_LINE,
   UNGRADED_OUTCOMES_ISSUE,
   barPointsText,
+  isNormalCalibrationCadence,
 } from "@/lib/evals/forwardRecord";
 import { stalenessHeadline, stalenessInputSentence, type CalibrationStalenessNotice } from "@/lib/calibrationStaleness";
 import { issueRef, pacificClockLabel, pacificDayLabel } from "@/lib/evals/truth";
@@ -27,11 +29,24 @@ function pacificMoment(iso: string | null): string | null {
 }
 
 /**
- * The staleness line: the accuracy page's own headline, then the date the
- * notice names. The banner may describe, never predict — so no schedule or
- * recovery is promised here either.
+ * The staleness line: calm neutral note for normal `< 48h` settlement cadence,
+ * or the accuracy page's own warning headline whenever multi-day drift,
+ * `last-good`, or `undisclosed` status exists. Never predicts recovery.
  */
 function StalenessLine({ notice }: { notice: CalibrationStalenessNotice }) {
+  if (isNormalCalibrationCadence(notice)) {
+    return (
+      <p
+        role="status"
+        data-testid="evals-forward-staleness"
+        data-staleness-kind={notice.kind}
+        data-staleness-tone="normal"
+        className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-caption text-text-secondary"
+      >
+        {NORMAL_CADENCE_LINE}
+      </p>
+    );
+  }
   const staged = pacificMoment(notice.stagedAt);
   const built = pacificMoment(notice.generatedAt);
   return (
@@ -39,6 +54,7 @@ function StalenessLine({ notice }: { notice: CalibrationStalenessNotice }) {
       role="status"
       data-testid="evals-forward-staleness"
       data-staleness-kind={notice.kind}
+      data-staleness-tone="stale"
       className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-caption text-text-secondary"
     >
       <strong className="text-text-primary">{stalenessHeadline(notice)}</strong>{" "}

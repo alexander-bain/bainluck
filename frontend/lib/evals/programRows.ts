@@ -130,7 +130,7 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
   },
   {
     id: "at-least-once",
-    promise: "Everything our sources list appears on Bain Luck",
+    promise: "Full game and market coverage",
     bar: "Every non-crypto game and market a source lists is listed, held, and shown",
     ...owner("at-least-once"),
     adminSectionHref: "#source-coverage",

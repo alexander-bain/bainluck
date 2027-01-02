@@ -25,16 +25,20 @@ export default function TruthChip({
   truth,
   linked = true,
   showClock = false,
+  study = false,
 }: {
   truth: Truth;
   /** False inside something that is already a link (a hero tile), where a nested `<a>` is invalid. */
   linked?: boolean;
   /** For a LAST RUN record that is a snapshot at a known instant: say the time as well as the day. */
   showClock?: boolean;
+  /** Completed one-time benchmark study: display its version date calmly without amber overdue alarms. */
+  study?: boolean;
 }) {
   const now = useNow();
   const dated = truth.kind === "last_run" || truth.kind === "reviewed";
   const days = dated && now ? ageInDays(truth.asOf, now) : null;
+  const amber = days !== null && !study && isAgeAmber(days);
   const clock =
     truth.kind === "live"
       ? liveStamp(truth.asOf, now)
@@ -51,6 +55,7 @@ export default function TruthChip({
     <span
       data-truth-chip=""
       data-truth={truth.kind}
+      data-evals-study={study ? "true" : undefined}
       data-as-of={truth.kind === "planned" ? undefined : truth.asOf}
       className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1"
     >
@@ -66,11 +71,11 @@ export default function TruthChip({
           {CHIP_COPY.asOf} {clock}
         </span>
       )}
-      {days !== null && (
+      {days !== null && !study && (
         <span
-          className={`text-micro ${isAgeAmber(days) ? "text-yellow-700" : "text-text-secondary"}`}
+          className={`text-micro ${amber ? "text-yellow-700" : "text-text-secondary"}`}
           data-age-days={days}
-          data-age-amber={isAgeAmber(days) ? "true" : "false"}
+          data-age-amber={amber ? "true" : "false"}
         >
           {ageLabel(days)}
         </span>

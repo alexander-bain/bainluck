@@ -172,6 +172,7 @@ export default function ExamSection({ exam }: { exam: TwinExam }) {
   return (
     <EvalsSection
       id="exam"
+      study
       title={COPY.title}
       lead={
         <span data-testid="evals-exam-count">

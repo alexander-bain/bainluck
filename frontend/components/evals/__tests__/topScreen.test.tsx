@@ -255,7 +255,13 @@ describe("the story below the top screen (Alex, Nov 6, 2:04 PM)", () => {
       expect(chapter.querySelector(":scope > h2")?.textContent).toBeTruthy();
       const words = Array.from(chapter.querySelectorAll(":scope > p")).map((p) => p.textContent ?? "").join(" ");
       expect(words.length).toBeGreaterThan(80);
-      expect(chapter.querySelector("details")).toBeNull();
+      const folds = Array.from(chapter.querySelectorAll("details"));
+      if (chapter.getAttribute("data-evals-chapter") === "combining") {
+        expect(folds).toHaveLength(1);
+        expect(folds[0].hasAttribute("data-evals-methodology-fold")).toBe(true);
+      } else {
+        expect(folds).toHaveLength(0);
+      }
       for (const picture of Array.from(chapter.querySelectorAll("[data-chapter-picture]"))) {
         if (picture.getAttribute("data-chapter-picture") === "example") continue;
         expect(picture.getAttribute("data-truth-scope")).toBe(picture.querySelector("[data-truth-chip]")?.getAttribute("data-truth"));

@@ -49,7 +49,7 @@ function readerStrings(): string[] {
     })(),
     ...Object.values(GATE_WORDS).flatMap((g) => [g.name, g.checks, ...Object.values(g.units)]),
     ...Object.values(RELATION_WORDS),
-    ...(loadWatchers()?.watchers ?? []).flatMap((w) => [w.name, w.checks, w.verdict?.receipt.label ?? ""]),
+    ...(loadWatchers()?.watchers ?? []).flatMap((w) => [w.name, w.checks, w.verdict?.receipt?.label ?? ""]),
     ...Object.values(CU_FIELD_WORDS),
     ...Object.values(CU_SLICE_WORDS),
     ...Object.values(CU_SLICE_GROUP_WORDS),

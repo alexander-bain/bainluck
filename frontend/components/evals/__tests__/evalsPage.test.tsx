@@ -205,16 +205,20 @@ describe("/evals S1 renders the shell", () => {
   it("every gap row links its owning issue and prints its rough target from gap-targets.json (#12467)", async () => {
     const page = await mountPage();
     const rows = Array.from(page.querySelectorAll("[data-gap-id]"));
-    expect(rows.map((r) => r.getAttribute("data-gap-id"))).toEqual(GAPS.map((g) => g.id));
-    expect(rows).toHaveLength(7);
+    const scheduledGaps = GAPS.filter((g) => Boolean(g.target));
+    expect(rows.map((r) => r.getAttribute("data-gap-id"))).toEqual(scheduledGaps.map((g) => g.id));
+    expect(rows).toHaveLength(scheduledGaps.length);
+    // Unscheduled rows remain preserved in GAPS for /admin only (#14083).
+    expect(GAPS).toHaveLength(7);
     expect(PROGRAM_PLANNED_KEYS).toHaveLength(5);
     const expectedIds = Array.from(
       new Set([...GAPS.map((g) => g.id), ...PROGRAM_PLANNED_KEYS, "at-least-once"])
     ).sort();
     expect(Object.keys(GAP_TARGETS.gaps).sort()).toEqual(expectedIds);
     expect(page.querySelector('[data-gap-id="cu-entity-linking"]')?.textContent).toContain("#13897");
-    // The AI that reviews the feed waits for the judge that is checked against people's grades.
-    expect(page.querySelector('[data-gap-id="feed-reviewer"]')?.textContent).toContain("#13906");
+    // Unscheduled rows stay in GAP_TARGETS for /admin while omitted from public /evals (#14083).
+    expect(GAP_TARGETS.gaps["feed-reviewer"].issue).toBe(13906);
+    expect(page.querySelector('[data-gap-id="feed-reviewer"]')).toBeNull();
     const targets = Object.entries(GAP_TARGETS.gaps);
     // No row prints a date that had already gone by when the list was reviewed.
     expect(targets.filter(([, g]) => g.target !== null && g.target < GAPS_REVIEWED_AT)).toEqual([]);
@@ -229,9 +233,10 @@ describe("/evals S1 renders the shell", () => {
     ]) {
       expect(gapWords).not.toContain(old);
     }
-    // Built but not published: the accuracy page has no such table until its next answer (#12517).
-    for (const [id, issue] of [["time-before-result", "#12517"], ["combined-probability", "#11850"]]) {
-      expect(page.querySelector(`[data-gap-id="${id}"]`)?.textContent).toContain(issue);
+    // Unscheduled rows remain preserved in GAP_TARGETS for /admin while hidden on public /evals (#14083).
+    for (const [id, issue] of [["time-before-result", 12517], ["combined-probability", 11850]] as const) {
+      expect(GAP_TARGETS.gaps[id].issue).toBe(issue);
+      expect(page.querySelector(`[data-gap-id="${id}"]`)).toBeNull();
     }
     for (const row of rows) {
       const id = row.getAttribute("data-gap-id")!;
@@ -335,11 +340,10 @@ describe("/evals S1 renders the shell", () => {
     expect(chip?.textContent?.startsWith(`LAST REVIEWED · ${REVIEWED_LABEL}`)).toBe(true);
     expect(chip?.querySelector("[data-age-days]")?.textContent).toBe("today");
     expect(GAP_TARGETS.gaps["cu-scorecard-numbers"].issue).toBe(13900);
-    const cuGapText = page.querySelector('[data-gap-id="cu-scorecard-numbers"]')?.textContent ?? "";
-    expect(cuGapText).toContain("#13900");
-    expect(cuGapText).not.toContain("#13901");
-    const planned = page.querySelector('[data-gap-id="cu-scorecard-numbers"] [data-planned-item]');
-    expect(planned?.textContent).toMatch(/PLANNED\s*waiting on two-person labels on the sealed set #13900/);
+    // Unscheduled target: null rows are withheld from public /evals while remaining in GAPS for /admin.
+    expect(page.querySelector('[data-gap-id="cu-scorecard-numbers"]')).toBeNull();
+    const scheduledCuGap = page.querySelector('[data-gap-id="cu-entity-linking"]')?.textContent ?? "";
+    expect(scheduledCuGap).toContain("#13897");
   });
 
   it("the gaps' age turns amber after two weeks without a review, and not before", async () => {
@@ -1160,7 +1164,7 @@ describe("S5: checks that run on their own", () => {
       expect(r?.querySelector("[data-truth-chip]")?.textContent?.startsWith(`LAST RUN · ${day}`)).toBe(true);
       const context = [v.earlier, v.fix].filter((n): n is number => n !== null);
       expect(refs(r)).toEqual([...v.issues, ...v.closed, ...context].map((n) => `#${n}`));
-      expect(r?.querySelector("a[data-verdict-receipt]")?.getAttribute("href")).toBe(v.receipt.href);
+      expect(r?.querySelector("a[data-verdict-receipt]")?.getAttribute("href")).toBe(v.receipt?.href);
     }
   });
 

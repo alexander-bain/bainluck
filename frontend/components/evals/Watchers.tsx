@@ -6,6 +6,7 @@ import Figure from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import ResultChip from "@/components/evals/ResultChip";
 import TruthChip from "@/components/evals/TruthChip";
+import { LIVE_SUMMARY_SOURCE } from "@/components/evals/useEvalsLiveSummary";
 import { useNow } from "@/components/evals/useNow";
 import { WATCHERS_COPY as COPY } from "@/lib/evals/copy";
 import {
@@ -123,7 +124,7 @@ function ScheduleLine({ watcher, now }: { watcher: Watcher; now: Date | null }) 
 }
 
 function verdictTruth(v: WatcherVerdict): MeasuredTruth {
-  return { kind: "last_run", asOf: v.runAt, source: v.receipt };
+  return { kind: "last_run", asOf: v.runAt, source: v.receipt ?? LIVE_SUMMARY_SOURCE };
 }
 
 const STATE_WORDS: Record<WatcherVerdict["state"], string> = {
@@ -132,12 +133,18 @@ const STATE_WORDS: Record<WatcherVerdict["state"], string> = {
   closed_fixed: COPY.stateClosedFixed,
 };
 
+function stateLabelFor(v: WatcherVerdict): string {
+  if (v.state === "red_reporting" && v.issues.length === 0) return "Recent run failed";
+  if (v.state === "closed_fixed" && v.closed.length === 0) return "Recent run healthy";
+  return STATE_WORDS[v.state];
+}
+
 function StateChip({ v }: { v: WatcherVerdict }) {
   // Red is only for a watcher that stopped or cannot report; a watcher that found problems and filed them is neutral (#12468).
   const tone = v.state === "red_stopped" ? RESULT_TONE.fail : RESULT_TONE.not_run;
   return (
     <span data-verdict-chip={v.state} className={`${CHIP_SHAPE} ${tone}`}>
-      {STATE_WORDS[v.state]}
+      {stateLabelFor(v)}
     </span>
   );
 }
@@ -164,11 +171,15 @@ function VerdictDetail({ v }: { v: WatcherVerdict }) {
       <p>
         {COPY.runBefore} <time dateTime={v.runAt}>{day && clock ? `${day}, ${clock}` : day}</time>,{" "}
         {v.state === "red_reporting" ? (
-          COPY.filedDetailAfter
+          v.issues.length > 0 ? COPY.filedDetailAfter : "had a failed run with no linked issue on record."
         ) : v.state === "closed_fixed" ? (
-          <>
-            {v.closed.length === 1 ? COPY.closedOneAfter : COPY.closedManyAfter} <Issues numbers={v.closed} />.
-          </>
+          v.closed.length > 0 ? (
+            <>
+              {v.closed.length === 1 ? COPY.closedOneAfter : COPY.closedManyAfter} <Issues numbers={v.closed} />.
+            </>
+          ) : (
+            "completed its last run cleanly with no linked issue on record."
+          )
         ) : (
           <>
             {COPY.stoppedAfter} <Issues numbers={v.issues} />.
@@ -192,17 +203,19 @@ function VerdictDetail({ v }: { v: WatcherVerdict }) {
           {COPY.fixBefore} <RepoRefLink repoRef={pullRef(v.fix)} />.
         </p>
       )}
-      <p>
-        <a
-          href={v.receipt.href}
-          target="_blank"
-          rel="noopener noreferrer"
-          data-verdict-receipt=""
-          className="text-accent-brand hover:underline"
-        >
-          {v.receipt.label}
-        </a>
-      </p>
+      {v.receipt && (
+        <p>
+          <a
+            href={v.receipt.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-verdict-receipt=""
+            className="text-accent-brand hover:underline"
+          >
+            {v.receipt.label}
+          </a>
+        </p>
+      )}
     </div>
   );
 }
@@ -246,7 +259,7 @@ function WatcherRow({ watcher, sinceAt, now }: { watcher: Watcher; sinceAt: stri
                     Overdue
                   </span>
                 )}
-                {v.state === "red_reporting" && (
+                {v.state === "red_reporting" && v.issues.length > 0 && (
                   <span className="text-micro text-text-secondary" data-verdict-filed-count={v.issues.length}>
                     <Figure truth={verdictTruth(v)} value={String(v.issues.length)}>
                       {String(v.issues.length)}

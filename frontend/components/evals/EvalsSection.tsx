@@ -17,6 +17,7 @@ export default function EvalsSection({
   lead,
   detail,
   truth,
+  study = false,
   children,
 }: {
   id: string;
@@ -25,6 +26,8 @@ export default function EvalsSection({
   lead: ReactNode;
   detail?: string;
   truth?: Truth;
+  /** Versioned one-time study: suppress amber age warnings. */
+  study?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -33,13 +36,14 @@ export default function EvalsSection({
       aria-labelledby={`${id}-title`}
       data-evals-section={id}
       data-truth-scope={truth?.kind}
+      data-evals-study-section={study ? "true" : undefined}
       className="bg-surface-card rounded-xl p-5 border border-surface-border scroll-mt-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id={`${id}-title`} className="text-title-3 text-text-primary">
           {title}
         </h2>
-        {truth && <TruthChip truth={truth} />}
+        {truth && <TruthChip truth={truth} study={study} />}
       </div>
       <p className="mt-2 text-body text-text-primary">{lead}</p>
       {detail && <p className="mt-1 text-caption text-text-secondary">{detail}</p>}

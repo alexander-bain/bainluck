@@ -132,7 +132,7 @@ export default function RelationReportCard({ exam }: { exam: TwinExam }) {
   const truth = examTruth(exam);
   const record = exam.perPass[pass][split];
   return (
-    <EvalsSection id="confusion" title={COPY.title} lead={COPY.lead} detail={COPY.detail} truth={truth}>
+    <EvalsSection id="confusion" study title={COPY.title} lead={COPY.lead} detail={COPY.detail} truth={truth}>
       <div className="space-y-3" data-split={split} data-pass={pass}>
         <div className="flex flex-wrap items-center gap-2">
           <Toggle

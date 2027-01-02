@@ -30,12 +30,14 @@ function CuMeasuredNoteCard({
   heading,
   truth,
   linkLabel,
+  study = false,
   children,
 }: {
   testId: string;
   heading: string;
   truth: MeasuredTruth;
   linkLabel: string;
+  study?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -46,7 +48,7 @@ function CuMeasuredNoteCard({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-caption-strong text-text-primary">{heading}</h3>
-        <TruthChip truth={truth} />
+        <TruthChip truth={truth} study={study} />
       </div>
       <p className="text-body text-text-primary">{children}</p>
       <a
@@ -70,6 +72,7 @@ function RepeatabilityCard({ repeatability }: { repeatability: CuRepeatabilityRe
       heading={COPY.repeatabilityHeading}
       truth={truth}
       linkLabel={COPY.repeatabilityLink}
+      study
     >
       {COPY.repeatabilityBefore}{" "}
       <Figure truth={truth} value={String(repeatability.changedMarkets)}>
@@ -130,7 +133,7 @@ function FaultLibraryCard({ library }: { library: CuFaultLibrarySummary }) {
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-caption-strong text-text-primary">{COPY.faultLibraryHeading}</h3>
-        <TruthChip truth={truth} />
+        <TruthChip truth={truth} study />
       </div>
       <p className="text-body text-text-primary">
         {COPY.faultLibraryBeforeCases}{" "}
@@ -239,6 +242,7 @@ export default function ContentUnderstandingSection({ scorecard }: { scorecard: 
   return (
     <EvalsSection
       id="market-understanding"
+      study
       title={COPY.title}
       lead={COPY.lead}
       detail={COPY.detail}

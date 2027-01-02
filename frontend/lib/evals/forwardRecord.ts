@@ -55,6 +55,30 @@ export const UNGRADED_OUTCOMES_ISSUE = 12421;
 /** `/calibration`'s colour for its default (never-moved excluded) curve. */
 export const DEFAULT_CURVE_COLOR = "#16a34a";
 
+/** Normal daily settlement cadence window (48 hours) before /evals shows a stale warning. */
+export const NORMAL_CADENCE_MAX_AGE_S = 48 * 3600;
+
+export const NORMAL_CADENCE_LINE =
+  "Daily settlement cadence (inputs updated within the last 48 hours).";
+
+/**
+ * True only when the curve producer is proven current and the staged input
+ * bank is under 48 hours old — normal daily settlement cadence, not drift.
+ */
+export function isNormalCalibrationCadence(
+  notice: CalibrationStalenessNotice | null | undefined,
+): boolean {
+  return Boolean(
+    notice &&
+      notice.kind === "frozen-inputs" &&
+      notice.producerProvenCurrent === true &&
+      notice.stagedAgeS !== null &&
+      Number.isFinite(notice.stagedAgeS) &&
+      notice.stagedAgeS >= 0 &&
+      notice.stagedAgeS < NORMAL_CADENCE_MAX_AGE_S,
+  );
+}
+
 export type CalibrationCategoryStatus = "at_bar" | "uncertain" | "partly_ungraded" | "over_bar";
 
 export interface CalibrationCategorySlice {
