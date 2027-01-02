@@ -21,6 +21,7 @@ const MOST_CALLS = 3;
 
 interface ToldCall {
   call: LiveCall;
+  teams: string;
   outcome: string;
   /** Its game is over, so this is the last that there is to tell. */
   over: boolean;
@@ -40,13 +41,13 @@ async function readCalls(today: string, signal: AbortSignal): Promise<ToldCall[]
       const state = await fetchLiveCall(call.event_id, { signal });
       const outcome = callOutcome(call, state);
       const over = state?.status === "settled";
-      return outcome && (call.day < today || over) ? { call, outcome, over } : null;
+      return outcome && (call.day < today || over) ? { call, teams: matchup(call, state), outcome, over } : null;
     }),
   );
   return told.filter((one): one is ToldCall => one !== null).slice(0, MOST_CALLS);
 }
 
-function CalledRow({ call, outcome, over }: ToldCall) {
+function CalledRow({ call, teams, outcome, over }: ToldCall) {
   const words = useRef<HTMLSpanElement>(null);
   const { event_id: game } = call;
   useEffect(() => (over && words.current ? whenSeen(words.current, () => markCallTold(game)) : undefined), [over, game]);
@@ -62,7 +63,7 @@ function CalledRow({ call, outcome, over }: ToldCall) {
         You called {endWith(call.name)} {outcome}
       </span>
       <span className="text-xs leading-snug text-text-secondary-strong">
-        {endWith(matchup(call))} {call.percent_display} when you called it.
+        {endWith(teams)} {call.percent_display} when you called it.
       </span>
     </Link>
   );

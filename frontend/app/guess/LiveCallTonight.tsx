@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
+  calledSide,
   callOutcome,
   changeable,
   endWith,
@@ -94,7 +95,7 @@ export default function LiveCallTonight({
   }, [known, shown, onShown]);
 
   // A result that was on the screen here is no news tomorrow.
-  const over = state?.status === "settled" ? call?.event_id : undefined;
+  const over = call && state?.status === "settled" && calledSide(call, state) ? call.event_id : undefined;
   useEffect(() => (over && detail.current ? whenSeen(detail.current, () => markCallTold(over)) : undefined), [over]);
 
   useBeforePaint(() => {
@@ -156,7 +157,7 @@ export default function LiveCallTonight({
               Your call: {made.name}, {made.percent_display}.
             </p>
             <p ref={detail} className="mt-1 text-sm text-text-secondary" data-testid="live-call-detail">
-              {endWith(matchup(made))} {outcome}
+              {endWith(matchup(made, state))} {outcome}
             </p>
             {changing && games !== null && <p className="mt-1 text-sm text-text-secondary">No other games to show right now.</p>}
           </>
@@ -196,7 +197,7 @@ export default function LiveCallTonight({
                   aria-label={`${game.away.name} vs ${game.home.name}`}
                 >
                   {SIDES.map((side) => {
-                    const picked = call?.event_id === game.event_id && call.side === side;
+                    const picked = call?.event_id === game.event_id && calledSide(call, game) === side;
                     return (
                       <button
                         key={side}

@@ -55,6 +55,11 @@ const game = (id: number, more: Record<string, unknown> = {}) => ({
   href: `/events/${id}`,
   ...more,
 });
+/** Game 1's teams as the server names them, once it has no chance to give. */
+const TEAMS = {
+  home: { name: "Harbor Gulls 1", percent: null, display: null },
+  away: { name: "Cedar Foxes 1", percent: null, display: null },
+};
 const PULSE = {
   day: DAY,
   items: [
@@ -264,12 +269,12 @@ describe("a call already made", () => {
     await show(offer);
     await tap("live-call-1-away");
     jest.setSystemTime(Date.parse(`${DAY}T22:31:00Z`));
-    state = { event_id: 1, status: "live", winner: null, starts_at: null, home: null, away: null };
+    state = { event_id: 1, status: "live", winner: null, starts_at: null, ...TEAMS };
     await reopen(offer);
     expect(text("live-call-detail")).toBe("Cedar Foxes 1 vs Harbor Gulls 1. The game is on.");
     expect(readLiveCalls()[0]).not.toHaveProperty("told");
     asked = asked.slice(0, 1);
-    state = { event_id: 1, status: "settled", winner: "away", starts_at: null, home: null, away: null };
+    state = { event_id: 1, status: "settled", winner: "away", starts_at: null, ...TEAMS };
     await reopen(offer);
     expect(find("live-call-change")).toBeNull();
     expect(text("live-call-detail")).toBe("Cedar Foxes 1 vs Harbor Gulls 1. Cedar Foxes 1 won.");
@@ -284,7 +289,7 @@ describe("a call already made", () => {
         "Cedar Foxes 1 now 36%.",
       ],
     ] as const) {
-      state = { event_id: 1, starts_at: null, home: null, away: null, ...more };
+      state = { event_id: 1, starts_at: null, ...TEAMS, ...more };
       await reopen(offer);
       expect(text("live-call-detail")).toBe(`Cedar Foxes 1 vs Harbor Gulls 1. ${words}`);
     }
@@ -294,11 +299,58 @@ describe("a call already made", () => {
   });
 });
 
+describe("a game whose home and away were corrected after the call", () => {
+  const SWAPPED = {
+    home: { name: "Cedar Foxes 1", percent: 72, display: "72%" },
+    away: { name: "Harbor Gulls 1", percent: 28, display: "28%" },
+  };
+  const started = () => jest.setSystemTime(Date.parse(`${DAY}T22:31:00Z`));
+
+  it.each([
+    [{ status: "live", winner: null }, "Harbor Gulls 1 now 28%."],
+    [{ status: "settled", winner: "home" }, "Cedar Foxes 1 won."],
+    [{ status: "settled", winner: "away" }, "Harbor Gulls 1 won."],
+  ])("says how their own team stands: %o", async (more, words) => {
+    await show(offer);
+    await tap("live-call-1-home");
+    started();
+    state = { event_id: 1, starts_at: null, ...SWAPPED, ...more };
+    await reopen(offer);
+    expect(text("live-call-detail")).toBe(`Harbor Gulls 1 vs Cedar Foxes 1. ${words}`);
+  });
+
+  it("marks their own team among the games to change to", async () => {
+    await show(offer);
+    await tap("live-call-1-home");
+    games = [game(1, SWAPPED), game(2)];
+    await tap("live-call-change");
+    expect(find("live-call-1-away")?.textContent).toBe("Harbor Gulls 128%");
+    expect(find("live-call-1-away")?.getAttribute("aria-pressed")).toBe("true");
+    expect(find("live-call-1-home")?.getAttribute("aria-pressed")).toBe("false");
+    expect(document.activeElement).toBe(find("live-call-1-away"));
+  });
+
+  it("marks neither team, tells no result and keeps it to tell, when they are not the same two teams", async () => {
+    const other = { ...SWAPPED, home: { name: "Oak Hens", percent: 72, display: "72%" } };
+    await show(offer);
+    await tap("live-call-1-home");
+    games = [game(1, other), game(2)];
+    await tap("live-call-change");
+    for (const side of ["home", "away"]) expect(find(`live-call-1-${side}`)?.getAttribute("aria-pressed")).toBe("false");
+    await tap("live-call-keep");
+    started();
+    state = { event_id: 1, status: "settled", winner: "home", starts_at: null, ...other };
+    await reopen(offer);
+    expect(text("live-call-detail")?.trim()).toBe("Cedar Foxes 1 vs Harbor Gulls 1.");
+    expect(readLiveCalls()[0]).not.toHaveProperty("told");
+  });
+});
+
 it("is not told by a result that they never scrolled to", async () => {
   await show(offer);
   await tap("live-call-1-away");
   jest.setSystemTime(Date.parse(`${DAY}T22:31:00Z`));
-  state = { event_id: 1, status: "settled", winner: "away", starts_at: null, home: null, away: null };
+  state = { event_id: 1, status: "settled", winner: "away", starts_at: null, ...TEAMS };
   const watched: Element[] = [];
   Object.assign(globalThis, { IntersectionObserver: class { observe(el: Element) { watched.push(el); } disconnect() {} } });
   try {

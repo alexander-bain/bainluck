@@ -5,6 +5,7 @@
  */
 import { findBannedCopy } from "@/lib/copyBans";
 import {
+  calledSide,
   callOutcome,
   callsToTell,
   changeable,
@@ -393,8 +394,8 @@ describe("the words", () => {
     expect(named({ status: "settled", winner: "away" })).toBe("Birch 1 won.");
     expect(named({ status: "settled", winner: "home" })).toBe("Ash 1 won.");
     expect(named({ status: "settled", winner: "draw" })).toBe("It ended in a draw.");
-    expect(matchup(call)).toBe("Birch 1 vs Ash 1");
-    expect(matchup({ ...call, side: "away", name: "Birch 1", other: "Ash 1" })).toBe("Birch 1 vs Ash 1");
+    expect(matchup(call, null)).toBe("Birch 1 vs Ash 1");
+    expect(matchup({ ...call, side: "away", name: "Birch 1", other: "Ash 1" }, null)).toBe("Birch 1 vs Ash 1");
     const all = [
       ...(["scheduled", "live"] as const).map((status) => says({ status })),
       ...(["home", "away", "draw"] as const).map((winner) => says({ status: "settled", winner })),
@@ -402,5 +403,92 @@ describe("the words", () => {
     ].join(" ");
     expect(findBannedCopy(all)).toEqual([]);
     expect(all).not.toMatch(/[–—!]|\b(?:bet|odds|stake|wager|payout|question)/i);
+  });
+});
+
+// A better schedule can correct which team is at home after the call, on the same game.
+describe("a game that changed after the call", () => {
+  const call: LiveCall = {
+    event_id: 1, side: "home", name: "Ash", other: "Birch", percent_display: "61%",
+    starts_at: at(-3), day: DAY, called_at: at(-5),
+  };
+  const sides = (home: string | null, away: string | null) => ({
+    home: home === null ? null : { name: home, display: "72%" },
+    away: away === null ? null : { name: away, display: "28%" },
+  });
+  const ends = [
+    { status: "live" },
+    ...(["home", "away", "draw"] as const).map((winner) => ({ status: "settled" as const, winner })),
+  ] as Partial<LiveCallState>[];
+
+  it("follows the team they called to the other side", () => {
+    const swapped = sides("Birch", "Ash");
+    const says = (more: Partial<LiveCallState>, named = false) => callOutcome(call, state({ ...swapped, ...more }), NOW, named);
+    expect(calledSide(call, swapped)).toBe("away");
+    expect(says({ status: "live" })).toBe("Now 28%.");
+    expect(says({ status: "settled", winner: "home" })).toBe("Birch won.");
+    expect(says({ status: "settled", winner: "away" })).toBe("They won.");
+    expect(says({ status: "settled", winner: "draw" })).toBe("It ended in a draw.");
+    expect(says({ status: "live" }, true)).toBe("Ash now 28%.");
+    expect(says({ status: "settled", winner: "home" }, true)).toBe("Birch won.");
+    expect(says({ status: "settled", winner: "away" }, true)).toBe("Ash won.");
+
+    const visitors: LiveCall = { ...call, side: "away", name: "Birch", other: "Ash" };
+    expect(calledSide(visitors, swapped)).toBe("home");
+    expect(callOutcome(visitors, state({ ...swapped, status: "live" }), NOW)).toBe("Now 72%.");
+    expect(callOutcome(visitors, state({ ...swapped, status: "settled", winner: "home" }), NOW)).toBe("They won.");
+    expect(callOutcome(visitors, state({ ...swapped, status: "settled", winner: "away" }), NOW)).toBe("Ash won.");
+  });
+
+  it.each([
+    ["the called team plays somebody else", "Ash", "Cedar"],
+    ["the called team plays somebody else, away", "Cedar", "Ash"],
+    ["only the other team is there", "Cedar", "Birch"],
+    ["neither team is there", "Cedar", "Dogwood"],
+    ["one name could be either team", "Ash Birch", "Birch"],
+    ["both sides have the called team's name", "Ash", "Ash"],
+    ["neither team is known yet", "TBD", "TBD"],
+    ["the called team's side has no name", null, "Birch"],
+    ["the other side has no name", "Ash", null],
+    ["no side has a name", null, null],
+  ])("gives no chance, winner or start when %s", (_why, home, away) => {
+    const now = sides(home, away);
+    expect(calledSide(call, now)).toBeNull();
+    for (const end of [...ends, { status: "scheduled" } as const]) {
+      for (const named of [false, true]) expect(callOutcome(call, state({ ...now, ...end }), NOW, named)).toBeNull();
+    }
+  });
+
+  it("gives nothing for a call whose two teams can't be told apart", () => {
+    expect(calledSide({ ...call, other: "ash" }, sides("Ash", "ash"))).toBeNull();
+    expect(calledSide({ ...call, name: "-", other: "*" }, sides("-", "*"))).toBeNull();
+  });
+
+  it("knows a team by its name however its accents, capitals and stops are written", () => {
+    const written: LiveCall = { ...call, name: "St. Élan A&M", other: "Birch (OH)" };
+    expect(calledSide(written, sides("st elan a & m", "BIRCH OH"))).toBe("home");
+    expect(calledSide(written, sides("Birch OH", "St. E\u0301lan A&M"))).toBe("away");
+  });
+
+  // The server itself respells a team this way, on the same game.
+  it.each([
+    ["Elani Hens", "Elan'i Hens"],
+    ["St Josephs Hens", "St. Joseph\u2019s Hens"],
+    ["DC Hens", "D.C. Hens"],
+    ["DePaul Hens", "De Paul Hens"],
+    ["Ash-Oak Hens", "Ash Oak Hens"],
+  ])("still tells the result of %s once the site writes %s", (before, after) => {
+    for (const [then, now] of [[before, after], [after, before]]) {
+      const kept: LiveCall = { ...call, name: then };
+      expect(callOutcome(kept, state({ ...sides(now, "Birch"), status: "settled", winner: "home" }), NOW)).toBe("They won.");
+      expect(callOutcome(kept, state({ ...sides("Birch", now), status: "settled", winner: "home" }), NOW)).toBe("Birch won.");
+    }
+  });
+
+  it("names the visitors first as the game stands, and as it was called when that is not known", () => {
+    expect(matchup(call, null)).toBe("Birch vs Ash");
+    expect(matchup(call, state(sides("Ash", "Birch")))).toBe("Birch vs Ash");
+    expect(matchup(call, state(sides("Birch", "Ash")))).toBe("Ash vs Birch");
+    expect(matchup(call, state(sides("Cedar", "Ash")))).toBe("Birch vs Ash");
   });
 });

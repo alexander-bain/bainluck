@@ -38,6 +38,7 @@ export interface LiveCallState {
 
 export interface LiveCall {
   event_id: number;
+  /** Where `name` was when it was called. `calledSide` says where it is now. */
   side: CallSide;
   name: string;
   /** The team on the other side. */
@@ -329,12 +330,35 @@ export function offerWords(games: readonly TonightGame[], now: number = Date.now
   };
 }
 
+/**
+ * A team's name without what two schedules may write differently: accents, capitals, stops and
+ * spaces. The server folds names the same way.
+ */
+const teamKey = (name: string | undefined) =>
+  (name ?? "").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+/**
+ * The side that the called team is on now. A better schedule can correct home and away after the
+ * call, on the same game, so the side that was kept says nothing about the game as it stands. Null
+ * unless the game is between the same two teams: with one of them gone, it may be another game.
+ */
+export function calledSide(
+  call: Pick<LiveCall, "name" | "other">,
+  game: { home: { name: string } | null; away: { name: string } | null },
+): CallSide | null {
+  const [called, other, home, away] = [call.name, call.other, game.home?.name, game.away?.name].map(teamKey);
+  if (!called || !other || called === other) return null;
+  if (called === home && other === away) return "home";
+  return called === away && other === home ? "away" : null;
+}
+
 /** A name at the end of a sentence. Some already end with a full stop. */
 export const endWith = (name: string) => (name.endsWith(".") ? name : `${name}.`);
 
 /**
  * What came of a call, as the sentence after its name. `named` names the team again, for a place
- * where both teams come before it and "they" could be either. Null when nobody can say.
+ * where both teams come before it and "they" could be either. Null when nobody can say, which
+ * includes a game that is not certainly the one they called.
  */
 export function callOutcome(
   call: LiveCall,
@@ -342,13 +366,15 @@ export function callOutcome(
   now: number = Date.now(),
   named = false,
 ): string | null {
-  switch (state?.status) {
+  const side = state && calledSide(call, state);
+  if (!state || !side) return null;
+  switch (state.status) {
     case "settled":
       if (state.winner === "draw") return "It ended in a draw.";
-      if (state.winner !== call.side) return `${call.other} won.`;
+      if (state.winner !== side) return `${call.other} won.`;
       return named ? `${call.name} won.` : "They won.";
     case "live": {
-      const chance = state[call.side]?.display;
+      const chance = state[side]?.display;
       if (!chance) return "The game is on.";
       return named ? `${call.name} now ${chance}.` : `Now ${chance}.`;
     }
@@ -359,7 +385,11 @@ export function callOutcome(
   }
 }
 
-/** The two teams as the site names a game: the visitors first. */
-export function matchup(call: LiveCall): string {
-  return call.side === "away" ? `${call.name} vs ${call.other}` : `${call.other} vs ${call.name}`;
+/**
+ * The two teams as the site names a game: the visitors first. As they were when called, where
+ * `state` can't say.
+ */
+export function matchup(call: LiveCall, state: LiveCallState | null): string {
+  const side = (state && calledSide(call, state)) ?? call.side;
+  return side === "away" ? `${call.name} vs ${call.other}` : `${call.other} vs ${call.name}`;
 }

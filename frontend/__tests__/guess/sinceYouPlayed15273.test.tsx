@@ -83,6 +83,12 @@ interface Served {
   call?: Record<string, unknown> | null;
   calls?: Record<string, Record<string, unknown>>;
 }
+/** The server always names both teams. They are on the sides they had when called, unless a test moves them. */
+function teamsCalled(id: number) {
+  const call = readLiveCalls().find((one) => one.event_id === id);
+  const team = (name?: string) => (name ? { name, percent: null, display: null } : null);
+  return call?.side === "away" ? { home: team(call.other), away: team(call.name) } : { home: team(call?.name), away: team(call?.other) };
+}
 const asked: string[] = [];
 function serve({ cards, asOf, call: everyCall, calls }: Served) {
   asked.length = 0;
@@ -92,7 +98,7 @@ function serve({ cards, asOf, call: everyCall, calls }: Served) {
     if (url.includes("/live-pulse")) return reply({ day: YESTERDAY, as_of: asOf, items: [], ...(cards === undefined ? {} : { cards }) });
     const id = /live-calls\/(\d+)$/.exec(url)?.[1];
     const call = (id && calls?.[id]) || everyCall;
-    if (id) return call ? reply({ event_id: Number(id), starts_at: null, home: null, away: null, winner: null, ...call }) : reply({}, 503);
+    if (id) return call ? reply({ event_id: Number(id), starts_at: null, ...teamsCalled(Number(id)), winner: null, ...call }) : reply({}, 503);
     return reply({ entries: [], items: [], total_count: 0 });
   }) as unknown as typeof fetch;
 }
@@ -270,6 +276,36 @@ describe("on the page", () => {
     serve({ call: { status: "live", home: { name: "Harbor Gulls", percent: 64, display: "64%" }, away: { name: "Cedar Foxes", percent: 36, display: "36%" } } });
     await show(<SinceYouPlayed />);
     expect(text("since-you-played-call")).toBe("You called Cedar Foxes. Now 36%.Cedar Foxes vs Harbor Gulls. 39% when you called it.");
+  });
+
+  // The same game, after a better schedule said that Cedar Foxes were at home all along.
+  const SWAPPED = {
+    home: { name: "Cedar Foxes", percent: 72, display: "72%" },
+    away: { name: "Harbor Gulls", percent: 28, display: "28%" },
+  };
+  it.each([
+    [{ status: "live" }, "You called Harbor Gulls. Now 28%."],
+    [{ status: "settled", winner: "home" }, "You called Harbor Gulls. Cedar Foxes won."],
+    [{ status: "settled", winner: "away" }, "You called Harbor Gulls. They won."],
+  ])("follows their team when home and away were corrected after the call: %o", async (call, words) => {
+    keepCalls(called());
+    serve({ call: { ...SWAPPED, ...call } });
+    await show(<SinceYouPlayed />);
+    expect(text("since-you-played-call")).toBe(`${words}Harbor Gulls vs Cedar Foxes. 61% when you called it.`);
+  });
+
+  it("says nothing of a game whose teams are not the two they chose between, and tells it once they are", async () => {
+    keepCalls(called());
+    for (const status of ["live", "settled"]) {
+      serve({ call: { status, winner: status === "settled" ? "home" : null, away: { name: "Oak Hens", percent: 28, display: "28%" } } });
+      await show(<SinceYouPlayed key={status} />);
+      expect(host.innerHTML).toBe("");
+    }
+    expect(readLiveCalls()[0]).not.toHaveProperty("told");
+    serve({ call: { ...SWAPPED, status: "settled", winner: "home" } });
+    await visit("2024-07-16");
+    expect(told()).toEqual(["You called Harbor Gulls. Cedar Foxes won."]);
+    expect(readLiveCalls()[0].told).toBe("2024-07-16");
   });
 
   it("tells every call they have not been told about, and asks for them at once", async () => {
