@@ -627,11 +627,13 @@ tests/test_live_match_keeps_its_kalshi_price_8586.py  clock-invariant at +1/+32/
 tests/test_live_sportsbooks_counts_current_lines_12938.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
 tests/test_live_state_does_not_run_backwards_6056.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
 tests/test_long_shot_movers_12288.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
+tests/test_long_shot_movers_truth.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2027-01-01, --whole-clock); every test passes its own now=, and the undated titles ("by December 31") are fixture text
 tests/test_machinery_batch_gate_12288.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
 tests/test_machinery_preflip_guards_12288.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
 tests/test_majors_next_editions_12201.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
 tests/test_market_preview_10090.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
 tests/test_marquee_leads_from_admission_window_5099.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
+tests/test_movement_cards_truth.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2027-01-01, --whole-clock); every test passes its own now=, and the undated titles ("by December 31") are fixture text
 tests/test_movement_points_use_the_house_formatter_5619.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
 tests/test_my_stuff_followed_sport_futures_1070.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
 tests/test_nba_sportsbook_order_and_all_or_none_12288.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=

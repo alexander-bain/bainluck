@@ -991,8 +991,10 @@ def _sanitize_roundup_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, 
         if not isinstance(row, Mapping):
             continue
         item = dict(row)
-        raw_lbl = item.get("label")
-        if isinstance(raw_lbl, str) and raw_lbl.strip():
+        raw_lbl, name = item.get("label"), item.get("name")
+        # A label that begins with its row's ``name`` was not cut: "The Port Ellery strike is over".
+        is_whole = bool(name) and f"{raw_lbl} · ".startswith(f"{name} · ")
+        if isinstance(raw_lbl, str) and raw_lbl.strip() and not is_whole:
             item["label"] = clean_roundup_row_label(raw_lbl)
         sanitized.append(item)
     return sanitized

@@ -5,10 +5,15 @@ SHIP: Guarded 24-hour waking-long-shot container selecting open markets that sat
 at ``<= 12%`` 24 hours ago, now trade at ``>= 8%``, and climbed at least
 ``+6 points`` (``>= +0.06``), with freshness and liquidity guards so un-traded
 quotes never trigger a false move, cross-source twin blending via
-``futures_source_merge.blend_with_verdict``, and ``group_id`` deduplication after
+``futures_source_merge.blend_with_verdict``, and one row per thing after
 ranking so the strongest mover in a multi-market family always wins. Every shift
 is formatted in points (never ``%``), with a dynamic ``context_line`` explaining
 the exact filter.
+
+"24 hours ago" is a stored reading of that time, and both numbers are the ones that the
+market's own page printed. A market that two venues list has two pages, and its row prints the
+blend of them. ``app.utils.biggest_movers`` and ``app.utils.movement_readings`` hold those rules
+for this card and for the biggest movers.
 
 Publication gate: candidate definition lives in ``backend/data/discover/candidates/``
 and is NOT registered in ``ROUNDUP_PRODUCERS`` until licensed via the Discover
@@ -19,19 +24,36 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
-from app.utils.candidate_editorial_copy import (
-    BRACKET_RE,
-    EDITORIAL_JARGON_RE,
-    plain_market_subject,
-)
+from app.utils.candidate_editorial_copy import plain_market_subject
 from app.utils.container_presentation import market_destination
 from app.utils.futures_source_merge import blend_with_verdict
-from app.utils.lopsided_group_guard import ALL_CALL_217_TRAITS, repair_lopsided_group
+from app.utils.lopsided_group_guard import (
+    ALL_CALL_217_TRAITS,
+    TraitHit,
+    repair_lopsided_group,
+)
+from app.utils.movement_readings import (
+    Listed,
+    can_be_followed,
+    has_a_wide_book,
+    league_name,
+    leave_room,
+    load_markets,
+    movement_member,
+    pages_now,
+    same_words,
+    shown_chance,
+    stored_prices,
+    traded_markets,
+    utc,
+    whose_chance,
+)
 from app.utils.roundup_containers import (
     RoundupMembers,
     RoundupProducer,
@@ -42,7 +64,6 @@ from app.utils.roundup_containers import (
 )
 from app.utils.roundup_page_percent import (
     as_on_their_pages,
-    book_columns,
     move_on_its_page,
     percent_text,
     whole_percent,
@@ -81,28 +102,86 @@ CANDIDATE_LONG_SHOT_MOVERS_ROWS_PATH = (
     / "roundup-long-shot-movers-rows.json"
 )
 
+#: Banned in the words that this module writes. ``whose_chance`` holds the list for a market's
+#: own title, where "the bridge is opened by June" is plain English.
 _FORBIDDEN_COPY_RE = re.compile(
     r"\b(?:questions?|stale|venues?|kalshi|polymarket|opened)\b",
     re.IGNORECASE,
 )
+_DAY = timedelta(hours=24)
+#: How many markets are looked at. The card has four rows.
+_SHORTLIST_LIMIT = 80
+#: The prices of a field can add up to this much, and its page prints 12% for a price of 19%.
+_FULLEST_FIELD = 1.6
+#: Two venues close the same market up to this many days apart (``hub_cross_venue_fold``).
+_ONE_DEADLINE = timedelta(days=3)
+#: The titles whose short form says everything: "Harbor Seals · NBA Northwest".
+_DIVISION_RACE = re.compile(
+    r"(?:NBA|NFL|NHL|MLB) .+ Division (?:Winner|Champion)$", re.IGNORECASE
+)
+#: A venue's name for the Super Bowl. In small letters it is what people hunt.
+_SUPER_BOWL = re.compile(r"\b(?:\d{4}\s+)?Big\s+Game\b(?!\s+[Hh]unt)")
 
 
 @dataclass(frozen=True)
 class LongShotMover:
     market_id: int
-    label: str
-    subject: str
+    subject: Optional[str]
     outcome_name: str
     prior_prob: float
     current_prob: float
     prior_pct: int
     current_pct: int
-    gain_points: int
+    #: How far its venues' own readings climbed, on average.
+    climbed: float
     source: str
     twin_key: str
-    group_key: str
     contributing_market_ids: tuple[int, ...]
     card: dict[str, Any]
+    read_at: Optional[datetime] = None
+    closes_at: Optional[datetime] = None
+    #: False when its page prints a number now, and nothing certain is known about a day ago.
+    is_told: bool = True
+
+    @property
+    def gain_points(self) -> int:
+        return self.current_pct - self.prior_pct
+
+    @property
+    def shown(self) -> tuple[float, float]:
+        """The chances behind the two percents that its page printed."""
+        return shown_chance(self.prior_prob, self.prior_pct), shown_chance(
+            self.current_prob, self.current_pct
+        )
+
+
+@dataclass(frozen=True)
+class _Rule:
+    max_prior_prob: float = 0.12
+    min_current_prob: float = 0.08
+    min_gain_points: int = 6
+    max_quote_age_hours: float = 6.0
+    min_volume: float = 1000.0
+    min_members: int = 3
+    max_card_rows: int = 4
+
+    def holds(self, mover: LongShotMover) -> bool:
+        """The limits are for what a reader sees. The readings have to have climbed as well: a
+        share also grows when only the prices of its rivals fall."""
+        then, now = mover.shown
+        return (
+            0.0 < then <= self.max_prior_prob + 1e-9
+            and self.min_current_prob - 1e-9 <= now < 1.0
+            and mover.climbed * 100.0 >= self.min_gain_points - 1e-9
+            and mover.gain_points >= self.min_gain_points
+        )
+
+    @property
+    def footer(self) -> str:
+        return (
+            f"At {whole_percent(self.max_prior_prob)}% or less a day ago,"
+            f" and up {self.min_gain_points} points or more since."
+        )
 
 
 def _assert_clean_copy(text: str) -> str:
@@ -112,33 +191,20 @@ def _assert_clean_copy(text: str) -> str:
     return cleaned
 
 
-def _norm_key(text: Any) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", str(text or "").lower())).strip()
+def _twin_key(title: Any, answer: Any) -> str:
+    return f"{same_words(answer)}::{same_words(title)}"
 
 
 def _coerce_utc(now: Optional[datetime]) -> datetime:
-    if isinstance(now, datetime):
-        return now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
-    return datetime.now(timezone.utc)
+    return utc(now) or datetime.now(timezone.utc)
 
 
-def _is_recent_quote(
-    market: Mapping[str, Any],
-    now: datetime,
-    max_quote_age_hours: float,
-) -> bool:
-    raw_ts = (
-        market.get("prices_updated_at")
-        or market.get("last_traded_at")
-        or market.get("updated_at")
-    )
-    if raw_ts is None:
-        return False
-    dt = _parse_dt(raw_ts)
-    if dt is None:
-        return False
-    age = now - dt.astimezone(timezone.utc)
-    return timedelta(seconds=-300) <= age <= timedelta(hours=max_quote_age_hours)
+def _read_at(market: Mapping[str, Any]) -> Optional[datetime]:
+    """When the market's prices were last read."""
+    for field in ("prices_updated_at", "last_traded_at", "updated_at"):
+        if market.get(field) is not None:
+            return utc(_parse_dt(market[field]))
+    return None
 
 
 def _passes_liquidity_guard(market: Mapping[str, Any], min_volume: float) -> bool:
@@ -157,23 +223,54 @@ def _passes_liquidity_guard(market: Mapping[str, Any], min_volume: float) -> boo
         return False
 
 
-def _prior_reading(out: Mapping[str, Any]) -> Any:
-    """The answer's reading a day ago, or the current one less the change since.
+def _subject(title: str, answer: str, sport: Optional[str] = None) -> Optional[str]:
+    """Whose chance it is, in the market's own words. They hold the deadline, the ceremony and
+    the condition that a shorter form would lose."""
+    short = (
+        plain_market_subject(title, answer)
+        if _DIVISION_RACE.match(title.strip())
+        else None
+    )
+    return short or whose_chance(
+        _SUPER_BOWL.sub("Super Bowl", title), answer, sport=sport
+    )
 
-    Both are stored with six decimals, and so is their difference: 0.27 less 0.15 is 0.12,
-    not the 0.12000000000000002 of a float, which is over the 12% limit (#14071).
-    """
-    for key in ("prior_24h_probability", "probability_24h_ago"):
-        if out.get(key) is not None:
-            return out[key]
-    if out.get("probability") is None or out.get("probability_change_24h") is None:
-        return None
-    try:
-        return round(
-            float(out["probability"]) - float(out["probability_change_24h"]), 6
-        )
-    except (TypeError, ValueError):
-        return None
+
+def _mover(
+    market: Mapping[str, Any],
+    answer: str,
+    readings: tuple[float, float],
+    percents: tuple[int, int],
+    **more: Any,
+) -> LongShotMover:
+    from app.utils.biggest_movers import deadline_family_key
+
+    title = str(
+        market.get("page_title") or market.get("name") or market.get("title") or ""
+    ).strip()
+    subject = _subject(title, answer, market.get("title_sport"))
+    thing = {
+        **market,
+        "title": subject or title,
+        "outcome_name": answer,
+        "market_name": title,
+    }
+    return LongShotMover(
+        market_id=int(market["id"]),
+        subject=subject,
+        outcome_name=answer,
+        prior_prob=readings[0],
+        current_prob=readings[1],
+        prior_pct=percents[0],
+        current_pct=percents[1],
+        climbed=readings[1] - readings[0],
+        source=str(market.get("source") or "single").strip().lower() or "single",
+        twin_key=_twin_key(title, answer),
+        contributing_market_ids=(int(market["id"]),),
+        card={**thing, "family_key": deadline_family_key(thing)},
+        closes_at=utc(market.get("resolution_date")),
+        **more,
+    )
 
 
 def _answers_a_day_ago(outcomes: Sequence[Any]) -> list[dict[str, Any]]:
@@ -183,7 +280,11 @@ def _answers_a_day_ago(outcomes: Sequence[Any]) -> list[dict[str, Any]]:
     answer that nobody bids on now is not complete either.
     """
     answers = [
-        {"id": out.get("id"), "name": out.get("name"), "probability": _prior_reading(out)}
+        {
+            "id": out.get("id"),
+            "name": out.get("name"),
+            "probability": out.get("prior_24h_probability"),
+        }
         for out in outcomes
         if isinstance(out, Mapping)
     ]
@@ -193,299 +294,439 @@ def _answers_a_day_ago(outcomes: Sequence[Any]) -> list[dict[str, Any]]:
     return [] if unknown else answers
 
 
-def _extract_best_mover_from_market(
-    market: Mapping[str, Any],
-    *,
-    now: datetime,
-    max_prior_prob: float,
-    min_current_prob: float,
-    min_gain_points: int,
-    max_quote_age_hours: float,
-    min_volume: float,
-) -> Optional[LongShotMover]:
+def _movers_with_both_numbers(
+    market: Any, now: datetime, rule: _Rule
+) -> Iterable[LongShotMover]:
+    """The answers of a market that brings its own ``prior_24h_probability``."""
     if not isinstance(market, Mapping) or not isinstance(market.get("id"), int):
-        return None
-    if str(market.get("status") or "").strip().lower() != "open":
-        return None
-    if not _is_recent_quote(market, now, max_quote_age_hours):
-        return None
-    if not _passes_liquidity_guard(market, min_volume):
-        return None
-
-    title = str(market.get("name") or market.get("title") or "").strip()
-    if not title or _FORBIDDEN_COPY_RE.search(title):
-        return None
-
-    source = str(market.get("source") or "single").strip().lower() or "single"
-    mkt_id = int(market["id"])
-    grp_key = str(market.get("group_id") or f"id:{mkt_id}")
-
+        return
+    read_at = _read_at(market)
+    if (
+        str(market.get("status") or "").strip().lower() != "open"
+        or read_at is None
+        or not timedelta(seconds=-300)
+        <= now - read_at
+        <= timedelta(hours=rule.max_quote_age_hours)
+        or not _passes_liquidity_guard(market, rule.min_volume)
+    ):
+        return
     outcomes = market.get("outcomes") or ()
-    best: Optional[LongShotMover] = None
     for out in outcomes:
-        if not isinstance(out, Mapping):
+        if not isinstance(out, Mapping) or not can_be_followed(out.get("name")):
             continue
-        out_name = " ".join(str(out.get("name") or "").split())
-        if not out_name or out_name.lower() in {"no", "other", "none", "field"}:
-            continue
-        # Skip outcomes with forbidden copy tokens instead of crashing the batch (hot-list #42)
-        if _FORBIDDEN_COPY_RE.search(out_name):
-            continue
-        cur_raw = out.get("probability")
-        prior_raw = _prior_reading(out)
-        if cur_raw is None or prior_raw is None:
-            continue
+        name = str(out["name"])
         try:
-            cur_p = float(cur_raw)
-            prior_p = float(prior_raw)
-        except (TypeError, ValueError):
+            prior, current = float(out["prior_24h_probability"]), float(
+                out["probability"]
+            )
+        except (KeyError, TypeError, ValueError):
             continue
-        if not (0.0 < prior_p <= max_prior_prob and min_current_prob <= cur_p < 1.0):
-            continue
-
         move = move_on_its_page(
-            prior_p,
-            cur_p,
+            prior,
+            current,
             market,
-            str(out.get("name") or "").__eq__,
+            name.__eq__,
             answers_then=_answers_a_day_ago(outcomes),
         )
-        if move is None:
-            continue
-        prior_pct, cur_pct = move
-        raw_gain_pts = (cur_p - prior_p) * 100.0
-        gain_pts = cur_pct - prior_pct
-        if raw_gain_pts < (min_gain_points - 1e-9) or gain_pts < min_gain_points:
-            continue
+        if move is not None:
+            yield _mover(
+                market, " ".join(name.split()), (prior, current), move, read_at=read_at
+            )
 
-        subject = plain_market_subject(title, out_name)
-        if not subject or BRACKET_RE.search(subject) or EDITORIAL_JARGON_RE.search(subject):
-            continue
-        twin_key = f"{_norm_key(out_name)}::{_norm_key(title)}"
-        candidate = LongShotMover(
-            market_id=mkt_id,
-            label=_assert_clean_copy(f"{subject} · +{gain_pts} pts"),
-            subject=_assert_clean_copy(subject),
-            outcome_name=_assert_clean_copy(out_name),
-            prior_prob=prior_p,
-            current_prob=cur_p,
-            prior_pct=prior_pct,
-            current_pct=cur_pct,
-            gain_points=gain_pts,
-            source=source,
-            twin_key=twin_key,
-            group_key=grp_key,
-            contributing_market_ids=(mkt_id,),
-            card=dict(market),
-        )
-        if best is None or (candidate.gain_points, candidate.current_prob) > (
-            best.gain_points,
-            best.current_prob,
+
+def _one_contract(twins: Sequence[LongShotMover]) -> Iterable[list[LongShotMover]]:
+    """The movers of one title and answer, apart where they close on different dates."""
+    found: list[list[LongShotMover]] = []
+    never = datetime.max.replace(tzinfo=timezone.utc)
+    for mover in sorted(twins, key=lambda mv: (mv.closes_at or never, mv.market_id)):
+        last = found[-1] if found else None
+        if last and (
+            mover.closes_at is None
+            or last[0].closes_at is None
+            or mover.closes_at - last[0].closes_at <= _ONE_DEADLINE
         ):
-            best = candidate
-    return best
+            last.append(mover)
+        else:
+            found.append([mover])
+    return found
 
 
 def _blend_cross_source_twins(
     raw_movers: Sequence[LongShotMover],
-    *,
-    max_prior_prob: float,
-    min_current_prob: float,
-    min_gain_points: int,
 ) -> tuple[list[LongShotMover], list[tuple[Any, ...]]]:
-    by_twin: dict[str, dict[str, LongShotMover]] = {}
+    """One mover for each contract, whatever number of venues list it.
+
+    The shares that the pages print are blended, not the prices behind them. A venue that did
+    not move counts as much as one that did, and one that says nothing certain about a day ago
+    leaves the contract without a number. Two games can share a title, and many a market of a
+    game is not linked to it.
+    """
+    games: dict[str, set[Any]] = {}
     for mv in raw_movers:
-        src_map = by_twin.setdefault(mv.twin_key, {})
-        existing = src_map.get(mv.source)
-        if existing is None or (mv.gain_points, mv.current_prob, -mv.market_id) > (
-            existing.gain_points,
-            existing.current_prob,
-            -existing.market_id,
-        ):
-            src_map[mv.source] = mv
+        games.setdefault(mv.twin_key, set()).add(mv.card.get("event_id"))
+    by_twin: dict[tuple[str, Any], list[LongShotMover]] = {}
+    for mv in raw_movers:
+        two_games = len(games[mv.twin_key] - {None}) > 1
+        game = mv.card.get("event_id") if two_games else None
+        by_twin.setdefault((mv.twin_key, game), []).append(mv)
 
     resolved: list[LongShotMover] = []
     drop_reasons: list[tuple[Any, ...]] = []
-    for twin_key, src_map in by_twin.items():
-        sources_sorted = sorted(src_map.keys())
-        if len(sources_sorted) == 1:
-            resolved.append(src_map[sources_sorted[0]])
-            continue
-
-        cur_val, cur_div, cur_rule = blend_with_verdict(
-            [{"source": s, "probability": src_map[s].current_prob} for s in sources_sorted]
-        )
-        prior_val, prior_div, prior_rule = blend_with_verdict(
-            [{"source": s, "probability": src_map[s].prior_prob} for s in sources_sorted]
-        )
-        if (
-            cur_div is not None
-            or cur_rule == "divergence_gate"
-            or cur_val is None
-            or prior_div is not None
-            or prior_rule == "divergence_gate"
-            or prior_val is None
-        ):
-            drop_reasons.append(("mover_divergence_gate", twin_key))
-            continue
-
-        cur_p = float(cur_val)
-        prior_p = float(prior_val)
-        if not (0.0 < prior_p <= max_prior_prob and min_current_prob <= cur_p < 1.0):
-            continue
-        prior_pct = whole_percent(prior_p)
-        cur_pct = whole_percent(cur_p)
-        raw_gain_pts = (cur_p - prior_p) * 100.0
-        gain_pts = cur_pct - prior_pct
-        if raw_gain_pts < (min_gain_points - 1e-9) or gain_pts < min_gain_points:
-            continue
-
-        primary_src = "kalshi" if "kalshi" in src_map else sources_sorted[0]
-        primary = src_map[primary_src]
-        contrib = tuple(sorted({mid for s in sources_sorted for mid in src_map[s].contributing_market_ids}))
-        resolved.append(
-            LongShotMover(
-                market_id=primary.market_id,
-                label=_assert_clean_copy(f"{primary.subject} · +{gain_pts} pts"),
-                subject=primary.subject,
-                outcome_name=primary.outcome_name,
-                prior_prob=prior_p,
-                current_prob=cur_p,
-                prior_pct=prior_pct,
-                current_pct=cur_pct,
-                gain_points=gain_pts,
-                source=primary.source,
-                twin_key=twin_key,
-                group_key=primary.group_key,
-                contributing_market_ids=contrib,
-                card=dict(primary.card),
+    for (twin_key, _), twins in by_twin.items():
+        for copies in _one_contract(twins):
+            # A venue can store one contract twice. The copy that was read last is right.
+            by_source: dict[str, LongShotMover] = {}
+            for mv in sorted(
+                copies,
+                key=lambda mv: (
+                    mv.read_at is not None and mv.read_at.timestamp(),
+                    mv.gain_points,
+                    -mv.market_id,
+                ),
+            ):
+                by_source[mv.source] = mv
+            if not all(mv.is_told for mv in by_source.values()):
+                if any(mv.is_told for mv in by_source.values()):
+                    drop_reasons.append(("mover_untold_at_a_venue", twin_key))
+                continue
+            sources = sorted(by_source)
+            primary = by_source["kalshi" if "kalshi" in by_source else sources[0]]
+            if len(sources) == 1:
+                resolved.append(primary)
+                continue
+            (then_val, then_div, then_rule), (now_val, now_div, now_rule) = (
+                blend_with_verdict(
+                    [
+                        {"source": s, "probability": by_source[s].shown[end]}
+                        for s in sources
+                    ]
+                )
+                for end in (0, 1)
             )
-        )
+            if (
+                None in (now_val, then_val)
+                or now_div is not None
+                or then_div is not None
+                or ("divergence_gate" in (now_rule, then_rule))
+            ):
+                drop_reasons.append(("mover_divergence_gate", twin_key))
+                continue
+            resolved.append(
+                replace(
+                    primary,
+                    prior_prob=float(then_val),
+                    current_prob=float(now_val),
+                    prior_pct=whole_percent(float(then_val)),
+                    current_pct=whole_percent(float(now_val)),
+                    climbed=sum(mv.climbed for mv in by_source.values())
+                    / len(by_source),
+                    contributing_market_ids=tuple(
+                        sorted(mv.market_id for mv in by_source.values())
+                    ),
+                )
+            )
     return resolved, drop_reasons
+
+
+def _one_thing(a: LongShotMover, b: LongShotMover) -> bool:
+    """One market, one game, or one event asked about twice."""
+    from app.utils.biggest_movers import is_the_same_thing
+
+    return (
+        a.market_id == b.market_id
+        or (
+            a.card.get("event_id") is not None
+            and a.card["event_id"] == b.card.get("event_id")
+        )
+        or is_the_same_thing(a.card, b.card)
+    )
+
+
+def _called(group: TraitHit, rows: Sequence[LongShotMover]) -> Optional[str]:
+    """What a card about this group alone is called, or None when it can't be called after it: the
+    league that every row is in, or a name that every row prints."""
+    names = [group.display_name]
+    if group.trait == "league":
+        league = league_name(group.key)
+        if league is None or all(
+            str(mv.card["known_league"]).lower() == group.key for mv in rows
+        ):
+            return league
+        names = [league]
+    elif group.trait == "title":
+        # The guard stops after five words, also in the middle of a name, and passes over a colon.
+        before = {mv.card["name"].partition(":")[0] for mv in rows}
+        if len(before) == 1 and f"{same_words(names[0])} ".startswith(
+            f"{same_words(*before)} "
+        ):
+            names = [*before]
+        elif len(names[0].split()) == 5:
+            return None
+    else:
+        # The guard knows them by a part of their name, which can be somebody else's as well.
+        names.append(group.display_name.split()[-1])
+    return next(
+        (
+            name
+            for name in names
+            if not (name[:1].islower() or _FORBIDDEN_COPY_RE.search(name))
+            and all(
+                re.search(rf"\b{re.escape(name)}\b", str(mv.subject)) for mv in rows
+            )
+        ),
+        None,
+    )
+
+
+def _card_of(
+    raw_movers: Sequence[LongShotMover], rule: _Rule
+) -> RoundupMembers | RoundupRefusal:
+    """The card and its collection from every answer whose two numbers are known."""
+    blended, drop_reasons = _blend_cross_source_twins(raw_movers)
+    # Rank BEFORE deduplication so a smaller sibling never masks a larger mover!
+    ranked = sorted(
+        (mv for mv in blended if mv.subject is not None and rule.holds(mv)),
+        key=lambda mv: (-mv.gain_points, -mv.current_prob, mv.market_id),
+    )
+    movers: list[LongShotMover] = []
+    for mv in ranked:
+        if not any(_one_thing(mv, kept) for kept in movers):
+            movers.append(mv)
+
+    min_members = max(2, int(rule.min_members))
+    if len(movers) < min_members:
+        return RoundupRefusal(
+            [
+                ("insufficient_long_shot_movers", len(movers), int(rule.min_members)),
+                *drop_reasons,
+            ]
+        )
+
+    max_rows = max(2, int(rule.max_card_rows))
+
+    def repair(
+        allow_narrow: bool,
+    ) -> tuple[Optional[list[LongShotMover]], Optional[TraitHit]]:
+        return repair_lopsided_group(
+            movers[:max_rows],
+            fallback_pool=movers[max_rows:],
+            traits=ALL_CALL_217_TRAITS,
+            min_members=min_members,
+            target_count=max_rows,
+            allow_narrow=allow_narrow,
+            id_fn=lambda mv: mv.market_id,
+        )
+
+    called: Optional[str] = None
+    repaired, narrowed_to = repair(allow_narrow=True)
+    if repaired is not None and narrowed_to is not None:
+        called = _called(narrowed_to, repaired)
+        if called is None:
+            repaired, narrowed_to = repair(allow_narrow=False)
+    if repaired is None:
+        assert narrowed_to is not None
+        return RoundupRefusal(
+            [("lopsided_group_unrepairable", narrowed_to.trait, narrowed_to.key)]
+        )
+    # The repair puts its replacements at the end. The biggest climb stays first.
+    shown = sorted(repaired, key=movers.index)
+    if narrowed_to is not None:
+        # The title names one group now, so nothing else may stand behind it.
+        movers = shown
+        card_title = _assert_clean_copy(f"{called} long shots waking up")
+    else:
+        card_title = "Long shots waking up"
+    top = shown[0]
+    context_line = (
+        f"{top.subject}{'' if top.subject.endswith(('?', '.', '!')) else '.'} "
+        f"The chance was {percent_text(top.prior_prob, top.prior_pct)} yesterday. "
+        f"Now it is {percent_text(top.current_prob, top.current_pct)}, up {top.gain_points} points."
+    )
+
+    rows = {
+        mv.market_id: {
+            "market_id": mv.market_id,
+            "name": mv.subject,
+            "label": f"{mv.subject} · +{mv.gain_points} pts",
+            "outcome": mv.outcome_name,
+            "prior_percent": mv.prior_pct,
+            # The website draws the bar from this, beside the percent.
+            "probability": mv.shown[1],
+            "rendered_percent": mv.current_pct,
+            "delta_points": mv.gain_points,
+            "delta_label": f"+{mv.gain_points} pts from {percent_text(mv.prior_prob, mv.prior_pct)}",
+            "destination": market_destination(mv.market_id),
+        }
+        for mv in movers
+    }
+    members = {
+        mv.market_id: movement_member(
+            mv.card,
+            title=mv.subject,
+            answer=mv.outcome_name,
+            percent=mv.current_pct,
+            rendered_percent=mv.current_pct,
+            start_percent=mv.prior_pct,
+            delta_points=mv.gain_points,
+            delta_label=f"+{mv.gain_points} pts from {percent_text(mv.prior_prob, mv.prior_pct)}",
+        )
+        for mv in movers
+    }
+    return RoundupMembers(
+        # The card gives a row's words to the member at its place, so the ones with a row are first.
+        members=[
+            members[market_id]
+            for market_id in dict.fromkeys([*(mv.market_id for mv in shown), *members])
+        ],
+        rows=[rows[mv.market_id] for mv in shown],
+        footer=_assert_clean_copy(rule.footer),
+        count_line=f"{len(movers)} movers",
+        title=card_title,
+        kicker="MOVERS · LAST 24 HOURS",
+        revision_ids=list(
+            dict.fromkeys(mid for mv in movers for mid in mv.contributing_market_ids)
+        ),
+        sections=(
+            {
+                "title": "Long shots waking up over the last 24 hours",
+                "context_line": context_line,
+                "member_ids": list(members),
+                "members": list(members.values()),
+                "visual_block": {
+                    "form_id": "leader_bars",
+                    "item_noun": "markets",
+                    "initial_visible_limit": len(rows),
+                    "items": list(rows.values()),
+                },
+            },
+        ),
+    )
 
 
 def select_long_shot_movers(
     markets: Sequence[Mapping[str, Any]],
     *,
     now: Optional[datetime] = None,
-    max_prior_prob: float = 0.12,
-    min_current_prob: float = 0.08,
-    min_gain_points: int = 6,
-    max_quote_age_hours: float = 6.0,
-    min_volume: float = 1000.0,
-    min_members: int = 3,
-    max_card_rows: int = 4,
+    **rule: Any,
 ) -> RoundupMembers | RoundupRefusal:
-    effective_now = _coerce_utc(now)
-    raw_movers: list[LongShotMover] = []
-    for m in as_on_their_pages(markets):
-        mover = _extract_best_mover_from_market(
-            m,
-            now=effective_now,
-            max_prior_prob=max_prior_prob,
-            min_current_prob=min_current_prob,
-            min_gain_points=min_gain_points,
-            max_quote_age_hours=max_quote_age_hours,
-            min_volume=min_volume,
-        )
-        if mover is not None:
-            raw_movers.append(mover)
-
-    blended_movers, drop_reasons = _blend_cross_source_twins(
-        raw_movers,
-        max_prior_prob=max_prior_prob,
-        min_current_prob=min_current_prob,
-        min_gain_points=min_gain_points,
+    """The card from markets that bring every answer's ``prior_24h_probability``."""
+    limits, at = _Rule(**rule), _coerce_utc(now)
+    return _card_of(
+        [
+            mv
+            for market in as_on_their_pages(markets)
+            for mv in _movers_with_both_numbers(market, at, limits)
+        ],
+        limits,
     )
-    # Rank BEFORE group_id deduplication so a smaller sibling never masks a larger mover!
-    blended_movers.sort(key=lambda mv: (-mv.gain_points, -mv.current_prob, mv.market_id))
 
-    movers: list[LongShotMover] = []
-    seen_groups: set[str] = set()
-    for mv in blended_movers:
-        if mv.group_key in seen_groups:
-            continue
-        seen_groups.add(mv.group_key)
-        movers.append(mv)
 
-    if len(movers) < max(2, int(min_members)):
-        return RoundupRefusal(
-            [
-                ("insufficient_long_shot_movers", len(movers), int(min_members)),
-                *drop_reasons,
-            ]
+# --- from the database -------------------------------------------------------------------
+
+
+async def _shortlist(db: Any, rule: _Rule, now: datetime) -> list[Any]:
+    """The open markets with the largest climbs from a long shot's chance, by stored prices.
+
+    Whether one was a long shot is decided later, from the numbers on its page. There a list can
+    print less than the stored price, by as much as the fullest one allows.
+    """
+    from app.utils.biggest_movers import is_kept_off_discover
+
+    gain = rule.min_gain_points / 100 - 1e-9
+    listed = [
+        each
+        for each in await traded_markets(db, start=now - _DAY, now=now)
+        if each.market.status == "open"
+        and (each.market.volume or 0) >= rule.min_volume
+        and each.market.volume_24h != 0
+        and not is_kept_off_discover(
+            {"name": each.market.name, "external_id": each.market.external_id}
         )
-
-    max_rows = max(2, int(max_card_rows))
-    repaired_long, repaired_hit = repair_lopsided_group(
-        movers[:max_rows],
-        fallback_pool=movers[max_rows:],
-        traits=ALL_CALL_217_TRAITS,
-        min_members=max(2, int(min_members)),
-        target_count=max_rows,
-        id_fn=lambda mv: mv.market_id,
-    )
-    if repaired_long is None:
-        assert repaired_hit is not None
-        return RoundupRefusal(
-            [("lopsided_group_unrepairable", repaired_hit.trait, repaired_hit.key)]
-        )
-    shown = repaired_long
-    top = shown[0]
-    if repaired_hit is not None:
-        card_title = _assert_clean_copy(
-            f"{repaired_hit.display_name} long shots waking up"
-        )
-    else:
-        card_title = _assert_clean_copy("Long shots waking up")
-    context_line = _assert_clean_copy(
-        f"{top.subject} was {percent_text(top.prior_prob, top.prior_pct)} yesterday. "
-        f"Now it is {percent_text(top.current_prob, top.current_pct)}, up {top.gain_points} points."
-    )
-    footer = _assert_clean_copy("24-hour move in points.")
-
-    rows: list[dict[str, Any]] = []
-    for mv in shown:
-        rows.append(
-            {
-                "market_id": mv.market_id,
-                "label": mv.label,
-                "outcome": mv.outcome_name,
-                "prior_percent": mv.prior_pct,
-                "probability": round(mv.current_prob, 4),
-                "rendered_percent": mv.current_pct,
-                "delta_points": mv.gain_points,
-                "delta_label": _assert_clean_copy(f"+{mv.gain_points} pts from {percent_text(mv.prior_prob, mv.prior_pct)}"),
-                "destination": market_destination(mv.market_id),
-            }
-        )
-
-    members = [
-        {"id": mv.market_id, "type": "futures", "card": dict(mv.card)}
-        for mv in movers
     ]
-    rev_ids: list[int] = []
-    for mv in movers:
-        for mid in mv.contributing_market_ids:
-            if mid not in rev_ids:
-                rev_ids.append(mid)
+    hopeful = [
+        a.id
+        for each in listed
+        for a in each.answers
+        if a.price >= gain and each.can_be_told(a) and not has_a_wide_book(a)
+    ]
+    then = await stored_prices(db, hopeful, now - _DAY)
 
-    return RoundupMembers(
-        members=members,
-        rows=rows,
-        footer=footer,
-        count_line=f"{len(movers)} movers",
-        title=card_title,
-        kicker="MOVERS · LAST 24 HOURS",
-        revision_ids=rev_ids,
-        sections=(
-            {
-                "title": "Long shots waking up over the last 24 hours",
-                "context_line": context_line,
-                "member_ids": [mv.market_id for mv in movers],
-            },
-        ),
+    def climb(each: Listed) -> float:
+        before = ((float(a.price), then.get(int(a.id))) for a in each.answers)
+        return max(
+            (
+                p - b
+                for p, b in before
+                if b is not None and b <= rule.max_prior_prob * _FULLEST_FIELD
+            ),
+            default=0.0,
+        )
+
+    climbed = sorted(
+        (each for each in listed if climb(each) >= gain), key=climb, reverse=True
     )
+    return await load_markets(db, leave_room(climbed, _SHORTLIST_LIMIT))
+
+
+async def _movers_in(db: Any, rule: _Rule, now: datetime) -> list[LongShotMover]:
+    """Every answer that a long shot's card can tell of, with the two numbers of its page."""
+    from app.utils import biggest_movers as bm
+
+    listed = await _shortlist(db, rule, now)
+    # The same markets at the other venues, moved or not.
+    copies = await bm.copies_elsewhere(db, listed, now)
+    twins = {
+        int(copy["id"])
+        for copy in copies
+        if copy["status"] == "open" and copy["settled_at"] is None
+    } - {int(market.id) for market in listed}
+    markets = [*listed, *await load_markets(db, sorted(twins))]
+    pages = await pages_now(db, markets, now)
+    ids = {int(market.id) for market in listed}
+    wanted = {
+        _twin_key(page.title, answer["name"])
+        for market_id, page in pages.items()
+        for answer in page.named()
+        if market_id in ids
+        and answer["percent"] >= whole_percent(rule.min_current_prob)
+    }
+    followed = {
+        market_id: [
+            a for a in page.named() if _twin_key(page.title, a["name"]) in wanted
+        ]
+        for market_id, page in pages.items()
+    }
+    read_at = {a["id"]: a["read_at"] for answers in followed.values() for a in answers}
+    untraded = {
+        a["id"] for answers in followed.values() for a in answers if a["untraded"]
+    }
+    candidates = await bm.movement_candidates(
+        db, markets, pages, followed, start=now - _DAY, now=now, copies=copies
+    )
+    movers = []
+    for candidate in as_on_their_pages(candidates):
+        if (
+            candidate["outcome_id"] in untraded
+            or candidate["volume_24h"] == 0
+            or not _passes_liquidity_guard(candidate, rule.min_volume)
+            or bm.is_kept_off_discover(candidate)
+        ):
+            continue
+        ends, _ = bm.both_ends(candidate, bm.BIGGEST_MOVERS_BY_WINDOW["today"], now)
+        if ends is None and candidate["page_percent"] is None:
+            continue
+        told = ends or bm.BothEnds(0.0, 0.0, 0, 0, "", ())
+        movers.append(
+            _mover(
+                candidate,
+                candidate["outcome_name"],
+                (told.start, told.now),
+                (told.start_percent, told.now_percent),
+                read_at=read_at[candidate["outcome_id"]],
+                is_told=ends is not None,
+            )
+        )
+    return movers
 
 
 async def produce_long_shot_movers(
@@ -494,85 +735,21 @@ async def produce_long_shot_movers(
     rule: Optional[Mapping[str, Any]] = None,
     now: Optional[datetime] = None,
 ) -> RoundupMembers | RoundupRefusal:
-    cfg_rule = dict(rule or {})
-    max_prior = float(cfg_rule["max_prior_prob"] if "max_prior_prob" in cfg_rule else 0.12)
-    min_curr = float(cfg_rule["min_current_prob"] if "min_current_prob" in cfg_rule else 0.08)
-    min_gain = int(cfg_rule["min_gain_points"] if "min_gain_points" in cfg_rule else 6)
-    max_q = float(cfg_rule["max_quote_age_hours"] if "max_quote_age_hours" in cfg_rule else 6.0)
-    min_vol = float(cfg_rule["min_volume"] if "min_volume" in cfg_rule else 1000.0)
-    min_m = int(cfg_rule.get("min_members") or 3)
-    max_r = int(cfg_rule.get("max_card_rows") or 4)
+    limits = {
+        key: value
+        for key, value in (rule or {}).items()
+        if key in _Rule.__dataclass_fields__
+    }
     if isinstance(db, (list, tuple)):
-        return select_long_shot_movers(
-            db,
-            now=now,
-            max_prior_prob=max_prior,
-            min_current_prob=min_curr,
-            min_gain_points=min_gain,
-            max_quote_age_hours=max_q,
-            min_volume=min_vol,
-            min_members=min_m,
-            max_card_rows=max_r,
-        )
-    from sqlalchemy import select
+        return select_long_shot_movers(db, now=now, **limits)
     from sqlalchemy.ext.asyncio import AsyncSession
-    from sqlalchemy.orm import selectinload
 
     if not isinstance(db, AsyncSession):
-        return RoundupRefusal([("live_session_requires_history_bank", type(db).__name__)])
-
-    from app.models.models import FuturesMarket
-
-    effective_now = now or datetime.now(timezone.utc)
-    stmt = (
-        select(FuturesMarket)
-        .options(selectinload(FuturesMarket.outcomes))
-        .where(
-            FuturesMarket.status == "open",
-            FuturesMarket.volume >= min_vol,
-            FuturesMarket.max_movement_24h >= (min_gain / 100.0),
+        return RoundupRefusal(
+            [("live_session_requires_history_bank", type(db).__name__)]
         )
-        .order_by(FuturesMarket.max_movement_24h.desc().nullslast())
-        .limit(80)
-    )
-    res = await db.execute(stmt)
-    orm_rows = res.scalars().all()
-    serialized = [
-        {
-            "id": int(m.id),
-            "name": m.name,
-            "mutually_exclusive": m.mutually_exclusive,
-            "status": m.status,
-            "source": m.source,
-            "category": m.category,
-            "group_id": m.group_id,
-            "volume": m.volume,
-            "volume_24h": m.volume_24h,
-            "updated_at": m.updated_at.isoformat() if m.updated_at else None,
-            "outcomes": [
-                {
-                    "id": int(o.id),
-                    "name": o.name,
-                    "probability": o.current_probability,
-                    "probability_change_24h": o.probability_change_24h,
-                    "price_changed_at": o.price_changed_at.isoformat() if o.price_changed_at else None,
-                    **book_columns(m, o),
-                }
-                for o in (m.outcomes or [])
-            ],
-        }
-        for m in orm_rows
-    ]
-    return select_long_shot_movers(
-        serialized,
-        now=effective_now,
-        max_prior_prob=max_prior,
-        min_current_prob=min_curr,
-        min_gain_points=min_gain,
-        max_quote_age_hours=max_q,
-        min_volume=min_vol,
-        min_members=min_m,
-        max_card_rows=max_r,
+    return _card_of(
+        await _movers_in(db, _Rule(**limits), _coerce_utc(now)), _Rule(**limits)
     )
 
 
@@ -595,8 +772,10 @@ def build_long_shot_movers_producer(
     validate_roundup_definition(resolved)
     rule = dict(resolved.get("rule") or {})
 
-    async def _produce(db: Any) -> RoundupMembers | RoundupRefusal:
-        return await produce_long_shot_movers(db, rule=rule)
+    async def _produce(
+        db: Any, now: Optional[datetime] = None
+    ) -> RoundupMembers | RoundupRefusal:
+        return await produce_long_shot_movers(db, rule=rule, now=now)
 
     return RoundupProducer(
         slug=str(resolved["slug"]),
@@ -626,7 +805,7 @@ def compose_long_shot_movers_card_and_container(
     container = compose_roundup_container(producer, members)
     if feed_item is None:
         raise ValueError("Expected non-empty RoundupMembers")
-    context_line = _assert_clean_copy(str(members.sections[0].get("context_line") or ""))
+    context_line = str(members.sections[0].get("context_line") or "")
     feed_item["context_summary"] = context_line
     feed_item["data"]["roundup"]["context_line"] = context_line
     feed_item["data"]["roundup"]["subtitle"] = context_line

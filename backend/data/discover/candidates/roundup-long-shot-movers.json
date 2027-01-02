@@ -12,8 +12,8 @@
   "category": "discover",
   "tag": "MOVERS",
   "section_title": "Long shots waking up over the last 24 hours",
-  "subtitle": "Markets that started at 12% or lower a day ago and climbed at least 6 points on recent trading.",
-  "footer": "24-hour move in points.",
+  "subtitle": "Markets at 12% or less a day ago, now up 6 points or more.",
+  "footer": "At 12% or less a day ago, and up 6 points or more since.",
   "score": 91.0,
   "rule": {
     "producer": "long_shot_movers",

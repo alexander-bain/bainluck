@@ -95,6 +95,7 @@ backend/tests/fixtures/feed_futures_cards_20260829.json -> __tests__/capture/dis
 backend/tests/fixtures/feed_futures_cards_20260829.json -> __tests__/capture/feedCardSumCapture.test.tsx
 backend/tests/fixtures/golf_field_20260829.json -> __tests__/capture/golfFieldFloorCapture.test.tsx
 backend/tests/fixtures/labeling_card_trio_20260821.json -> __tests__/capture/cardSumReasonCapture.test.tsx
+backend/tests/fixtures/movement_cards_9878.json -> __tests__/collections/movementCards9878.test.tsx
 backend/tests/fixtures/nfl_prop_identity_payload_10103.json -> __tests__/lib/nflPropIdentityReachesTheCard10103.test.tsx
 backend/tests/fixtures/rank_table_16554.json -> __tests__/rankTableFromPayload16554.test.tsx
 backend/tests/fixtures/uxp163_house_112903.json -> __tests__/capture/houseCardHalvingCapture.test.tsx

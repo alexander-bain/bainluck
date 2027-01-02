@@ -1051,15 +1051,23 @@ function LeaderBarsRows({
         const tied = Boolean(raw.tied);
         const rankLabel = `#${rank}`;
         const eventId = Number(raw.event_id ?? 0);
+        // #9878: a movers row says what its chance came from, "Up from 30% a week ago". The
+        // largest move comes first, but it leads no race, so the row has no number.
+        const move = typeof raw.delta_label === "string" ? raw.delta_label.trim() : "";
+        const marketId = move ? Number(raw.market_id ?? 0) : 0;
+        const href =
+          eventId > 0 ? `/events/${eventId}` : marketId > 0 ? `/futures/${marketId}` : null;
 
         const content = (
           <>
-            <span
-              data-testid="leader-bar-rank"
-              className="w-7 shrink-0 text-xs font-bold tabular-nums text-text-secondary"
-            >
-              {rankLabel}
-            </span>
+            {move ? null : (
+              <span
+                data-testid="leader-bar-rank"
+                className="w-7 shrink-0 text-xs font-bold tabular-nums text-text-secondary"
+              >
+                {rankLabel}
+              </span>
+            )}
             {anyHeadshot && (
               <SubjectAvatar
                 art={avatarArt}
@@ -1086,9 +1094,12 @@ function LeaderBarsRows({
                   ) : null}
                 </div>
                 <span className="shrink-0 whitespace-nowrap text-sm font-bold tabular-nums text-text-primary">
-                  {clampedPct}%
+                  {formatGroupedProbability({ probability: rawProb, rendered_percent: clampedPct })}
                 </span>
               </div>
+              {move ? (
+                <p className="mt-0.5 text-xs leading-snug text-text-secondary">{move}</p>
+              ) : null}
               <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
                 {clampedPct > 0 ? (
                   <div
@@ -1105,11 +1116,11 @@ function LeaderBarsRows({
           ? "flex items-center gap-2.5 px-3.5 py-2.5 transition-colors hover:bg-surface-elevated"
           : "flex items-center gap-2.5 py-2";
 
-        if (interactive && eventId > 0) {
+        if (interactive && href) {
           return (
             <Link
-              key={`${playerKey}:${eventId}`}
-              href={`/events/${eventId}`}
+              key={`${playerKey}:${href}`}
+              href={href}
               data-testid="leader-bar-row"
               className={rowClass}
             >
@@ -1173,7 +1184,8 @@ export default function MachinerySectionRenderer({
     </div>
   ) : null;
   if (form_id === "leader_bars") {
-    const leaderLimit = Math.min(5, Math.max(1, Number(initial_visible_limit ?? 5)));
+    // The server says how many: the five leaders of a week, or every mover of a collection.
+    const leaderLimit = Math.max(1, Number(initial_visible_limit ?? 5));
     return (
       <div>
         {heroFigure}
