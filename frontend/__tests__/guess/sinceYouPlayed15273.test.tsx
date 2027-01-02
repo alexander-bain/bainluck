@@ -453,6 +453,15 @@ it("lets the counts in the heading break when the text is large", async () => {
   expect(find("since-you-played")!.querySelector("h2 span")!.className).toBe("inline-block");
 });
 
+it("keeps room for a card's name with large text, where the badge goes under it", async () => {
+  answered(YESTERDAY, 5);
+  serve({ cards: [settled(1)] });
+  await show(<SinceYouPlayed />);
+  const name = find("since-you-played")!.querySelector("li p")!;
+  expect(name.className).toContain("min-w-[9rem]");
+  expect(name.parentElement!.className).toContain("flex-wrap");
+});
+
 describe("a day whose cards were replaced after they were answered", () => {
   const old: GamePack = { ...GUESS_PACK, id: YESTERDAY, code: "fx1", asOf: "Sun Jul 14, 12:05 AM PT" };
   const ENTRY = { ...emptyEntry(old, "You", "here"), guesses: old.cards.map((_, i) => (i < 5 ? 0 : null)) };
@@ -463,7 +472,13 @@ describe("a day whose cards were replaced after they were answered", () => {
     await show(<ChanceGame pack={old} isToday />);
     await act(async () => find("start-button")!.click());
     expect(loadGame(old)?.here[0].asOf).toBe(old.asOf);
+    saveGame({ packId: YESTERDAY, phase: "play", index: 5, turn: 0, here: [ENTRY], link: [] });
     expect(loadGame({ ...old, asOf: "Sun Jul 14, 9:10 AM PT" })?.here[0].asOf).toBe(old.asOf);
+  });
+
+  it("is the new day's cards for a game that was opened before they changed and not answered yet", async () => {
+    saveGame({ packId: YESTERDAY, phase: "play", index: 0, turn: 0, here: [emptyEntry(old, "You", "here")], link: [] });
+    expect(loadGame({ ...old, asOf: "Sun Jul 14, 9:10 AM PT" })?.here[0].asOf).toBe("Sun Jul 14, 9:10 AM PT");
   });
 
   it("says nothing of the new cards, which this player never saw", async () => {

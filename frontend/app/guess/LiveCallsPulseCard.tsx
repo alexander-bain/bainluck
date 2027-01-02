@@ -70,8 +70,9 @@ export function LivePulseRow({ item }: { item: LivePulseItem }) {
         prefetch={false}
         className="flex min-h-[44px] flex-col justify-center gap-1 rounded-xl px-1 py-1 transition-opacity hover:opacity-90 active:opacity-75 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-brand/40 motion-reduce:transition-none"
       >
-        <div className="flex items-start justify-between gap-2">
-          <p className="min-w-0 flex-1 line-clamp-2 text-sm font-bold leading-snug text-text-primary">
+        {/* With large text the badge goes under the name, so the name keeps room for its words. */}
+        <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
+          <p className="min-w-[9rem] flex-1 line-clamp-3 text-sm font-bold leading-snug text-text-primary">
             {item.title}
           </p>
           <span

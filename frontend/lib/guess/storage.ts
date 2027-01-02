@@ -412,12 +412,15 @@ function cleanEntry(pack: GamePack, raw: unknown, from: PlayerEntry["from"]): Pl
   const fun = typeof r.fun === "number" && Number.isInteger(r.fun) && r.fun >= 1 && r.fun <= pack.steps.length ? r.fun : 0;
   const entryId =
     typeof r.entryId === "number" && Number.isInteger(r.entryId) && r.entryId > 0 ? r.entryId : undefined;
+  const answers = pack.cards.map((card, i) => {
+    const g = typeof guesses[i] === "number" ? (guesses[i] as number) : null;
+    return isValidGuess(card, g) ? g : null;
+  });
+  // A day's cards can be replaced. Until one is answered, the set being played is the one on screen.
+  const asOf = answers.every((g) => g === null) ? pack.asOf : r.asOf;
   return {
     name: r.name.slice(0, 16),
-    guesses: pack.cards.map((card, i) => {
-      const g = typeof guesses[i] === "number" ? (guesses[i] as number) : null;
-      return isValidGuess(card, g) ? g : null;
-    }),
+    guesses: answers,
     ratings: pack.cards.map((_, i) => (typeof ratings[i] === "number" ? Math.max(0, Math.min(5, ratings[i] as number)) : 0)),
     good: pack.cards.map((_, i) => good[i] === true),
     times: pack.steps.map((_, s) => {
@@ -427,7 +430,7 @@ function cleanEntry(pack: GamePack, raw: unknown, from: PlayerEntry["from"]): Pl
     fun,
     from,
     ...(entryId !== undefined ? { entryId } : {}),
-    ...(typeof r.asOf === "string" && r.asOf ? { asOf: r.asOf } : {}),
+    ...(typeof asOf === "string" && asOf ? { asOf } : {}),
   };
 }
 
