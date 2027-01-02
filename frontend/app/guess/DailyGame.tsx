@@ -15,14 +15,18 @@
 //   • a card, its answer and the five faces for the line     → DailyCard.tsx
 //   • how each step went                                     → DailyStepEnd.tsx
 //   • who won, the charts, the group against Pure Luck       → DailyResults.tsx
+//   • one real game to call for tonight                      → LiveCallTonight.tsx
 //   • the board above every card, and the charts             → DailyBoard.tsx
 //   • the board of everybody that day                        → PublicBoardPanel.tsx
 //   • a line about whoever was farthest or dead on           → lib/guess/roast.ts
+
+import { useState } from "react";
 
 import { dailyCard } from "./DailyCard";
 import { dailyHome } from "./DailyHome";
 import { dailyResults } from "./DailyResults";
 import { dailyStepEnd } from "./DailyStepEnd";
+import LiveCallTonight from "./LiveCallTonight";
 import { useCardOneNudge } from "./useCardOneNudge";
 import { useCloverFirst } from "./useCloverFirst";
 import { useAdAnswersInView, useAdReloadCarryOn } from "./useAdVisitorFit";
@@ -36,6 +40,7 @@ export default function DailyGame(props: DailyGameProps) {
   useAdAnswersInView(daily);
   const nudged = useCardOneNudge(daily);
   const cloverPick = useCloverFirst(daily);
+  const [callShown, setCallShown] = useState<boolean | null>(null);
 
   if (daily.autoStartFromDoor && !daily.hydrated) {
     return null;
@@ -49,6 +54,26 @@ export default function DailyGame(props: DailyGameProps) {
   // share a board and fifteen marks, and this way React keeps those on the page between them.
   if (phase === "home") return dailyHome(daily);
   if (phase === "play" || phase === "reveal") return dailyCard(daily, nudged, cloverPick);
-  if (phase === "round") return dailyStepEnd(daily);
-  return dailyResults(daily);
+  if (phase === "round") {
+    const { pack, game } = daily;
+    // After the first five cards only, and below the rest of that screen, so its one main button
+    // stays the next card. Paid ads' tests are measured there, so their visitors first get it after
+    // card 15.
+    const alone = game.here.length === 1 && !daily.groupCode;
+    const offersCall =
+      daily.step === 0 && daily.isToday && alone && !daily.isLegacyPack && !daily.packChanged && !daily.adGame;
+    return (
+      <>
+        {dailyStepEnd(daily)}
+        {offersCall && (
+          <div className="px-1 pb-4">
+            <div className="mx-auto max-w-md">
+              <LiveCallTonight key={pack.id} pack={pack} guesses={game.here[0].guesses} />
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
+  return dailyResults(daily, { shown: callShown, onShown: setCallShown });
 }

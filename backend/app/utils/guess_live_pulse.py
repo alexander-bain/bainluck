@@ -1,7 +1,8 @@
 """Today's Calls Live Pulse: what happened to the Daily's cards since the edition was made (#15273).
 
-Pure rules, with no database and no clock of its own. ``build_live_pulse`` compares each card's
-percent in the frozen edition with the same answer now, and picks at most three worth a look:
+Pure rules, with no database and no clock of its own. ``find_follow_ups`` compares each card's
+percent in the frozen edition with the same answer now, and ranks the ones worth a look.
+``build_live_pulse`` is its first three:
 
 1. settled since the edition was frozen,
 2. moved by two points or more,
@@ -17,6 +18,10 @@ Where the numbers come from:
   near the end prints ``>99%``, never ``100%``.
 
 A card about which nothing certain can be said is left out. Nothing here knows who is asking.
+
+The one live call for tonight has its rules here too. ``tonight_games`` picks the games that a
+player can call, and ``call_state`` says how one of them stands. Both read what the Sports tab and
+the game's own page serve, so a game never has a second number here.
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+from app.utils.draw_priced_winner import sport_prices_a_draw
 from app.utils.graded_card import rendered_percent
 from app.utils.guess_calls_recap import (
     MAX_OPEN_QUOTE_AGE_S,
@@ -39,12 +45,14 @@ from app.utils.guess_daily import _detail_is_open, _norm_outcome_name
 from app.utils.kit_container_page_builder import _pct_display
 from app.utils.market_display_name import clean_market_display_name
 from app.utils.resolution_authority import CALIBRATION_TRUTH_ELIGIBLE_SOURCES
+from app.utils.settled_hero import SETTLED_HERO_SOURCE
 from app.utils.settlement_display import (
     VERDICT_LOST,
     VERDICT_WON,
     settlement_display,
     voided_market_display,
 )
+from app.utils.sport_keys import sport_display_name
 
 MAX_ITEMS = 3
 MIN_SWING_PP = 2
@@ -54,6 +62,18 @@ SETTLED = "settled"
 MOVED = "moved"
 CLOSING_SOON = "closing_soon"
 _ORDER = {SETTLED: 0, MOVED: 1, CLOSING_SOON: 2}
+
+MAX_GAMES = 12
+#: A game needs time for the tap, and its result belongs to the next day.
+SOONEST_START = timedelta(minutes=10)
+LATEST_START = timedelta(hours=36)
+#: The word for a chance that the site itself gives now. Opening lines, results and chances that
+#: are held back have another word or none.
+LIVE_CHANCE = "blend"
+SCHEDULED = "scheduled"
+LIVE = "live"
+UNKNOWN = "unknown"
+_WINNERS = frozenset({"home", "away", "draw"})
 
 
 def frozen_answers(source_snapshot: Any) -> list[dict[str, Any]]:
@@ -257,7 +277,7 @@ def _rank(item: Mapping[str, Any]) -> tuple[int, int, str]:
     return (_ORDER[item["status"]], swing, item["closes_at"] or "9")
 
 
-def build_live_pulse(
+def find_follow_ups(
     answers: Sequence[Mapping[str, Any]],
     markets: Mapping[int, Mapping[str, Any]],
     pages: Mapping[int, Mapping[str, Any]],
@@ -265,7 +285,7 @@ def build_live_pulse(
     frozen_at: datetime,
     now: datetime,
 ) -> list[dict[str, Any]]:
-    """At most three follow-ups, no more than one for a card, a market or a page.
+    """Every follow-up, best first, no more than one for a card, a market or a page.
 
     ``answers`` is from ``frozen_answers``. ``markets`` has the stored rows and ``pages`` what the
     market pages serve, both by market number. A market that is missing is left out.
@@ -289,6 +309,164 @@ def build_live_pulse(
         ):
             continue
         chosen.append(item)
-        if len(chosen) == MAX_ITEMS:
-            break
     return chosen
+
+
+def build_live_pulse(
+    answers: Sequence[Mapping[str, Any]],
+    markets: Mapping[int, Mapping[str, Any]],
+    pages: Mapping[int, Mapping[str, Any]],
+    *,
+    frozen_at: datetime,
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """The first three of ``find_follow_ups``."""
+    found = find_follow_ups(answers, markets, pages, frozen_at=frozen_at, now=now)
+    return found[:MAX_ITEMS]
+
+
+def with_card_numbers(
+    found: Iterable[Mapping[str, Any]], pack: Any
+) -> list[dict[str, Any]]:
+    """The follow-ups with each card's place in the published pack, from 1.
+
+    A player's answers are kept by place. A card that the pack no longer has is left out.
+    """
+    cards = pack.get("cards") if isinstance(pack, Mapping) else None
+    places: dict[str, int] = {}
+    for place, card in enumerate(cards if isinstance(cards, list) else (), start=1):
+        if isinstance(card, Mapping) and card.get("id"):
+            places.setdefault(str(card["id"]), place)
+    return [
+        {**item, "card_number": places[item["card_id"]]}
+        for item in found
+        if item["card_id"] in places
+    ]
+
+
+def _side(data: Mapping[str, Any], side: str) -> dict[str, Any] | None:
+    """One team with its chance as the Sports tab prints it, or None when either is missing."""
+    name = str(data.get(f"{side}_team") or "").strip()
+    printed = data.get("current_odds")
+    percent = (
+        _strict_int(printed.get(f"{side}_rendered_percent"))
+        if isinstance(printed, Mapping)
+        else None
+    )
+    chance = _finite_prob(
+        data.get("hero_probability" if side == "home" else "hero_probability_away")
+    )
+    if (
+        not name
+        or percent is None
+        or not 0 <= percent <= 100
+        or chance is None
+        or not 0 < chance < 1
+    ):
+        return None
+    return {
+        "name": name,
+        "percent": percent,
+        "display": _pct_display(chance, percent),
+    }
+
+
+def _tonight_game(data: Mapping[str, Any], now: datetime) -> dict[str, Any] | None:
+    event_id = _strict_int(data.get("id"))
+    starts_at = _to_utc(data.get("commence_time"))
+    if not event_id or starts_at is None:
+        return None
+    if data.get("status") != SCHEDULED or data.get("start_is_tbd") is not False:
+        return None
+    if not SOONEST_START <= starts_at - now <= LATEST_START:
+        return None
+    if data.get("hero_probability_source") != LIVE_CHANCE:
+        return None
+    # A call has two buttons, so a sport with a third result has no fair one.
+    if sport_prices_a_draw(data.get("sport")):
+        return None
+    home, away = _side(data, "home"), _side(data, "away")
+    if home is None or away is None:
+        return None
+    return {
+        "event_id": event_id,
+        "sport": data.get("sport"),
+        "sport_name": sport_display_name(data.get("sport"), data.get("sport_name")),
+        "starts_at": starts_at.isoformat(),
+        "home": home,
+        "away": away,
+        "href": f"/events/{event_id}",
+    }
+
+
+def tonight_games(
+    days: Iterable[Iterable[Mapping[str, Any]]], now: datetime
+) -> list[dict[str, Any]]:
+    """At most twelve games that a player can call now.
+
+    ``days`` has the Sports tab's cards for each day, biggest game first. That order is kept, so
+    the first day's games come first.
+    """
+    games: dict[int, dict[str, Any]] = {}
+    for items in days:
+        for item in items:
+            data = item.get("data") if isinstance(item, Mapping) else None
+            if not isinstance(data, Mapping) or item.get("type") != "event":
+                continue
+            game = _tonight_game(data, now)
+            if game is not None:
+                games.setdefault(game["event_id"], game)
+    return list(games.values())[:MAX_GAMES]
+
+
+def _call_status(
+    data: Mapping[str, Any], starts_at: datetime | None, now: datetime
+) -> tuple[str, str | None]:
+    """The word for how the game stands, and who won."""
+    result = data.get("hero_settled_result")
+    if (
+        data.get("hero_probability_source") == SETTLED_HERO_SOURCE
+        and result in _WINNERS
+    ):
+        return SETTLED, result
+    # The venue closed its market, and the site has no result of its own to name.
+    if data.get("venue_settled") is True:
+        return UNKNOWN, None
+    if data.get("status") == LIVE:
+        return LIVE, None
+    if data.get("status") == SCHEDULED and starts_at is not None and starts_at > now:
+        return SCHEDULED, None
+    return UNKNOWN, None
+
+
+def call_state(
+    event_id: int, item: Mapping[str, Any] | None, now: datetime
+) -> dict[str, Any]:
+    """How one game stands for the people who called it.
+
+    ``item`` is the game's card as ``/api/feed/price-cards`` builds it. A winner is named only when
+    the site itself names one. Everything that is not certain is ``unknown``, never a loss.
+    """
+    data = item.get("data") if isinstance(item, Mapping) else None
+    data = data if isinstance(data, Mapping) else {}
+    starts_at = _to_utc(data.get("commence_time"))
+    status, winner = _call_status(data, starts_at, now)
+    has_chance = (
+        status in (LIVE, SCHEDULED)
+        and data.get("hero_probability_source") == LIVE_CHANCE
+    )
+    sides: dict[str, dict[str, Any] | None] = {}
+    for side in ("home", "away"):
+        name = str(data.get(f"{side}_team") or "").strip()
+        no_chance = {"name": name, "percent": None, "display": None} if name else None
+        sides[side] = (_side(data, side) if has_chance else None) or no_chance
+    hour_is_known = starts_at is not None and not data.get("start_is_tbd")
+    return {
+        "event_id": event_id,
+        "status": status,
+        "starts_at": starts_at.isoformat() if hour_is_known else None,
+        **sides,
+        "winner": winner,
+        "href": f"/events/{event_id}",
+        "checked_at": now.isoformat(),
+    }

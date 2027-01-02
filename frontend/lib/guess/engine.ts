@@ -598,6 +598,7 @@ export function emptyEntry(pack: GamePack, name: string, from: PlayerEntry["from
     guesses: pack.cards.map(() => null),
     ...blankMarks(pack),
     from,
+    asOf: pack.asOf,
   };
 }
 

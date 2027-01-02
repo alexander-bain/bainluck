@@ -412,12 +412,15 @@ function cleanEntry(pack: GamePack, raw: unknown, from: PlayerEntry["from"]): Pl
   const fun = typeof r.fun === "number" && Number.isInteger(r.fun) && r.fun >= 1 && r.fun <= pack.steps.length ? r.fun : 0;
   const entryId =
     typeof r.entryId === "number" && Number.isInteger(r.entryId) && r.entryId > 0 ? r.entryId : undefined;
+  const answers = pack.cards.map((card, i) => {
+    const g = typeof guesses[i] === "number" ? (guesses[i] as number) : null;
+    return isValidGuess(card, g) ? g : null;
+  });
+  // A day's cards can be replaced. Until one is answered, the set being played is the one on screen.
+  const asOf = answers.every((g) => g === null) ? pack.asOf : r.asOf;
   return {
     name: r.name.slice(0, 16),
-    guesses: pack.cards.map((card, i) => {
-      const g = typeof guesses[i] === "number" ? (guesses[i] as number) : null;
-      return isValidGuess(card, g) ? g : null;
-    }),
+    guesses: answers,
     ratings: pack.cards.map((_, i) => (typeof ratings[i] === "number" ? Math.max(0, Math.min(5, ratings[i] as number)) : 0)),
     good: pack.cards.map((_, i) => good[i] === true),
     times: pack.steps.map((_, s) => {
@@ -427,6 +430,7 @@ function cleanEntry(pack: GamePack, raw: unknown, from: PlayerEntry["from"]): Pl
     fun,
     from,
     ...(entryId !== undefined ? { entryId } : {}),
+    ...(typeof asOf === "string" && asOf ? { asOf } : {}),
   };
 }
 
@@ -479,6 +483,25 @@ export function savedAloneWithFirst(packId: string, count: number): boolean {
     );
   } catch {
     return false;
+  }
+}
+
+/**
+ * The places, from 1, of the cards answered on a day in this browser, and the set they were in (null
+ * in a game saved before sets were noted). Null when there are none, or when that day's cards are
+ * known to have changed after the answers, because a place would then name another card.
+ */
+export function savedAnswers(packId: string): { cardNumbers: number[]; asOf: string | null } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = JSON.parse(readSavedSlot(packId) ?? "null") as Record<string, unknown> | null;
+    if (!raw || raw.packId !== packId || raw.packChanged === true || !Array.isArray(raw.here)) return null;
+    const { guesses, asOf } = (raw.here[0] ?? {}) as { guesses?: unknown; asOf?: unknown };
+    if (!Array.isArray(guesses)) return null;
+    const cardNumbers = guesses.flatMap((guess, i) => (typeof guess === "number" ? [i + 1] : []));
+    return cardNumbers.length > 0 ? { cardNumbers, asOf: typeof asOf === "string" && asOf ? asOf : null } : null;
+  } catch {
+    return null;
   }
 }
 

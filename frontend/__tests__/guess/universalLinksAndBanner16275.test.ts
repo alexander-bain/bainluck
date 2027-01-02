@@ -68,8 +68,73 @@ describe("#16275 — AASA Universal Links cover /guess queries and subroutes", (
     expect(components[score]).toMatchObject({ "/": "/guess", exclude: true });
     // The first match wins, so it has to stand before the rule that sends /guess to the app.
     expect(score).toBeLessThan(components.findIndex((entry) => entry["/"] === "/guess" && !entry["?"]));
-    // Nothing else is kept out of the app.
-    expect(components.filter((entry) => entry.exclude)).toHaveLength(1);
+  });
+
+  // What iOS does with a link (Apple: "Supporting associated domains"): the first rule that matches
+  // decides. `*` is any run of characters, `?` is one, and a name the rule gives must be in the query.
+  const like = (pattern: string, value: string) =>
+    new RegExp(
+      `^${pattern.replace(/[.+^${}()|[\]\\/-]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`,
+    ).test(value);
+  const opensInApp = (address: string): boolean => {
+    const url = new URL(address, SITE_URL);
+    const rules: Array<{ "/": string; "?"?: Record<string, string>; exclude?: boolean }> = detail.components;
+    const first = rules.find(
+      (rule) =>
+        like(rule["/"], url.pathname) &&
+        Object.entries(rule["?"] ?? {}).every(([name, pattern]) => like(pattern, url.searchParams.get(name) ?? "")),
+    );
+    return first !== undefined && !first.exclude;
+  };
+
+  test.each([
+    "/guess",
+    "/guess?day=2024-07-15",
+    "/guess?c=invite&day=2024-07-15&ask=1&utm_content=results_highlight",
+    "/guess?c=invite&day=2024-07-15&card=13&ask=42&utm_content=results_highlight",
+    "/guess?c=invite&day=2024-07-15&card=13&ask=42&rival=abc12345xy",
+    "/guess?day=2024-07-15&group=abc12345",
+    "/guess?opener=",
+    "/guess/start",
+    "/guess/rodeo",
+    "/guess/shared?day=2024-07-15&group=abc12345",
+    "/guess/showdown",
+    "/guess/showdown/r/ABC123",
+    "/events/77",
+    "/futures/9001",
+  ])("the app opens %s", (address) => {
+    expect(opensInApp(address)).toBe(true);
+  });
+
+  test.each([
+    "/guess?day=2024-07-15&five=3",
+    "/guess?utm_medium=paid&opener=harbor",
+    "/guess?opener=harbor&day=2024-07-15&rival=abc12345xy",
+    "/guess/share-image",
+    "/guess/share-image?day=2024-07-15&group=abc12345",
+    "/guess/opengraph-image",
+    "/guess/showdown/r/ABC123/opengraph-image",
+    "/guess/reminder?day=2024-07-16",
+    "/guess/known-for-rodeo",
+    "/discover",
+  ])("the app leaves %s to the browser, because it has no screen for it", (address) => {
+    expect(opensInApp(address)).toBe(false);
+  });
+
+  test("every address kept out of the app says why, and no other is", () => {
+    const kept: Array<{ "/": string; "?"?: Record<string, string>; comment?: string }> = detail.components.filter(
+      (entry: { exclude?: boolean }) => entry.exclude,
+    );
+    expect(kept.map((entry) => [entry["/"], ...Object.keys(entry["?"] ?? {})].join(" "))).toEqual([
+      "/guess five",
+      "/guess opener",
+      "/guess/share-image",
+      "/guess/opengraph-image",
+      "/guess/showdown/r/*/opengraph-image",
+      "/guess/reminder",
+      "/guess/known-for-rodeo",
+    ]);
+    for (const entry of kept) expect(entry.comment).toMatch(/\.$/);
   });
 
   test("preserves App Clip association", () => {

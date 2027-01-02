@@ -3,23 +3,39 @@
 // It is read from the games this browser already keeps (470: A). The answers are scored on
 // yesterday's cards, which are asked for as anyone can. Nothing about the player is sent or stored,
 // and a browser with no finished five cards from yesterday asks for nothing.
+//
+// Also which earlier day this browser last answered cards on, for what has happened to them since.
 
 import { fetchTodayPack } from "./api";
 import { stepScore, totalPoints } from "./engine";
-import { loadGame, loadGuessLastSignedIn, savedAloneWithFirst } from "./storage";
+import { loadGame, loadGuessLastSignedIn, savedAloneWithFirst, savedAnswers } from "./storage";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** Five cards are a day's game (570: A). */
 const A_GAME = 5;
 const LONGEST_STREAK = 400;
+/** Older cards are mostly over, and nobody remembers what they said. */
+const LOOK_BACK_DAYS = 14;
 
-const dayBefore = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+export const dayBefore = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
 
 /** Days in a row up to `day` with five cards played on this browser. */
 export function daysInARow(day: string): number {
   let count = 0;
   for (let at = day; count < LONGEST_STREAK && savedAloneWithFirst(at, A_GAME); at = dayBefore(at)) count += 1;
   return count;
+}
+
+/** The last day before `today` with a card answered in this browser, which cards, and of which set. */
+export function lastDayAnswered(today: string): { day: string; cardNumbers: number[]; asOf: string | null } | null {
+  if (!DAY.test(today)) return null;
+  let day = today;
+  for (let back = 0; back < LOOK_BACK_DAYS; back += 1) {
+    day = dayBefore(day);
+    const answers = savedAnswers(day);
+    if (answers) return { day, ...answers };
+  }
+  return null;
 }
 
 const asked = new Map<string, Promise<string | null>>();

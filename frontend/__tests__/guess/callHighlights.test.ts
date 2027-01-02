@@ -7,6 +7,7 @@ import {
 import {
   comparePicks,
   friendQuestionFrom,
+  questionInWords,
   readAsk,
   readCardNumber,
   RESULTS_HIGHLIGHT_TAG,
@@ -104,11 +105,14 @@ describe("callHighlights & single-card sharing across all 15 cards (#15273)", ()
     expect(sheet.shareableCard).not.toBeNull();
     expect(isSingleCardShareable(sheet.shareableCard!.card)).toBe(true);
 
-    // Highlight text never exposes the answer, score, or banned "question" wording.
-    const msg = highlightShareText(sheet.shareableCard!.card, sheet.shareableCard!.pick);
+    // Highlight text never exposes the answer, score, the player's pick, or banned "question" wording.
+    // The card offered is one they missed, so their pick would say what the answer is not.
+    const shared = sheet.shareableCard!;
+    expect(shared.pick).not.toBe(fullGuess(shared.card));
+    const msg = highlightShareText(shared.card);
     expect(msg.toLowerCase()).not.toContain("question");
     expect(msg).not.toMatch(/[—–]/);
-    expect(msg).toContain("I said ");
+    expect(msg).toBe(`${questionInWords(shared.card)} I made my call. What's yours?`);
   });
 
   test("buildCallSheet handles all-correct perfect game and empty guesses gracefully", () => {

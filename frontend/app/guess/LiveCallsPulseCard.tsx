@@ -48,6 +48,70 @@ function badgeToneClass(item: LivePulseItem): string {
   return "bg-surface-elevated text-text-primary border border-surface-border";
 }
 
+/** One card that settled, moved or closes soon: its name, what it was and what it is now. */
+export function LivePulseRow({ item }: { item: LivePulseItem }) {
+  const badge = formatLivePulseBadge(item);
+  const isSettled = item.status === "settled";
+  const outcomeLabel = item.outcome_name.trim();
+  const showOutcome =
+    outcomeLabel.length > 0 &&
+    outcomeLabel.toLowerCase() !== item.title.trim().toLowerCase();
+  const href = safeLivePulseHref(item);
+
+  return (
+    <li
+      data-testid={`live-pulse-item-${item.market_id}`}
+      data-status={item.status}
+      className="py-2.5 first:pt-0.5 last:pb-0.5"
+    >
+      {/* No prefetch: which cards are listed can depend on what was answered in this browser. */}
+      <Link
+        href={href}
+        prefetch={false}
+        className="flex min-h-[44px] flex-col justify-center gap-1 rounded-xl px-1 py-1 transition-opacity hover:opacity-90 active:opacity-75 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-brand/40 motion-reduce:transition-none"
+      >
+        {/* With large text the badge goes under the name, so the name keeps room for its words. */}
+        <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
+          <p className="min-w-[9rem] flex-1 line-clamp-3 text-sm font-bold leading-snug text-text-primary">
+            {item.title}
+          </p>
+          <span
+            data-testid={`live-pulse-badge-${item.market_id}`}
+            className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-black tabular-nums ${badgeToneClass(item)}`}
+          >
+            {badge}
+          </span>
+        </div>
+
+        {showOutcome ? (
+          <p className="truncate text-xs font-semibold text-text-secondary-strong">
+            {outcomeLabel}
+          </p>
+        ) : null}
+
+        <p
+          data-testid={`live-pulse-move-${item.market_id}`}
+          className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs tabular-nums text-text-secondary-strong"
+        >
+          <span>
+            Then{" "}
+            <strong className="font-bold text-text-primary">
+              {item.frozen_display}
+            </strong>
+          </span>
+          <span aria-hidden="true">→</span>
+          <span>
+            {isSettled ? "Final" : "Now"}{" "}
+            <strong className="font-bold text-text-primary">
+              {item.now_display}
+            </strong>
+          </span>
+        </p>
+      </Link>
+    </li>
+  );
+}
+
 /**
  * Beat 4 "Watch Your Live Calls Tomorrow" module (#15273).
  *
@@ -104,66 +168,9 @@ export default function LiveCallsPulseCard({
       </div>
 
       <ul className="divide-y divide-surface-border" data-testid="live-calls-pulse-list">
-        {items.map((item) => {
-          const badge = formatLivePulseBadge(item);
-          const isSettled = item.status === "settled";
-          const outcomeLabel = item.outcome_name.trim();
-          const showOutcome =
-            outcomeLabel.length > 0 &&
-            outcomeLabel.toLowerCase() !== item.title.trim().toLowerCase();
-          const href = safeLivePulseHref(item);
-
-          return (
-            <li
-              key={item.card_id}
-              data-testid={`live-pulse-item-${item.market_id}`}
-              data-status={item.status}
-              className="py-2.5 first:pt-0.5 last:pb-0.5"
-            >
-              <Link
-                href={href}
-                className="flex min-h-[44px] flex-col justify-center gap-1 rounded-xl px-1 py-1 transition-opacity hover:opacity-90 active:opacity-75 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-brand/40 motion-reduce:transition-none"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <p className="min-w-0 flex-1 line-clamp-2 text-sm font-bold leading-snug text-text-primary">
-                    {item.title}
-                  </p>
-                  <span
-                    data-testid={`live-pulse-badge-${item.market_id}`}
-                    className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-black tabular-nums ${badgeToneClass(item)}`}
-                  >
-                    {badge}
-                  </span>
-                </div>
-
-                {showOutcome ? (
-                  <p className="truncate text-xs font-semibold text-text-secondary-strong">
-                    {outcomeLabel}
-                  </p>
-                ) : null}
-
-                <p
-                  data-testid={`live-pulse-move-${item.market_id}`}
-                  className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs tabular-nums text-text-secondary-strong"
-                >
-                  <span>
-                    Then{" "}
-                    <strong className="font-bold text-text-primary">
-                      {item.frozen_display}
-                    </strong>
-                  </span>
-                  <span aria-hidden="true">→</span>
-                  <span>
-                    {isSettled ? "Final" : "Now"}{" "}
-                    <strong className="font-bold text-text-primary">
-                      {item.now_display}
-                    </strong>
-                  </span>
-                </p>
-              </Link>
-            </li>
-          );
-        })}
+        {items.map((item) => (
+          <LivePulseRow key={item.card_id} item={item} />
+        ))}
       </ul>
 
       {hasActions ? (

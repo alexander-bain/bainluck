@@ -25,6 +25,7 @@ import { hasEverFinishedAnyDaily, hasPlayedTodayGame, pacificTodayPackId } from 
 import { fetchMyGuessGames } from "@/lib/guess/sync";
 
 import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "../FirstScreenHero";
+import SinceYouPlayed from "../SinceYouPlayed";
 import YourCallsRecapStrip from "../YourCallsRecapStrip";
 import KnownForRodeoEntrance from "./KnownForRodeoEntrance";
 
@@ -228,6 +229,9 @@ export default function StartPageClient({
       ) : null}
 
       <YourCallsRecapStrip playedToday={playedToday} />
+
+      {/* Last, because it comes up after the page does: nothing already on the screen may move. */}
+      {!auth?.isLoading && <SinceYouPlayed callOnly={Boolean(auth?.isAuthenticated)} />}
     </div>
   );
 
