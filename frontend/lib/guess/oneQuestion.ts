@@ -3,11 +3,15 @@
 // Most often it is card 1, the day's lead question, so the friend answers it as the first card of
 // the real game and carries on from there. From an ad visitor's five-card score it can be any of the
 // five (`card`), and the friend answers that one before the game (`FriendCard.tsx`). The link says
-// which day it was, which card, and which answer the sender tapped (`ask`), and nothing else about
-// them: no name, no score, none of their other answers.
+// which day it was, which card, and which answer the sender tapped (`ask`): no name, no score, none of
+// their other answers.
+//
+// A dare's link can also hold the code of a board (`rival`, see `rivalBoard.ts`). Once the sender has
+// finished all fifteen, their board name, answers and score are on that board, and anyone with the code
+// can read them. So wherever a link with a code is sent from, the page says so right under the button.
 
 import { buildOutgoingShareUrl } from "../share";
-import { guessLabel, isTap, isValidGuess } from "./engine";
+import { fullGuess, guessLabel, isTap, isValidGuess, pointsFor } from "./engine";
 import type { GamePack, PackCard } from "./types";
 
 /** Goes on the link, so friends who arrive from it are counted on a row of their own. */
@@ -26,15 +30,33 @@ export const ONE_QUESTION_PASSED_ON_TAG = "one_question_passed_on";
 /** The same, for someone sent a single highlight card from the 15-card results screen. */
 export const RESULTS_HIGHLIGHT_TAG = "results_highlight";
 
+/** The same, for someone dared with a card right where its answer shocked the player, or they nailed it. */
+export const DARE_TAG = "dare";
+
+/** The same, for someone dared with the hardest of the first five, from the screen after them. */
+export const DARE_FIVE_TAG = "dare_five";
+
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** The words with an end to them, unless they have one already. */
-function finished(words: string, end = "."): string {
+function finished(words: string): string {
   const text = words.trim();
-  return /[?.!]$/.test(text) ? text : `${text}${end}`;
+  return /[?.!]$/.test(text) ? text : `${text}.`;
 }
 
-/** The question in words that make sense in a text message, with no number that gives it away. */
+/** Words that end in a shortened one, like "the U.S.", "Jr." or "Dec.", keep its full stop. */
+const ENDS_SHORTENED = /(?:\.\p{L}|\b(?:Jr|Sr|Inc|Ltd|Co|Corp|Bros|St|etc|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec))\.$/u;
+
+/** The words with what is asked about them in place of their own end. */
+function asked(words: string, ask: string): string {
+  const said = words.replace(/[?!:]+$/, "");
+  return `${ENDS_SHORTENED.test(said) ? said : said.replace(/[?!:.]+$/, "")}${ask}`;
+}
+
+/**
+ * The question in words that make sense in a text message, with no number that gives it away. Most cards
+ * are worded as if the thing had happened. By itself in a message that reads as news, so it always asks.
+ */
 export function questionInWords(card: PackCard): string {
   const prompt = card.prompt.trim();
   switch (card.kind) {
@@ -42,14 +64,17 @@ export function questionInWords(card: PackCard): string {
       // A pair's own short line is written to be read: "The 49ers win the Super Bowl, or the U.S.
       // confirms aliens exist". Without one, the two buttons' short names stand in.
       const pair = card.short.includes(", or ") ? card.short : card.options.map((option) => option.short).join(", or ");
-      return `${finished(prompt, "?")} ${finished(pair)}`;
+      return `${asked(prompt, "?")} ${finished(pair)}`;
     }
     case "side":
-      return `${prompt.replace(/[?:.]+$/, "")}: above or below a 50% chance?`;
+      return asked(prompt, ": above or below a 50% chance?");
+    case "chance":
+      if (prompt.endsWith("?")) return prompt;
+      return asked(prompt, ": what's the chance?");
     case "four":
-      return `${prompt.replace(/[?:.]+$/, "")}: what's the chance?`;
+      return asked(prompt, ": what's the chance?");
     default:
-      return finished(prompt);
+      return asked(prompt, "?");
   }
 }
 
@@ -66,6 +91,14 @@ export function pickInWords(card: PackCard, pick: number): string {
 /** What the player sends. It holds their pick and never says whether it was right. */
 export function questionShareText(card: PackCard, pick: number): string {
   return `${questionInWords(card)} I said ${pickInWords(card, pick)} What do you think?`;
+}
+
+/**
+ * What a dare says. Most dares are offered after a miss, so the pick would give the answer away: of two
+ * things, it is the other one. The friend sees it once they have answered.
+ */
+export function dareShareText(card: PackCard): string {
+  return `${questionInWords(card)} I made my call. What's yours?`;
 }
 
 /**
@@ -141,4 +174,12 @@ export function comparePicks(
   if (mine === right) return "You got it. Your friend didn't.";
   if (theirs === right) return "Your friend got this one.";
   return "Neither of you got it.";
+}
+
+/** Who won this card and by how much. Level on points, the two answers are compared in words. */
+export function winnerLine(card: PackCard, mine: number, theirs: number): string {
+  const ahead = pointsFor(card, mine) - pointsFor(card, theirs);
+  if (ahead === 0) return comparePicks(mine, theirs, fullGuess(card), card);
+  const points = Math.abs(ahead) === 1 ? "1 point" : `${Math.abs(ahead)} points`;
+  return ahead > 0 ? `You won by ${points}.` : `Your friend won by ${points}.`;
 }

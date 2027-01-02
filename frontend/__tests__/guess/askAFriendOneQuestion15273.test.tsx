@@ -136,7 +136,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     jest.useRealTimers();
   });
 
-  it("sends card 1 with the player's pick, and nothing else about them or the answer", async () => {
+  it("sends card 1 with a link to the player's pick, and words that say nothing about them or the answer", async () => {
     const share = jest
       .fn()
       .mockRejectedValueOnce(Object.assign(new Error("closed"), { name: "AbortError" }))
@@ -159,14 +159,16 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     expect(counted().at(-1)?.step).toBe("question_share");
 
     const sent = share.mock.calls[1][0] as { text: string; url: string };
-    expect(sent.text).toBe("Which is more likely? A kite record, or a pie shortage. I said “A kite record.” What do you think?");
+    expect(sent.text).toBe("Which is more likely? A kite record, or a pie shortage. I made my call. What's yours?");
     expect(sent.text).not.toMatch(BANNED);
     expect(sent.text).not.toMatch(/71|18|right|wrong/);
     const link = new URL(sent.url);
     expect(link.hash).toBe("");
     expect([...link.searchParams.keys()].sort()).toEqual(
-      ["ask", "c", "content_type", "day", "item_id", "utm_campaign", "utm_content", "utm_medium", "utm_source"],
+      ["ask", "c", "content_type", "day", "item_id", "rival", "utm_campaign", "utm_content", "utm_medium", "utm_source"],
     );
+    // A new board for the two of them, which nobody is on yet.
+    expect(link.searchParams.get("rival")).toMatch(/^[a-z0-9]{10}$/);
     expect(friendQuestionFrom(link.searchParams, PACK)).toEqual({ index: 0, pick: 0 });
 
     // Only the lead question is sent on its own.
@@ -184,17 +186,17 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     setSharing(undefined, { writeText });
     saveBetCheckAnswer("no");
     await open("/guess?from=start");
-    await click(find("tap-1"));
+    await click(find("tap-0"));
     await click(find("lock-button"));
     await click(find("ask-a-friend-send"));
     await settle(() => (find("ask-a-friend")?.textContent ?? "").includes("Sharing is blocked here."));
-    expect(find("ask-a-friend")?.querySelector("input")?.value).toContain("ask=1");
+    expect(find("ask-a-friend")?.querySelector("input")?.value).toContain("ask=0");
     expect(steps()).not.toContain("question_share");
 
     await click(find("ask-a-friend-send"));
     await settle(() => steps().includes("question_share"));
     expect(find("ask-a-friend-send")?.textContent).toBe("Copied. Now paste it to a friend");
-    expect(writeText).toHaveBeenLastCalledWith(expect.stringMatching(/I said “Pie shortage\.” What do you think\?\nhttps:\/\//));
+    expect(writeText).toHaveBeenLastCalledWith(expect.stringMatching(/I made my call\. What's yours\?\nhttps:\/\//));
   });
 
   it("doesn't ask an ad visitor to send card 1, right or wrong", async () => {
@@ -220,14 +222,15 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     expect(find("guess-home-container")).toBeNull();
     expect(find("bet-check-gate")).toBeNull();
     expect(find("prompt")?.textContent).toBe(LEAD.prompt);
-    expect(find("friend-ask")?.textContent).toContain("Your friend said “Pie shortage.” What do you think?");
+    expect(find("friend-ask")?.textContent).toContain("Your friend made a call on this one. What's yours?");
+    expect(find("friend-ask")?.textContent).not.toContain("Pie shortage");
     expect(find("friend-ask")?.textContent).not.toMatch(BANNED);
     expect(find("ad-visitor-identity")).toBeNull();
     expect(host.textContent).not.toContain("71%");
 
     await click(find("tap-0"));
     jest.setSystemTime(Date.now() + 1000);
-    expect(find("friend-compare")?.textContent).toBe("You got it. Your friend didn't.");
+    expect(find("friend-compare")?.textContent).toBe("You won by 10 points.");
     expect(find("reveal")?.textContent).toContain("Your friend");
     expect(hasAnsweredBetCheck()).toBe(false);
 
@@ -248,11 +251,11 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     const button = find("ask-a-friend-send");
     expect(button?.textContent).toBe("Ask another friend");
     expect(host.querySelectorAll('[data-testid="ask-a-friend-send"]')).toHaveLength(1);
-    // It stands with the comparison, above the numbers and the button for the next card.
-    expect(find("friend-pass-on")?.contains(button)).toBe(true);
+    // It stands under the answer and the button for the next card: who won comes first.
     const isAfter = (el: HTMLElement | null) =>
       Boolean(button!.compareDocumentPosition(el!) & Node.DOCUMENT_POSITION_FOLLOWING);
-    for (const later of ["next-button", "prompt", "pure-luck-intro"]) expect(isAfter(find(later))).toBe(true);
+    for (const earlier of ["friend-compare", "prompt", "next-button"]) expect(isAfter(find(earlier))).toBe(false);
+    expect(isAfter(find("pure-luck-intro"))).toBe(true);
 
     // The second half of a double tap on the answer sends nothing.
     jest.setSystemTime(Date.now() + 200);
@@ -275,7 +278,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     // Nobody else's card 2 changes, and the friend goes on as before.
     await click(find("next-button"));
     expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
-    expect(find("friend-pass-on")).toBeNull();
+    expect(find("ask-a-friend-send")).toBeNull();
   });
 
   it("gives a friend the ordinary game after the question, not the five-card game for ad visitors", async () => {
@@ -297,11 +300,11 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
 
   it("answers a question from an earlier day, then goes on to today's game", async () => {
     await open(`/guess?c=invite&day=${EARLIER_DAY}&ask=0&${TAGS}`);
-    expect(find("friend-ask")?.textContent).toContain("Your friend said “A kite record.”");
+    expect(find("friend-ask")?.textContent).toContain("Your friend made a call on this one. What's yours?");
     await click(find("tap-0"));
     expect(find("friend-compare")?.textContent).toBe("You and your friend both got it.");
     expect(find("next-button")).toBeNull();
-    expect(find("friend-pass-on")?.contains(find("ask-a-friend-send"))).toBe(true);
+    expect(find("ask-a-friend-send")?.textContent).toBe("Ask another friend");
     expect(find("todays-game-link")?.getAttribute("href")).toBe(todaysGameAfterQuestion());
     const next = new URL(todaysGameAfterQuestion(), "https://example.test");
     expect(next.host).toBe("example.test");

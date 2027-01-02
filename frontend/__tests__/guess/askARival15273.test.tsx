@@ -214,9 +214,22 @@ describe("#15273: sending an ad's question to the other side, and the friend who
     expect(find("ad-opener-play")).not.toBeNull();
   });
 
+  it("never says which side the sender took before the friend has answered", async () => {
+    const screens: string[] = [];
+    for (const pick of [0, 1]) {
+      await open(linkFrom(pick));
+      expect(find("friend-ask")?.textContent).toContain("Your friend made a call on this one. What's yours?");
+      screens.push(host.innerHTML);
+      await act(async () => root?.unmount());
+      root = null;
+      window.sessionStorage.clear();
+    }
+    expect(screens[0]).toBe(screens[1]);
+  });
+
   it("opens the friend on the question, compares, and goes on to card 1 with no first screen", async () => {
     await open(linkFrom(1));
-    expect(find("friend-ask")?.textContent).toContain("Your friend said");
+    expect(find("friend-ask")?.textContent).toContain("Your friend made a call on this one. What's yours?");
     expect(host.textContent).not.toContain("50%");
     expect(find("ad-visitor-identity")).toBeNull();
     await click("tap-0");

@@ -38,6 +38,7 @@ import { keepBotsMet } from "@/lib/guess/bots";
 import { hasTwoAnswers } from "@/lib/guess/engine";
 import { loadFriendAnswers } from "@/lib/guess/friendAnswers";
 import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "@/lib/guess/oneQuestion";
+import { noteOpenGame, offerRivalBoard } from "@/lib/guess/rivalBoard";
 import { friendScoreFrom } from "@/lib/guess/scoreBack";
 import {
   CARD_ONE_NUDGE_TEST,
@@ -87,7 +88,7 @@ interface ResolvedEdition {
   /** A friend sent that question, so this is a friend's game after it. */
   startedFromFriend?: boolean;
   friendPick?: number | null;
-  /** One of cards 2 to 5 that a friend sent, answered by itself before the game. */
+  /** One of cards 2 to 15 that a friend sent, answered by itself before the game. */
   friendCard?: (FriendQuestion & { answered: number | null }) | null;
   /** This visitor's own answer to that card, for the game to keep. */
   keptAnswer?: FriendQuestion | null;
@@ -155,6 +156,7 @@ export default function GuessPage({
     // Counted before the game shows, which stores the first-open day that tells a new browser from an old one.
     const show = (next: ResolvedEdition) => {
       noteGameOpened();
+      noteOpenGame(next.isLegacyPack ? null : next.pack.id);
       setEdition(next);
     };
 
@@ -263,6 +265,16 @@ export default function GuessPage({
         (savedGame === null || (savedGame.here.length === 1 && earlierPick === null))
           ? { ...asked, answered: kept }
           : null;
+      // Today's card can come with a board for the two of them. Not for someone with a group already, or
+      // on a game that began at an ad.
+      if (asked !== null && isToday) {
+        const rival = params.get("rival");
+        const hasGroup = Boolean(effectiveGroup || savedGame?.groupCode || savedGame?.joinedGroups?.length);
+        offerRivalBoard(
+          resp.pack.id,
+          isValidGroupCode(rival) && !hasGroup && !savedGame?.betCheckBeforeCardTwo ? rival : null,
+        );
+      }
       // The same for an ad's question that a friend sent. Without it, theirs is an ordinary first visit.
       const theirs = askedOpener && openerCard && !effectiveGroup ? askedOpener.pick : null;
       const friendScore = effectiveGroup ? null : friendScoreFrom(params, resp.pack);

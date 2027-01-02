@@ -334,7 +334,11 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toMatch(/^Easy: \d+ of 5\. 10 cards to go\.$/);
     const easySummary = host.querySelector('[data-testid="step-running-totals"]');
     expect(easySummary?.textContent).toMatch(/^(?:You lead Pure Luck, \d+ to \d+\.|Pure Luck leads you, \d+ to \d+\.|You and Pure Luck are level at \d+\.)$/);
-    expect(host.querySelector('[data-testid="step-end"]')?.querySelectorAll("button")).toHaveLength(1);
+    // The way on comes first. Under it is one card to dare a friend with, and nothing else to press.
+    expect(Array.from(host.querySelector('[data-testid="step-end"]')?.querySelectorAll("button") ?? [], (button) => button.textContent)).toEqual([
+      "On to Medium",
+      "Stump a friend on this one",
+    ]);
     expect(host.querySelector('[data-testid="your-cards-panel"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-table"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-share"]')).toBeNull();

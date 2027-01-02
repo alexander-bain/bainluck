@@ -5,9 +5,10 @@
 import { API_URL } from "../api";
 import { describeLoadFailure } from "../loadFailure";
 import { earlyTodayPackAnswer } from "./earlyTodayPack";
+import { freshGroupCode, GROUP_CODE_RE, isValidGroupCode, noteBoardSaved, openRivalBoard } from "./rivalBoard";
 import type { GamePack, PlayerEntry } from "./types";
 
-export const GROUP_CODE_RE = /^[a-z0-9]{8,24}$/;
+export { GROUP_CODE_RE, isValidGroupCode };
 export const TYPED_NAMES_SWITCH_DAY = "2026-12-15";
 
 export type TypedNamesNoticeScope = "today" | "that_day" | "assigned";
@@ -23,8 +24,6 @@ export function typedNamesVisibilitySentence(scope: TypedNamesNoticeScope): stri
   if (scope === "that_day") return "Your name and score show on that day's board.";
   return null;
 }
-
-const CODE_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz";
 
 export interface DailyEditionResponse {
   day: string;
@@ -274,10 +273,6 @@ export function readerSafeRoundActionError(err: unknown, fallback: string): stri
   return readerSafeBoardError(err, fallback);
 }
 
-export function isValidGroupCode(raw: string | null | undefined): raw is string {
-  return typeof raw === "string" && GROUP_CODE_RE.test(raw);
-}
-
 /** Extract the 2-char legacy edition code from `#g=<code>...` when present in `knownCodes`. */
 export function extractLegacyHashCode(fragment: string, knownCodes: Record<string, unknown>): string | null {
   const raw = fragment.replace(/^#/, "");
@@ -286,22 +281,9 @@ export function extractLegacyHashCode(fragment: string, knownCodes: Record<strin
   return code && Object.prototype.hasOwnProperty.call(knownCodes, code) ? code : null;
 }
 
-/** Generate a fresh 10-character lowercase alphanumeric group code. */
+/** The code for a finished game's board: the one shared with a friend over a single card, or a new one. */
 export function generateGroupCode(): string {
-  const len = 10;
-  const out: string[] = [];
-  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.getRandomValues === "function") {
-    const bytes = new Uint8Array(len);
-    globalThis.crypto.getRandomValues(bytes);
-    for (let i = 0; i < len; i += 1) {
-      out.push(CODE_CHARS[bytes[i] % CODE_CHARS.length]);
-    }
-    return out.join("");
-  }
-  for (let i = 0; i < len; i += 1) {
-    out.push(CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]);
-  }
-  return out.join("");
+  return openRivalBoard() ?? freshGroupCode();
 }
 
 export async function readErrorInfo(res: Response, fallback: string): Promise<{ detail: string; reason: string | null }> {
@@ -356,7 +338,10 @@ function isWholeEdition(data: unknown): data is DailyEditionResponse {
 
 export async function fetchGroupBoard(groupCode: string, day?: string | null): Promise<GroupBoardResponse> {
   const qs = day ? `?day=${encodeURIComponent(day)}` : "";
-  const res = await fetch(`${API_URL}/api/guess/groups/${encodeURIComponent(groupCode)}${qs}`, { cache: "no-store" });
+  const res = await fetch(`${API_URL}/api/guess/groups/${encodeURIComponent(groupCode)}${qs}`, {
+    cache: "no-store",
+    credentials: "omit",
+  });
   if (!res.ok) {
     const info = await readErrorInfo(res, "Could not load the group board right now.");
     throw new GuessApiError(res.status, info.detail, info.reason);
@@ -463,6 +448,7 @@ export async function submitGroupEntry(
     const info = await readErrorInfo(res, "Could not save your finished game right now.");
     throw new GuessApiError(res.status, info.detail, info.reason);
   }
+  noteBoardSaved(payload.day, groupCode);
   return (await res.json()) as GroupBoardResponse;
 }
 
