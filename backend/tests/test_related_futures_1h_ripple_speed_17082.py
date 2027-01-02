@@ -8,8 +8,8 @@ Proves:
    fallback, and cross-source blend exclusion).
 2. Full ``_build_related_futures`` on a live game reuses already-loaded
    full-field ``FuturesOutcome`` rows from ``_related_futures_withheld_ids``
-   (skipping redundant field and leg-count queries) and coalesces the two
-   serial ``Team`` queries into one ``Team.name.in_(...)`` query.
+   (skipping redundant field and leg-count queries) while keeping per-side
+   ``Team.name == ...`` lookups intact for mock/caller compatibility.
 3. Non-PostgreSQL / SQLite fallback keeps the SQLAlchemy query path intact.
 """
 
@@ -490,11 +490,12 @@ async def test_live_build_reuses_loaded_outcomes_and_coalesces_team_query_pg(mon
         assert len(resp["home_team_futures"]) == 1
         assert len(resp["away_team_futures"]) == 1
 
+        # Confirm per-side Team lookups stay intact (2 queries) while redundant
+        # _field_res and stored_counts_result queries are eliminated.
         team_roster_queries = [
-            q for q in seen_sql if "SELECT teams.name, teams.id, teams.alternate_names" in q
+            q for q in seen_sql if "SELECT teams.id, teams.alternate_names, teams.roster_players FROM teams" in q
         ]
-        assert len(team_roster_queries) == 1
-        # Confirm redundant _field_res and stored_counts_result queries were eliminated.
+        assert len(team_roster_queries) == 2
         assert not any(
             "SELECT futures_outcomes.id, futures_outcomes.market_id, futures_outcomes.name, futures_outcomes.is_winner, futures_outcomes.resolution_source"
             in q

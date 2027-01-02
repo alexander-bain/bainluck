@@ -25966,32 +25966,21 @@ async def _build_related_futures(
     away_team_patterns = list(away_patterns)
 
     # Look up Team records for alternate names, roster players, AND team_ids
-    # Coalesce both teams into one indexed query while preserving per-side order.
     home_team_ids = set()
     away_team_ids = set()
     # Build player metadata lookup: name_lower → {espn_id, headshot}
     player_metadata: dict[str, dict] = {}
-    _team_specs = [
+    for team_name, patterns, team_patterns, id_set in [
         (event.home_team_name, home_patterns, home_team_patterns, home_team_ids),
         (event.away_team_name, away_patterns, away_team_patterns, away_team_ids),
-    ]
-    _team_names_to_load = list(
-        dict.fromkeys(tn for tn, _, _, _ in _team_specs if tn)
-    )
-    _team_rows_by_name: dict[str, Any] = {}
-    if _team_names_to_load:
-        team_filters = [Team.name.in_(_team_names_to_load)]
+    ]:
+        team_filters = [Team.name == team_name]
         if event.sport_id:
             team_filters.append(Team.sport_id == event.sport_id)
         team_result = await db.execute(
-            select(Team.name, Team.id, Team.alternate_names, Team.roster_players).where(*team_filters)
+            select(Team.id, Team.alternate_names, Team.roster_players).where(*team_filters)
         )
-        for _trow in team_result.all():
-            _tname = getattr(_trow, "name", None)
-            if _tname and _tname not in _team_rows_by_name:
-                _team_rows_by_name[_tname] = _trow
-    for team_name, patterns, team_patterns, id_set in _team_specs:
-        team_row = _team_rows_by_name.get(team_name) if team_name else None
+        team_row = team_result.first()
         if team_row:
             id_set.add(team_row.id)
             # Add alternate team names (e.g., "Celtics", "BOS", "A's")
