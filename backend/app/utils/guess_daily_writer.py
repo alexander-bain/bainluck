@@ -50,6 +50,7 @@ from app.utils.guess_daily import (
     LONGEST_LINE,
     MAX_OUTCOME_AGE,
     PT_TZ,
+    SIDE_GAP,
     GuessEditionUnavailableError,
     _detail_is_open,
     _parse_utc_datetime,
@@ -4726,6 +4727,58 @@ _DAY_PAIR_TAKEN_WRITE_RULE = (
     "already written. Write NO two-market cards: only `\"side\"` cards and single-market `\"versus\"` cards."
 )
 
+# The first step needs `"side"` cards on both sides of 50%. Cards already written can all sit on one of them,
+# and then the day can't be built until a card from the other one passes.
+_SIDE_HALVES = {"above 50%": f"{50 + SIDE_GAP}% or higher", "below 50%": f"{50 - SIDE_GAP}% or lower"}
+_EASY_HALF_CHOOSE_RULE = (
+    "\n\nTODAY ONLY: every `\"side\"` card already written sits on the same side of 50%. In `\"easy\"`, plan at "
+    "least 2 `\"side\"` entries first whose `outcome_name` has a pct of {band} in that candidate's `o`."
+)
+_EASY_HALF_WRITE_RULE = (
+    "\n\nTODAY ONLY, ahead of the card counts above: every `\"side\"` card already written sits on the same side "
+    "of 50%, and the day can't be built without one from the other side. Write `\"side\"` cards first, and use "
+    "only an `outcome_name` with a pct of {band} in that candidate's `o` for them."
+)
+
+
+def _side_half(
+    card: Mapping[str, Any], market_details: Mapping[int, Mapping[str, Any]], reference_time: datetime
+) -> Optional[str]:
+    """The side of 50% a playable `side` card's answer is on; None for any other card."""
+    source = card.get("source")
+    if card.get("kind") != "side" or not isinstance(source, Mapping) or not source.get("market_id"):
+        return None
+    found = _read_outcome_percent(
+        market_details, int(source["market_id"]), str(source.get("outcome_name") or ""), reference_time
+    )
+    if found is None or abs(found[0] - 50) < SIDE_GAP:
+        return None
+    return "above 50%" if found[0] > 50 else "below 50%"
+
+
+def _missing_easy_half(
+    cards: Sequence[Mapping[str, Any]], market_details: Mapping[int, Mapping[str, Any]], reference_time: datetime
+) -> Optional[str]:
+    """The side of 50% that no playable `side` card is on, when all the others share one."""
+    halves = {_side_half(card, market_details, reference_time) for card in cards} - {None}
+    return next(half for half in _SIDE_HALVES if half not in halves) if len(halves) == 1 else None
+
+
+def _half_entries(
+    plan: Sequence[Mapping[str, Any]], half: str, candidates_by_id: Mapping[int, Mapping[str, Any]]
+) -> list[Mapping[str, Any]]:
+    """The planned `side` entries whose named outcome is clearly on this side of 50%."""
+    found = []
+    for entry in plan:
+        mids = _plan_entry_market_ids(entry)
+        if entry.get("kind") != "side" or len(mids) != 1:
+            continue
+        outcomes = (candidates_by_id.get(mids[0]) or {}).get("o") or ()
+        pct = next((row[1] for row in outcomes if str(row[0]) == str(entry.get("outcome_name"))), None)
+        if pct is not None and (pct >= 50 + SIDE_GAP if half == "above 50%" else pct <= 50 - SIDE_GAP):
+            found.append(entry)
+    return found
+
 
 def _build_writer_messages(
     *,
@@ -4742,6 +4795,7 @@ def _build_writer_messages(
     existing_step_count: int = 0,
     spare_topics_needed: Sequence[str] = (),
     day_pair_taken: bool = False,
+    missing_easy_half: Optional[str] = None,
 ) -> list[dict[str, str]]:
     from app.utils.guess_review_score_cards import find_review_score_pair_hints
 
@@ -4804,6 +4858,8 @@ def _build_writer_messages(
         )
     if day_pair_taken and target_step == "easy":
         system_prompt += _DAY_PAIR_TAKEN_WRITE_RULE
+    if missing_easy_half and target_step == "easy":
+        system_prompt += _EASY_HALF_WRITE_RULE.format(band=_SIDE_HALVES[missing_easy_half])
     primaries_remaining = max(0, int(needed_count) - 2) if int(needed_count) > 2 else 0
     spares_remaining = int(needed_count) - primaries_remaining
     user_payload: dict[str, Any] = {
@@ -6234,6 +6290,7 @@ def _build_choose_messages(
     cooling_ids: set[int] | frozenset[int] = frozenset(),
     day_pair_taken: bool = False,
     already_written_topics: Optional[Mapping[str, int]] = None,
+    missing_easy_half: Optional[str] = None,
 ) -> list[dict[str, str]]:
     """Build Stage-1 `choose` prompt asking ONLY for the day's planned markets (Call 187)."""
     step_list = [s for s in steps if s in ("easy", "medium", "hard")]
@@ -6251,7 +6308,8 @@ def _build_choose_messages(
         + 'otherwise set 2 claims every casual fan knows from different worlds side by side to open the day, two different sports or two different topics, 8 to 30 pts apart '
         + '(a baseball team winning the World Series beside a basketball team winning the NBA championship, or beside a famous company going bankrupt), with no shared story needed; '
         + 'take that from `suggested_easy_versus_pairs` marked `"two_worlds":true` when any are present, else use another suggested pair, else a pair with a real shared test or story, else leave it out; '
-        + 'for `"leader"`, `"market_id":id` and 4 `"outcome_names"`).\n'
+        + 'for `"leader"`, `"market_id":id` and 4 `"outcome_names"`). '
+        + f'The `"side"` entries in `"easy"` MUST fall on both sides of 50%: at least 2 whose `outcome_name` has a pct of {_SIDE_HALVES["above 50%"]} in `o`, and at least 2 of {_SIDE_HALVES["below 50%"]}.\n'
         + "3. Choose ONLY `id`s present in `candidates`. Balance Sports / Stars / Odd stuff (>= 3 of each across the 15 primaries) and ensure ZERO repeated subjects anywhere in the day.\n"
         + "4. Check every `end`, `q`, `desc`, `rules`, and `facts` now, preferring markets whose supplied text gives clear qualifying/timing rules so Stage 2 (`write`) writes grounded `context` strictly from supplied fields with zero substitutions or external trivia."
     )
@@ -6270,6 +6328,8 @@ def _build_choose_messages(
         user_payload["cooldown_market_ids"] = [c["id"] for c in candidates if c["id"] in cooling_ids]
     if day_pair_taken:
         system_prompt += _DAY_PAIR_TAKEN_CHOOSE_RULE
+    if missing_easy_half and "easy" in step_list:
+        system_prompt += _EASY_HALF_CHOOSE_RULE.format(band=_SIDE_HALVES[missing_easy_half])
     if already_written_topics:
         system_prompt += _KEPT_CARDS_CHOOSE_RULE
         user_payload["already_written_topics"] = dict(already_written_topics)
@@ -6662,7 +6722,13 @@ async def write_guess_daily_day(
     for card in validated_by_step["easy"]:
         topics_written[str(card.get("topic"))] = topics_written.get(str(card.get("topic")), 0) + 1
     for step_key in ("easy", "medium", "hard"):
-        for raw_card in (kept_cards or {}).get(step_key) or ():
+        step_kept = list((kept_cards or {}).get(step_key) or ())
+        if step_key == "easy" and len(step_kept) > _KEPT_CARDS_PER_STEP:
+            # One `side` card from each side of 50% goes first, so the limit never drops the only one.
+            halves = [_side_half(card, market_details, reference_time) for card in step_kept]
+            first_of_half = {halves.index(half) for half in _SIDE_HALVES if half in halves}
+            step_kept = [step_kept[i] for i in sorted(range(len(step_kept)), key=lambda i: i not in first_of_half)]
+        for raw_card in step_kept:
             card = copy.deepcopy(dict(raw_card))
             card["topic"] = str(card.get("topic") or "").strip()
             market_ids = _referenced_market_ids(card)
@@ -6850,6 +6916,7 @@ async def write_guess_daily_day(
             market_details=market_details,
             day_pair_taken=day_pair_taken,
             already_written_topics=topics_written if kept_count else None,
+            missing_easy_half=_missing_easy_half(validated_by_step["easy"], market_details, reference_time),
         )
         choose_efforts: tuple[Optional[str], ...] = (
             WRITER_DEFAULT_EFFORT_ORDER if effort_override is _UNSET else (resolved_writer_effort,)
@@ -7056,6 +7123,7 @@ async def write_guess_daily_day(
 
     write_attempts_by_step: dict[str, int] = {s: 0 for s in step_cycle}
     spare_choose_used = False
+    half_choose_used = False
     for attempt_idx in range(max_calls):
         needed = {
             step_key: max(0, 7 - len(validated_by_step[step_key]))
@@ -7206,6 +7274,40 @@ async def write_guess_daily_day(
                     blocked_market_ids=blocked_for_call,
                 )
 
+        # Enough easy cards are written and all their `side` cards share one side of 50%. Nothing but a
+        # card from the other side helps, so write those and no others.
+        half_to_fill = (
+            _missing_easy_half(validated_by_step["easy"], market_details, reference_time)
+            if target_step == "easy" and len(validated_by_step["easy"]) >= 5 and not spare_only_pass
+            else None
+        )
+        if half_to_fill:
+            unusable = accepted_market_ids | refused_market_ids
+            fresh_half = [
+                entry
+                for entry in _half_entries(plan_by_step["easy"], half_to_fill, candidates_by_id)
+                if unusable.isdisjoint(_plan_entry_market_ids(entry))
+            ]
+            if not fresh_half and not half_choose_used and fixed_plan is None:
+                half_choose_used = True
+                planned_mids = {
+                    mid for s in step_cycle for ent in plan_by_step[s] for mid in _plan_entry_market_ids(ent)
+                }
+                half_plan = _run_choose(
+                    ("easy",), blocked_mids=unusable | planned_mids | avoid_main_set, per_step_count=5
+                )
+                plan_by_step["easy"].extend((half_plan or {}).get("easy") or ())
+            half_candidates, half_plan_entries = _planned_candidates_for_step(
+                _half_entries(plan_by_step["easy"], half_to_fill, candidates_by_id),
+                candidates_by_id=candidates_by_id,
+                accepted_market_ids=accepted_market_ids,
+                blocked_market_ids=blocked_for_call,
+            )
+            if half_candidates:
+                step_candidates, step_plan_entries = half_candidates, half_plan_entries
+            else:
+                half_to_fill = None
+
         if not step_candidates:
             other_ready = [
                 s
@@ -7270,6 +7372,8 @@ async def write_guess_daily_day(
             needed_count = max(1, needed[target_step])
         else:
             needed_count = max(5, needed[target_step])
+        if half_to_fill and target_step == "easy":
+            needed_count = max(needed_count, min(3, len(step_plan_entries)))
 
         step_max_output_tokens = (
             WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS
@@ -7293,6 +7397,7 @@ async def write_guess_daily_day(
             existing_step_count=step_existing,
             spare_topics_needed=spare_topics,
             day_pair_taken=day_pair_taken,
+            missing_easy_half=half_to_fill if target_step == "easy" else None,
         )
         write_model = resolve_model(
             "guess_daily_writer", today=call_day, model_override=model_override
