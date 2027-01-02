@@ -115,14 +115,14 @@ function MakeYourCall({ kind, id, subject, percent, printed, open, showPlay = tr
             answered ? "text-[13px] font-semibold text-text-secondary" : "text-[15px] font-bold text-text-primary"
           }`}
         >
-          What chance would you give {subject}?
+          What chance would you give {subject} to win?
         </h2>
         {answered && (
           <button
             type="button"
             onClick={change}
             data-testid="inline-call-change"
-            className={`-my-3 -mr-2 min-h-[44px] shrink-0 rounded-lg px-2 text-[13px] font-semibold text-accent-brand underline ${FOCUS_RING}`}
+            className={`-my-3 -mr-2 min-h-[44px] shrink-0 rounded-lg px-2 text-[13px] font-semibold text-text-primary underline ${FOCUS_RING}`}
           >
             Change
           </button>
@@ -142,7 +142,7 @@ function MakeYourCall({ kind, id, subject, percent, printed, open, showPlay = tr
                 data-testid={`inline-call-${chance}`}
                 className={`min-h-[48px] rounded-xl border text-[15px] font-bold tabular-nums transition-colors motion-reduce:transition-none ${FOCUS_RING} ${
                   call?.said === chance
-                    ? "border-accent-brand bg-accent-brand text-text-inverse"
+                    ? "border-text-primary bg-text-primary text-text-inverse"
                     : "border-surface-border bg-surface-elevated text-text-primary hover:border-accent-brand active:border-accent-brand"
                 }`}
               >
@@ -174,7 +174,7 @@ function MakeYourCall({ kind, id, subject, percent, printed, open, showPlay = tr
             href={wayIn.href}
             prefetch={false}
             data-testid="inline-call-play"
-            className={`mt-3 flex min-h-[48px] items-center justify-between rounded-xl bg-accent-brand px-4 text-[15px] font-bold text-text-inverse transition-opacity hover:opacity-90 motion-reduce:transition-none ${FOCUS_RING}`}
+            className={`mt-3 flex min-h-[48px] items-center justify-between rounded-xl bg-text-primary px-4 text-[15px] font-bold text-text-inverse transition-opacity hover:opacity-90 motion-reduce:transition-none ${FOCUS_RING}`}
           >
             <span>{wayIn.words}</span>
             <span aria-hidden="true">&rarr;</span>

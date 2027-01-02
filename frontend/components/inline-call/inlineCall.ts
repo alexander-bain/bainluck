@@ -58,12 +58,12 @@ export function inlineCallLines(call: InlineCall, moved: boolean): [string, stri
   const ours = moved ? `Bain Luck said ${call.printed} then.` : `Bain Luck says ${call.printed}.`;
   const gap = call.said - call.percent;
   if (gap === 0) return [yours, ours, `You and Bain Luck ${moved ? "agreed" : "agree"}.`];
-  const you = moved ? "You were" : "You're";
-  const way = `${gap > 0 ? "higher" : "lower"} on ${call.subject}.`;
-  if (isOpenEnded(call.printed)) return [yours, ours, `${you} ${way}`];
+  const number = `Your number ${moved ? "was" : "is"}`;
+  const way = gap > 0 ? "higher." : "lower.";
+  if (isOpenEnded(call.printed)) return [yours, ours, `${number} ${way}`];
   const points = Math.abs(gap);
   const close = points <= CLOSE_POINTS ? "Close to the same. " : "";
-  return [yours, ours, `${close}${you} ${countOf(points, "point", "points")} ${way}`];
+  return [yours, ours, `${close}${number} ${countOf(points, "point", "points")} ${way}`];
 }
 
 function isInlineCall(value: unknown): value is InlineCall {

@@ -16,12 +16,14 @@ import {
   type InlineCall,
 } from "@/components/inline-call/inlineCall";
 import { formatSingleLiveTenths } from "@/components/EventCard183A";
+import { contrastRatio } from "@/components/discover/kit/kitTones";
 import { formatProbability } from "@/lib/api";
 import { isPaidAdLink } from "@/lib/guess/adLink";
 import {
   captureDailyFunnelAttribution,
   resetDailyFunnelAttributionForTests,
 } from "@/lib/guess/dailyFunnelAttribution";
+import tailwindConfig from "../../tailwind.config";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -74,12 +76,12 @@ describe("the words that compare a call with Bain Luck's number", () => {
   const lines = (over: Partial<InlineCall>, moved = false) => inlineCallLines({ ...CALL, ...over }, moved);
 
   it.each([
-    [70, 61, "You're 9 points higher on Redwood Stags."],
-    [30, 61, "You're 31 points lower on Redwood Stags."],
-    [70, 67, "You're 3 points higher on Redwood Stags."],
-    [70, 68, "Close to the same. You're 2 points higher on Redwood Stags."],
-    [70, 69, "Close to the same. You're 1 point higher on Redwood Stags."],
-    [70, 71, "Close to the same. You're 1 point lower on Redwood Stags."],
+    [70, 61, "Your number is 9 points higher."],
+    [30, 61, "Your number is 31 points lower."],
+    [70, 67, "Your number is 3 points higher."],
+    [70, 68, "Close to the same. Your number is 2 points higher."],
+    [70, 69, "Close to the same. Your number is 1 point higher."],
+    [70, 71, "Close to the same. Your number is 1 point lower."],
     [70, 70, "You and Bain Luck agree."],
   ])("%i%% beside %i%%", (mine, percent, second) => {
     expect(lines({ said: mine, percent, printed: `${percent}%` })).toEqual([
@@ -93,23 +95,23 @@ describe("the words that compare a call with Bain Luck's number", () => {
     expect(lines({ said: 10, percent: 0, printed: formatProbability(0.003, { rendered: 0 }) })).toEqual([
       "You said 10%.",
       "Bain Luck says <1%.",
-      "You're higher on Redwood Stags.",
+      "Your number is higher.",
     ]);
     expect(lines({ said: 90, percent: 100, printed: formatProbability(0.997, { rendered: 100 }) })).toEqual([
       "You said 90%.",
       "Bain Luck says >99%.",
-      "You're lower on Redwood Stags.",
+      "Your number is lower.",
     ]);
   });
 
   it("gives no number of points there when the whole percent is 1 or 99, as it is during play", () => {
     expect(lines({ said: 10, percent: 1, printed: formatSingleLiveTenths(0.0095)! }).slice(1)).toEqual([
       "Bain Luck says <1%.",
-      "You're higher on Redwood Stags.",
+      "Your number is higher.",
     ]);
     expect(lines({ said: 90, percent: 99, printed: formatSingleLiveTenths(0.991)! }).slice(1)).toEqual([
       "Bain Luck says >99%.",
-      "You're lower on Redwood Stags.",
+      "Your number is lower.",
     ]);
   });
 
@@ -117,9 +119,11 @@ describe("the words that compare a call with Bain Luck's number", () => {
     expect(lines({}, true)).toEqual([
       "You said 70%.",
       "Bain Luck said 61% then.",
-      "You were 9 points higher on Redwood Stags.",
+      "Your number was 9 points higher.",
     ]);
     expect(lines({ said: 70, percent: 70, printed: "70%" }, true)[2]).toBe("You and Bain Luck agreed.");
+    expect(lines({ said: 70, percent: 71, printed: "71%" }, true)[2]).toBe("Close to the same. Your number was 1 point lower.");
+    expect(lines({ said: 10, percent: 0, printed: "<1%" }, true)[2]).toBe("Your number was higher.");
   });
 });
 
@@ -188,7 +192,7 @@ describe("the card", () => {
     draw();
     const group = host.querySelector('[role="group"]')!;
     expect(document.getElementById(group.getAttribute("aria-labelledby")!)?.textContent).toBe(
-      "What chance would you give Redwood Stags?",
+      "What chance would you give Redwood Stags to win?",
     );
     expect(Array.from(group.querySelectorAll("button"), (b) => b.textContent)).toEqual(["10%", "30%", "50%", "70%", "90%"]);
     expect(host.textContent).toContain("One tap. Then see how far you are from Bain Luck.");
@@ -201,7 +205,7 @@ describe("the card", () => {
     draw();
     tap("inline-call-70");
     expect(byId("inline-call-said")!.closest('[role="status"]')).not.toBeNull();
-    expect([said(), gap()]).toEqual(["You said 70%. Bain Luck says 61%.", "You're 9 points higher on Redwood Stags."]);
+    expect([said(), gap()]).toEqual(["You said 70%. Bain Luck says 61%.", "Your number is 9 points higher."]);
     expect(byId("inline-call-play")!.getAttribute("href")).toBe(INLINE_CALL_PLAY_HREF);
     expect(byId("inline-call-play")!.textContent).toContain("Play today's 5 cards");
     expect(host.textContent).toContain("Free. No account.");
@@ -213,7 +217,7 @@ describe("the card", () => {
     draw();
     tap("inline-call-70");
     draw({ percent: 45, printed: "45%" });
-    expect([said(), gap()]).toEqual(["You said 70%. Bain Luck said 61% then.", "You were 9 points higher on Redwood Stags."]);
+    expect([said(), gap()]).toEqual(["You said 70%. Bain Luck said 61% then.", "Your number was 9 points higher."]);
     // Away and back: the words stay as they are.
     draw();
     expect(said()).toBe("You said 70%. Bain Luck said 61% then.");
@@ -246,7 +250,7 @@ describe("the card", () => {
     tap("inline-call-change");
     expect(byId("inline-call-70")!.getAttribute("aria-pressed")).toBe("true");
     tap("inline-call-30");
-    expect([said(), gap()]).toEqual(["You said 30%. Bain Luck says 45%.", "You're 15 points lower on Redwood Stags."]);
+    expect([said(), gap()]).toEqual(["You said 30%. Bain Luck says 45%.", "Your number is 15 points lower."]);
     expect(stored()).toEqual([{ ...CALL, said: 30, percent: 45, printed: "45%" }]);
   });
 
@@ -394,11 +398,42 @@ describe("the card", () => {
     it("leaves it out, with its line, where the page has its own", () => {
       draw({ showPlay: false });
       tap("inline-call-70");
-      expect([said(), gap()]).toEqual(["You said 70%. Bain Luck says 61%.", "You're 9 points higher on Redwood Stags."]);
+      expect([said(), gap()]).toEqual(["You said 70%. Bain Luck says 61%.", "Your number is 9 points higher."]);
       expect(byId("inline-call-change")).not.toBeNull();
       expect(host.querySelector("a")).toBeNull();
       expect(host.textContent).not.toContain("Free. No account.");
     });
+  });
+
+  it("keeps every word readable on what is behind it, asking, answered and changing", () => {
+    const palette = (tailwindConfig.theme as { extend: { colors: Record<string, Record<string, string>> } }).extend.colors;
+    // The nearest colour of that kind, from the element itself up to the card.
+    const painted = (from: Element, kind: "text" | "bg"): string => {
+      for (let el: Element | null = from; el && el !== host; el = el.parentElement) {
+        for (const name of Array.from(el.classList)) {
+          const [, family, shade] = name.match(new RegExp(`^${kind}-([a-z]+)-([a-z-]+)$`)) ?? [];
+          const hex = family && palette[family]?.[shade];
+          if (hex) return hex;
+        }
+      }
+      throw new Error(`no ${kind} colour for ${from.outerHTML}`);
+    };
+    const read = () => {
+      const own = Array.from(host.querySelectorAll("*")).filter((el) =>
+        Array.from(el.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim()));
+      own.forEach((el) => {
+        const [words, behind] = [painted(el, "text"), painted(el, "bg")];
+        expect([el.textContent, words, behind, contrastRatio(words, behind)! >= 4.5]).toEqual([el.textContent, words, behind, true]);
+      });
+      return own.map((el) => el.textContent);
+    };
+    draw();
+    expect(read()).toHaveLength(7);
+    tap("inline-call-70");
+    expect(read()).toEqual(expect.arrayContaining(["Change", "Play today's 5 cards", "Free. No account."]));
+    tap("inline-call-change");
+    expect(byId("inline-call-70")!.getAttribute("aria-pressed")).toBe("true");
+    expect(read()).toContain("70%");
   });
 
   it("keeps the site's colours, sizes and words", () => {

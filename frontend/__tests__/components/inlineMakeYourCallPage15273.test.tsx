@@ -113,7 +113,7 @@ describe("a reader's own chance on the real game page", () => {
     const html = page(over);
     const at = html.indexOf(CARD);
     const asked = html.slice(at, html.indexOf("</section>", at));
-    expect(asked).toMatch(/<h2[^>]*>What chance would you give Redwood Stags\?<\/h2>/);
+    expect(asked).toMatch(/<h2[^>]*>What chance would you give Redwood Stags to win\?<\/h2>/);
     expect(asked.match(/<button/g)).toHaveLength(5);
     expect(at).toBeGreaterThan(html.indexOf('data-testid="win-probability-card"'));
     expect(at).toBeGreaterThan(html.indexOf('data-testid="event-featured-projection"'));
@@ -180,7 +180,7 @@ describe("a reader's own chance on the real game page", () => {
     mockQuery = query;
     page();
     tap("inline-call-70");
-    expect(text('[data-testid="inline-call-gap"]')).toBe("You're 9 points higher on Redwood Stags.");
+    expect(text('[data-testid="inline-call-gap"]')).toBe("Your number is 9 points higher.");
     expect(host.querySelectorAll('[data-testid="inline-call-play"]')).toHaveLength(ours);
     expect(text('[data-testid="inline-make-your-call"]')!.includes("Free. No account.")).toBe(ours === 1);
     expect(host.querySelector('[data-testid="shared-landing-guess-bridge"]')?.getAttribute("href") ?? null).toBe(pageButton);
