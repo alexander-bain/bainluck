@@ -17,6 +17,7 @@ jest.mock("@/lib/guess/dailyFunnelAttribution", () => {
 });
 
 import GuessPageClient from "@/app/guess/GuessPageClient";
+import { GAME_STICKY_CTA_CLASS } from "@/app/guess/playStyles";
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
 import { recordDailyFunnelStep, resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
@@ -231,7 +232,7 @@ describe("#15273: daring a friend with one card", () => {
     // The row under it needs the room: the cross, the +0 and the button say what a note would.
     expect(find("reveal-verdict")?.textContent).toContain("+0");
     expect(find("tap-note")).toBeNull();
-    expect(find("reveal")?.textContent).not.toContain("The world says");
+    expect(find("reveal")?.textContent).toContain("The world says");
     expect(find("reveal")?.className).toMatch(/space-y-2 .*:order-first/);
     expect(find("context")?.textContent).toBe("Context 1");
 
@@ -240,14 +241,13 @@ describe("#15273: daring a friend with one card", () => {
     expect(share).not.toHaveBeenCalled();
   });
 
-  it("sends that card, the player's own pick and a board for the two, and counts it once in each place", async () => {
+  it("sends that card, a link with the player's own pick and a board for the two, and counts it once in each place", async () => {
     await open(ORDINARY);
     await answer(1);
     await click("send-row-button");
     await settle(() => called("/api/guess/funnel/event").some((event) => event.step === "question_share"));
     const { text, url } = share.mock.calls[0][0] as { text: string; url: string };
-    expect(text).toBe("Synthetic card 1? kite record, or lantern parade. I said “lantern parade.” Can you beat me?");
-    expect(text).not.toMatch(/71|18|right|wrong/);
+    expect(text).toBe("Synthetic card 1? kite record, or lantern parade. I made my call. What's yours?");
     const params = new URL(url).searchParams;
     expect(friendQuestionFrom(params, PACK)).toEqual({ index: 0, pick: 1 });
     expect(params.get("utm_content")).toBe("dare");
@@ -264,6 +264,43 @@ describe("#15273: daring a friend with one card", () => {
     // No server row for a dare: the only thing it posts is its own count.
     const posts = jest.mocked(globalThis.fetch).mock.calls.filter(([, init]) => init?.method === "POST").map(([input]) => String(input));
     for (const post of posts) expect(post).toMatch(/funnel/);
+  });
+
+  const NOTE = "If you both finish, you'll see each other's scores.";
+  /** Presses the one send on the screen, and says whether its link held a board's code. */
+  const sentABoard = async () => {
+    await click(find("send-row-button") ? "send-row-button" : "ask-a-friend-send");
+    return new URL((share.mock.calls.at(-1)![0] as { url: string }).url).searchParams.has("rival");
+  };
+
+  it.each([
+    ["a dare on card 1", ORDINARY, [1], true],
+    ["a dare on a slider", ORDINARY, [...RIGHT.slice(0, 10), 60], true],
+    ["the milder ask on card 1", ORDINARY, [0], false],
+    ["the question they were sent, passed on", fromFriend(0), [1], false],
+    ["a dare from somebody on a friend's board", `${fromFriend(0)}&rival=friend1234`, [1, 0], false],
+    ["an earlier day's dare", `/guess?day=${DAY}`, [1], false],
+  ] as [string, string, number[], boolean][])("says that scores will be seen if and only if the link has a board: %s", async (what, address, picks, boarded) => {
+    if (what.startsWith("an earlier day")) today = "2024-07-16";
+    await open(address);
+    if (!find("card")) await click("start-button");
+    await play(picks.slice(0, -1));
+    await answer(picks[picks.length - 1]);
+    expect(sends()).toHaveLength(1);
+    // Before the tap, and in the page's flow under the row, where it can't push the row down.
+    const note = find("shares-board-note");
+    expect(note?.textContent ?? null).toBe(boarded ? NOTE : null);
+    if (note) expect(find("next-button-sticky")!.nextElementSibling).toBe(note);
+    expect(await sentABoard()).toBe(boarded);
+  });
+
+  it("keeps a dare's row readable with large text, and nothing shows through it", async () => {
+    await open(ORDINARY);
+    await answer(1);
+    expect(find("next-button-sticky")?.className).toContain("flex-wrap");
+    expect(find("next-button-sticky")?.className).toContain("bg-surface-card");
+    // The next card's button is as wide as its words at least, so it takes a line of its own when it must.
+    expect(find("next-button")!.closest("[class*='flex-[999_1_0%]']")?.className).not.toContain("min-w-0");
   });
 
   it("keeps the same board on a second dare the same day", async () => {
@@ -323,6 +360,11 @@ describe("#15273: daring a friend with one card", () => {
     await answer(1);
     expect(sends()).not.toContain(DARE);
     for (const send of sends()) expect(send).toBe("Ask a friend");
+    expect(find("shares-board-note")).toBeNull();
+    if (find("send-row-button")) {
+      expect(find("next-button-sticky")?.className).toBe(`${GAME_STICKY_CTA_CLASS} flex gap-2`);
+      expect(find("next-button-sticky")?.firstElementChild?.className).toMatch(/^flex w-\[38%\] shrink-0/);
+    }
     expect(host.textContent).not.toContain(DARE);
     expect(find("reveal")?.textContent).toContain("The world says");
     expect(find("reveal")?.className).toContain("space-y-3");
@@ -413,6 +455,9 @@ describe("#15273: daring a friend with one card", () => {
       expect(friendQuestionFrom(params, PACK)).toEqual({ index: 1, pick: 0 });
       expect(params.get("utm_content")).toBe("dare_five");
       expect(params.get("rival")).toMatch(/^[a-z0-9]{10}$/);
+      expect(find("dare-five")?.contains(find("shares-board-note"))).toBe(true);
+      expect(find("ask-a-friend-send")?.nextElementSibling).toBe(find("shares-board-note"));
+      expect(find("shares-board-note")?.textContent).toBe(NOTE);
       // The way on is still the first thing on the screen.
       const way = find("round-button");
       expect(way!.compareDocumentPosition(find("dare-five")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

@@ -3,8 +3,12 @@
 // Most often it is card 1, the day's lead question, so the friend answers it as the first card of
 // the real game and carries on from there. From an ad visitor's five-card score it can be any of the
 // five (`card`), and the friend answers that one before the game (`FriendCard.tsx`). The link says
-// which day it was, which card, and which answer the sender tapped (`ask`), and nothing else about
-// them: no name, no score, none of their other answers.
+// which day it was, which card, and which answer the sender tapped (`ask`): no name, no score, none of
+// their other answers.
+//
+// A dare's link can also hold the code of a board (`rival`, see `rivalBoard.ts`). Once the sender has
+// finished all fifteen, their board name, answers and score are on that board, and anyone with the code
+// can read them. So wherever a link with a code is sent from, the sender is told so first.
 
 import { buildOutgoingShareUrl } from "../share";
 import { fullGuess, guessLabel, isTap, isValidGuess, pointsFor } from "./engine";
@@ -74,9 +78,12 @@ export function questionShareText(card: PackCard, pick: number): string {
   return `${questionInWords(card)} I said ${pickInWords(card, pick)} What do you think?`;
 }
 
-/** What a dare says. It holds the player's pick too, and never says whether it was right. */
-export function dareShareText(card: PackCard, pick: number): string {
-  return `${questionInWords(card)} I said ${pickInWords(card, pick)} Can you beat me?`;
+/**
+ * What a dare says. Most dares are offered after a miss, so the pick would give the answer away: of two
+ * things, it is the other one. The friend sees it once they have answered.
+ */
+export function dareShareText(card: PackCard): string {
+  return `${questionInWords(card)} I made my call. What's yours?`;
 }
 
 /**

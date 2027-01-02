@@ -121,7 +121,7 @@ describe("#15155 game pinned answer button clears privacy banner above tab bar",
     const nextWrap = host!.querySelector('[data-testid="next-button-sticky"]');
     expect(nextWrap).not.toBeNull();
     // This answer misses by a lot, so the row holds a send as well. It is pinned the same way.
-    expect(nextWrap?.getAttribute("class")).toBe(`${GAME_STICKY_CTA_CLASS} flex gap-2`);
+    expect(nextWrap?.getAttribute("class")).toBe(`${GAME_STICKY_CTA_CLASS} flex gap-2 flex-wrap bg-surface-card`);
     expect(nextWrap?.querySelector('[data-testid="next-button"]')).not.toBeNull();
 
     // Advance cards 1..5 to reach step end.

@@ -487,8 +487,8 @@ function LeaderReveal({ card, slots, heading }: { card: LeaderCard; slots: Revea
 
 /**
  * `tight`: the answer to a pick made in an ad. On a short phone its two rows and the button come first (#15273).
- * `heading={false}` leaves out "The world says" where the screen has more to fit: every percentage already
- * says "chance" beside it.
+ * `heading={false}` leaves out "The world says" on a friend's screen, where the three answers above it
+ * already say whose number it is.
  */
 export default function CardReveal({ card, slots, tight, heading = true }: { card: PackCard; slots: RevealSlot[]; tight?: boolean; heading?: boolean }) {
   switch (card.kind) {

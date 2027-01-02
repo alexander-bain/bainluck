@@ -43,7 +43,7 @@ interface RivalScoreProps {
  */
 function rivalLine(entries: GroupBoardEntry[], { pack, mine, blocked, own }: RivalScoreProps): string | null {
   const others = entries.filter((row) => row.entry_id === undefined || !own.has(row.entry_id));
-  if (others.length === 0) return "Your friend hasn't finished yet.";
+  if (others.length === 0) return `Your friend hasn't finished all ${pack.cards.length} yet.`;
   const scores = others
     .map((row) => groupEntryToPlayerEntry(pack, row))
     .filter((player) => !blocked.has(normalizeBlockedBoardName(player.name)))
@@ -52,14 +52,17 @@ function rivalLine(entries: GroupBoardEntry[], { pack, mine, blocked, own }: Riv
     .sort((a, b) => b.five - a.five)
     .slice(0, RIVALS_NAMED);
   if (scores.length === 0) return null;
-  // A space that doesn't break, so a long name never leaves its score on the next line.
-  return `After ${pack.perRound} cards: you ${mine}, ${scores.map(({ name, five }) => `${name}\u00a0${five}`).join(", ")}.`;
+  // Spaces that don't break, so a long name never leaves its score on the next line.
+  const theirs = scores.map(({ name, five }) => `${name}\u00a0got\u00a0${five}`).join(", ");
+  return `You got ${mine} of the first ${pack.perRound}. On your shared board, ${theirs}.`;
 }
 
-/** Their first five beside this player's, read from the board they share. */
+/**
+ * Their first five beside this player's, read from the board they share. It arrives late and no room is
+ * held for it, so it has to stay under every button it is near.
+ */
 function RivalScore({ pack, code, mine, blocked, own }: RivalScoreProps) {
-  // The line's own height is kept while it loads, so the button under it doesn't move away from a finger.
-  const [line, setLine] = useState<string | null>("");
+  const [line, setLine] = useState<string | null>(null);
   useEffect(() => {
     let here = true;
     fetchGroupBoard(code, pack.id)
@@ -73,11 +76,14 @@ function RivalScore({ pack, code, mine, blocked, own }: RivalScoreProps) {
       here = false;
     };
   }, [pack, code, mine, blocked, own]);
-  if (line === null) return null;
   return (
-    <p className="min-h-6 break-words text-center text-base font-black text-text-primary" role="status" data-testid="rival-score">
-      {line}
-    </p>
+    <div role="status">
+      {line !== null && (
+        <p className="mt-2 break-words text-center text-base font-black text-text-primary" data-testid="rival-score">
+          {line}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -192,10 +198,14 @@ export function dailyStepEnd(daily: Daily) {
           </p>
         )}
         {/* A friend who came from one sent card. Whoever sent it sees the two scores together. */}
-        {myFive !== null && rival && (
-          <RivalScore pack={pack} code={rival} mine={myFive} blocked={blockedNameKeySet} own={ownEntryIdSet} />
+        {canSend && friendGame && (
+          <div>
+            <SendScoreBack pack={pack} score={myFive} label="Send your score back" />
+            {myFive !== null && rival && (
+              <RivalScore pack={pack} code={rival} mine={myFive} blocked={blockedNameKeySet} own={ownEntryIdSet} />
+            )}
+          </div>
         )}
-        {canSend && friendGame && <SendScoreBack pack={pack} score={myFive} label="Send your score back" />}
         {dare && <DarePanel pack={pack} dare={dare} isToday={isToday} />}
         {!last && (() => {
           const chartData = buildChartData(pack, visiblePeople, board, game.index + 1, ownEntryIdSet, boardSkills);

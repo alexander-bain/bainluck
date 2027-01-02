@@ -27,6 +27,7 @@ import { DOTS } from "./DailyBoard";
 import { withoutMarketWord } from "./DailyCard";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { AskAFriend, cardsToGo, FriendAsk, FriendCompare, KeepScoreButton, KeepScoreNote, questionShareUrl } from "./OneQuestion";
+import { PinnedLock } from "./PinnedLock";
 import { PinnedNext } from "./PinnedNext";
 import { PANEL, PRIMARY } from "./playStyles";
 
@@ -50,6 +51,8 @@ export function FriendCard({
   const isTapCard = isTap(card);
   const [draft, setDraft] = useState<number | null>(() => (isTapCard ? null : startGuess(card)));
   const context = card.context ? withoutMarketWord(card.context) : "";
+  // The board that this link offered, whatever another tab of theirs does to the offer meanwhile.
+  const [board] = useState(() => (isToday ? offeredRivalBoard(pack.id) : null));
 
   const answer = (value: number) => {
     // It is the first card this visitor answers, whatever its place in the day's fifteen.
@@ -61,43 +64,50 @@ export function FriendCard({
     window.scrollTo(0, 0);
   };
 
-  const head = (
-    <div>
-      <h2 className="text-xl font-black leading-tight text-text-primary" data-testid="prompt">
-        {card.prompt}
-      </h2>
-      {card.sub && mine === null && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
-      {/* They have just read it over their answer, and the result needs the room. */}
-      {context && mine === null && <p className="mt-1.5 text-sm leading-snug text-text-secondary">{context}</p>}
-    </div>
+  const prompt = (
+    <h2 className="text-xl font-black leading-tight text-text-primary" data-testid="prompt">
+      {card.prompt}
+    </h2>
   );
 
   if (mine === null) {
     return (
       <div className="mx-auto max-w-md space-y-2 px-1 pb-4" data-testid="friend-card">
-        <FriendAsk card={card} pick={asked.pick} />
-        <section className={`${PANEL} space-y-3`} data-testid="card" data-kind={card.kind}>
-          {head}
+        <FriendAsk card={card} />
+        <section className={`${PANEL} space-y-3${isTapCard ? "" : " flex flex-col"}`} data-testid="card" data-kind={card.kind}>
+          <div>
+            {prompt}
+            {card.sub && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
+          </div>
+          {/* On the shortest phones a slider goes above it, clear of the pinned button. */}
+          {context && (
+            <p className={`!mt-1.5 text-sm leading-snug text-text-secondary${isTapCard ? "" : " [@media(max-height:599px)]:order-last"}`}>
+              {context}
+            </p>
+          )}
           <CardFace
             card={card}
             value={isTapCard ? null : draft}
             onChange={isTapCard ? answer : setDraft}
+            compact
           />
         </section>
         {isTapCard ? (
           <p className="text-center text-base font-bold text-text-primary">Tap your answer</p>
         ) : (
-          <button
-            type="button"
-            className={`${PRIMARY} shadow-lg`}
-            disabled={draft === null}
-            onClick={() => {
-              if (draft !== null) answer(draft);
-            }}
-            data-testid="friend-card-lock"
-          >
-            Lock in
-          </button>
+          <PinnedLock>
+            <button
+              type="button"
+              className={`${PRIMARY} shadow-lg`}
+              disabled={draft === null}
+              onClick={() => {
+                if (draft !== null) answer(draft);
+              }}
+              data-testid="friend-card-lock"
+            >
+              Lock in
+            </button>
+          </PinnedLock>
         )}
       </div>
     );
@@ -111,7 +121,6 @@ export function FriendCard({
     { name: "You", guess: mine, points: myPoints, dot: DOTS[0], house: false },
     { name: "Your friend", guess: asked.pick, points: pointsFor(card, asked.pick), dot: DOTS[1], house: false },
   ];
-  const keepsScore = isToday && offeredRivalBoard(pack.id) !== null;
   return (
     <div
       className="mx-auto max-w-md px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4"
@@ -124,12 +133,13 @@ export function FriendCard({
           theirs={asked.pick}
           verdict={<RevealVerdictBar outcome={verdictOutcome} points={myPoints} label={verdictLabel} />}
         />
-        {head}
+        {/* Without its context: they have just read it over their answer, and the result needs the room. */}
+        {prompt}
         <CardReveal card={card} slots={slots} heading={false} />
         <PinnedNext>
-          {keepsScore ? (
+          {board !== null ? (
             <KeepScoreButton
-              pack={pack}
+              board={{ day: pack.id, code: board }}
               left={cardsToGo(pack, loadGame(pack)?.here[0]?.guesses ?? [], [...loadFriendAnswers(pack), asked])}
               onGo={() => onPlay(mine)}
               testId="friend-card-play"
@@ -152,7 +162,7 @@ export function FriendCard({
             </FirstMomentShield>
           )}
         </PinnedNext>
-        {keepsScore && <KeepScoreNote pack={pack} />}
+        {board !== null && <KeepScoreNote pack={pack} />}
         {/* A long answer can put this where an answer was just tapped, so a double tap must not press it. */}
         <FirstMomentShield>
           <AskAFriend

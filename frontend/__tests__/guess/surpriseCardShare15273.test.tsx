@@ -138,7 +138,8 @@ describe("#15273: a friend who opens one of the five cards", () => {
 
   it("opens a friend on that card, then plays the day's game with their answer kept", async () => {
     await open(friendLink(3, 0));
-    expect(find("friend-ask")?.textContent).toContain(`Your friend said ${pickInWords(PACK.cards[2], 0)}`);
+    expect(find("friend-ask")?.textContent).toContain("Your friend made a call on this one. What's yours?");
+    expect(find("friend-ask")?.textContent).not.toContain(pickInWords(PACK.cards[2], 0));
     expect(find("prompt")?.textContent).toBe(PACK.cards[2].prompt);
     // Nothing on the screen says who was right until they have answered.
     expect(host.textContent).not.toContain("64%");

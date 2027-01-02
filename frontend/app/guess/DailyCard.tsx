@@ -56,8 +56,9 @@ import {
   questionShareUrl,
   SendRow,
 } from "./OneQuestion";
-import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
+import { PANEL, PRIMARY } from "./playStyles";
 import { PickedInAd, QuestionAfterResult } from "./PickedInAd";
+import { PinnedLock } from "./PinnedLock";
 import { PinnedNext } from "./PinnedNext";
 import PureLuckFace from "./PureLuckFace";
 import { ReturnForecastCard } from "./ReturnForecastCard";
@@ -337,7 +338,7 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
             />
           )}
           {askedPick !== null ? (
-            <FriendAsk card={card} pick={askedPick} />
+            <FriendAsk card={card} />
           ) : answersFirst ? (
             <AdVisitorIdentity gameDay={adGame ? pack.id : null} scoreAfter={adScoreAfterFive ? pack.perRound : null} clover={cloverOnCard} />
           ) : adScoreBarUp ? (
@@ -367,7 +368,7 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
               Tap your answer
             </p>
           ) : (
-            <div className={(answersFirst || tellNoBetting) && !ready ? "mt-3" : GAME_STICKY_CTA_CLASS} data-testid="lock-button-sticky">
+            <PinnedLock waits={(answersFirst || tellNoBetting) && !ready}>
               <button
                 type="button"
                 className={`${PRIMARY} flex items-center justify-center gap-2 shadow-lg`}
@@ -378,7 +379,7 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
                 {game.here.length > 1 && <span className={`h-3 w-3 shrink-0 rounded-full border-2 border-white ${dotOf(who.name)}`} aria-hidden="true" />}
                 <span data-testid="lock-label">{lockLabel}</span>
               </button>
-            </div>
+            </PinnedLock>
           )}
           {earlier.length > 0 && (
             <p className="mt-3 text-center text-sm text-text-secondary">
@@ -463,9 +464,11 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
       });
     };
     // The offer stands until they take it, also when they come back to card 1's answer after a reload.
-    const keepsScore =
-      friendGame && !adGame && game.index === 0 && game.here.length === 1 && isToday && !isLegacyPack && !groupCode &&
-      offeredRivalBoard(pack.id) !== null;
+    const keepsScoreOn =
+      friendGame && !adGame && game.index === 0 && game.here.length === 1 && isToday && !isLegacyPack && !groupCode
+        ? offeredRivalBoard(pack.id)
+        : null;
+    const keepsScore = keepsScoreOn !== null;
     // An answer that shocked the player, or a bold call that came off, on any of the fifteen. It is the
     // one thing to send on this screen, so it takes the place of the milder offers below. A card that a
     // friend sent was offered beside how the two compared. Nobody from an ad gets it: what they can
@@ -557,7 +560,7 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
               </div>
             )}
             {adAnswered ? <div className="[@media(max-width:767px)_and_(max-height:700px)]:hidden">{cardHead(true)}</div> : cardHead(true, !friendScreen)}
-            <CardReveal card={card} slots={slots} tight={adAnswered} heading={!tighter} />
+            <CardReveal card={card} slots={slots} tight={adAnswered} heading={!friendScreen} />
             {note && askedPick === null && !adAnswered && dare === null && (
               <p className="text-center text-base font-black text-text-primary" data-testid="tap-note">
                 {sendSurprise ? `${note} Would a friend get it?` : note}
@@ -585,6 +588,7 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
             ) : sendSurprise ? (
               <SendRow
                 next={nextButton}
+                inTest={adGame}
                 text={questionShareText(card, selfGuess)}
                 url={questionShareUrl(pack, selfGuess, adGame ? CARD_SURPRISE_TAG : ONE_QUESTION_PASSED_ON_TAG, game.index)}
                 onSent={cardSent}
@@ -595,8 +599,13 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
                   <a className={`${PRIMARY} flex items-center justify-center shadow-lg`} href={todaysGameAfterQuestion()} data-testid="todays-game-link">
                     Play today&apos;s game
                   </a>
-                ) : keepsScore ? (
-                  <KeepScoreButton pack={pack} left={cardsToGo(pack, selfEntry.guesses, daily.kept)} onGo={() => next(0)} testId="next-button" />
+                ) : keepsScoreOn !== null ? (
+                  <KeepScoreButton
+                    board={{ day: pack.id, code: keepsScoreOn }}
+                    left={cardsToGo(pack, selfEntry.guesses, daily.kept)}
+                    onGo={() => next(0)}
+                    testId="next-button"
+                  />
                 ) : (
                   nextButton
                 )}

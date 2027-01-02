@@ -54,6 +54,11 @@ interface FaceProps {
   nudged?: boolean;
   /** The clover picked first on a card with two answers. The nudge takes its place. */
   cloverPick?: CloverPick | null;
+  /**
+   * A slider opened by itself from a friend's link, with their words above it: no drawing on a short
+   * phone, and a number that leaves the buttons beside it their room on a narrow one.
+   */
+  compact?: boolean;
 }
 
 // ---- tap cards --------------------------------------------------------------
@@ -253,6 +258,10 @@ function LeaderFace({ card, value, onChange }: { card: LeaderCard; value: number
 
 // ---- slider cards -----------------------------------------------------------
 
+/** As large as the four buttons beside it leave room for, which on most phones is as large as the others. */
+const fittedNumber = (value: number) =>
+  `${value > 99 ? "text-[min(3rem,calc((100vw-260px)/3.05))]" : "text-[min(3rem,calc((100vw-260px)/2.4))]"} flex h-11 items-center leading-none`;
+
 /** A number, the buttons that nudge it, and the slider under it. */
 function Dial({
   value,
@@ -262,6 +271,7 @@ function Dial({
   label,
   testId,
   onChange,
+  compact = false,
 }: {
   value: number;
   max: number;
@@ -270,6 +280,7 @@ function Dial({
   label: string;
   testId: string;
   onChange: (value: number) => void;
+  compact?: boolean;
 }) {
   const set = (next: number) => onChange(Math.max(0, Math.min(max, next)));
   const step = (by: number) => (
@@ -287,7 +298,7 @@ function Dial({
     <div>
       <div className="flex items-center justify-between gap-1">
         <div className="flex gap-1">{steps.filter((s) => s < 0).map(step)}</div>
-        <div className="text-5xl font-black tabular-nums text-text-primary" data-testid={testId}>
+        <div className={`${compact ? fittedNumber(value) : "text-5xl"} font-black tabular-nums text-text-primary`} data-testid={testId}>
           {value}
           {suffix}
         </div>
@@ -318,23 +329,31 @@ function PercentScale() {
   );
 }
 
-function ChancePicture({ card }: { card: ChanceCard }) {
+/**
+ * `compact`: a short phone has no room for a drawing. What the card tells people before they guess stays
+ * on every phone, and on the shortest it is down to its words and its number.
+ */
+function ChancePicture({ card, compact }: { card: ChanceCard; compact: boolean }) {
   const tint = tintFor(card.topic);
+  const extra = compact ? " [@media(max-height:599px)]:hidden" : "";
 
   if (card.given) {
     return (
-      <div className={`rounded-3xl border-2 p-3 ${tint.panel}`} data-testid="given">
-        <div className="flex items-center gap-3">
-          <span className="text-4xl" aria-hidden="true">
+      <div
+        className={`rounded-3xl border-2 p-3 ${tint.panel}${compact ? " [@media(max-height:599px)]:flex [@media(max-height:599px)]:items-center [@media(max-height:599px)]:gap-2 [@media(max-height:599px)]:py-1.5" : ""}`}
+        data-testid="given"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <span className={`text-4xl${extra}`} aria-hidden="true">
             {card.emoji}
           </span>
           <div className="min-w-0 flex-1">
-            <div className="text-xs font-black uppercase tracking-wide text-text-secondary">A number to go on</div>
+            <div className={`text-xs font-black uppercase tracking-wide text-text-secondary${extra}`}>A number to go on</div>
             <div className="text-sm font-bold leading-snug text-text-primary">{card.given.text}</div>
           </div>
         </div>
-        <div className="mt-2 flex items-center gap-2">
-          <span className="block h-3 flex-1 overflow-hidden rounded-full bg-surface-card">
+        <div className={`mt-2 flex items-center gap-2${compact ? " [@media(max-height:599px)]:mt-0" : ""}`}>
+          <span className={`block h-3 flex-1 overflow-hidden rounded-full bg-surface-card${extra}`}>
             <span className="block h-full rounded-full bg-text-primary" style={{ width: `${card.given.percent}%` }} />
           </span>
           <span className="shrink-0 text-base font-black tabular-nums text-text-primary">{card.given.percent}%</span>
@@ -344,28 +363,33 @@ function ChancePicture({ card }: { card: ChanceCard }) {
   }
 
   if (card.parts) {
+    const part = `flex min-h-[64px] flex-col items-center justify-center rounded-2xl${compact ? " [@media(max-height:599px)]:min-h-0" : ""}`;
+    const name = compact ? "text-sm [@media(max-height:599px)]:text-xs" : "text-sm";
     return (
       <div className={`grid grid-cols-4 gap-1.5 rounded-3xl border-2 p-2 ${tint.panel}`} data-testid="favorites">
-        {card.parts.map((part) => (
-          <div key={part.label} className="flex min-h-[64px] flex-col items-center justify-center rounded-2xl bg-surface-card px-1 text-center opacity-70">
-            <span className="text-lg" aria-hidden="true">
+        {card.parts.map(({ label }) => (
+          <div key={label} className={`${part} bg-surface-card px-1 text-center opacity-70`}>
+            <span className={`text-lg${extra}`} aria-hidden="true">
               🚫
             </span>
-            <span className="text-sm font-bold text-text-secondary line-through">{part.label}</span>
+            <span className={`${name} font-bold text-text-secondary line-through`}>{label}</span>
           </div>
         ))}
-        <div className="flex min-h-[64px] flex-col items-center justify-center rounded-2xl border-2 border-text-primary bg-surface-card px-1 text-center">
-          <span className="text-2xl" aria-hidden="true">
+        <div className={`${part} border-2 border-text-primary bg-surface-card px-1 text-center`}>
+          <span className={`text-2xl${extra}`} aria-hidden="true">
             {card.emoji}
           </span>
-          <span className="text-sm font-black text-text-primary">Anyone else</span>
+          <span className={`${name} font-black text-text-primary`}>Anyone else</span>
         </div>
       </div>
     );
   }
 
   return (
-    <div className={`relative flex h-20 items-center justify-center overflow-hidden rounded-3xl border-2 ${tint.panel}`} aria-hidden="true">
+    <div
+      className={`relative flex h-20 items-center justify-center overflow-hidden rounded-3xl border-2 ${tint.panel}${compact ? " [@media(max-width:767px)_and_(max-height:700px)]:hidden" : ""}`}
+      aria-hidden="true"
+    >
       <span className="absolute left-8 top-2 -rotate-12 text-3xl">{card.extras[0]}</span>
       <span className="text-5xl">{card.emoji}</span>
       <span className="absolute bottom-2 right-8 rotate-12 text-3xl">{card.extras[1]}</span>
@@ -373,10 +397,10 @@ function ChancePicture({ card }: { card: ChanceCard }) {
   );
 }
 
-function ChanceFace({ card, value, onChange }: { card: ChanceCard; value: number; onChange: (value: number) => void }) {
+function ChanceFace({ card, value, onChange, compact }: { card: ChanceCard; value: number; onChange: (value: number) => void; compact: boolean }) {
   return (
     <div className="space-y-2">
-      <ChancePicture card={card} />
+      <ChancePicture card={card} compact={compact} />
       <Dial
         value={value}
         max={100}
@@ -385,6 +409,7 @@ function ChanceFace({ card, value, onChange }: { card: ChanceCard; value: number
         label="Your guess, from 0 to 100 percent"
         testId="guess-number"
         onChange={onChange}
+        compact={compact}
       />
       <PercentScale />
     </div>
@@ -483,7 +508,7 @@ function DuoFace({ card, value, onChange }: { card: DuoCard; value: number; onCh
   );
 }
 
-export default function CardFace({ card, value, onChange, big, short, nudged, cloverPick }: FaceProps) {
+export default function CardFace({ card, value, onChange, big, short, nudged, cloverPick, compact = false }: FaceProps) {
   // A guess left over from another card never reaches this one.
   const safe = isValidGuess(card, value) ? value : startGuess(card);
   switch (card.kind) {
@@ -496,7 +521,7 @@ export default function CardFace({ card, value, onChange, big, short, nudged, cl
     case "leader":
       return <LeaderFace card={card} value={safe} onChange={onChange} />;
     case "chance":
-      return <ChanceFace card={card} value={safe ?? 50} onChange={onChange} />;
+      return <ChanceFace card={card} value={safe ?? 50} onChange={onChange} compact={compact} />;
     case "count":
       return <CountFace card={card} value={safe ?? 0} onChange={onChange} />;
     case "duo":

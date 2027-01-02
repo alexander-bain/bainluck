@@ -78,7 +78,7 @@ export function AdOpenerCard({
         {theirs === null ? (
           <AdVisitorIdentity gameDay={pack.id} scoreAfter={pack.cards.length > pack.perRound ? pack.perRound + 1 : null} />
         ) : (
-          <FriendAsk card={card} pick={theirs} />
+          <FriendAsk card={card} />
         )}
         <section className="mt-2 space-y-2">
           <h2 className="text-xl font-black leading-tight text-text-primary" data-testid="prompt">
@@ -148,6 +148,7 @@ export function AdOpenerCard({
           <SendRow
             next={<FirstMomentShield>{play}</FirstMomentShield>}
             label={theirs === null ? openerSendLabel(name) : "Ask another friend"}
+            inTest={theirs === null}
             text={theirs === null ? openerShareText(name, card, mine) : questionShareText(card, mine)}
             url={openerShareUrl(name, mine, theirs === null ? ASK_RIVAL_TAG : ASK_RIVAL_PASSED_ON_TAG)}
             onSent={(method) => {

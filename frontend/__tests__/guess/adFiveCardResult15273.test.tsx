@@ -362,7 +362,8 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
       `/guess?c=invite&day=${DAY}&ask=0&utm_content=five_card_question&utm_source=share&utm_medium=web&utm_campaign=game`,
     );
     expect(find("guess-home-container")).toBeNull();
-    expect(find("friend-ask")?.textContent).toContain(`Your friend said ${pickInWords(PACK.cards[0], 0)}`);
+    expect(find("friend-ask")?.textContent).toContain("Your friend made a call on this one. What's yours?");
+    expect(find("friend-ask")?.textContent).not.toContain(pickInWords(PACK.cards[0], 0));
     await click(find("tap-0"));
     await click(find("ask-a-friend-send"));
     await settle(() => steps().includes("question_share"));

@@ -220,7 +220,8 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     expect(find("guess-home-container")).toBeNull();
     expect(find("bet-check-gate")).toBeNull();
     expect(find("prompt")?.textContent).toBe(LEAD.prompt);
-    expect(find("friend-ask")?.textContent).toContain("Your friend said “Pie shortage.” What do you think?");
+    expect(find("friend-ask")?.textContent).toContain("Your friend made a call on this one. What's yours?");
+    expect(find("friend-ask")?.textContent).not.toContain("Pie shortage");
     expect(find("friend-ask")?.textContent).not.toMatch(BANNED);
     expect(find("ad-visitor-identity")).toBeNull();
     expect(host.textContent).not.toContain("71%");
@@ -297,7 +298,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
 
   it("answers a question from an earlier day, then goes on to today's game", async () => {
     await open(`/guess?c=invite&day=${EARLIER_DAY}&ask=0&${TAGS}`);
-    expect(find("friend-ask")?.textContent).toContain("Your friend said “A kite record.”");
+    expect(find("friend-ask")?.textContent).toContain("Your friend made a call on this one. What's yours?");
     await click(find("tap-0"));
     expect(find("friend-compare")?.textContent).toBe("You and your friend both got it.");
     expect(find("next-button")).toBeNull();

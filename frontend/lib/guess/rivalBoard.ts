@@ -43,8 +43,6 @@ interface RivalDay {
   /** A friend's link offered this board. Nothing is joined until the player says so. */
   offered?: string;
   joined?: string;
-  /** A finished game was saved on the board. Another go that day gets a board of its own. */
-  used?: true;
 }
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -68,7 +66,6 @@ function read(day: string): RivalDay {
       sent: mine && raw?.sent === true ? true : undefined,
       offered: readCode(raw?.offered),
       joined: readCode(raw?.joined),
-      used: raw?.used === true ? true : undefined,
     };
   } catch {
     return {};
@@ -118,10 +115,13 @@ export function offeredRivalBoard(day: string): string | null {
   return now.sent || now.joined ? null : now.offered ?? null;
 }
 
-/** The player said yes to keeping score with the friend who sent the card. */
-export function joinRivalBoard(day: string): void {
-  const offered = offeredRivalBoard(day);
-  if (offered) write(day, { ...read(day), joined: offered });
+/**
+ * The player said yes to keeping score with the friend who sent the card. `code` is the board their
+ * screen offered, and it is the one they join, whatever another tab has changed here since.
+ */
+export function joinRivalBoard(day: string, code: string): void {
+  const joined = readCode(code);
+  if (joined) write(day, { ...read(day), joined });
 }
 
 export function joinedRivalBoard(day: string): string | null {
@@ -131,15 +131,16 @@ export function joinedRivalBoard(day: string): string | null {
 /** The board this browser's finished game goes on: the friend's it joined, or the one on its own dares. */
 export function rivalBoardForFinish(day: string): string | null {
   const now = read(day);
-  return now.used ? null : now.joined ?? now.mine ?? null;
+  return now.joined ?? now.mine ?? null;
 }
 
 /**
- * A finished game was saved on this board. Only then is the shared code used up: a save that failed is
- * tried again on the same board, and a second go would clash with the first one's name.
+ * A finished game was saved on this board, which was all the day's record was for. Whoever plays on this
+ * phone next starts with none: their own dares get a new code, and a friend's link can offer them a board.
+ * A save that failed changes nothing, and is tried again on the same board.
  */
 export function noteBoardSaved(day: string, code: string): void {
-  if (rivalBoardForFinish(day) === code) write(day, { ...read(day), used: true });
+  if (rivalBoardForFinish(day) === code) write(day, {});
 }
 
 let openDay: string | null = null;
