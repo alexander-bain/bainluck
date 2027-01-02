@@ -7,7 +7,7 @@
 // them: no name, no score, none of their other answers.
 
 import { buildOutgoingShareUrl } from "../share";
-import { guessLabel, isTap, isValidGuess } from "./engine";
+import { fullGuess, guessLabel, isTap, isValidGuess, pointsFor } from "./engine";
 import type { GamePack, PackCard } from "./types";
 
 /** Goes on the link, so friends who arrive from it are counted on a row of their own. */
@@ -25,6 +25,12 @@ export const ONE_QUESTION_PASSED_ON_TAG = "one_question_passed_on";
 
 /** The same, for someone sent a single highlight card from the 15-card results screen. */
 export const RESULTS_HIGHLIGHT_TAG = "results_highlight";
+
+/** The same, for someone dared with a card right where its answer shocked the player, or they nailed it. */
+export const DARE_TAG = "dare";
+
+/** The same, for someone dared with the hardest of the first five, from the screen after them. */
+export const DARE_FIVE_TAG = "dare_five";
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -66,6 +72,11 @@ export function pickInWords(card: PackCard, pick: number): string {
 /** What the player sends. It holds their pick and never says whether it was right. */
 export function questionShareText(card: PackCard, pick: number): string {
   return `${questionInWords(card)} I said ${pickInWords(card, pick)} What do you think?`;
+}
+
+/** What a dare says. It holds the player's pick too, and never says whether it was right. */
+export function dareShareText(card: PackCard, pick: number): string {
+  return `${questionInWords(card)} I said ${pickInWords(card, pick)} Can you beat me?`;
 }
 
 /**
@@ -141,4 +152,12 @@ export function comparePicks(
   if (mine === right) return "You got it. Your friend didn't.";
   if (theirs === right) return "Your friend got this one.";
   return "Neither of you got it.";
+}
+
+/** Who won this card and by how much. Level on points, the two answers are compared in words. */
+export function winnerLine(card: PackCard, mine: number, theirs: number): string {
+  const ahead = pointsFor(card, mine) - pointsFor(card, theirs);
+  if (ahead === 0) return comparePicks(mine, theirs, fullGuess(card), card);
+  const points = Math.abs(ahead) === 1 ? "1 point" : `${Math.abs(ahead)} points`;
+  return ahead > 0 ? `You won by ${points}.` : `Your friend won by ${points}.`;
 }

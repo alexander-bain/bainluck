@@ -143,7 +143,7 @@ describe("#15273: a friend who opens one of the five cards", () => {
     // Nothing on the screen says who was right until they have answered.
     expect(host.textContent).not.toContain("64%");
     await click(find("tap-1"));
-    expect(find("friend-compare")?.textContent).toBe("You got it. Your friend didn't.");
+    expect(find("friend-compare")?.textContent).toBe("You won by 10 points.");
     expect(steps()).toEqual(["landing", "card_1_tap", "card_1"]);
 
     await click(find("ask-a-friend-send"));
@@ -198,7 +198,7 @@ describe("#15273: a friend who opens one of the five cards", () => {
   it("comes back to the result, not the card, when they leave before the game starts", async () => {
     await open(friendLink(3, 1));
     await click(find("tap-0"));
-    expect(find("friend-compare")?.textContent).toBe("Your friend got this one.");
+    expect(find("friend-compare")?.textContent).toBe("Your friend won by 10 points.");
     await close();
 
     // The answer was on screen, so the first one stands, also if the link now holds another pick.

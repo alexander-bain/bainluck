@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { ImageResponse } from "next/og";
 
 import {
+  challengeWords,
   GUESS_IMAGE_HEIGHT,
   GUESS_IMAGE_WIDTH,
   renderGuessShareCard,
@@ -15,10 +16,23 @@ import {
   parseChallengeParams,
   pickPreviewSubjects,
 } from "@/lib/guess/sharePreview";
+import { isSingleCardShareable } from "@/lib/guess/callHighlights";
 import { readCardNumber } from "@/lib/guess/oneQuestion";
+import type { GamePack, PackCard } from "@/lib/guess/types";
 import { unfurlImageOptions } from "@/lib/unfurlImageCache";
 
 export const runtime = "edge";
+
+/**
+ * The one card this address asks for. Null unless the day, the number and the card all hold up: a
+ * picture of some other card would promise a friend something the link doesn't open.
+ */
+function askedCard(pack: GamePack, params: URLSearchParams): PackCard | null {
+  if (params.get("q") !== "1" || params.get("day") !== pack.id) return null;
+  const number = readCardNumber(params.get("card"));
+  const card = number === null ? undefined : pack.cards[number - 1];
+  return card && isSingleCardShareable(card) ? card : null;
+}
 
 export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl;
@@ -30,14 +44,15 @@ export async function GET(request: NextRequest) {
   const openerCard = OPENER_NAME.test(opener) ? await fetchOpenerForMetadata(opener) : null;
   if (openerCard) {
     return new ImageResponse(
-      renderQuestionShareCard(openerCard),
+      renderQuestionShareCard(challengeWords(openerCard)),
       unfurlImageOptions({ width: GUESS_IMAGE_WIDTH, height: GUESS_IMAGE_HEIGHT }, "moving"),
     );
   }
   const pack = await fetchPackForMetadata(day);
-  if (pack && searchParams.get("q") === "1") {
+  const asked = pack ? askedCard(pack, searchParams) : null;
+  if (asked) {
     return new ImageResponse(
-      renderQuestionShareCard(pack.cards[(readCardNumber(searchParams.get("card")) ?? 1) - 1] ?? pack.cards[0]),
+      renderQuestionShareCard(challengeWords(asked)),
       unfurlImageOptions({ width: GUESS_IMAGE_WIDTH, height: GUESS_IMAGE_HEIGHT }, "moving"),
     );
   }

@@ -184,17 +184,17 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     setSharing(undefined, { writeText });
     saveBetCheckAnswer("no");
     await open("/guess?from=start");
-    await click(find("tap-1"));
+    await click(find("tap-0"));
     await click(find("lock-button"));
     await click(find("ask-a-friend-send"));
     await settle(() => (find("ask-a-friend")?.textContent ?? "").includes("Sharing is blocked here."));
-    expect(find("ask-a-friend")?.querySelector("input")?.value).toContain("ask=1");
+    expect(find("ask-a-friend")?.querySelector("input")?.value).toContain("ask=0");
     expect(steps()).not.toContain("question_share");
 
     await click(find("ask-a-friend-send"));
     await settle(() => steps().includes("question_share"));
     expect(find("ask-a-friend-send")?.textContent).toBe("Copied. Now paste it to a friend");
-    expect(writeText).toHaveBeenLastCalledWith(expect.stringMatching(/I said “Pie shortage\.” What do you think\?\nhttps:\/\//));
+    expect(writeText).toHaveBeenLastCalledWith(expect.stringMatching(/I said “A kite record\.” What do you think\?\nhttps:\/\//));
   });
 
   it("doesn't ask an ad visitor to send card 1, right or wrong", async () => {
@@ -227,7 +227,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
 
     await click(find("tap-0"));
     jest.setSystemTime(Date.now() + 1000);
-    expect(find("friend-compare")?.textContent).toBe("You got it. Your friend didn't.");
+    expect(find("friend-compare")?.textContent).toBe("You won by 10 points.");
     expect(find("reveal")?.textContent).toContain("Your friend");
     expect(hasAnsweredBetCheck()).toBe(false);
 
@@ -248,11 +248,11 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     const button = find("ask-a-friend-send");
     expect(button?.textContent).toBe("Ask another friend");
     expect(host.querySelectorAll('[data-testid="ask-a-friend-send"]')).toHaveLength(1);
-    // It stands with the comparison, above the numbers and the button for the next card.
-    expect(find("friend-pass-on")?.contains(button)).toBe(true);
+    // It stands under the answer and the button for the next card: who won comes first.
     const isAfter = (el: HTMLElement | null) =>
       Boolean(button!.compareDocumentPosition(el!) & Node.DOCUMENT_POSITION_FOLLOWING);
-    for (const later of ["next-button", "prompt", "pure-luck-intro"]) expect(isAfter(find(later))).toBe(true);
+    for (const earlier of ["friend-compare", "prompt", "next-button"]) expect(isAfter(find(earlier))).toBe(false);
+    expect(isAfter(find("pure-luck-intro"))).toBe(true);
 
     // The second half of a double tap on the answer sends nothing.
     jest.setSystemTime(Date.now() + 200);
@@ -275,7 +275,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     // Nobody else's card 2 changes, and the friend goes on as before.
     await click(find("next-button"));
     expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
-    expect(find("friend-pass-on")).toBeNull();
+    expect(find("ask-a-friend-send")).toBeNull();
   });
 
   it("gives a friend the ordinary game after the question, not the five-card game for ad visitors", async () => {
@@ -301,7 +301,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     await click(find("tap-0"));
     expect(find("friend-compare")?.textContent).toBe("You and your friend both got it.");
     expect(find("next-button")).toBeNull();
-    expect(find("friend-pass-on")?.contains(find("ask-a-friend-send"))).toBe(true);
+    expect(find("ask-a-friend-send")?.textContent).toBe("Ask another friend");
     expect(find("todays-game-link")?.getAttribute("href")).toBe(todaysGameAfterQuestion());
     const next = new URL(todaysGameAfterQuestion(), "https://example.test");
     expect(next.host).toBe("example.test");

@@ -1,6 +1,6 @@
 "use client";
 
-// A friend was sent one of cards 2 to 5 (#15273). They answer it by itself, see how they compare,
+// A friend was sent one of cards 2 to 15 (#15273). They answer it by itself, see how they compare,
 // and go on to the day's game, which keeps this answer. Card 1 needs none of this: it is where the
 // game opens anyway.
 
@@ -11,12 +11,12 @@ import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { fullGuess, isTap, missFor, pointsFor, startGuess } from "@/lib/guess/engine";
 import { saveFriendAnswer } from "@/lib/guess/friendAnswers";
 import {
-  comparePicks,
   ONE_QUESTION_PASSED_ON_TAG,
   questionShareText,
   todaysGameAfterQuestion,
   type FriendQuestion,
 } from "@/lib/guess/oneQuestion";
+import { offeredRivalBoard } from "@/lib/guess/rivalBoard";
 import type { GamePack } from "@/lib/guess/types";
 import { recordFunnelStep } from "@/lib/funnelCount";
 
@@ -25,7 +25,7 @@ import CardReveal, { RevealVerdictBar } from "./CardReveal";
 import { DOTS } from "./DailyBoard";
 import { withoutMarketWord } from "./DailyCard";
 import { FirstMomentShield } from "./FirstMomentShield";
-import { AskAFriend, FriendAsk, questionShareUrl } from "./OneQuestion";
+import { AskAFriend, FriendAsk, FriendCompare, KeepScoreButton, KeepScoreNote, questionShareUrl } from "./OneQuestion";
 import { PinnedNext } from "./PinnedNext";
 import { PANEL, PRIMARY } from "./playStyles";
 
@@ -101,15 +101,15 @@ export function FriendCard({
     );
   }
 
-  const right = fullGuess(card);
   const myPoints = pointsFor(card, mine);
   const myMiss = isTapCard ? 0 : missFor(card, mine);
-  const verdictOutcome = isTapCard ? (mine === right ? "right" : "wrong") : myPoints >= 12 ? "right" : "wrong";
+  const verdictOutcome = isTapCard ? (mine === fullGuess(card) ? "right" : "wrong") : myPoints >= 12 ? "right" : "wrong";
   const verdictLabel = isTapCard ? undefined : myMiss === 0 ? "Exact!" : `Off by ${myMiss}`;
   const slots = [
     { name: "You", guess: mine, points: myPoints, dot: DOTS[0], house: false },
     { name: "Your friend", guess: asked.pick, points: pointsFor(card, asked.pick), dot: DOTS[1], house: false },
   ];
+  const keepsScore = isToday && offeredRivalBoard(pack.id) !== null;
   return (
     <div
       className="mx-auto max-w-md px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4"
@@ -117,11 +117,33 @@ export function FriendCard({
     >
       <section className={`${PANEL} space-y-3`} data-testid="reveal" data-kind={card.kind}>
         <RevealVerdictBar outcome={verdictOutcome} points={myPoints} label={verdictLabel} />
-        {/* These come up where an answer was just tapped, so a double tap must press neither. */}
-        <FirstMomentShield className="space-y-2">
-          <p className="text-center text-base font-black text-text-primary" data-testid="friend-compare">
-            {comparePicks(mine, asked.pick, right, card)}
-          </p>
+        <FriendCompare card={card} mine={mine} theirs={asked.pick} />
+        {head}
+        <CardReveal card={card} slots={slots} />
+        <PinnedNext>
+          {keepsScore ? (
+            <KeepScoreButton pack={pack} index={asked.index} onGo={() => onPlay(mine)} testId="friend-card-play" />
+          ) : (
+            <FirstMomentShield>
+              {isToday ? (
+                <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => onPlay(mine)} data-testid="friend-card-play">
+                  Play today&apos;s game
+                </button>
+              ) : (
+                <a
+                  className={`${PRIMARY} flex items-center justify-center shadow-lg`}
+                  href={todaysGameAfterQuestion()}
+                  data-testid="todays-game-link"
+                >
+                  Play today&apos;s game
+                </a>
+              )}
+            </FirstMomentShield>
+          )}
+        </PinnedNext>
+        {keepsScore && <KeepScoreNote pack={pack} />}
+        {/* A long answer can put this where an answer was just tapped, so a double tap must not press it. */}
+        <FirstMomentShield>
           <AskAFriend
             label="Ask another friend"
             text={questionShareText(card, mine)}
@@ -139,25 +161,6 @@ export function FriendCard({
             }}
           />
         </FirstMomentShield>
-        {head}
-        <CardReveal card={card} slots={slots} />
-        <PinnedNext>
-          <FirstMomentShield>
-            {isToday ? (
-              <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => onPlay(mine)} data-testid="friend-card-play">
-                Play today&apos;s game
-              </button>
-            ) : (
-              <a
-                className={`${PRIMARY} flex items-center justify-center shadow-lg`}
-                href={todaysGameAfterQuestion()}
-                data-testid="todays-game-link"
-              >
-                Play today&apos;s game
-              </a>
-            )}
-          </FirstMomentShield>
-        </PinnedNext>
       </section>
     </div>
   );

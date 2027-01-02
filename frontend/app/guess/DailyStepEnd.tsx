@@ -1,8 +1,15 @@
 "use client";
 
+import { useEffect, useState } from "react";
+
+import { fetchGroupBoard, groupEntryToPlayerEntry, type GroupBoardEntry } from "@/lib/guess/api";
 import { stepIsTaps, stepMax, stepScore, stepScoreLabel, totalPoints } from "@/lib/guess/engine";
+import { DARE_FIVE_TAG, questionInWords, type FriendQuestion } from "@/lib/guess/oneQuestion";
+import { joinedRivalBoard, type RivalBoard } from "@/lib/guess/rivalBoard";
 import { fiveCardScore } from "@/lib/guess/scoreBack";
 import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
+import { bestDare, dareMoment } from "@/lib/guess/surprise";
+import type { GamePack } from "@/lib/guess/types";
 
 import { BoardErrorBanner } from "./BoardErrors";
 import { CardProgressMarks } from "./CardProgressMarks";
@@ -10,10 +17,64 @@ import { buildChartData, GameChartsPair } from "./DailyBoard";
 import { CrowdResult, crowdToShow } from "./CrowdResult";
 import { Header } from "./DailyHeader";
 import { fiveCardResult } from "./FiveCardResult";
-import { GAME_STICKY_CTA_CLASS, PRIMARY } from "./playStyles";
+import { AskAFriend, DARE_LABEL, dareSending } from "./OneQuestion";
+import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
 import { ReturnForecastCard } from "./ReturnForecastCard";
 import { SendScoreBack } from "./ScoreBack";
 import type { Daily } from "./useDailyGame";
+
+/**
+ * What a finished row on the shared board says about the friend. Others may be on it too, sent the
+ * same card, so the friend is the one row with the answer that came on their link. When that isn't
+ * one row exactly, nothing is said.
+ */
+function rivalLine(pack: GamePack, entries: GroupBoardEntry[], rival: RivalBoard, mine: number): string | null {
+  if (entries.length === 0) return "Your friend hasn't finished yet.";
+  const theirs = entries.filter((row) => row.answers[rival.index] === rival.pick);
+  const score = theirs.length === 1 ? fiveCardScore(pack, groupEntryToPlayerEntry(pack, theirs[0])) : null;
+  return score === null ? null : `After ${pack.perRound} cards: you ${mine}, your friend ${score}.`;
+}
+
+/** The friend's first five beside this player's, read once from the board the two share. */
+function RivalScore({ pack, rival, mine }: { pack: GamePack; rival: RivalBoard; mine: number }) {
+  // The line's own height is kept while it loads, so the button under it doesn't move away from a finger.
+  const [line, setLine] = useState<string | null>("");
+  const { code, index, pick } = rival;
+  useEffect(() => {
+    let here = true;
+    fetchGroupBoard(code, pack.id)
+      .then((board) => {
+        if (here) setLine(rivalLine(pack, board.entries, { code, index, pick }, mine));
+      })
+      .catch(() => {
+        if (here) setLine(null);
+      });
+    return () => {
+      here = false;
+    };
+  }, [pack, code, index, pick, mine]);
+  if (line === null) return null;
+  return (
+    <p className="min-h-6 text-center text-base font-black text-text-primary" role="status" data-testid="rival-score">
+      {line}
+    </p>
+  );
+}
+
+/** The one card of the first five worth trying on a friend. */
+function DarePanel({ pack, dare, isToday }: { pack: GamePack; dare: FriendQuestion; isToday: boolean }) {
+  const card = pack.cards[dare.index];
+  const nailed = dareMoment(card, dare.pick) === "nailed";
+  return (
+    <section className={`${PANEL} space-y-2`} data-testid="dare-five">
+      <h3 className="text-base font-black leading-tight text-text-primary">
+        {nailed ? "Your best call so far" : "Your hardest card so far"}
+      </h3>
+      <p className="text-sm font-semibold leading-snug text-text-primary">{questionInWords(card)}</p>
+      <AskAFriend label={DARE_LABEL} {...dareSending(pack, dare, DARE_FIVE_TAG, isToday)} />
+    </section>
+  );
+}
 
 /** After every five cards: how that step went, and what comes next. */
 export function dailyStepEnd(daily: Daily) {
@@ -25,7 +86,7 @@ export function dailyStepEnd(daily: Daily) {
     pack, isLegacyPack, game, groupCode, boardError, returnSelfForecast, total, coin,
     returnForecastSyncPending, liveReturnForecast, effectiveReturnStage, chooseReturnSelfForecast,
     retryReturnForecastSync, loadBoard, leaveFailedGroup, step, ownEntryIdSet, visiblePeople, board,
-    boardSkills, leaveRound, friendGame, packChanged,
+    boardSkills, leaveRound, friendGame, adGame, isToday, packChanged,
   } = daily;
 
   const last = game.index + 1 >= total;
@@ -61,6 +122,12 @@ export function dailyStepEnd(daily: Daily) {
             ? `Pure Luck leads you, ${coinRunningTotal} to ${myRunningTotal}.`
             : `You and Pure Luck are level at ${myRunningTotal}.`
       : null;
+  // One thing to send after the first five, never two: a friend's score goes back to whoever sent the
+  // card, and anyone else can dare somebody with a card of their own.
+  const canSend = step === 0 && !last && !isLegacyPack && !groupCode && !packChanged && game.here.length === 1;
+  const myFive = canSend && friendGame ? fiveCardScore(pack, game.here[0]) : null;
+  const rival = myFive === null ? null : joinedRivalBoard(pack.id);
+  const dare = canSend && !friendGame && !adGame ? bestDare(pack, game.here[0].guesses, pack.perRound) : null;
   return (
     <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="step-end-screen">
       <div className="mx-auto max-w-md space-y-4" data-testid="step-end" data-step={step + 1}>
@@ -104,9 +171,9 @@ export function dailyStepEnd(daily: Daily) {
           </p>
         )}
         {/* A friend who came from one sent card. Whoever sent it sees the two scores together. */}
-        {friendGame && step === 0 && !last && !isLegacyPack && !groupCode && !packChanged && game.here.length === 1 && (
-          <SendScoreBack pack={pack} score={fiveCardScore(pack, game.here[0])} label="Send your score back" />
-        )}
+        {myFive !== null && rival && <RivalScore pack={pack} rival={rival} mine={myFive} />}
+        {canSend && friendGame && <SendScoreBack pack={pack} score={myFive} label="Send your score back" />}
+        {dare && <DarePanel pack={pack} dare={dare} isToday={isToday} />}
         {!last && (() => {
           const chartData = buildChartData(pack, visiblePeople, board, game.index + 1, ownEntryIdSet, boardSkills);
           return (

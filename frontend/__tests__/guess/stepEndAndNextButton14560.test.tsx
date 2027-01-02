@@ -165,7 +165,11 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toContain("10 cards to go.");
     const roundBtn1 = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
     expect(roundBtn1.textContent).toBe("On to Medium");
-    expect(step1?.querySelectorAll("button")).toHaveLength(1);
+    // The way on comes first. Under it is one card to dare a friend with, and nothing else to press.
+    expect(Array.from(step1?.querySelectorAll("button") ?? [], (button) => button.textContent)).toEqual([
+      "On to Medium",
+      "Stump a friend on this one",
+    ]);
     expect(host.querySelector('[data-testid="your-cards-panel"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-table"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-share"]')).toBeNull();
