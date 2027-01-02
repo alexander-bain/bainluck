@@ -207,7 +207,7 @@ describe("the card", () => {
     expect(byId("inline-call-said")!.closest('[role="status"]')).not.toBeNull();
     expect([said(), gap()]).toEqual(["You said 70%. Bain Luck says 61%.", "Your number is 9 points higher."]);
     expect(byId("inline-call-play")!.getAttribute("href")).toBe(INLINE_CALL_PLAY_HREF);
-    expect(byId("inline-call-play")!.textContent).toContain("Play today's 5 cards");
+    expect(byId("inline-call-play")!.textContent).toContain("Play today's game");
     expect(host.textContent).toContain("Free. No account.");
     expect(stored()).toEqual([CALL]);
     expect(fetcher).not.toHaveBeenCalled();
@@ -365,7 +365,7 @@ describe("the card", () => {
       const ad = captureDailyFunnelAttribution(AD);
       draw();
       tap("inline-call-70");
-      expect(way()).toEqual(["Play today's 5 cards", "/guess?from=start"]);
+      expect(way()).toEqual(["Play today's game", "/guess?from=start"]);
       expect(captureDailyFunnelAttribution(new URL(way()[1]!, "https://example.test").search)).toEqual(ad);
     });
 
@@ -373,7 +373,7 @@ describe("the card", () => {
       captureDailyFunnelAttribution(from);
       draw();
       tap("inline-call-70");
-      expect(way()).toEqual(["Play today's 5 cards", INLINE_CALL_PLAY_HREF]);
+      expect(way()).toEqual(["Play today's game", INLINE_CALL_PLAY_HREF]);
     });
 
     it("shows someone who has played today their game, on a tap and on a reload", () => {
@@ -392,7 +392,7 @@ describe("the card", () => {
       played("play");
       draw();
       tap("inline-call-70");
-      expect(way()[0]).toBe("Play today's 5 cards");
+      expect(way()[0]).toBe("Play today's game");
     });
 
     it("leaves it out, with its line, where the page has its own", () => {
@@ -430,7 +430,7 @@ describe("the card", () => {
     draw();
     expect(read()).toHaveLength(7);
     tap("inline-call-70");
-    expect(read()).toEqual(expect.arrayContaining(["Change", "Play today's 5 cards", "Free. No account."]));
+    expect(read()).toEqual(expect.arrayContaining(["Change", "Play today's game", "Free. No account."]));
     tap("inline-call-change");
     expect(byId("inline-call-70")!.getAttribute("aria-pressed")).toBe("true");
     expect(read()).toContain("70%");

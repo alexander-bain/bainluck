@@ -22,7 +22,7 @@ export const INLINE_CALL_PLAY_HREF = "/guess?from=start&utm_content=inline_call"
 export function inlineCallWayIn(): { href: string; words: string } {
   if (hasPlayedTodayGame()) return { href: "/guess?view=today", words: "See today's game" };
   const visit = new URLSearchParams({ ...getCurrentDailyFunnelAttribution() });
-  return { href: isPaidAdLink(visit) ? "/guess?from=start" : INLINE_CALL_PLAY_HREF, words: "Play today's 5 cards" };
+  return { href: isPaidAdLink(visit) ? "/guess?from=start" : INLINE_CALL_PLAY_HREF, words: "Play today's game" };
 }
 
 export type InlineCallKind = "event" | "futures";

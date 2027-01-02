@@ -1,7 +1,7 @@
 "use client";
 
 // One tap on a page about a live chance: say what you would give it, see how far that is from Bain
-// Luck's number, and go on to today's five cards (#15273).
+// Luck's number, and go on to today's game (#15273).
 //
 // The page has printed its number already, so nothing here acts as if it were hidden. What a call
 // was compared with is kept from the moment of the tap: live updates never rewrite it.
