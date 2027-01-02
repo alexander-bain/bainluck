@@ -400,3 +400,99 @@ async def test_the_job_passes_the_cards_from_one_try_to_the_next(monkeypatch, en
     assert seen["kept_cards"] == stored
     assert stage.await_args.kwargs["passed_cards"]["easy"] == [{"id": "old"}, {"id": "new"}]
     assert stage.await_args.kwargs["dropped_card_ids"] == {"repeat"}
+
+
+def _sides_client(cards):
+    """A model that plans every card it has, and writes what the call planned."""
+    calls: list[dict] = []
+
+    def _reply(**kwargs):
+        calls.append(kwargs)
+        payload = json.loads(kwargs["messages"][-1]["content"])
+        if payload["stage"] == "choose":
+            open_ids = {c["id"] for c in payload["candidates"]}
+            system = json.dumps([kwargs.get("system"), kwargs["messages"][0]])
+            asked = "TODAY ONLY: every" in system
+            plan: dict[str, list] = {step: [] for step in payload["steps_needed"]}
+            for card in cards:
+                ids = writer._referenced_market_ids(card)
+                if STEP_OF[card["kind"]] not in plan or not open_ids.issuperset(ids):
+                    continue
+                if card["prompt"] == LOW["prompt"] and not asked:
+                    continue
+                name = card["source"]["outcome_name"] if card["kind"] == "side" else None
+                plan[STEP_OF[card["kind"]]].append({"kind": card["kind"], "market_ids": ids, "outcome_name": name})
+            reply = {"plan": plan}
+        else:
+            planned = {mid for entry in payload["planned_cards"] for mid in entry["market_ids"]}
+            fits = [c for c in cards if set(writer._referenced_market_ids(c)) <= planned]
+            reply = {"cards": fits[: max(5, payload["count_requested"])]}
+        return SimpleNamespace(
+            content=[SimpleNamespace(text=json.dumps(reply))],
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(reply)))],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=10, prompt_tokens=10, completion_tokens=10),
+        )
+
+    return SimpleNamespace(
+        messages=SimpleNamespace(create=_reply),
+        chat=SimpleNamespace(completions=SimpleNamespace(create=_reply)),
+        calls=calls,
+    )
+
+
+LOW = next(c for c in _sample_written_cards() if c["prompt"].startswith("Starship completes"))
+
+
+def _one_sided_day() -> tuple[list[dict], dict]:
+    """A day whose easy `side` cards are all likely, and the one unlikely card that was not planned."""
+    steps, markets = _day_of_singles()
+    for row in markets[BRIDGE]["outcomes"]:
+        row["probability"] = 0.8 if row["name"] == "Yes" else 0.2
+    steps["easy"] = [c for c in steps["easy"] if c["prompt"] != LOW["prompt"]]
+    extra = [c for c in _by_step(_sample_written_cards())["easy"] if writer._cross_market_pair_ids(c)][1]
+    return [*steps["easy"], extra, LOW, *steps["medium"], *steps["hard"]], markets
+
+
+def _halves_of(cards, markets) -> set[str]:
+    return {writer._side_half(c, markets, NOW) for c in cards if c["kind"] == "side"}
+
+
+@pytest.mark.asyncio
+async def test_easy_cards_all_on_one_side_of_50_bring_in_one_from_the_other():
+    """Seen in #17057: 19 cards passed, and six retries in a row went to cards that could not fix the easy step."""
+    cards, markets = _one_sided_day()
+    entry, metrics, passed, client = await _one_try(cards, markets=markets, client=_sides_client(cards))
+    assert entry is not None, metrics["rejections"]
+    pack, _ = build_daily_pack(DAY, entry, markets, NOW)
+    answers = [card["answer"] for card in pack["cards"][:5] if card["kind"] == "side"]
+    assert min(answers) < 50 < max(answers)
+
+    asked = [json.loads(c["messages"][-1]["content"]) for c in client.calls]
+    fix = [p for p in asked if p["stage"] == "write" and [e["kind"] for e in p["planned_cards"]] == ["side"]]
+    assert fix and fix[0]["planned_cards"][0]["market_ids"] == writer._referenced_market_ids(LOW)
+    assert metrics["choose_calls"] == 2
+
+
+@pytest.mark.asyncio
+async def test_the_only_kept_card_from_its_side_of_50_is_never_the_one_left_out(monkeypatch):
+    monkeypatch.setattr(writer, "_KEPT_CARDS_PER_STEP", 2)
+    cards, markets = _one_sided_day()
+    likely = [c for c in cards if c["kind"] == "side" and c["prompt"] != LOW["prompt"]]
+    assert len(likely) == 3 and _halves_of(likely, markets) == {"above 50%"}
+    _, metrics, passed, _ = await _one_try([], markets=markets, kept={"easy": [*likely, LOW]})
+    assert metrics["kept_cards"] == 2
+    assert {c["prompt"] for c in passed["easy"]} == {likely[0]["prompt"], LOW["prompt"]}
+
+
+@pytest.mark.asyncio
+async def test_a_try_that_starts_with_one_sided_kept_cards_plans_the_other_side_first():
+    cards, markets = _one_sided_day()
+    likely = [c for c in cards if c["kind"] == "side" and c["prompt"] != LOW["prompt"]]
+    entry, metrics, _, client = await _one_try(
+        cards, markets=markets, kept={"easy": [{**c, "id": f"w_e_{i}"} for i, c in enumerate(likely)]},
+        client=_sides_client(cards),
+    )
+    assert metrics["kept_cards"] == 3 and metrics["choose_calls"] == 1
+    first = client.calls[0]
+    assert "42% or lower in that candidate" in json.dumps([first.get("system"), first["messages"][0]])
+    assert entry is not None, metrics["rejections"]
