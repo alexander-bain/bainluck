@@ -246,7 +246,7 @@ describe("#15273: the crowd is the rival after card 10", () => {
     expect(text("five-card-bots")).toBe(BOTS_LINE);
     expect(find("five-card-next-rival")).toBeNull();
     expect(find("five-card-rank-note")).toBeNull();
-    expect(find("five-card-next-bots")).toBeNull();
+    expect(find("next-game-bots")).toBeNull();
     expect(text("five-card-pure-luck")).toContain("Pure Luck");
     // Names only: not how any of them did, nor what they said.
     expect(host.textContent).not.toContain("MADE-UP REASON");
@@ -394,7 +394,7 @@ describe("#15273: the crowd is the rival after card 10", () => {
       await click("next-button");
       await settle(() => find("five-card-bots") !== null);
       expect(text("five-card-bots")).toBe(BOTS_LINE);
-      expect(find("five-card-next-bots")).toBeNull();
+      expect(find("next-game-bots")).toBeNull();
       for (const name of ["Fable", "Astra", "Gemini"]) expect(host.textContent?.split(name)).toHaveLength(2);
 
       await click("round-button");

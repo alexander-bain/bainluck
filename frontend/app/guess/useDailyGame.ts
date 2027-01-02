@@ -1741,7 +1741,7 @@ export function useDailyGame({
   // Someone told yesterday that the bots would play these cards gets their scores, whatever the version.
   const toldOfBots = useMemo(() => isToday && !isLegacyPack && wasToldOfBots(pack.id), [isToday, isLegacyPack, pack.id]);
   const bots = hasRivals || toldOfBots || keepsRecord || metBots ? knownBots : NO_BOTS;
-  // From card 4 on for every ad visitor: their five-card score can say that the bots play the next cards.
+  // From card 4 on for every ad visitor: the stop after card 10 can say that the bots play the next game.
   const wantsBots =
     hasRivals ||
     toldOfBots ||
@@ -2513,6 +2513,15 @@ export function useDailyGame({
           recordDailyFunnelStep("five_card_continue", { roundKey: pack.id });
         }
       } else if (game.index === 9 && !isLegacyPack && isToday) {
+        // The stop after this card can say that the bots play the next game. Drawn before the card is
+        // counted, so each version's card 10s are what its returns are divided by. Only when there is
+        // something to say, so that both halves could have seen it, and only on a browser's first day, the
+        // one day whose return is counted.
+        if (adScoreAfterFive && isFirstDay() && nextBotsLine(pack.id, nextBots, total) !== null) {
+          drawVersion(TOMORROW_TEST, TOMORROW_VERSIONS, pack.id);
+          const shown = countedVersion(TOMORROW_TEST, pack.id);
+          if (shown !== null) noteFirstDayTomorrow(pack.id, shown);
+        }
         recordDailyFunnelStep("card_10", { roundKey: pack.id });
         const right =
           game.here.length === 1
@@ -2549,7 +2558,7 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [card, draftAt, pack, kept, game.turn, game.here, game.index, isLegacyPack, isToday, friendPick, adFiveCards, pickedInAd, toldOfBots, keepsRecord, metBots]);
+  }, [card, draftAt, pack, kept, game.turn, game.here, game.index, isLegacyPack, isToday, friendPick, adFiveCards, adScoreAfterFive, pickedInAd, toldOfBots, keepsRecord, metBots, nextBots, total]);
 
   const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
 
@@ -2666,15 +2675,6 @@ export function useDailyGame({
         recordFunnelStep("G", "easy_finished", { flushImmediately: true });
       }
       if (adFiveCards && isToday) {
-        // The line about tomorrow is on the score's own screen. Someone who gets the bar may never open
-        // that, so they stay out. Only when there is something to say, so that both halves could have seen
-        // it, and only on a browser's first day, the one day whose return is counted. So each version's
-        // score screens are what its returns are divided by.
-        if (!adScoreInBar && isFirstDay() && nextBotsLine(pack.id, nextBots, total) !== null) {
-          drawVersion(TOMORROW_TEST, TOMORROW_VERSIONS, pack.id);
-          const shown = countedVersion(TOMORROW_TEST, pack.id);
-          if (shown !== null) noteFirstDayTomorrow(pack.id, shown);
-        }
         recordDailyFunnelStep("five_card_result", { roundKey: pack.id });
       }
       if (game.index + 1 >= total) {
@@ -2691,7 +2691,7 @@ export function useDailyGame({
       });
       window.scrollTo(0, 0);
     },
-    [game.index, pack.perRound, total, recordAllFifteenFinished, adFiveCards, adScoreInBar, isToday, nextBots],
+    [game.index, pack.perRound, total, recordAllFifteenFinished, adFiveCards, adScoreInBar, isToday],
   );
 
   /** From the bar above card 6 to the five-card score's own screen. Its button leads back to card 6. */

@@ -21,10 +21,11 @@ odds of coming back.
   players, and ``back_card_5`` of them returned.
 - ``back_by_ad`` is how many of a row's returns opened on a paid ad's link: a new tap on
   an ad, or the ad's page reopened. The rest came back without a new tap.
-- ``back_tomorrow_a`` and ``back_tomorrow_b`` are the returns of browsers whose five-card score
-  left out or had the line about the AI bots playing the next cards. ``guess_versions.py``
-  counts how many had each (test ``tomorrow_1``), and draws only browsers on their first day,
-  so its ``five_card_result`` is what these are divided by.
+- ``back_tomorrow_a`` and ``back_tomorrow_b`` are the returns of browsers whose stop after card 10
+  left out or had the line about the AI bots playing the next game. ``guess_versions.py``
+  counts how many had each (test ``tomorrow_2``), and only browsers on their first day are drawn,
+  so its ``card_10`` is what these are divided by. Until then the line was on the five-card
+  score (test ``tomorrow_1``, divided by ``five_card_result``).
 - Both halves are stored under the first day, so one row holds a rate's two halves. A first day
   is closed once the Pacific day after it is over.
 - Each stored count writes one ``guess_first_day_group`` line with the row's running
@@ -94,7 +95,7 @@ class FirstDayEventIn(BaseModel):
     returned: bool = False
     # The return opened on a paid ad's link: a new tap on an ad, or the ad's page reopened.
     returned_by_ad: bool = False
-    # Which five-card score it had: with the line about the next cards (b) or without (a).
+    # Which stop after card 10 it had: with the line about the next game (b) or without (a).
     tomorrow: Optional[Literal["a", "b"]] = None
     unsure: bool = False
 

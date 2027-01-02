@@ -10,6 +10,7 @@ import { buildChartData, GameChartsPair } from "./DailyBoard";
 import { CrowdResult, crowdToShow } from "./CrowdResult";
 import { Header } from "./DailyHeader";
 import { fiveCardResult } from "./FiveCardResult";
+import { NextGameBots } from "./NextGameBots";
 import { GAME_STICKY_CTA_CLASS, PRIMARY } from "./playStyles";
 import { ReturnForecastCard } from "./ReturnForecastCard";
 import { SendScoreBack } from "./ScoreBack";
@@ -22,10 +23,10 @@ export function dailyStepEnd(daily: Daily) {
   if (beside) return <CrowdResult daily={daily} {...beside} />;
 
   const {
-    pack, isLegacyPack, game, groupCode, boardError, returnSelfForecast, total, coin,
+    pack, isToday, isLegacyPack, game, groupCode, boardError, returnSelfForecast, total, coin,
     returnForecastSyncPending, liveReturnForecast, effectiveReturnStage, chooseReturnSelfForecast,
     retryReturnForecastSync, loadBoard, leaveFailedGroup, step, ownEntryIdSet, visiblePeople, board,
-    boardSkills, leaveRound, friendGame, packChanged,
+    boardSkills, leaveRound, friendGame, packChanged, nextBots,
   } = daily;
 
   const last = game.index + 1 >= total;
@@ -103,6 +104,8 @@ export function dailyStepEnd(daily: Daily) {
             {formatNextRoundInstruction(pack.steps[step + 1])}
           </p>
         )}
+        {/* Names are here for ad visitors only. */}
+        {game.index === 9 && <NextGameBots roundKey={pack.id} isToday={isToday} names={nextBots} cards={total} />}
         {/* A friend who came from one sent card. Whoever sent it sees the two scores together. */}
         {friendGame && step === 0 && !last && !isLegacyPack && !groupCode && !packChanged && game.here.length === 1 && (
           <SendScoreBack pack={pack} score={fiveCardScore(pack, game.here[0])} label="Send your score back" />

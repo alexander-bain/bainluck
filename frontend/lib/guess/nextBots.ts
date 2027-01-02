@@ -1,5 +1,5 @@
 /**
- * The AI bots as a reason to come back, on an ad visitor's five-card score (#15273).
+ * The AI bots as a reason to come back, on an ad visitor's stop after card 10 (#15273).
  *
  * The bots play a day's cards just after midnight Pacific, once those cards are final, which is also
  * when Pure Luck's picks are drawn. Until then nobody has a score on them, so the line says only who plays next, never how they do. It names the
@@ -17,12 +17,12 @@ import { pacificTodayPackId } from "./storage";
 
 export const BOTS_NEXT_STORE = "bl_guess_bots_next";
 
-/** The line under the score, or null when there is nothing true to say. */
+/** The line under the button, or null when there is nothing true to say. */
 export function nextBotsLine(gameDay: string, names: readonly string[], cards: number, now: Date = new Date()): string | null {
   const day = remindDay(gameDay, now);
   // A page left open past midnight Pacific: the next game is out.
   if (names.length === 0 || day === null || pacificTodayPackId(now) !== gameDay) return null;
-  return `Pure Luck and ${aiBots(names)} play the next ${cards} cards overnight. Come back ${nextGameWhen(day, now)} and see if you can beat them.`;
+  return `Pure Luck and ${aiBots(names)} play the next game's ${cards} cards overnight. Come back ${nextGameWhen(day, now)} and see if you can beat them.`;
 }
 
 function daysTold(): string[] {

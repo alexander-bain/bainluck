@@ -9,6 +9,7 @@ import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
 import { CardProgressMarks } from "./CardProgressMarks";
 import { Header } from "./DailyHeader";
 import { FirstMomentShield } from "./FirstMomentShield";
+import { NextGameBots } from "./NextGameBots";
 import { PANEL, PRIMARY } from "./playStyles";
 import type { Daily } from "./useDailyGame";
 
@@ -21,7 +22,7 @@ export function crowdToShow(daily: Daily): { crowd: Crowd; right: number } | nul
 }
 
 export function CrowdResult({ daily, crowd, right }: { daily: Daily; crowd: Crowd; right: number }) {
-  const { pack, game, total, step, leaveRound, dayPossessive, bots } = daily;
+  const { pack, isToday, game, total, step, leaveRound, dayPossessive, bots, nextBots } = daily;
   const played = game.index + 1;
   return (
     <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="step-end-screen">
@@ -62,6 +63,7 @@ export function CrowdResult({ daily, crowd, right }: { daily: Daily; crowd: Crow
           <p className="mt-2 text-center text-sm text-text-secondary" data-testid="next-round-instruction">
             {formatNextRoundInstruction(pack.steps[step + 1])}
           </p>
+          <NextGameBots roundKey={pack.id} isToday={isToday} names={nextBots} cards={total} />
         </FirstMomentShield>
       </div>
     </div>

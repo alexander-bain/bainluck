@@ -78,10 +78,11 @@ export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
 export const RIVALS_TEST = "after_five_4";
 export const RIVALS_VERSIONS = ["a", "b"] as const;
 
-/** The five-card score. a: as it was. b: it says that the AI bots play the next cards overnight. Since
- * `after_five_2` ended, almost nobody gets that screen before card 6, so almost nobody is drawn.
- * Drawn only on a browser's first day (`firstDayGroup.ts`), which is what the returns are counted for. */
-export const TOMORROW_TEST = "tomorrow_1";
+/** The stop after card 10. a: as it was. b: it says that the AI bots play the next game overnight.
+ * Drawn with the tenth answer, only on a browser's first day (`firstDayGroup.ts`), which is what the
+ * returns are counted for. `tomorrow_1` was the same line on the five-card score's own screen, which
+ * almost nobody gets since `after_five_2` ended. */
+export const TOMORROW_TEST = "tomorrow_2";
 export const TOMORROW_VERSIONS = ["a", "b"] as const;
 
 /**
@@ -346,8 +347,8 @@ function tell(test: string, one: Drawn): void {
   keep();
   const settle = (nothingStored: boolean) => {
     busy.delete(test);
-    // The next day's return is set against this score, so it says which one only while the score counts.
-    if (test === TOMORROW_TEST && steps.includes("five_card_result")) {
+    // The next day's return is set against this card 10, so it says which one only while that counts.
+    if (test === TOMORROW_TEST && steps.includes("card_10")) {
       noteFirstDayTomorrow(one.round, nothingStored ? null : one.version);
     }
     if (nothingStored) {
