@@ -816,3 +816,301 @@ class TestFirstLiveAttachmentOrientation:
         assert wp_snaps[0]["away_win_probability"] == 1.0
         assert wp_snaps[0]["game_state"]["home_score"] == 0
         assert wp_snaps[0]["game_state"]["away_score"] == 35
+
+
+class TestBowlScheduleDuplicatesJan1Jan2:
+    """#16899 Dec 31–Jan 2 CFP quarterfinal bowl duplicate & misattach regressions.
+
+    Synthetic fixtures mirroring the three reported pairs (historical 2026-01
+    dates to stay clock-invariant under #12252):
+    - Pair 1: Iowa Hawkeyes @ Notre Dame Fighting Irish (0h, Watch: Tennessee @ Notre Dame)
+    - Pair 2: BYU Cougars @ Georgia Bulldogs (0h, Watch: Indiana @ Georgia)
+    - Pair 3: Texas Longhorns @ Wake Forest Demon Deacons (20h shift, Watch: Boise State @ Wake Forest)
+    """
+
+    @staticmethod
+    def _fixture_pairs():
+        return [
+            (
+                15359461,
+                15359462,
+                "Notre Dame Fighting Irish",
+                "Iowa Hawkeyes",
+                "Tennessee Volunteers",
+                "401999201",
+                datetime(2026, 1, 1, 17, 0, tzinfo=timezone.utc),
+                datetime(2026, 1, 1, 17, 0, tzinfo=timezone.utc),
+            ),
+            (
+                15359463,
+                15359464,
+                "Georgia Bulldogs",
+                "BYU Cougars",
+                "Indiana Hoosiers",
+                "401999202",
+                datetime(2026, 1, 1, 21, 0, tzinfo=timezone.utc),
+                datetime(2026, 1, 1, 21, 0, tzinfo=timezone.utc),
+            ),
+            (
+                15359466,
+                15359465,
+                "Wake Forest Demon Deacons",
+                "Texas Longhorns",
+                "Boise State Broncos",
+                "401999203",
+                datetime(2026, 1, 2, 1, 0, tzinfo=timezone.utc),
+                datetime(2026, 1, 2, 21, 0, tzinfo=timezone.utc),
+            ),
+        ]
+
+    @staticmethod
+    def _sched_espn_event(*, espn_id: str, kickoff: datetime, home_team: ESPNTeam, away_team: ESPNTeam) -> ESPNEvent:
+        return ESPNEvent(
+            espn_id=espn_id,
+            name=f"{away_team.display_name} at {home_team.display_name}",
+            short_name=f"{away_team.abbreviation} @ {home_team.abbreviation}",
+            date=kickoff,
+            status="scheduled",
+            status_detail="Scheduled",
+            clock="",
+            period=0,
+            home_team=home_team,
+            away_team=away_team,
+            home_score=None,
+            away_score=None,
+            venue=None,
+            broadcasts=[],
+            home_win_probability=None,
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("arrival_order", ["odds_then_espn", "espn_tbd_then_odds_then_named"])
+    @pytest.mark.parametrize("swap_espn_sides", [False, True])
+    @pytest.mark.parametrize("pair_idx", [0, 1, 2])
+    async def test_both_arrival_orders_keep_one_canonical_row_and_right_espn_id(
+        self, arrival_order, swap_espn_sides, pair_idx
+    ):
+        (
+            real_id,
+            watch_id,
+            home,
+            real_away,
+            watch_away,
+            espn_id,
+            odds_kickoff,
+            espn_kickoff,
+        ) = self._fixture_pairs()[pair_idx]
+
+        real_row = _make_tbd_row(
+            event_id=real_id,
+            home=home,
+            away=real_away,
+            home_team_id=101,
+            away_team_id=202,
+            commence_time=odds_kickoff,
+            espn_id=None,
+            external_id=f"odds-real-{real_id}",
+        )
+        watch_row = _make_tbd_row(
+            event_id=watch_id,
+            home=home,
+            away=watch_away,
+            home_team_id=101,
+            away_team_id=303,
+            commence_time=odds_kickoff,
+            espn_id=None,
+            external_id=f"odds-watch-{watch_id}",
+        )
+        teams = [
+            Team(id=101, sport_id=SPORT_ID, name=home),
+            Team(id=202, sport_id=SPORT_ID, name=real_away),
+            Team(id=303, sport_id=SPORT_ID, name=watch_away),
+            Team(id=TBD_TEAM_ID, sport_id=SPORT_ID, name="TBD"),
+        ]
+
+        espn_tbd = self._sched_espn_event(
+            espn_id=espn_id,
+            kickoff=espn_kickoff,
+            home_team=_make_espn_team("101", home, home, "HM"),
+            away_team=_make_espn_team("0", "TBD", "TBD", "TBD"),
+        )
+        ee_home = _make_espn_team("101", home, home, "HM")
+        ee_away = _make_espn_team("202", real_away, real_away, "AW")
+        espn_named = self._sched_espn_event(
+            espn_id=espn_id,
+            kickoff=espn_kickoff,
+            home_team=ee_away if swap_espn_sides else ee_home,
+            away_team=ee_home if swap_espn_sides else ee_away,
+        )
+
+        stats: dict = {}
+        if arrival_order == "odds_then_espn":
+            session = _FakeRegistrySession(
+                structured_candidates=[real_row, watch_row],
+                sport_id=SPORT_ID,
+                teams=teams,
+            )
+            # ESPN initially publishes TBD @ Home — must NOT mint a duplicate row.
+            await create_events_from_unmatched_espn(session, [], [espn_tbd], NCAAF, stats)
+            assert stats.get("espn_create_skipped_placeholder") == 1
+            assert stats.get("espn_events_created", 0) == 0
+            assert len(session.added) == 0
+        else:
+            # ESPN TBD arrives BEFORE sportsbooks seed real + watch rows.
+            session = _FakeRegistrySession(
+                structured_candidates=[],
+                sport_id=SPORT_ID,
+                teams=teams,
+            )
+            await create_events_from_unmatched_espn(session, [], [espn_tbd], NCAAF, stats)
+            assert stats.get("espn_create_skipped_placeholder") == 1
+            assert len(session.added) == 0
+            session.structured_candidates = [real_row, watch_row]
+
+        # Once ESPN names both teams, it binds strictly to the real canonical row.
+        await create_events_from_unmatched_espn(session, [], [espn_named], NCAAF, stats)
+        assert stats.get("espn_events_created", 0) == 0
+        assert stats.get("espn_events_attached") == 1
+        assert real_row.espn_id == espn_id
+        assert watch_row.espn_id is None
+        assert real_row.commence_time == espn_kickoff
+        assert len([o for o in session.added if isinstance(o, Event)]) == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("placeholder_token", ["TBD", "TBA", "To Be Decided", "To Be Announced"])
+    async def test_create_events_skips_placeholder_on_either_side(self, placeholder_token):
+        kickoff = datetime(2026, 1, 1, 17, 0, tzinfo=timezone.utc)
+        home_ph = self._sched_espn_event(
+            espn_id="401999250",
+            kickoff=kickoff,
+            home_team=_make_espn_team("0", placeholder_token, placeholder_token, "TBD"),
+            away_team=_make_espn_team("101", "Notre Dame Fighting Irish", "Notre Dame", "ND"),
+        )
+        away_ph = self._sched_espn_event(
+            espn_id="401999251",
+            kickoff=kickoff,
+            home_team=_make_espn_team("101", "Notre Dame Fighting Irish", "Notre Dame", "ND"),
+            away_team=_make_espn_team("0", placeholder_token, placeholder_token, "TBD"),
+        )
+        session = _FakeRegistrySession(structured_candidates=[], sport_id=SPORT_ID, teams=[])
+        stats: dict = {}
+        await create_events_from_unmatched_espn(session, [], [home_ph, away_ph], NCAAF, stats)
+        assert stats["espn_create_skipped_placeholder"] == 2
+        assert len([o for o in session.added if isinstance(o, Event)]) == 0
+
+    @pytest.mark.asyncio
+    async def test_other_schedule_source_cannot_fill_espn_owned_placeholder_with_wrong_team(self):
+        """A competing StatPal bracket matchup must never inherit ESPN's game ID."""
+        kickoff = datetime(2026, 1, 1, 17, 0, tzinfo=timezone.utc)
+        espn_tbd_row = _make_tbd_row(
+            event_id=15362933,
+            home="Notre Dame Fighting Irish",
+            away="TBD",
+            home_team_id=101,
+            away_team_id=TBD_TEAM_ID,
+            commence_time=kickoff,
+            source="espn",
+            espn_id="401999201",
+            external_id=None,
+        )
+        session = _FakeRegistrySession(
+            structured_candidates=[espn_tbd_row],
+            sport_id=SPORT_ID,
+            teams=[
+                Team(id=101, sport_id=SPORT_ID, name="Notre Dame Fighting Irish"),
+                Team(id=303, sport_id=SPORT_ID, name="Tennessee Volunteers"),
+                Team(id=TBD_TEAM_ID, sport_id=SPORT_ID, name="TBD"),
+            ],
+        )
+        statpal_watch_claim = EventIdentity(
+            sport_key=NCAAF,
+            home_team_name="Notre Dame Fighting Irish",
+            away_team_name="Tennessee Volunteers",
+            commence_time=kickoff,
+            commence_time_source="statpal",
+            claim=EventClaim("statpal", "sp-tenn-nd", schedule_derived=True),
+        )
+        event, was_created = await find_or_create_event(session, statpal_watch_claim)
+        assert was_created is True
+        assert event.id != espn_tbd_row.id
+        assert espn_tbd_row.away_team_name == "TBD"
+        assert espn_tbd_row.espn_id == "401999201"
+        assert event.espn_id is None
+
+    @pytest.mark.asyncio
+    async def test_step1_tbd_fill_tags_existing_bare_real_sibling_as_duplicate(self):
+        """Legacy TBD row holding espn_id tags bare real sibling duplicate_of on fill."""
+        kickoff = datetime(2026, 1, 1, 17, 0, tzinfo=timezone.utc)
+        espn_tbd_row = _make_tbd_row(
+            event_id=15362933,
+            home="Notre Dame Fighting Irish",
+            away="TBD",
+            home_team_id=101,
+            away_team_id=TBD_TEAM_ID,
+            commence_time=kickoff,
+            source="espn",
+            espn_id="401999201",
+            external_id=None,
+        )
+        bare_real_sibling = Event(
+            id=15359461,
+            sport_id=SPORT_ID,
+            home_team_name="Notre Dame Fighting Irish",
+            away_team_name="Iowa Hawkeyes",
+            home_team_id=101,
+            away_team_id=202,
+            commence_time=kickoff,
+            commence_time_source="odds_api",
+            status="scheduled",
+            espn_id=None,
+            home_score=None,
+            away_score=None,
+            win_probability_sources=None,
+        )
+        watch_sibling = Event(
+            id=15359462,
+            sport_id=SPORT_ID,
+            home_team_name="Notre Dame Fighting Irish",
+            away_team_name="Tennessee Volunteers",
+            home_team_id=101,
+            away_team_id=303,
+            commence_time=kickoff,
+            commence_time_source="odds_api",
+            status="scheduled",
+            espn_id=None,
+            home_score=None,
+            away_score=None,
+            win_probability_sources=None,
+        )
+        session = _FakeRegistrySession(
+            source_matches={"401999201": espn_tbd_row},
+            structured_candidates=[espn_tbd_row, bare_real_sibling, watch_sibling],
+            sport_id=SPORT_ID,
+            teams=[
+                Team(id=101, sport_id=SPORT_ID, name="Notre Dame Fighting Irish"),
+                Team(id=202, sport_id=SPORT_ID, name="Iowa Hawkeyes"),
+                Team(id=303, sport_id=SPORT_ID, name="Tennessee Volunteers"),
+                Team(id=TBD_TEAM_ID, sport_id=SPORT_ID, name="TBD"),
+            ],
+        )
+        event, was_created = await find_or_create_event(
+            session,
+            _espn_claim(
+                home="Notre Dame Fighting Irish",
+                away="Iowa Hawkeyes",
+                commence_time=kickoff,
+                espn_id="401999201",
+            ),
+        )
+        assert was_created is False
+        assert event.id == 15362933
+        assert event.away_team_name == "Iowa Hawkeyes"
+        assert event.away_team_id == 202
+        tag_writes = [
+            (sql, params)
+            for sql, params in session.anchor_statements
+            if "UPDATE events SET event_tags" in sql
+        ]
+        assert len(tag_writes) == 1
+        assert tag_writes[0][1]["event_id"] == 15359461
+        assert tag_writes[0][1]["tag_array"] == '["provenance:duplicate-of:15362933"]'
