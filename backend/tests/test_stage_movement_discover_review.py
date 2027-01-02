@@ -560,18 +560,16 @@ def test_a_disk_that_fills_up_leaves_no_file_behind(folder, capsys, monkeypatch)
             super().write(data[:100])
             raise OSError(28, "No space left on device")
 
-    opened, files = open, []
+    opened, files = os.fdopen, []
 
-    def room_for_one(path, mode="r", **more):
-        if mode != "wb":
-            return opened(path, mode, **more)
-        files.append(path)
+    def room_for_one(handle, mode):
+        files.append(handle)
         if len(files) == 1:
-            return opened(path, mode)
-        return Full(opened(path, mode, buffering=0))
+            return opened(handle, mode)
+        return Full(opened(handle, mode, buffering=0))
 
     with monkeypatch.context() as disk:
-        disk.setattr("builtins.open", room_for_one)
+        disk.setattr(os, "fdopen", room_for_one)
         said = run(capsys, "--synthetic", "--out", str(folder))
     assert (said, len(files)) == ((2, {"error": "cannot_be_written"}), 2)
     assert list(folder.iterdir()) == []

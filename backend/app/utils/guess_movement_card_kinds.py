@@ -57,7 +57,6 @@ from app.utils.futures_unsupported_price import (
     market_is_proved_exclusive_field,
     row_carries_a_verdict,
 )
-from app.utils.game_market_club_names import repair_field_outcome_name
 from app.utils.guess_daily import PT_TZ, format_as_of_pt
 from app.utils.guess_rodeo_history import (
     _build_market_outcome_series,
@@ -91,8 +90,10 @@ from app.utils.movement_readings import (
     utc,
     whole_polls,
 )
+from app.utils.plain_rate_outcome import plain_rate_outcome_label
 from app.utils.probability_radar import market_topic_key, refused_words
 from app.utils.roundup_page_percent import price_on_its_page
+from app.utils.series_card_labels import reader_outcome_name
 
 TWINS = "diverging_twins"
 RISER = "biggest_riser"
@@ -417,9 +418,9 @@ class _AsOf:
     No row is stored for an outcome without a price, and then its bid is the one that it has now.
     """
 
-    def __init__(self, outcome: Any, row: Any | None, written_at: datetime) -> None:
+    def __init__(self, outcome: Any, row: Any | None, observed_at: datetime) -> None:
         self._outcome = outcome
-        self.last_updated = written_at
+        self.last_updated = observed_at
         self.current_probability = getattr(row, "probability", None)
         self.current_yes_bid = outcome.current_yes_bid if row is None else row.yes_bid
         self.current_yes_ask = getattr(row, "yes_ask", None)
@@ -523,7 +524,7 @@ def _board(history: MarketHistory, clock: Clock, window: int) -> _Board:
     # The venue cuts "Port Ellery Rams" off after the R, and the page prints the whole name.
     names = {
         int(o.id): plain_name(
-            repair_field_outcome_name(o.external_id, o.name) or str(o.name or "")
+            reader_outcome_name(o.external_id, o.name) or str(o.name or "")
         )
         for o in cleaned
     }
@@ -550,12 +551,24 @@ def _board(history: MarketHistory, clock: Clock, window: int) -> _Board:
     )
 
 
-def _names_fault(names: Sequence[str]) -> str | None:
+def _steps_a_rate(outcome: Any) -> bool:
+    """Nobody is called "25 bps increase", nor "Quarter-point increase", as the page prints it."""
+    return plain_rate_outcome_label(outcome.name) is not None
+
+
+def _names_fault(board: _Board) -> str | None:
     """Why this board is not a field of named contenders. A lone "Other" is left out instead.
 
     A film can be called "18 Nights", so one such name among others refuses nothing.
     """
-    measures = sum(bool(_A_BAR.fullmatch(n) or _A_MEASURE.fullmatch(n)) for n in names)
+    names = list(board.names.values())
+    measures = sum(
+        _steps_a_rate(o)
+        or bool(
+            _A_BAR.fullmatch(n := board.names[int(o.id)]) or _A_MEASURE.fullmatch(n)
+        )
+        for o in board.view.outcomes
+    )
     if any(n.casefold() in _GENERIC_LABELS for n in names) or 2 * measures >= len(
         names
     ):
@@ -568,7 +581,7 @@ def _field_fault(
     history: MarketHistory, board: _Board, clock: Clock, window: int
 ) -> str | None:
     """Why no card may use this list of answers, or ``None``."""
-    if fault := _names_fault(list(board.names.values())):
+    if fault := _names_fault(board):
         return fault
     # A name on two rows, or listed again after its first row was settled. Nobody can tell which one
     # a card would mean.
@@ -598,6 +611,7 @@ def _state_fault(outcome: Any, board: _Board) -> str | None:
         option_field_fault([label]) is not None
         or _NOBODY.fullmatch(label)
         or _A_BAR.fullmatch(label)
+        or _steps_a_rate(outcome)
         or has_status_note(label)
         or not is_plain_text(label)
         or not 0 < len(label) <= LABEL_LENGTH

@@ -58,7 +58,6 @@ from app.utils.outcome_display import (
 )
 from app.utils.plain_total_title import plain_total_title, total_title_sport
 from app.utils.roundup_page_percent import book_columns, nobody_bids, whole_percent
-from app.utils.stream_history_points import HISTORY_KEEPALIVE_S
 
 logger = logging.getLogger(__name__)
 
@@ -81,8 +80,9 @@ _LATE_STAMP = timedelta(minutes=15)
 #: is 13,000 or more away from the others.
 _STORED_TOGETHER = 1_000
 #: With ``STREAM_HISTORY_KEEPALIVE`` on, the stream stores a price that stands still again when its
-#: last point is a quarter of an hour old. The pass runs about once a minute.
-_KEPT_ALIVE = timedelta(seconds=HISTORY_KEEPALIVE_S) + 2 * _ONE_POLL
+#: last point is a quarter of an hour old. The pass runs about once a minute. Only the stream's own
+#: writers may import the module that sets this, so a test holds the two together.
+_KEPT_ALIVE = timedelta(minutes=15) + 2 * _ONE_POLL
 #: How many open markets count as traded: the first of the last day's volume, and the first of all
 #: volume. Under these a venue's markets trade next to nothing.
 MOST_TRADED = 2500

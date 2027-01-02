@@ -612,7 +612,7 @@ class _AnyDatetime(type(datetime)):
     ``scripts/timebomb_confirm.py`` puts a ``datetime`` of its own in place, which has a metaclass.
     """
 
-    def __instancecheck__(cls, value: Any) -> bool:
+    def __instancecheck__(self, value: Any) -> bool:
         return isinstance(value, datetime)
 
 
@@ -732,7 +732,7 @@ def write_private(path: str | Path, payload: bytes) -> Path:
     target = private_place(path)
     handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with open(handle, "wb") as out:
+        with os.fdopen(handle, "wb") as out:
             os.fchmod(handle, 0o600)
             if os.fstat(handle).st_mode & 0o077:
                 raise PermissionError("this drive lets others read it")

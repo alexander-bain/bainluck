@@ -24,6 +24,7 @@ from app.utils.futures_verified_title import NFL_TITLE
 from app.utils.long_shot_movers import build_long_shot_movers_producer
 from app.utils.registered_futures_pairs import PRESIDENTIAL_RACE_2028
 from app.utils.roundup_containers import ROUNDUP_PRODUCERS
+from app.utils.stream_history_points import HISTORY_KEEPALIVE_S
 from app.utils.venue_competition import POLYMARKET_EVENT_SLUG_KEY
 from scripts.movement_history import OfflineSession, offline_database, page_clock
 from tests.lib_movement_cards import (
@@ -1168,6 +1169,11 @@ def _list_then(polled: Polled, now: dict[str, dict[str, Any]] = {}) -> str | Non
             line += f"<{a['usual'] * 100:.0f}" if "usual" in a else ""
         said.append(f"({line})" if a.get("perhaps_later") else line)
     return " ".join(said)
+
+
+def test_a_price_that_stands_still_is_looked_for_as_often_as_the_stream_stores_it():
+    """Only the stream's own writers may import this number, so nothing else holds the two together."""
+    assert mr._KEPT_ALIVE - 2 * mr._ONE_POLL == timedelta(seconds=HISTORY_KEEPALIVE_S)
 
 
 LOST = {"probability": None, "gone": True}

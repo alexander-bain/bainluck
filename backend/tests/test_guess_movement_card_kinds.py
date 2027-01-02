@@ -1042,6 +1042,8 @@ def test_an_open_contender_never_starts_from_nothing(then, dealt):
         "21 mph or higher | 24 mph or higher", "Above RM120 billion | Above AMD 980 billion",
         "Out before Jan 1, 2026 | Out by the end of Q2 2026", "Week 1 | Week 2", "Game 5 | Game 6",
         "Day 3 | Day 4", "Seals in 6 | Owls in 7", "Seals 4-2 | Seals 4-3",
+        "25 bps increase | 25 bps decrease", "Cut 25bps | Cut >25bps",
+        "Pause-Hike-Hike | Hike-Hike-Hike",
     ),
     # fmt: on
 )
@@ -1108,7 +1110,7 @@ def test_a_name_like_a_measure_is_still_a_name(name):
         # fmt: off
         "Seals -3.5", "Seals +7", "Seals in 6", "Seals win in 7 games", "Seals win 4-2", "Seals 4-2",
         "Total 45.5", "Dana Moor o25.5", "Either", "All", "Each", "Harbor Seals (WD)", "The Jackpot",
-        "Old Pinnacle", "Who Goes There?", "Old Mill \u2013 Live", "The Death of Old Mill",
+        "Old Pinnacle", "Who Goes There?", "Old Mill \u2013 Live", "The Death of Old Mill", "Hike 25bps",
         "The Long Song of an Old Harbor and of All of Its Gulls",
         # fmt: on
     ],
@@ -1125,7 +1127,7 @@ def test_one_row_that_is_no_contender_costs_the_others_nothing(name):
 def test_a_club_that_the_venue_cuts_off_has_its_whole_name(monkeypatch):
     """The ticker says which of its city's clubs "Port City H" is, and the market's page prints it."""
     clubs = {"PELL-26-PCH": "Port City Herons", "PELL-26-PCL": "Port City Larks"}
-    monkeypatch.setattr(kinds, "repair_field_outcome_name", lambda ticker, _: clubs.get(ticker))
+    monkeypatch.setattr(kinds, "reader_outcome_name", lambda ticker, _: clubs.get(ticker))
     history = _history(
         {
             "Port City H": PELL["Harbor Seals"],
