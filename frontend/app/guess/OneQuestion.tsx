@@ -67,11 +67,11 @@ interface Sending {
 /** The words on every button that dares a friend with one card. */
 export const DARE_LABEL = "Stump a friend on this one";
 
-/** What the sender is told before they send a link with a board on it. */
+/** What the sender is told about a link with a board on it, right under the button that sends it. */
 function SharesBoardNote() {
   return (
     <p className="mt-1 text-center text-xs leading-tight text-text-secondary" data-testid="shares-board-note">
-      If they tap Keep score and you both finish, you&apos;ll see each other&apos;s scores.
+      Once you finish, they can see your name and score. You&apos;ll see theirs if they keep score.
     </p>
   );
 }

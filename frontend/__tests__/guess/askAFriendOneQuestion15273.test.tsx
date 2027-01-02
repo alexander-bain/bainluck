@@ -165,8 +165,10 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     const link = new URL(sent.url);
     expect(link.hash).toBe("");
     expect([...link.searchParams.keys()].sort()).toEqual(
-      ["ask", "c", "content_type", "day", "item_id", "utm_campaign", "utm_content", "utm_medium", "utm_source"],
+      ["ask", "c", "content_type", "day", "item_id", "rival", "utm_campaign", "utm_content", "utm_medium", "utm_source"],
     );
+    // A new board for the two of them, which nobody is on yet.
+    expect(link.searchParams.get("rival")).toMatch(/^[a-z0-9]{10}$/);
     expect(friendQuestionFrom(link.searchParams, PACK)).toEqual({ index: 0, pick: 0 });
 
     // Only the lead question is sent on its own.

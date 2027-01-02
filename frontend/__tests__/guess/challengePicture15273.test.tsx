@@ -220,8 +220,16 @@ describe("#15273: nothing sent about a card says that it happened", () => {
     ["It snows by the end of Dec.", "It snows by the end of Dec.: what's the chance?"],
     ["It snows this year!", "It snows this year: what's the chance?"],
     ["The otters win the cup.", "The otters win the cup: what's the chance?"],
+    ["The deal goes to Otter & Co.", "The deal goes to Otter & Co.: what's the chance?"],
   ])("ends the card's own words cleanly: %s", (prompt, words) => {
     expect(questionInWords({ ...CHANCE, prompt } as PackCard)).toBe(words);
+  });
+
+  it("keeps a shortened word's full stop in front of a question mark", () => {
+    const ends = (card: PackCard, prompt: string) => questionInWords({ ...card, prompt } as PackCard);
+    expect(ends(LEADER, "Who sells the most kites in the U.S.?")).toBe("Who sells the most kites in the U.S.?");
+    expect(ends(LEADER, "Who lands by 9 p.m.?")).toBe("Who lands by 9 p.m.?");
+    expect(ends(VERSUS, "Which is more likely in the U.S.?")).toMatch(/^Which is more likely in the U\.S\.\? /);
   });
 
   it("keeps the words of a card that asks by itself", () => {

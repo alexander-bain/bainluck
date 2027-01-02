@@ -24,7 +24,6 @@ import {
   CARD_SURPRISE_TAG,
   comparePicks,
   DARE_TAG,
-  dareShareText,
   ONE_QUESTION_PASSED_ON_TAG,
   ONE_QUESTION_TAG,
   questionShareText,
@@ -470,6 +469,11 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
         ? offeredRivalBoard(pack.id)
         : null;
     const keepsScore = keepsScoreOn !== null;
+    // How a card goes out from here when its sender isn't from an ad. Card 1 can be sent after any answer,
+    // so its link is the same after each: one tag, and a board every time. Otherwise the link would say
+    // whether the sender got it right.
+    const sending = (pick: number, tag: string) =>
+      dareSending(pack, { index: game.index, pick }, game.index === 0 ? ONE_QUESTION_TAG : tag, isToday);
     // An answer that shocked the player, or a bold call that came off, on any of the fifteen. It is the
     // one thing to send on this screen, so it takes the place of the milder offers below. A card that a
     // friend sent was offered beside how the two compared. Nobody from an ad gets it: what they can
@@ -478,10 +482,7 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
       !adGame && !isLegacyPack && !groupCode && game.here.length === 1 && askedPick === null && !keepsScore && !keptHere
         ? dareMoment(card, selfGuess)
         : null;
-    const dare =
-      moment !== null && selfGuess !== null
-        ? dareSending(pack, { index: game.index, pick: selfGuess }, DARE_TAG, isToday)
-        : null;
+    const dare = moment !== null && selfGuess !== null ? sending(selfGuess, DARE_TAG) : null;
     // An answer on the way to the score that surprised someone who came from an ad or from a friend.
     // A card that a friend sent has its own button, beside how the two compared.
     const surprised =
@@ -490,16 +491,18 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
     // The day's lead question is the one worth sending by itself. A friend who was sent it gets this
     // under the answer, and can pass it on (#15273).
     // Not someone from an ad: none of them ever sent it, so they get the next card alone.
-    // It goes out in a dare's own words, here and in the row under the answer. If only one of them named
-    // the pick, the words alone would say whether the sender got it right.
-    const sendCardOne = game.index === 0 && canSendCard && dare === null && !sendSurprise && (!adGame || askedPick !== null) && (
-      <AskAFriend
-        label={askedPick === null ? undefined : "Ask another friend"}
-        text={askedPick === null ? dareShareText(card) : questionShareText(card, selfGuess)}
-        url={questionShareUrl(pack, selfGuess, askedPick === null ? ONE_QUESTION_TAG : ONE_QUESTION_PASSED_ON_TAG)}
-        onSent={cardSent}
-      />
-    );
+    const sendCardOne =
+      game.index === 0 && canSendCard && dare === null && !sendSurprise && (!adGame || askedPick !== null) &&
+      (askedPick === null ? (
+        <AskAFriend {...sending(selfGuess, ONE_QUESTION_TAG)} />
+      ) : (
+        <AskAFriend
+          label="Ask another friend"
+          text={questionShareText(card, selfGuess)}
+          url={questionShareUrl(pack, selfGuess, ONE_QUESTION_PASSED_ON_TAG)}
+          onSent={cardSent}
+        />
+      ));
     // A game that began at an ad keeps the screen it has, also when a friend's link found it on card 1.
     const friendScreen = askedPick !== null && selfGuess !== null && !adGame;
     // Someone who opened on a card usually has the privacy notice up for the whole game, and a dare puts a
@@ -589,13 +592,17 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
             {dare ? (
               <SendRow next={nextButton} label={DARE_LABEL} twoLines {...dare} />
             ) : sendSurprise ? (
-              <SendRow
-                next={nextButton}
-                inTest={adGame}
-                text={adGame ? questionShareText(card, selfGuess) : dareShareText(card)}
-                url={questionShareUrl(pack, selfGuess, adGame ? CARD_SURPRISE_TAG : ONE_QUESTION_PASSED_ON_TAG, game.index)}
-                onSent={cardSent}
-              />
+              adGame ? (
+                <SendRow
+                  next={nextButton}
+                  inTest
+                  text={questionShareText(card, selfGuess)}
+                  url={questionShareUrl(pack, selfGuess, CARD_SURPRISE_TAG, game.index)}
+                  onSent={cardSent}
+                />
+              ) : (
+                <SendRow next={nextButton} {...sending(selfGuess, ONE_QUESTION_PASSED_ON_TAG)} />
+              )
             ) : (
               <PinnedNext testId="next-button-sticky">
                 {onToToday ? (

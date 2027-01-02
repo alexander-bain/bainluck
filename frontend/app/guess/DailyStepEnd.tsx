@@ -43,7 +43,8 @@ interface RivalScoreProps {
  */
 function rivalLine(entries: GroupBoardEntry[], { pack, mine, blocked, own }: RivalScoreProps): string | null {
   const others = entries.filter((row) => row.entry_id === undefined || !own.has(row.entry_id));
-  if (others.length === 0) return `Your friend hasn't finished all ${pack.cards.length} yet.`;
+  // They may still be playing, or have finished on another group's board since they sent the card.
+  if (others.length === 0) return "Your friend's score isn't on your board yet.";
   const scores = others
     .map((row) => groupEntryToPlayerEntry(pack, row))
     .filter((player) => !blocked.has(normalizeBlockedBoardName(player.name)))

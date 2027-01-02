@@ -957,7 +957,7 @@ describe("#15273: a friend dared with one card", () => {
       ["the best three others, best first", 200, [named(1, "Jo", 2), named(2, "Ash", 1), named(3, "Sam", 3), named(4, "Kit", 5)], "You got 5 of the first 5. On your shared board, Kit\u00a0got\u00a05, Sam\u00a0got\u00a03, Jo\u00a0got\u00a02."],
       ["nobody this player has blocked", 200, [named(1, "  MUTED ", 5), named(2, "Sam", 3)], "You got 5 of the first 5. On your shared board, Sam\u00a0got\u00a03."],
       ["nothing when everyone there is blocked", 200, [named(1, "Muted", 5)], null],
-      ["that they are still playing", 200, [], "Your friend hasn't finished all 15 yet."],
+      ["that they are still playing", 200, [], "Your friend's score isn't on your board yet."],
       ["nothing when the board can't be read", 500, [], null],
     ] as [string, number, unknown[], string | null][])("shows %s", async (_what, status, entries, line) => {
       window.localStorage.setItem("bainluck_guess_blocked_names_v1", JSON.stringify(["Muted"]));

@@ -250,7 +250,7 @@ describe("#15273: daring a friend with one card", () => {
     expect(text).toBe("Synthetic card 1? kite record, or lantern parade. I made my call. What's yours?");
     const params = new URL(url).searchParams;
     expect(friendQuestionFrom(params, PACK)).toEqual({ index: 0, pick: 1 });
-    expect(params.get("utm_content")).toBe("dare");
+    expect(params.get("utm_content")).toBe("one_question");
     expect(params.get("rival")).toMatch(/^[a-z0-9]{10}$/);
     expect(params.has("group")).toBe(false);
     // Never a step of a test some ad visitors are in.
@@ -266,7 +266,7 @@ describe("#15273: daring a friend with one card", () => {
     for (const post of posts) expect(post).toMatch(/funnel/);
   });
 
-  const NOTE = "If they tap Keep score and you both finish, you'll see each other's scores.";
+  const NOTE = "Once you finish, they can see your name and score. You'll see theirs if they keep score.";
   /** Presses the one send on the screen, and says whether its link held a board's code. */
   const sentABoard = async () => {
     await click(find("send-row-button") ? "send-row-button" : "ask-a-friend-send");
@@ -276,7 +276,7 @@ describe("#15273: daring a friend with one card", () => {
   it.each([
     ["a dare on card 1", ORDINARY, [1], true],
     ["a dare on a slider", ORDINARY, [...RIGHT.slice(0, 10), 60], true],
-    ["the milder ask on card 1", ORDINARY, [0], false],
+    ["the milder ask on card 1", ORDINARY, [0], true],
     ["the question they were sent, passed on", fromFriend(0), [1], false],
     ["a dare from somebody on a friend's board", `${fromFriend(0)}&rival=friend1234`, [1, 0], false],
     ["an earlier day's dare", `/guess?day=${DAY}`, [1], false],
@@ -290,7 +290,7 @@ describe("#15273: daring a friend with one card", () => {
     // Before the tap, and in the page's flow under the row, where it can't push the row down.
     const note = find("shares-board-note");
     expect(note?.textContent ?? null).toBe(boarded ? NOTE : null);
-    if (note) expect(find("next-button-sticky")!.nextElementSibling).toBe(note);
+    if (note) expect(find(find("send-row-button") ? "next-button-sticky" : "ask-a-friend-send")!.nextElementSibling).toBe(note);
     expect(await sentABoard()).toBe(boarded);
   });
 
@@ -329,6 +329,39 @@ describe("#15273: daring a friend with one card", () => {
     await click("friend-card-play");
     await answer(pick);
     expect(await sentWords(offer)).toBe("Synthetic card 1? kite record, or lantern parade. I made my call. What's yours?");
+  });
+
+  /** The link the one send on this screen gives, without the two values that are this player's own. */
+  const sentLinkShape = async () => {
+    await click(find("send-row-button") ? "send-row-button" : "ask-a-friend-send");
+    const link = new URL((share.mock.calls.at(-1)![0] as { url: string }).url);
+    for (const own of ["ask", "rival"]) if (link.searchParams.has(own)) link.searchParams.set(own, "x");
+    return link.href;
+  };
+
+  // Card 1 can be sent after any answer. A tag or a board on only some of its links would say which it was.
+  it.each([
+    ["the day's game", ORDINARY, DAY, [1, 0]],
+    ["a game that began with a friend's card", `${fromFriend(1)}&card=5`, DAY, [1, 0]],
+    ["an earlier day's game", `/guess?day=${DAY}`, "2024-07-16", [1, 0]],
+  ] as [string, string, string, number[]][])("gives card 1 the same link after a right and a wrong answer: %s", async (_what, address, now, picks) => {
+    const shapes: string[] = [];
+    // Right, wrong by a lot, and wrong by 16.
+    for (const [card, pick] of [[CARDS[0], picks[0]], [CARDS[0], picks[1]], [versus(1, 60, 44), 1]] as [PackCard, number][]) {
+      if (root) await startOver();
+      today = now;
+      served = { ...PACK, cards: [card, ...CARDS.slice(1)] };
+      await open(address);
+      if (find("friend-card")) {
+        await click("tap-1");
+        await click("friend-card-play");
+      } else if (!find("card")) await click("start-button");
+      await answer(pick);
+      shapes.push(await sentLinkShape());
+    }
+    expect(new Set(shapes).size).toBe(1);
+    expect(shapes[0]).toContain("utm_content=one_question&");
+    expect(shapes[0].includes("rival=x")).toBe(now === DAY);
   });
 
   // That button is there only after a miss, so a pick in the message would name the wrong answer of two.

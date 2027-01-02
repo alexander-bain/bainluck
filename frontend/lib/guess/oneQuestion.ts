@@ -8,7 +8,7 @@
 //
 // A dare's link can also hold the code of a board (`rival`, see `rivalBoard.ts`). Once the sender has
 // finished all fifteen, their board name, answers and score are on that board, and anyone with the code
-// can read them. So wherever a link with a code is sent from, the sender is told so first.
+// can read them. So wherever a link with a code is sent from, the page says so right under the button.
 
 import { buildOutgoingShareUrl } from "../share";
 import { fullGuess, guessLabel, isTap, isValidGuess, pointsFor } from "./engine";
@@ -45,11 +45,12 @@ function finished(words: string): string {
 }
 
 /** Words that end in a shortened one, like "the U.S.", "Jr." or "Dec.", keep its full stop. */
-const ENDS_SHORTENED = /(?:\.\p{L}|\b(?:Jr|Sr|Inc|Ltd|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec))\.$/u;
+const ENDS_SHORTENED = /(?:\.\p{L}|\b(?:Jr|Sr|Inc|Ltd|Co|Corp|Bros|St|etc|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec))\.$/u;
 
 /** The words with what is asked about them in place of their own end. */
 function asked(words: string, ask: string): string {
-  return `${ENDS_SHORTENED.test(words) ? words : words.replace(/[?!:.]+$/, "")}${ask}`;
+  const said = words.replace(/[?!:]+$/, "");
+  return `${ENDS_SHORTENED.test(said) ? said : said.replace(/[?!:.]+$/, "")}${ask}`;
 }
 
 /**
