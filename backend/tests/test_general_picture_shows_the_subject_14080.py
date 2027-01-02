@@ -22,7 +22,7 @@ OIL = "Oil_pumpjack"
 CROWD = "Concert_crowd"
 SEATS = "Movie_theater_seats"
 KEYBOARD = "Keyboard_"
-NEON = "Confused_Neon"
+STUDIO = "Stand_In_"
 RACK = "NERSC"
 LIGHTNING = "Lightning_in_Dallas"
 EXCHANGE = "New_York_Stock_Exchange"
@@ -55,7 +55,7 @@ def served(title: str, section: str | None, first: str = "Yes") -> dict:
         ("Will North Example crude oil production rise YoY?", "economics", OIL),
         ("Prairie Fest 2097: Headliner(s)", "entertainment", CROWD),
         ("Night Harbor 3: Cast", "entertainment", SEATS),
-        ("Will the talk show move to Fridays?", "entertainment", NEON),
+        ("Will the talk show move to Fridays?", "entertainment", STUDIO),
         ("Harbor Masters 2097 Winner", "esports", KEYBOARD),
         ("Will a new Nintendo console be announced?", "tech", KEYBOARD),
         ("When will Elder Scrolls XII be released?", "entertainment", KEYBOARD),
@@ -187,11 +187,8 @@ async def test_new_prices_bring_the_picture_of_the_name_that_leads_now(monkeypat
     assert "CoreWeave" not in (after[0]["data"]["image_url"] or "")
 
 
-@pytest.mark.parametrize(
-    "leader",
-    ["Georgia beats Notre Dame", "Georgia vs Notre Dame", "Georgia defeats Notre Dame"],
-)
-def test_a_pairing_shows_the_side_named_first(leader):
+@pytest.mark.parametrize("leader", ["Georgia beats Notre Dame", "Georgia defeats Notre Dame"])
+def test_an_outcome_shows_the_side_that_wins_it(leader):
     card = with_names(
         "CFP National Championship Outcome",
         "football",
@@ -199,6 +196,15 @@ def test_a_pairing_shows_the_side_named_first(leader):
         "Notre Dame beats Georgia",
     )
     assert card["image_url"] == "https://a.espncdn.com/i/teamlogos/ncaa/500/61.png"
+
+
+def test_a_pairing_that_names_no_winner_shows_neither_side():
+    """ "A vs B" is as much B's as A's, so the first name's crest was a coin toss."""
+    card = with_names(
+        "CFP National Championship Outcome", "football", "Georgia vs Notre Dame", "Texas vs Oregon"
+    )
+    assert card["image_url"]
+    assert "teamlogos" not in card["image_url"]
 
 
 def test_only_awards_get_a_trophy():
@@ -229,7 +235,7 @@ def test_a_picture_that_left_the_register_leaves_the_sections_own(monkeypatch):
     monkeypatch.setattr(policy, "_REGISTER_CACHE", [without])
     assert (
         RACK
-        in served("Will a private lander reach the moon first?", "tech")["image_url"]
+        in served("Will an AI-flown private lander reach the moon first?", "tech")["image_url"]
     )
 
 

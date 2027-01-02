@@ -1,0 +1,432 @@
+{
+ "source": "frontend/lib/evals/data/surface-readings-2026-12-23.json, pictures.something_else and pictures.general",
+ "note": "Titles, options and stored pictures as the public market page gives them. `expect` is a key of the verified register, `espn:<path>`, or null where no verified picture fits. The reading's 8 no-picture cards were recorded without ids, so they cannot be listed.",
+ "cards": [
+  {
+   "id": 108273,
+   "group": "something_else",
+   "title": "Will SpaceX land anything successfully on Mars before 2030?",
+   "section": "tech",
+   "options": [
+    "Yes"
+   ],
+   "stored_image": "https://images.pexels.com/photos/60130/pexels-photo-60130.jpeg?auto=compress&cs=tinysrgb&h=350",
+   "expect": "batch2-space-race"
+  },
+  {
+   "id": 108300,
+   "group": "something_else",
+   "title": "Will Blue Origin land on the moon before SpaceX?",
+   "section": "tech",
+   "options": [
+    "Yes"
+   ],
+   "stored_image": "https://images.pexels.com/photos/8474993/pexels-photo-8474993.jpeg?auto=compress&cs=tinysrgb&h=350",
+   "expect": "batch2-space-race"
+  },
+  {
+   "id": 59164573,
+   "group": "something_else",
+   "title": "Black Panther 3: Cast",
+   "section": "entertainment",
+   "options": [
+    "Lupita Nyong'o",
+    "Danai Gurira",
+    "Daniel Kaluuya",
+    "Tenoch Huerta",
+    "Angela Bassett"
+   ],
+   "stored_image": null,
+   "expect": "batch3-cast-delayed-cancelled"
+  },
+  {
+   "id": 59164586,
+   "group": "something_else",
+   "title": "Will HART push back Skyline's 2031 opening date?",
+   "section": "politics",
+   "options": [
+    "Yes"
+   ],
+   "stored_image": null,
+   "expect": null
+  },
+  {
+   "id": 59164589,
+   "group": "something_else",
+   "title": "Stagecoach 2027: Headliner(s)",
+   "section": "entertainment",
+   "options": [
+    "Garth Brooks",
+    "Luke Bryan",
+    "Jason Aldean",
+    "Beyoncé",
+    "Morgan Wallen"
+   ],
+   "stored_image": null,
+   "expect": "batch8-music-and-grammys-2026"
+  },
+  {
+   "id": 72427747,
+   "group": "something_else",
+   "title": "Will it snow in Philadelphia on Christmas 2026?",
+   "section": "weather",
+   "options": [
+    "No",
+    "Yes"
+   ],
+   "stored_image": null,
+   "expect": "batch8-climate-water-energy"
+  },
+  {
+   "id": 73668327,
+   "group": "something_else",
+   "title": "Which AI companies default before 2028?",
+   "section": "tech",
+   "options": [
+    "Nscale",
+    "CoreWeave",
+    "Lambda",
+    "Fluidstack",
+    "Applied Digital"
+   ],
+   "stored_image": "https://images.pexels.com/photos/6804612/pexels-photo-6804612.jpeg?auto=compress&cs=tinysrgb&h=650&w=940",
+   "expect": "batch9-tech-shocks-ai-bankruptcies"
+  },
+  {
+   "id": 76869137,
+   "group": "something_else",
+   "title": "BLAST Bounty 2027 Season 1: Winner",
+   "section": "esports",
+   "options": [
+    "Natus Vincere",
+    "1win",
+    "100 Thieves",
+    "Ninjas in Pyjamas",
+    "Liquid"
+   ],
+   "stored_image": null,
+   "expect": "batch4-game-awards-2026"
+  },
+  {
+   "id": 76869138,
+   "group": "something_else",
+   "title": "PGL Bucharest 2027 Winner",
+   "section": "esports",
+   "options": [
+    "Vitality",
+    "FURIA",
+    "Spirit",
+    "MOUZ",
+    "FUT"
+   ],
+   "stored_image": null,
+   "expect": "batch4-game-awards-2026"
+  },
+  {
+   "id": 77746089,
+   "group": "something_else",
+   "title": "College Baseball World Series Champion",
+   "section": "basketball",
+   "options": [
+    "LSU",
+    "Mississippi State",
+    "North Carolina",
+    "Texas",
+    "Oklahoma"
+   ],
+   "stored_image": null,
+   "expect": "espn:ncaa/500/99"
+  },
+  {
+   "id": 77746501,
+   "group": "something_else",
+   "title": "European Central Bank rate decision in February",
+   "section": "economics",
+   "options": [
+    "Maintain current rate",
+    "Increase of up to a quarter point",
+    "Cut of more than a quarter point",
+    "Cut of up to a quarter point",
+    "Increase of more than a quarter point"
+   ],
+   "stored_image": "https://images.pexels.com/photos/12955791/pexels-photo-12955791.jpeg?auto=compress&cs=tinysrgb&h=650&w=940",
+   "expect": "team-europe-flag"
+  },
+  {
+   "id": 77746531,
+   "group": "something_else",
+   "title": "CFP National Championship Outcome",
+   "section": "football",
+   "options": [
+    "Georgia beats Notre Dame",
+    "Georgia beats Utah",
+    "Notre Dame beats Georgia",
+    "Texas beats Notre Dame",
+    "Notre Dame beats Texas"
+   ],
+   "stored_image": "https://images.pexels.com/photos/8941562/pexels-photo-8941562.jpeg?auto=compress&cs=tinysrgb&h=650&w=940",
+   "expect": "espn:ncaa/500/61"
+  },
+  {
+   "id": 78665524,
+   "group": "something_else",
+   "title": "Will Artemis III launch by September 30, 2027?",
+   "section": "tech",
+   "options": [
+    "No",
+    "Yes"
+   ],
+   "stored_image": "https://images.pexels.com/photos/12861275/pexels-photo-12861275.jpeg?auto=compress&cs=tinysrgb&h=650&w=940",
+   "expect": "batch2-space-race"
+  },
+  {
+   "id": 171,
+   "group": "general",
+   "title": "Canadian Team to Win the Stanley Cup® Before the 2030-31 Season",
+   "section": "hockey",
+   "options": [
+    "Yes"
+   ],
+   "stored_image": "https://images.pexels.com/photos/7005502/pexels-photo-7005502.jpeg?auto=compress&cs=tinysrgb&h=350",
+   "expect": "armstrong-hockey-rink"
+  },
+  {
+   "id": 109435,
+   "group": "general",
+   "title": "Will the U.S. confirm that aliens exist?",
+   "section": "tech",
+   "options": [
+    "Before Jan 20, 2029",
+    "Before Jan 1, 2028",
+    "Before September",
+    "Before July",
+    "Before October"
+   ],
+   "stored_image": "https://images.pexels.com/photos/27141314/pexels-photo-27141314.jpeg?auto=compress&cs=tinysrgb&h=650&w=940",
+   "expect": "us-uap-observatory"
+  },
+  {
+   "id": 59164735,
+   "group": "general",
+   "title": "UiPath customers with arr of at least $1m in fiscal 2027",
+   "section": "economics",
+   "options": [
+    "Above 400",
+    "Above 410",
+    "Above 420",
+    "Above 440",
+    "Above 430"
+   ],
+   "stored_image": null,
+   "expect": null
+  },
+  {
+   "id": 59164742,
+   "group": "general",
+   "title": "BrightSpring Health prescriptions filled in fiscal 2026",
+   "section": "economics",
+   "options": [
+    "Above 42.9 million",
+    "Above 43.1 million",
+    "Above 43.3 million",
+    "Above 43.5 million",
+    "Above 43.7 million"
+   ],
+   "stored_image": null,
+   "expect": null
+  },
+  {
+   "id": 59164946,
+   "group": "general",
+   "title": "Will North Dakota crude oil production rise YoY?",
+   "section": "economics",
+   "options": [
+    "Above 421.101 million barrels"
+   ],
+   "stored_image": null,
+   "expect": "wti-crude-oil-pumpjack"
+  },
+  {
+   "id": 60207890,
+   "group": "general",
+   "title": "Will a team from Texas win the 2027 College Football National Championship?",
+   "section": "football",
+   "options": [
+    "Yes"
+   ],
+   "stored_image": null,
+   "expect": "batch8-nfl-conference-division-races"
+  },
+  {
+   "id": 60641373,
+   "group": "general",
+   "title": "Will Kimi (Moonshot AI) IPO by June 30, 2027?",
+   "section": "tech",
+   "options": [
+    "No",
+    "Yes"
+   ],
+   "stored_image": "https://images.pexels.com/photos/16192451/pexels-photo-16192451.jpeg?auto=compress&cs=tinysrgb&h=650&w=940",
+   "expect": "nyse-ipo-exchange"
+  },
+  {
+   "id": 72846522,
+   "group": "general",
+   "title": "How high will Meta (META) close at the end of December?",
+   "section": "economics",
+   "options": [
+    "$500",
+    "$520",
+    "$580",
+    "$640",
+    "$660"
+   ],
+   "stored_image": null,
+   "expect": "quarterly-revenue-meta"
+  },
+  {
+   "id": 73790029,
+   "group": "general",
+   "title": "Will Airbnb, Inc. (ABNB) hit (LOW) $176 in December?",
+   "section": "economics",
+   "options": [
+    "No",
+    "Yes"
+   ],
+   "stored_image": null,
+   "expect": "nyse-ipo-exchange"
+  },
+  {
+   "id": 74688526,
+   "group": "general",
+   "title": "Will Natural Gas (NG) hit (HIGH) $4.40 in December?",
+   "section": "economics",
+   "options": [
+    "No",
+    "Yes"
+   ],
+   "stored_image": null,
+   "expect": "nyse-ipo-exchange"
+  },
+  {
+   "id": 77730429,
+   "group": "general",
+   "title": "How high will Micron (MU) finish the week of December 21?",
+   "section": "economics",
+   "options": [
+    "$740",
+    "$750",
+    "$760",
+    "$860",
+    "$810"
+   ],
+   "stored_image": null,
+   "expect": "nyse-ipo-exchange"
+  },
+  {
+   "id": 77730435,
+   "group": "general",
+   "title": "How high will Palantir (PLTR) finish the week of December 21?",
+   "section": "economics",
+   "options": [
+    "$207",
+    "$208",
+    "$199",
+    "$206",
+    "$204"
+   ],
+   "stored_image": null,
+   "expect": "nyse-ipo-exchange"
+  },
+  {
+   "id": 77730451,
+   "group": "general",
+   "title": "Amazon (AMZN) closes week of Dec 21?",
+   "section": "economics",
+   "options": [
+    "$270-$275",
+    "$275-$280",
+    "$265-$270",
+    "$245-$250",
+    "$250-$255"
+   ],
+   "stored_image": null,
+   "expect": "quarterly-revenue-amzn"
+  },
+  {
+   "id": 77747184,
+   "group": "general",
+   "title": "Will Coinbase Global, Inc. (COIN) hit (HIGH) $102.50 Week of December 21 2026?",
+   "section": "economics",
+   "options": [
+    "Yes",
+    "No"
+   ],
+   "stored_image": null,
+   "expect": "nyse-ipo-exchange"
+  },
+  {
+   "id": 77771709,
+   "group": "general",
+   "title": "Will Apple (AAPL) finish week of December 21 above $340?",
+   "section": "economics",
+   "options": [
+    "Yes",
+    "No"
+   ],
+   "stored_image": null,
+   "expect": "nyse-ipo-exchange"
+  },
+  {
+   "id": 77944956,
+   "group": "general",
+   "title": "Ship traffic through the Bab el-Mandeb Strait week of December 21?",
+   "section": "geopolitics",
+   "options": [
+    "180+",
+    "190+",
+    "185+",
+    "175+",
+    "170+"
+   ],
+   "stored_image": null,
+   "expect": "ocean-container-shipping"
+  },
+  {
+   "id": 77952453,
+   "group": "general",
+   "title": "Will 34+ ships transit the Bab el-Mandeb Strait on any day week of December 21?",
+   "section": "geopolitics",
+   "options": [
+    "Yes",
+    "No"
+   ],
+   "stored_image": null,
+   "expect": "ocean-container-shipping"
+  },
+  {
+   "id": 78451815,
+   "group": "general",
+   "title": "Will Meta Platforms, Inc. (META) hit (LOW) $720 Week of December 21 2026?",
+   "section": "economics",
+   "options": [
+    "No",
+    "Yes"
+   ],
+   "stored_image": null,
+   "expect": "quarterly-revenue-meta"
+  },
+  {
+   "id": 78451936,
+   "group": "general",
+   "title": "Will Rocket Lab USA, Inc. (RKLB) hit (HIGH) $62 Week of December 21 2026?",
+   "section": "economics",
+   "options": [
+    "No",
+    "Yes"
+   ],
+   "stored_image": null,
+   "expect": "nyse-ipo-exchange"
+  }
+ ]
+}

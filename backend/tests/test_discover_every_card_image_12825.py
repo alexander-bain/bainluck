@@ -164,7 +164,8 @@ def test_domain_fallback_is_positive_match_only_and_never_mismatches_unclassifie
     assert spain["data"]["image_url"] == "https://flagcdn.com/w320/es.png"
     assert spain["data"]["image_presentation"] == "logo"
 
-    # Unregistered golfer leader keeps honest golfer monogram rather than generic golf course photo
+    # #14080 / 227: A: no placeholder letters. The card is about the tournament, so a golfer
+    # without a verified portrait leaves it a course, marked `"backdrop"` and claiming nobody.
     golf_card = sanitize_discover_feed_item(
         {
             "type": "tournament",
@@ -174,9 +175,10 @@ def test_domain_fallback_is_positive_match_only_and_never_mismatches_unclassifie
             },
         }
     )
-    assert golf_card["data"]["image_url"] is None
-    assert golf_card["data"]["image_monogram"]["initials"] == "UG"
-    assert golf_card["data"]["image_monogram"]["kind"] == "person"
+    assert "Golf_Club" in golf_card["data"]["image_url"]
+    assert golf_card["data"]["image_presentation"] == "backdrop"
+    assert golf_card["data"]["image_monogram"] is None
+    assert "image_credit" not in golf_card["data"]
 
     # Positively matched generic domain topic gets `"backdrop"` presentation without entity credit
     generic_macro = sanitize_feed_response_images(
@@ -239,7 +241,8 @@ def test_non_sports_place_and_common_word_titles_never_get_team_crests_or_wrong_
     )
     assert "espncdn.com" not in (bald_eagles["image_url"] or "")
 
-    # Economics "China's GDP" with empty category -> economics backdrop, NEVER national flag
+    # Economics "China's GDP" with empty category -> NEVER national flag, and the New York
+    # exchange is no picture of China's economy (#14080)
     china_gdp = resolve_discover_market_image(
         name="Will China's GDP grow above 5% in 2026?",
         category="",
@@ -247,5 +250,5 @@ def test_non_sports_place_and_common_word_titles_never_get_team_crests_or_wrong_
         allow_domain_fallback=True,
     )
     assert "flagcdn.com" not in (china_gdp["image_url"] or "")
-    assert china_gdp["image_presentation"] == "backdrop"
+    assert china_gdp["image_url"] is None
 
