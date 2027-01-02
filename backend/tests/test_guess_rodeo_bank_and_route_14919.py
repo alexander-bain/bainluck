@@ -437,9 +437,10 @@ async def test_per_topic_cap_and_no_fallback_when_llm_fails_or_client_absent():
 
         def _empty_then_good(_m):
             if "Orion" not in str(_m):
+                m_name = str(_m).split("Market: ")[1].splitlines()[0].rstrip("?")
                 return {
-                    "prompt": "Existing market updated cleanly",
-                    "sub": "Updated wording for pre-proposer card.",
+                    "prompt": f"Story {m_name} settles",
+                    "sub": "The season settles on official league standings.",
                 }
             empty_then_good_attempt["n"] += 1
             if empty_then_good_attempt["n"] == 1:

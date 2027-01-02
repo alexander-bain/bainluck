@@ -800,10 +800,10 @@ async def test_picker_floor_tops_up_topic_from_four_to_ten_least_disliked_first(
     written_mids: list[int] = []
 
     def _fake_chat(_tag, _client, *, messages, **_kw):
-        idx = len(written_mids) + 1
+        m_name = messages[-1]["content"].split("Market: ")[1].splitlines()[0].rstrip("?")
         payload = json.dumps(
             {
-                "prompt": f"Mapleton fresh pick {idx} wins title",
+                "prompt": f"{m_name} settles on schedule",
                 "sub": "Settles on March 1, 2025.",
                 "sub_sources": [{"sentence": 1, "input": "resolution_date"}],
             }
@@ -953,11 +953,12 @@ async def test_picker_floor_tops_up_deck_to_min_live_cards_least_disliked_first(
         )
     s.commit()
 
-    def _fake_chat(_tag, _client, **_kw):
+    def _fake_chat(_tag, _client, **kw):
         _fake_chat.n += 1
+        m_name = kw["messages"][-1]["content"].split("Market: ")[1].splitlines()[0].rstrip("?")
         payload = json.dumps(
             {
-                "prompt": f"Mapleton deck topup {_fake_chat.n} wins",
+                "prompt": f"{m_name} settles on schedule",
                 "sub": "Settles on March 1, 2025.",
                 "sub_sources": [{"sentence": 1, "input": "resolution_date"}],
             }

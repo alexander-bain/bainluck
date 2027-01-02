@@ -85,6 +85,7 @@ from app.utils.guess_rodeo_rules import (
     is_dealable,
     is_disallowed_rodeo_subject,
     machine_sub_faults,
+    rodeo_statement_grounding_faults,
     rodeo_sub_label_faults,
     rodeo_topic,
     statement_faults,
@@ -2717,6 +2718,12 @@ async def refresh_guess_rodeo_cards_bank(
                     edition_year=_market_edition_year(cand["market"], now=now),
                     is_cumulative_date_ladder=cand["is_cum_ladder"],
                     fact_texts=fact_lines,
+                )
+                + rodeo_statement_grounding_faults(
+                    card_prompt,
+                    card_sub,
+                    market_name=cand["market_name"],
+                    outcome_name=cand["outcome_name"],
                 )
                 + writer_context_requirement_faults(card_prompt, card_sub)
                 + sub_faults

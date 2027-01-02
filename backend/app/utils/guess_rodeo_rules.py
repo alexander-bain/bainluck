@@ -334,6 +334,11 @@ _COPY_BAN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("copy-handicap-notation", re.compile(r"\b[A-Z]{2,4}\s[+\u2212-]\d+(?:\.\d+)?\b")),
 )
 
+_RODEO_BETTING_WORD_RE = re.compile(
+    r"\b(?:bets?|betting|bettors?|wagers?|wagered|wagering)\b",
+    re.IGNORECASE,
+)
+
 
 def is_dealable(percent: Any) -> bool:
     """True iff ``percent`` is a whole percentage inside ``5..95`` inclusive."""
@@ -958,12 +963,349 @@ def statement_faults(
         if pattern.search(combined):
             faults.append(rule_id)
 
+    source_titles = f"{market_name or ''} {outcome_name or ''}"
+    seen_betting_words: set[str] = set()
+    for match in _RODEO_BETTING_WORD_RE.finditer(combined):
+        word = match.group(0).lower()
+        if word in seen_betting_words:
+            continue
+        if not _source_contains_verbatim_phrase(word, source_titles):
+            seen_betting_words.add(word)
+            faults.append(f"betting_word:{word}")
+
     if sub_clean and has_context_lean_language(sub_clean):
         faults.append("context_gives_away_lean")
 
     faults.extend(rodeo_sub_label_faults(sub))
 
     return faults
+
+
+def _half_point_covered_by_whole_number(
+    num_str: str,
+    prompt_clean: str,
+    source_text: str,
+) -> bool:
+    """True when ``num_str`` is a count half-point line (e.g. 3.5 goals) expressed as a whole number."""
+    if "." not in num_str:
+        return False
+    int_part, frac_part = num_str.split(".", 1)
+    if not int_part.isdigit() or frac_part.rstrip("0") != "5":
+        return False
+    stripped = _VERSION_WORD_DECIMAL_RE.sub(" ", source_text)
+    stripped = _MODEL_VERSION_DECIMAL_RE.sub(" ", stripped)
+    stripped = _MARKET_MODEL_VERSION_RE.sub(" ", stripped)
+    stripped = re.sub(r"\bv\d+\.\d+\b", " ", stripped, flags=re.I)
+    has_spread_context = bool(_SPREAD_MARKER_RE.search(stripped))
+    pattern = re.compile(rf"(?<![A-Za-z0-9.]){re.escape(num_str)}(?![0-9])")
+    found_any = False
+    for dec_match in pattern.finditer(stripped):
+        found_any = True
+        prefix_window = stripped[max(0, dec_match.start() - 12) : dec_match.start()]
+        suffix_window = stripped[dec_match.end() : dec_match.end() + 28]
+        nearby_window = stripped[max(0, dec_match.start() - 30) : dec_match.end() + 28]
+        if (
+            re.search(r"[$£€]\s*$", prefix_window)
+            or re.match(r"^[A-Za-z%°]", suffix_window)
+            or _MEASURE_NEAR_DECIMAL_RE.search(nearby_window)
+        ):
+            return False
+        is_whole_count = bool(
+            _COUNT_UNIT_PREFIX_RE.search(prefix_window)
+            or _SUFFIX_COUNT_UNIT_RE.match(suffix_window)
+            or has_spread_context
+        )
+        if not is_whole_count:
+            return False
+        floor_n = int(int_part)
+        ceil_n = floor_n + 1
+        ctx_window = stripped[max(0, dec_match.start() - 25) : dec_match.end() + 10]
+        allowed_whole = (
+            (floor_n, ceil_n) if _UNDER_LINE_CONTEXT_RE.search(ctx_window) else (ceil_n,)
+        )
+        matched_whole = False
+        for whole_n in allowed_whole:
+            if re.search(rf"(?<!\d){whole_n}(?!\d)", prompt_clean):
+                matched_whole = True
+                break
+            word = _WHOLE_NUMBER_WORDS.get(whole_n)
+            if word and re.search(rf"\b{word}\b", prompt_clean, re.I):
+                matched_whole = True
+                break
+        if not matched_whole:
+            return False
+    return found_any
+
+
+def _extract_entity_groups(source_title: str) -> list[list[str]]:
+    """Return contiguous proper-name token groups from ``source_title`` (#17023)."""
+    from app.utils.card_lines_writer import (
+        _CAPITALIZED_WORD_RE,
+        _ENTITY_STOPWORDS,
+        _QUOTED_RE,
+        _canonical_month,
+        _fold_ascii,
+    )
+
+    folded = _fold_ascii(source_title)
+    cleaned = re.sub(r"\((?:HIGH|LOW)\)", " ", folded)
+    cleaned = re.sub(r"\b([A-Za-z][A-Za-z0-9&'.+-]{2,})\s*\([A-Z]{2,6}\)", r"\1", cleaned)
+
+    groups: list[list[str]] = []
+    current: list[str] = []
+    clause_break_re = re.compile(r"[,;:?!/—–]")
+
+    for raw in cleaned.split():
+        parts = clause_break_re.split(raw)
+        has_break = len(parts) > 1
+        token = parts[0]
+        base = re.sub(r"['’]s$", "", token).strip(".,:;!?()[]{}\"'")
+        is_entity = False
+        if base and not base.isdigit() and len(base) > 1 and _CAPITALIZED_WORD_RE.fullmatch(base):
+            low = base.lower()
+            if (
+                low not in _ENTITY_STOPWORDS
+                and _canonical_month(low) is None
+                and not re.fullmatch(r"\d+(?:\.\d+)?[kmtb+%]+", low)
+            ):
+                is_entity = True
+        if is_entity:
+            current.append(base)
+        elif current:
+            groups.append(current)
+            current = []
+        if has_break and current:
+            groups.append(current)
+            current = []
+    if current:
+        groups.append(current)
+
+    seen_single = {g[0].lower() for g in groups if len(g) == 1}
+    for quoted in _QUOTED_RE.findall(folded):
+        clean_q = quoted.strip()
+        if clean_q and clean_q.lower() not in seen_single:
+            groups.append([clean_q])
+            seen_single.add(clean_q.lower())
+    return groups
+
+
+_COMPARATIVE_OPPONENT_RE = re.compile(
+    r"\b(?:over|ahead\s+of|above|higher\s+than|better\s+than|in\s+front\s+of|"
+    r"against|versus|vs\.?|beating|defeating|topping|edging|instead\s+of|rather\s+than)\b",
+    re.IGNORECASE,
+)
+_INVERTED_COMPARATIVE_RE = re.compile(
+    r"\b(?:below|behind|under|lower\s+than|worse\s+than|trails?|trailing|"
+    r"loses?\s+to|lost\s+to|losing\s+to)\b",
+    re.IGNORECASE,
+)
+_WIN_VERB_RE = re.compile(
+    r"\b(?:beats?|defeats?|tops?|edges?|outlasts?|upsets?|sweeps?|eliminates?|knocks?\s+out|"
+    r"outscores?|outperforms?|outpaces?|wins?\s+over|won\s+over|"
+    r"finishes?\s+(?:ahead\s+of|above)|finished?\s+(?:ahead\s+of|above)|finish\s+(?:ahead\s+of|above)|"
+    r"places?\s+(?:ahead\s+of|above)|placed?\s+(?:ahead\s+of|above)|"
+    r"ranks?\s+(?:ahead\s+of|above)|ranked?\s+(?:ahead\s+of|above))\b",
+    re.IGNORECASE,
+)
+_SUBJECT_VERB_RE = re.compile(
+    r"\b(?:win|wins|won|take|takes|took|claim|claims|clinch|clinches|capture|captures|"
+    r"finish|finishes|finished|place|places|placed|rank|ranks|ranked|lead|leads|reach|reaches|advance|advances)\b",
+    re.IGNORECASE,
+)
+_LEADING_QUESTION_AUX_RE = re.compile(r"^(?:will|does|do|did|can|could|is|are|was|were)\s+", re.IGNORECASE)
+_LEADING_EVENT_CLAUSE_RE = re.compile(
+    r"^(?:in|on|at|for|during|after|before|by|throughout|across)\b[^,]{1,80},\s*",
+    re.IGNORECASE,
+)
+_TRAILING_EVENT_CLAUSE_RE = re.compile(
+    r"\s+(?:in|on|at|for|during|of)\s+(?:the\b|a\b|an\b|\d{4}\b).*$",
+    re.IGNORECASE,
+)
+
+
+def _strip_role_event_phrases(left: str, right: str) -> tuple[str, str]:
+    """Trim leading/trailing event phrases so participant role checks ignore event words (#17023)."""
+    left_clean = _LEADING_EVENT_CLAUSE_RE.sub("", left.strip()).strip()
+    right_clean = _TRAILING_EVENT_CLAUSE_RE.sub("", right.strip()).strip()
+    return left_clean or left.strip(), right_clean or right.strip()
+
+
+def _split_role_clause(text: str) -> Optional[tuple[str, str]]:
+    """Split a claim into (primary/winner span, opponent/loser span) when comparative or match verbs appear."""
+    cleaned = _LEADING_QUESTION_AUX_RE.sub("", text.strip()).rstrip("?.! ")
+    match = _WIN_VERB_RE.search(cleaned) or _COMPARATIVE_OPPONENT_RE.search(cleaned)
+    if match:
+        left, right = cleaned[: match.start()].strip(), cleaned[match.end() :].strip()
+        return _strip_role_event_phrases(left, right)
+    inverted = _INVERTED_COMPARATIVE_RE.search(cleaned)
+    if inverted:
+        # Inverted comparative ("X finishes behind/below Y"): participant on the right is the winner.
+        left, right = cleaned[: inverted.start()].strip(), cleaned[inverted.end() :].strip()
+        l_clean, r_clean = _strip_role_event_phrases(left, right)
+        return r_clean, l_clean
+    return None
+
+
+def _rodeo_primary_subject_role_faults(
+    prompt_clean: str,
+    *,
+    market_clean: str,
+    outcome_clean: str,
+    handed_folded: str,
+    handed_compact: str,
+    prompt_foreign_entities: list[str],
+) -> list[str]:
+    """Reject contradictory foreign primary subjects and reversed winner/opponent roles (#17023)."""
+    from app.utils.card_lines_writer import _extract_entities, _fold_ascii, _token_present_in_written
+
+    faults: list[str] = []
+    prompt_split = _split_role_clause(prompt_clean)
+    if prompt_split is None:
+        return faults
+
+    p_left, p_right = prompt_split
+    p_left_folded = _fold_ascii(p_left).lower()
+    p_left_compact = re.sub(r"[^a-z0-9]+", "", p_left_folded)
+    p_right_folded = _fold_ascii(p_right).lower()
+    p_right_compact = re.sub(r"[^a-z0-9]+", "", p_right_folded)
+
+    # 1. Any foreign entity in the prompt's primary/winner clause is contradictory even when the
+    #    real handed subject appears later after "over the" / "ahead of the" / "beat".
+    for ent in _extract_entities(p_left):
+        if ent in prompt_foreign_entities or not _token_present_in_written(ent, handed_folded, handed_compact):
+            faults.append(f"not_grounded:wrong_primary_subject:{ent}")
+
+    # 2. Multi-outcome market: the selected outcome cannot move into the opponent/loser slot.
+    if outcome_clean and outcome_clean.lower() not in {"yes", "no"}:
+        out_ents = _extract_entities(outcome_clean)
+        for ent in out_ents:
+            in_left = _token_present_in_written(ent, p_left_folded, p_left_compact)
+            in_right = _token_present_in_written(ent, p_right_folded, p_right_compact)
+            if in_right and not in_left:
+                faults.append(f"not_grounded:reversed_subject:{ent}")
+        return faults
+
+    # 3. Binary Yes/No market: compare winner/loser roles between market and prompt.
+    if market_clean:
+        market_split = _split_role_clause(market_clean)
+        if market_split is not None:
+            m_left, m_right = market_split
+            m_win_ents = _extract_entities(m_left)
+            m_lose_ents = _extract_entities(m_right)
+            m_win_low = {e.lower() for e in m_win_ents}
+            m_lose_low = {e.lower() for e in m_lose_ents}
+            w_only = [e for e in m_win_ents if e.lower() not in m_lose_low]
+            l_only = [e for e in m_lose_ents if e.lower() not in m_win_low]
+            if w_only and l_only:
+                opp_in_winner = [e for e in l_only if _token_present_in_written(e, p_left_folded, p_left_compact)]
+                win_in_loser = [e for e in w_only if _token_present_in_written(e, p_right_folded, p_right_compact)]
+                win_in_winner = [e for e in w_only if _token_present_in_written(e, p_left_folded, p_left_compact)]
+                if opp_in_winner or (win_in_loser and not win_in_winner):
+                    for ent in sorted(set(win_in_loser or opp_in_winner)):
+                        faults.append(f"not_grounded:reversed_subject:{ent}")
+        else:
+            # Single-participant market (e.g. "Will the Quill Otters win...?"): the handed
+            # subject must stay in the winner slot rather than moving after "over" / "ahead of" / "above".
+            m_stripped = _LEADING_QUESTION_AUX_RE.sub("", market_clean.strip()).rstrip("?.! ")
+            m_stripped = _LEADING_EVENT_CLAUSE_RE.sub("", m_stripped).strip()
+            verb_match = _SUBJECT_VERB_RE.search(m_stripped)
+            m_subj = m_stripped[: verb_match.start()].strip() if verb_match else m_stripped
+            for ent in _extract_entities(m_subj):
+                in_left = _token_present_in_written(ent, p_left_folded, p_left_compact)
+                in_right = _token_present_in_written(ent, p_right_folded, p_right_compact)
+                if in_right and not in_left:
+                    faults.append(f"not_grounded:reversed_subject:{ent}")
+
+    return faults
+
+
+def rodeo_statement_grounding_faults(
+    prompt: Any,
+    sub: Any = "",
+    *,
+    market_name: str = "",
+    outcome_name: str = "",
+) -> list[str]:
+    """Verify a Rodeo statement is grounded in the handed market and outcome (#17023)."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return []
+    prompt_clean = re.sub(r"\s+", " ", prompt.strip())
+    sub_clean = re.sub(r"\s+", " ", sub.strip()) if isinstance(sub, str) else ""
+    handed: list[str] = []
+    market_clean = str(market_name or "").strip()
+    if market_clean:
+        handed.append(market_clean)
+    outcome_clean = str(outcome_name or "").strip()
+    if outcome_clean.lower() not in {"yes", "no", ""}:
+        handed.append(outcome_clean)
+    if not handed:
+        return []
+
+    from app.utils.card_lines_writer import (
+        _extract_entities,
+        _fold_ascii,
+        _token_present_in_written,
+        written_title_preserves_market_facts,
+    )
+
+    sub_folded = _fold_ascii(sub_clean)
+    prompt_folded = _fold_ascii(prompt_clean).lower()
+    prompt_compact = re.sub(r"[^a-z0-9]+", "", prompt_folded)
+    handed_folded = _fold_ascii(" ".join(handed)).lower()
+    handed_compact = re.sub(r"[^a-z0-9]+", "", handed_folded)
+    prompt_foreign_entities = [
+        ent
+        for ent in _extract_entities(prompt_clean)
+        if not _token_present_in_written(ent, handed_folded, handed_compact)
+    ]
+
+    faults: list[str] = []
+    faults.extend(
+        _rodeo_primary_subject_role_faults(
+            prompt_clean,
+            market_clean=market_clean,
+            outcome_clean=outcome_clean,
+            handed_folded=handed_folded,
+            handed_compact=handed_compact,
+            prompt_foreign_entities=prompt_foreign_entities,
+        )
+    )
+    for source in handed:
+        entity_groups = _extract_entity_groups(source)
+        _, reasons = written_title_preserves_market_facts(source, prompt_clean)
+        for reason in reasons:
+            kind, _, detail = reason.partition(":")
+            if (
+                kind == "missing_name"
+                and not prompt_foreign_entities
+                and sub_folded
+                and re.search(
+                    rf"(?<![A-Za-z0-9]){re.escape(detail)}(?![A-Za-z0-9])",
+                    sub_folded,
+                    re.IGNORECASE,
+                )
+            ):
+                detail_low = detail.lower()
+                # Only let the second line complete a shortened multi-word entity
+                # whose sibling token already appears in the primary statement.
+                has_sibling_in_prompt = any(
+                    len(group) > 1
+                    and any(tok.lower() == detail_low for tok in group)
+                    and any(
+                        tok.lower() != detail_low
+                        and _token_present_in_written(tok, prompt_folded, prompt_compact)
+                        for tok in group
+                    )
+                    for group in entity_groups
+                )
+                if has_sibling_in_prompt:
+                    continue
+            if kind in {"missing_number", "missing_name"} and _half_point_covered_by_whole_number(
+                detail, prompt_clean, source
+            ):
+                continue
+            faults.append(f"not_grounded:{reason}")
+    return sorted(set(faults))
 
 
 def _coerce_dt_year(value: Any) -> Optional[str]:
