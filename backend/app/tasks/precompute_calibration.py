@@ -7044,7 +7044,10 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
             if not await save_staged_cursor(
                 cursor, terminal=TERMINAL_PARTIAL, banks_a_unit=False
             ):
-                runner.ledger.record_gauge("staged:unit_cancel_not_persisted", 1)
+                runner.ledger.record_gauge(
+                    "staged:unit_cancel_not_persisted",
+                    int(runner.ledger.stages.get("staged:unit_cancel_not_persisted", 0) or 0) + 1,
+                )
                 logger.warning(
                     "calibration staged futures: cursor write failed after unit %s "
                     "cancelled — the cancellation is not remembered", ref,
@@ -7075,10 +7078,19 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
             cursor, chunk.key, unit_rows, owner=runner.owner, lease_expires_at=staged_lease()
         )
         if not await save_staged_cursor(cursor, terminal=TERMINAL_PARTIAL):
-            # The unit's read committed but its cursor did not persist. The work
-            # is not banked, so stop rather than press on: continuing would let
-            # this beat finish a generation whose earlier units the NEXT beat
-            # cannot see, and re-doing one unit is cheap next to that.
+            # The unit's read committed but its cursor did not persist. Record
+            # the durable progress achieved before stopping so operators and
+            # callers see e.g. 128/131 (1 saved this beat) instead of 0/0.
+            _record_convergence_projection(
+                runner,
+                done=done,
+                planned=len(chunks),
+                ran_this_beat=ran_this_beat,
+                unit_ms_this_beat=unit_ms_this_beat,
+                worst_unit_ms=worst_unit_ms,
+            )
+            if rebuild_only:
+                runner.ledger.record_gauge("staged:rebuild_units_this_beat", ran_this_beat)
             logger.warning("calibration staged futures: cursor write failed — stopping")
             return None
         done += 1
@@ -10740,11 +10752,13 @@ async def _rebuild_futures_calibration_bank() -> dict:
         }
 
     unbanked = int(unbanked_unit_completions() or 0)
+    cancel_not_persisted = int(stages.get("staged:unit_cancel_not_persisted", 0) or 0)
     if unbanked > 0 or "staged:rebuild_units_this_beat" not in stages:
         logger.warning(
             "calibration restage catch-up: cursor save failed "
-            "(unbanked=%s, has_beat_gauge=%s)",
+            "(unbanked=%s, cancel_not_persisted=%s, has_beat_gauge=%s)",
             unbanked,
+            cancel_not_persisted,
             "staged:rebuild_units_this_beat" in stages,
         )
         return {
@@ -10752,6 +10766,28 @@ async def _rebuild_futures_calibration_bank() -> dict:
             "reason": "cursor_save_failed",
             "elapsed_ms": elapsed_ms,
             "unbanked_completions": unbanked,
+            "unit_cancel_not_persisted": cancel_not_persisted,
+            "rebuild_units_this_beat": rebuild_units,
+            "units_done": units_done,
+            "units_planned": units_planned,
+            **counts,
+        }
+
+    if cancel_not_persisted > 0:
+        logger.warning(
+            "calibration restage catch-up: cancellation save failed "
+            "(cancel_not_persisted=%s, unbanked=%s, progress=%s/%s)",
+            cancel_not_persisted,
+            unbanked,
+            units_done,
+            units_planned,
+        )
+        return {
+            "status": "failed",
+            "reason": "unit_cancel_not_persisted",
+            "elapsed_ms": elapsed_ms,
+            "unbanked_completions": 0,
+            "unit_cancel_not_persisted": cancel_not_persisted,
             "rebuild_units_this_beat": rebuild_units,
             "units_done": units_done,
             "units_planned": units_planned,

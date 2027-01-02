@@ -371,6 +371,52 @@ async def test_rebuild_futures_fails_on_unbanked_or_missing_beat_gauge(monkeypat
     assert res2["status"] == "failed"
     assert res2["reason"] == "cursor_save_failed"
 
+    # Case 3: cancellation saves lost (unbanked == 0 kept separate from cancel losses).
+    runner_cancel_lost = SimpleNamespace(
+        checkpoint_reason="fresh",
+        ledger=SimpleNamespace(
+            stages={
+                "staged:unit_cancel_not_persisted": 2,
+                "staged:rebuild_units_this_beat": 0,
+                "staged:units_done": 127,
+                "staged:units_planned": 131,
+            }
+        ),
+        tag_rebuild_session=AsyncMock(),
+    )
+    monkeypatch.setattr(cmb, "build_runner", AsyncMock(return_value=(runner_cancel_lost, "fresh")))
+    monkeypatch.setattr(cmb, "unbanked_unit_completions", lambda: 0)
+    res3 = await pc._rebuild_futures_calibration_bank()
+    assert res3["status"] == "failed"
+    assert res3["reason"] == "unit_cancel_not_persisted"
+    assert res3["unbanked_completions"] == 0
+    assert res3["unit_cancel_not_persisted"] == 2
+    assert res3["units_done"] == 127
+    assert res3["units_planned"] == 131
+
+    # Case 4: rejected 2nd completed-unit save reports durable 128/131 progress (1 saved).
+    runner_partial_fail = SimpleNamespace(
+        checkpoint_reason="fresh",
+        ledger=SimpleNamespace(
+            stages={
+                "staged:rebuild_units_this_beat": 1,
+                "staged:units_done": 128,
+                "staged:units_planned": 131,
+            }
+        ),
+        tag_rebuild_session=AsyncMock(),
+    )
+    monkeypatch.setattr(cmb, "build_runner", AsyncMock(return_value=(runner_partial_fail, "fresh")))
+    monkeypatch.setattr(cmb, "unbanked_unit_completions", lambda: 1)
+    res4 = await pc._rebuild_futures_calibration_bank()
+    assert res4["status"] == "failed"
+    assert res4["reason"] == "cursor_save_failed"
+    assert res4["unbanked_completions"] == 1
+    assert res4["unit_cancel_not_persisted"] == 0
+    assert res4["rebuild_units_this_beat"] == 1
+    assert res4["units_done"] == 128
+    assert res4["units_planned"] == 131
+
 
 def test_tracked_run_records_failed_cursor_save_as_failure_not_success(monkeypatch):
     """Enforced verdict keeps failed/skipped/idle out of task success counts."""
