@@ -527,6 +527,15 @@ GAMES = "sofi-stadium-super-bowl"
         ("Who will host the Pro Football Championship?", "football", "New Orleans", GAMES),
         ("Which city will host the NFL Draft?", "football", "Denver", GAMES),
         ("MLB All-Star Game host city", "baseball", "Toronto", "hanbat-baseball-stadium"),
+        # Only "city?" and "Where will it be?" as a whole ask for a place. A club's own name does not.
+        ("Next expansion city?", "football", "Chicago", GAMES),
+        ("Where will the final be played?", "football", "Chicago", GAMES),
+        ("Who wins it all, Denver or Kansas City?", "football", "Kansas City", "nfl/500/kc"),
+        ("Best record of any big city team?", "football", "Chicago", "nfl/500/chi"),
+        ("Where will the top seed be in the AFC?", "football", "Buffalo", "nfl/500/buf"),
+        # "Who overtakes Nvidia?" is about somebody else. A leak from Nvidia is about Nvidia.
+        ("Who overtakes Nvidia first?", "tech", "Jane Roe", None),
+        ("Will Nvidia fire the engineer who leaked its plans?", "tech", "Jane Roe", "nvidia-headquarters"),
         ("Which NBA team will win the East?", "basketball", "Miami", "nba/500/mia"),
         # Two cities settle the league between them, or nobody does.
         ("Atlanta vs Las Vegas", "basketball", "Atlanta", "wnba/500/atl"),

@@ -970,10 +970,11 @@ _ASKS_FOR_A_CLUB = re.compile(
 
 #: The city that hosts a game, the rain on it, its band and its colours are about no club.
 _ABOUT_A_PLACE = re.compile(
-    r"\b(?:hosts?|hosted|hosting|location|venue|site|which\s+(?:city|stadium|state)|held)\b|(?-i:\bcity)\s*\??$|"
-    r"^where\s+will\b.*\bbe(?:\s+(?:played|staged))?\s*\??$",
-    re.IGNORECASE,
+    r"\b(?:hosts?|hosted|hosting|location|venue|site|which\s+(?:city|stadium|state)|held)\b", re.IGNORECASE
 )
+#: "Next expansion city?", but not "Kansas City?".
+_ENDS_WITH_CITY = re.compile(r"\bcity\s*\??$")
+_WHERE_WILL_IT_BE = re.compile(r"^where\s+will\b.*\bbe(?:\s+(?:played|staged))?\s*\??$", re.IGNORECASE)
 _ABOUT_NO_CLUB = re.compile(
     r"\b(?:rain(?:fall|y|s)?|snow(?:fall|y|s)?|temperature|weather|wind\s+chill|half-?time|anthem|headlin\w+|gatorade|"
     r"colou?rs?)\b",
@@ -982,6 +983,10 @@ _ABOUT_NO_CLUB = re.compile(
 
 
 _A_HANDICAP = re.compile(r"^\s*(?:\w+\s+)?spread:", re.IGNORECASE)
+
+
+def _asks_about_a_place(title: str) -> bool:
+    return any(pattern.search(title) for pattern in (_ABOUT_A_PLACE, _ENDS_WITH_CITY, _WHERE_WILL_IT_BE))
 
 
 def club_logo_path(index: ClubIndex, title: str | None, section: str | None, leader: str | None) -> str | None:
@@ -995,7 +1000,7 @@ def club_logo_path(index: ClubIndex, title: str | None, section: str | None, lea
         return None
     if leader:
         known, club, a_place = index.club_of_leader(title or "", contest, leader)
-        if club and a_place and _ABOUT_A_PLACE.search(title or ""):
+        if club and a_place and _asks_about_a_place(title or ""):
             return None
         if club:
             # "Spread: Cowboys (-21.5)" with the Buccaneers ahead: the title says one club and the number another.
@@ -1603,7 +1608,8 @@ NOT_THE_COMPANY = re.compile(
     r"amazon\s+fires\s+(?:exceed|in|above|burn)|meta-?analys[ie]s|(?:michael|mayor)\s+bloomberg|bloomberg\s+(?:run|endorse))\b",
     re.IGNORECASE,
 )
-_ASKS_FOR_A_COMPANY = re.compile(r"\b(?:which|what)\s+(?:\w+\s+){0,2}compan(?:y|ies)\b|^who\b", re.IGNORECASE)
+_ASKS_FOR_A_COMPANY = re.compile(r"\b(?:which|what)\s+(?:\w+\s+){0,2}compan(?:y|ies)\b", re.IGNORECASE)
+_ASKS_WHO = re.compile(r"^who\b", re.IGNORECASE)
 #: In a science section "Amazon" is the forest unless the firm's own things are named.
 _AMAZON_THE_FIRM = re.compile(
     r"\b(?:aws|stock|shares?|ceo|bezos|jassy|earnings|revenue|kuiper|leo|prime|alexa|drones?|robots?|satellites?|launch\w*|"
@@ -1628,7 +1634,7 @@ def company_key(title: str | None, section: str | None, leader: str | None) -> s
         if name in _COMPANY_BY_NAME:
             return _COMPANY_BY_NAME[name]
         # Somebody else has the big number.
-        if _ASKS_FOR_A_COMPANY.search(text):
+        if _ASKS_FOR_A_COMPANY.search(text) or _ASKS_WHO.search(text):
             return None
     # "hit (LOW) $720" is a side of a price, not a company.
     tickers = {t.lower() for t in _TICKER.findall(text)} - {"low", "high", "us", "ai"}
