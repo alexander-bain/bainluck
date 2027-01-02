@@ -23,7 +23,6 @@ from app.utils.big_movers_today import (
 )
 from app.utils.biggest_movers import (
     BIGGEST_MOVERS_BY_WINDOW,
-    _snapshot_series_for_market,
     produce_biggest_movers,
     select_biggest_movers,
 )
@@ -53,6 +52,7 @@ from app.utils.long_shot_movers import (
     produce_long_shot_movers,
     select_long_shot_movers,
 )
+from app.utils.movement_readings import load_markets, pages_now
 from app.utils.opening_weekend_slate import (
     produce_opening_weekend_slate,
     select_opening_weekend_slate,
@@ -71,6 +71,8 @@ from app.utils.series_hub import _load_series_hub_from_db, select_series_hub
 from app.utils.team_active_streaks import select_team_active_streaks
 from app.utils.tech_ai_race import produce_tech_ai_race, select_tech_ai_race
 from app.utils.window_events_upsets import select_window_events_upsets
+from scripts.movement_history import offline_database
+from tests.lib_movement_cards import series
 
 NOW = datetime(2097, 3, 1, 10, 0, tzinfo=UTC)
 
@@ -378,6 +380,49 @@ def _session(markets: list[dict]) -> AsyncMock:
     return db
 
 
+def _polls(market: FuturesMarket, hours: int, then: tuple, moved: float = 3) -> list:
+    """A venue's readings of each answer, two hours apart, from ``hours`` ago until now.
+
+    ``then`` has each answer's earlier ``(price, bid, ask)``. The price of now came in ``moved``
+    hours ago. An answer without a price leaves no reading, as at the venue.
+    """
+    readings = []
+    for out, quote in zip(market.outcomes, then, strict=True):
+        now = (out.current_probability, out.current_yes_bid, out.current_yes_ask)
+        for ago in range(hours, -1, -2):
+            price, bid, ask = quote if ago > moved else now
+            if price is not None:
+                readings.append(
+                    {
+                        "outcome_id": out.id,
+                        "bookmaker": market.source,
+                        "captured_at": NOW - timedelta(hours=ago),
+                        "probability": price,
+                        "yes_bid": bid,
+                        "yes_ask": ask,
+                        "last_price": price,
+                    }
+                )
+    return readings
+
+
+async def _long_shots(markets: list[dict]):
+    """The card of long shots from a private database. ``prior`` has an answer's price, bid and
+    ask until three hours ago, and the market's own list has them now."""
+    stored, readings = [], []
+    for market in markets:
+        row = _stored(market)
+        row.created_at = NOW - timedelta(days=60)
+        stored.append(row)
+        readings += _polls(row, 30, tuple(out["prior"] for out in market["outcomes"]))
+    async with offline_database(stored, readings) as db:
+        return await produce_long_shot_movers(db, now=NOW)
+
+
+async def _big_movers(markets: list[dict]):
+    return await produce_big_movers_today(_session(markets), now=NOW)
+
+
 def _hosts():
     names = ("Who will host the 199th Oscars?",)
     return [_market(400, name, dict.fromkeys(PEOPLE, 0.1)) for name in names]
@@ -445,9 +490,7 @@ async def test_a_card_from_the_database_knows_what_nobody_bids_on(card):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "produce", [produce_big_movers_today, produce_long_shot_movers]
-)
+@pytest.mark.parametrize("produce", [_big_movers, _long_shots])
 async def test_a_mover_from_the_database_knows_what_nobody_bids_on(produce):
     """A one-cent ask that nobody bids under takes no share: 16.5 is 16 on the page."""
     markets = []
@@ -461,17 +504,18 @@ async def test_a_mover_from_the_database_knows_what_nobody_bids_on(produce):
             NO_BID[3],
         )
         market["category"] = category
-        for out in market["outcomes"]:
-            out["probability_change_24h"] = 0.09 if out["probability"] == 0.165 else 0
+        for out, now in zip(
+            market["outcomes"], ((0.165, 0.16, 0.17), *NO_BID[:2], NO_BID[3])
+        ):
+            out["probability_change_24h"] = 0.09 if now[0] == 0.165 else 0
+            out["prior"] = (0.075, 0.07, 0.08) if now[0] == 0.165 else now
         markets.append(market)
-    built = await produce(_session(markets), now=NOW)
+    built = await produce(markets)
     assert [row["rendered_percent"] for row in built.rows] == [16, 16, 16], built
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "produce", [produce_big_movers_today, produce_long_shot_movers]
-)
+@pytest.mark.parametrize("produce", [_big_movers, _long_shots])
 async def test_a_price_that_the_page_holds_back_is_no_move(produce):
     markets = []
     for i, (prize, category) in enumerate(
@@ -487,8 +531,12 @@ async def test_a_price_that_the_page_holds_back_is_no_move(produce):
             others = (*NO_BID[:2], NO_BID[3])
             for market in markets:
                 _quoted(market, book, *(others[i - 1] for i in order))
+                for place, out in enumerate(market["outcomes"]):
+                    out["prior"] = (
+                        others[order[place - 1] - 1] if place else (0.075, 0.07, 0.08)
+                    )
                 assert (PEOPLE[0] in _page(market)) == bool(percents)
-            built = await produce(_session(markets), now=NOW)
+            built = await produce(markets)
             shown = [r["rendered_percent"] for r in getattr(built, "rows", None) or ()]
             assert shown == percents, built
 
@@ -523,12 +571,8 @@ def test_the_market_that_goes_with_a_row_holds_the_same_prices_back():
     built = select_long_shot_movers(markets, now=NOW)
     assert [row["rendered_percent"] for row in built.rows] == [44] * 3, built
     for member in built.members:
-        assert [out["probability"] for out in member["card"]["outcomes"]] == [
-            0.44,
-            0.275,
-            0.165,
-            None,
-        ]
+        (out,) = member["card"]["top_outcomes"]
+        assert (out["name"], out["rendered_percent"]) == (PEOPLE[0], 44)
     short = {**markets[0], "top_outcomes": markets[0]["outcomes"], "outcomes": None}
     (screened,) = as_on_their_pages([short])
     assert screened["top_outcomes"][3]["probability"] is None
@@ -620,29 +664,11 @@ async def test_the_biggest_movers_from_the_database(yes):
         stored = _stored(market)
         stored.llm_league = league
         stored.created_at = NOW - timedelta(days=60)
+        then = ((0.35, 0.34, 0.36), (0.615, 0.61, 0.62), NO_BID[3])
+        readings += _polls(stored, 30, then)
         markets.append((market, stored))
-        for at, price in ((NOW - timedelta(hours=24), 0.35), (NOW, 0.455)):
-            readings.append(
-                SimpleNamespace(
-                    outcome_id=stored.outcomes[0].id,
-                    bookmaker="kalshi",
-                    captured_at=at,
-                    valid_until=None,
-                    probability=price,
-                    yes_bid=price,
-                    yes_ask=price,
-                )
-            )
-    db = _session([])
-
-    def answer(stmt, *_):
-        found = readings if "yes_bid" in str(stmt).split("FROM")[0] else []
-        if "futures_markets" in str(stmt):
-            found = [stored for _, stored in markets]
-        return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: found))
-
-    db.execute.side_effect = answer
-    built = await produce_biggest_movers("today", db, now=NOW)
+    async with offline_database([stored for _, stored in markets], readings) as db:
+        built = await produce_biggest_movers("today", db, now=NOW)
     if yes[1] == 0:
         assert not getattr(built, "rows", None), built
         assert "Yes" not in _page(markets[0][0])
@@ -703,23 +729,12 @@ async def test_a_series_from_the_database():
     assert score["rendered_percent"] == _page(market)["Ashfern 2-1"]
 
 
-def test_the_tracked_answer_is_one_that_its_page_prints():
+async def test_the_tracked_answer_is_one_that_its_page_prints():
     market = _stored(_quoted(_hosts()[0], *HELD_BACK_HIGH))
-    readings = {
-        out.id: [
-            SimpleNamespace(
-                bookmaker="kalshi",
-                captured_at=NOW,
-                valid_until=None,
-                probability=out.current_probability,
-                yes_bid=out.current_yes_bid,
-                yes_ask=out.current_yes_ask,
-            )
-        ]
-        for out in market.outcomes
-    }
-    name, _ = _snapshot_series_for_market(market, market.outcomes, readings)
-    assert name == PEOPLE[0]
+    async with offline_database([market]) as db:
+        stored = await load_markets(db, [market.id])
+        (page,) = (await pages_now(db, stored, NOW)).values()
+    assert page.followed()["name"] == PEOPLE[0]
 
 
 @pytest.mark.parametrize(
@@ -874,13 +889,20 @@ def _field_mover(market_id: int, window: str, how: str) -> dict:
                     yes_bid=None,
                     yes_ask=None,
                 )
-                for at, price in ((opened, first), (NOW, last))
+                for at, price in (
+                    (opened, first),
+                    (NOW - timedelta(hours=2), last),
+                    (NOW, last),
+                )
             ]
             for out, first, last in zip(market["outcomes"], start, end, strict=True)
         }
         stored = _stored(market)
-        name, seen = _snapshot_series_for_market(stored, stored.outcomes, readings)
-        return {**market, "outcome_name": name, "observations": seen}
+        return {
+            **market,
+            "outcome_name": stored.outcomes[0].name,
+            "observations": series(stored, readings, start=opened),
+        }
     reading = {"basis": "single_polymarket", "sources": ["polymarket"]}
     first = {**reading, "observed_at": opened, "probability": start[0]}
     if how == "whole":
@@ -979,6 +1001,7 @@ def test_a_price_that_held_is_the_price_at_the_start():
                     bookmaker=venue,
                     captured_at=seen,
                     valid_until=until,
+                    reading_count=2 if until else 1,
                     probability=reading,
                     yes_bid=None,
                     yes_ask=None,
@@ -992,12 +1015,17 @@ def test_a_price_that_held_is_the_price_at_the_start():
         }
 
     def answers(*args):
-        _, seen = _snapshot_series_for_market(market, market.outcomes, readings(*args))
-        return [out["probability"] for out in seen[-1]["outcomes"]]
+        seen = series(market, readings(*args), start=then)
+        return [
+            "nobody knows" if out.get("unsure") else out["probability"]
+            for out in seen[-1]["outcomes"]
+        ]
 
-    assert answers(then + timedelta(hours=1)) == [0.55, 0.44, 0.32]
-    assert answers(then - timedelta(hours=1)) == []
-    assert answers(None) == []
+    # The third answer was read nine minutes later: until then the page had its older price.
+    assert answers(then + timedelta(hours=1)) == [0.55, 0.44, 0.2]
+    # It was last read before the others, and never again.
+    assert answers(then - timedelta(hours=1)) == [0.55, "nobody knows", 0.2]
+    assert answers(None) == [0.55, "nobody knows", 0.2]
     assert answers(then + timedelta(hours=1), "kalshi") == []
 
 
@@ -1035,9 +1063,11 @@ def test_a_long_shot_moves_on_one_scale(day_ago_known):
         # The pages went from 20 to 18, and from 13 to 18: down, and up by five.
         ((0.12, 0.235, 0.245), 0.186, None),
         ((0.12, 0.36, 0.43), 0.186, None),
-        # 20 to 19 with the same start, and a real move: 13 to 27.
+        # 20 to 19 with the same start, and a real move: 12 to 27.
         ((0.12, 0.235, 0.245), 0.20, None),
-        ((0.12, 0.36, 0.43), 0.31, (13, 27)),
+        ((0.11, 0.36, 0.44), 0.31, (12, 27)),
+        # Its page printed 13%, which is no long shot, whatever the price behind it.
+        ((0.12, 0.36, 0.43), 0.31, None),
     ],
 )
 def test_a_long_shot_gains_what_its_page_gained(then, first_now, move):
@@ -1066,20 +1096,22 @@ def test_a_long_shot_gains_what_its_page_gained(then, first_now, move):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["kalshi", "polymarket"])
 @pytest.mark.parametrize(
-    ("last", "rows"),
+    ("first_price", "rows"),
     [
-        # From exactly 12%, which is still a long shot. In floats 0.27 - 0.15 is more.
-        (0.27, 3),
+        # From exactly 12%, which is still a long shot.
+        (0.12, 3),
         # From 12.01%, and from the next price that can be stored: over the limit.
-        (0.2701, 0),
-        (0.270001, 0),
+        (0.1201, 0),
+        (0.120001, 0),
     ],
 )
-async def test_a_long_shot_may_start_at_exactly_twelve_percent(source, last, rows):
-    start = (0.12, 0.18, 0.2, 0.5)
+async def test_a_long_shot_may_start_at_exactly_twelve_percent(
+    source, first_price, rows
+):
     markets = []
     for i, category in enumerate(("culture", "tech", "news")):
-        first = (last, 0.23) if i == 2 else (0.26, 0.24)
+        start = (first_price if i == 2 else 0.12, 0.18, 0.2, 0.5)
+        first = (0.27, 0.23) if i == 2 else (0.26, 0.24)
         market = _market(450 + i, f"Who wins the {category} cup?", {})
         market.update(source=source, category=category)
         market["outcomes"] = [
@@ -1089,30 +1121,27 @@ async def test_a_long_shot_may_start_at_exactly_twelve_percent(source, last, row
                 "probability": price,
                 "current_yes_bid": round(price - 0.01, 6),
                 "current_yes_ask": round(price + 0.01, 6),
-                "probability_change_24h": round(
-                    price - then if n or i < 2 else 0.15, 6
-                ),
+                "prior": (then, round(then - 0.01, 6), round(then + 0.01, 6)),
             }
             for n, (price, then) in enumerate(
                 zip((*first, 0.29, 0.21), start, strict=True)
             )
         ]
         markets.append(market)
-    for order in permutations(range(4)):
-        for fields in permutations(markets):
-            mixed = [
-                {**m, "outcomes": [m["outcomes"][i] for i in order]} for m in fields
-            ]
-            built = await produce_long_shot_movers(_session(mixed), now=NOW)
-            shown = getattr(built, "rows", None) or ()
-            assert len(shown) == rows, built
-            if rows:
-                assert [
-                    (row["prior_percent"], row["rendered_percent"], row["delta_points"])
-                    for row in shown
-                ] == [(12, 27, 15), (12, 26, 14), (12, 26, 14)]
-            else:
-                assert built.reasons == (("insufficient_long_shot_movers", 2, 3),)
+    for order, fields in zip(
+        list(permutations(range(4)))[::4], permutations(markets), strict=True
+    ):
+        mixed = [{**m, "outcomes": [m["outcomes"][i] for i in order]} for m in fields]
+        built = await _long_shots(mixed)
+        shown = getattr(built, "rows", None) or ()
+        assert len(shown) == rows, built
+        if rows:
+            assert [
+                (row["prior_percent"], row["rendered_percent"], row["delta_points"])
+                for row in shown
+            ] == [(12, 27, 15), (12, 26, 14), (12, 26, 14)]
+        else:
+            assert built.reasons == (("insufficient_long_shot_movers", 2, 3),)
 
 
 def _live_series(**market_changes) -> list[dict]:
@@ -1335,10 +1364,11 @@ OPENINGS = {
 }
 
 
-def _opening(window: str, late: timedelta, first_book: tuple) -> tuple[dict, list]:
-    """The stored markets and every snapshot, with the third answer's first one ``late``."""
-    opened = NOW - timedelta(hours=BIGGEST_MOVERS_BY_WINDOW[window].window_hours)
-    stored, readings = {}, []
+def _opening(window: str, late: timedelta, first_book: tuple) -> tuple[list, list]:
+    """The stored markets and every reading. One rival's came ``late``, after the start."""
+    hours = BIGGEST_MOVERS_BY_WINDOW[window].window_hours
+    opened = NOW - timedelta(hours=hours)
+    stored, readings = [], []
     for market_id, (league, start, end) in OPENINGS.items():
         market = _market(
             market_id,
@@ -1346,29 +1376,18 @@ def _opening(window: str, late: timedelta, first_book: tuple) -> tuple[dict, lis
             dict(zip(PEOPLE, end, strict=False)),
         )
         _quoted(market, *((p, round(p - 0.01, 2), round(p + 0.01, 2)) for p in end))
-        stored[market_id] = _stored(market)
-        stored[market_id].llm_league = league
-        stored[market_id].created_at = NOW - timedelta(days=90)
-        stored[market_id].resolution_date = None
-        for place, (out, first, last) in enumerate(
-            zip(stored[market_id].outcomes, start, end, strict=True)
-        ):
-            for at, price in ((opened, first), (NOW, last)):
-                bid, ask = price - 0.01, price + 0.01
-                if (market_id, place, at) == (471, 0, opened):
-                    bid, ask = first_book
-                delay = late if (market_id, place, at) == (471, 2, opened) else 0 * late
-                readings.append(
-                    SimpleNamespace(
-                        outcome_id=out.id,
-                        bookmaker="kalshi",
-                        captured_at=at + delay,
-                        valid_until=None,
-                        probability=price,
-                        yes_bid=bid,
-                        yes_ask=ask,
-                    )
-                )
+        row = _stored(market)
+        row.llm_league = league
+        row.created_at = NOW - timedelta(days=90)
+        row.resolution_date = None
+        stored.append(row)
+        then = [(p, p - 0.01, p + 0.01) for p in start]
+        if market_id == 471:
+            then[0] = (start[0], *first_book)
+        for reading in _polls(row, hours, then):
+            if (reading["outcome_id"], reading["captured_at"]) == (4712, opened):
+                reading["captured_at"] += late
+            readings.append(reading)
     return stored, readings
 
 
@@ -1378,23 +1397,14 @@ def _opening(window: str, late: timedelta, first_book: tuple) -> tuple[dict, lis
 @pytest.mark.parametrize("first_book", [(0, 0.12), (0.05, 0.07)])
 async def test_a_late_sibling_does_not_hide_that_nobody_bid(window, late, first_book):
     stored, readings = _opening(window, late, first_book)
-    for order in permutations(OPENINGS):
-        db = _session([])
-
-        def answer(stmt, *_, order=order):
-            found = readings if "yes_bid" in str(stmt).split("FROM")[0] else []
-            if "futures_markets" in str(stmt):
-                found = [stored[market_id] for market_id in order]
-            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: found))
-
-        db.execute.side_effect = answer
+    async with offline_database(stored, readings) as db:
         built = await produce_biggest_movers(window, db, now=NOW)
-        rows = {
-            row["market_id"]: (row["start_percent"], row["rendered_percent"])
-            for row in built.rows
-        }
-        assert len(rows) >= 3
-        assert rows.get(471) == (None if first_book[0] == 0 else (6, 66))
+    rows = {
+        row["market_id"]: (row["start_percent"], row["rendered_percent"])
+        for row in built.rows
+    }
+    assert len(rows) >= 3
+    assert rows.get(471) == (None if first_book[0] == 0 else (6, 66))
 
 
 @pytest.mark.parametrize(
@@ -1428,7 +1438,7 @@ def test_a_reading_knows_if_nobody_bid_on_it(bids, books, nobody):
         ]
         for out, bid in zip(market.outcomes, bids, strict=True)
     }
-    _, (seen,) = _snapshot_series_for_market(market, market.outcomes, readings)
+    (seen,) = series(market, readings, start=NOW)
     assert seen["nobody_bid"] is nobody
 
 

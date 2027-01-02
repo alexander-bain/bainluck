@@ -243,7 +243,7 @@ def test_cross_source_twins_blend_and_40pt_divergence_refuses() -> None:
 
 @pytest.mark.asyncio
 async def test_skips_forbidden_outcome_tokens_and_handles_session_refusal() -> None:
-    # Upstream outcome containing a banned word ("Opened") must be skipped cleanly, never raise ValueError
+    # Upstream outcome containing a banned word ("Question") must be skipped cleanly, never raise ValueError
     noisy = _long_shot_fixture()[:3] + [
         {
             "id": 820099,
@@ -252,7 +252,13 @@ async def test_skips_forbidden_outcome_tokens_and_handles_session_refusal() -> N
             "name": "Award Contender",
             "prices_updated_at": "2026-11-13T15:50:00Z",
             "volume": 9000,
-            "outcomes": [{"name": "Opened Door", "probability": 0.25, "prior_24h_probability": 0.05}],
+            "outcomes": [
+                {
+                    "name": "Question Mark",
+                    "probability": 0.25,
+                    "prior_24h_probability": 0.05,
+                }
+            ],
         }
     ]
     res = select_long_shot_movers(noisy, now=NOW_NOV_13.replace(tzinfo=None), min_members=3)

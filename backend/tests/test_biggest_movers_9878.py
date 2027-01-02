@@ -42,8 +42,9 @@ from app.utils.roundup_containers import (
     evaluate_roundup_producer,
     serve_roundup,
 )
+from tests.lib_movement_cards import series
 
-NOW = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
+NOW = datetime(2025, 12, 10, 15, 0, tzinfo=timezone.utc)
 START_24H = NOW - timedelta(hours=24)
 START_7D = NOW - timedelta(days=7)
 START_30D = NOW - timedelta(days=30)
@@ -413,9 +414,9 @@ class TestSizeDeadlineVarietyAndReasons:
         """Multi-deadline families keep biggest move; one league/event never fills the list."""
         diag: dict[str, Any] = {}
         markets = [
-            # Multi-deadline family: same subject before Mar vs before Sep 2027
-            _open_market(401, "NovaSat launches before March 2027?", 0.30, 0.42, league="Space"),
-            _open_market(402, "NovaSat launches before September 2027?", 0.35, 0.59, league="Space"),
+            # Multi-deadline family: same subject before Mar vs before Sep 2026
+            _open_market(401, "NovaSat launches before March 2026?", 0.30, 0.42, league="Space"),
+            _open_market(402, "NovaSat launches before September 2026?", 0.35, 0.59, league="Space"),
             # One league ("PBL") with 4 candidates and shared event_id on 2 of them
             _open_market(403, "Team A wins title", 0.20, 0.40, league="PBL", event_id=777),
             _open_market(404, "Team B wins title", 0.25, 0.44, league="PBL", event_id=777),
@@ -647,11 +648,14 @@ class TestCheckerRegressionGuards:
 
     def test_snapshot_series_devigs_strictly_within_target_markets_own_outcomes(self) -> None:
         """Checker finding 1b: unrelated market outcomes in shared snapshot pool do not pollute de-vig."""
-        mkt_a = SimpleNamespace(id=501, mutually_exclusive=True)
-        outcomes_a = [
-            SimpleNamespace(id=5011, name="Alpha Side", current_probability=0.50),
-            SimpleNamespace(id=5012, name="Beta Side", current_probability=0.50),
-        ]
+        mkt_a = SimpleNamespace(
+            id=501,
+            mutually_exclusive=True,
+            outcomes=[
+                SimpleNamespace(id=5011, name="Alpha Side", current_probability=0.50),
+                SimpleNamespace(id=5012, name="Beta Side", current_probability=0.50),
+            ],
+        )
 
         t0 = START_24H
         t1 = NOW - timedelta(minutes=15)
@@ -675,8 +679,7 @@ class TestCheckerRegressionGuards:
             ],
         }
 
-        outcome_name, obs = bm._snapshot_series_for_market(mkt_a, outcomes_a, shared_pool)
-        assert outcome_name == "Alpha Side"
+        obs = series(mkt_a, shared_pool, start=t0)
         assert len(obs) == 2
         assert obs[0]["probability"] == pytest.approx(0.50)
         assert obs[1]["probability"] == pytest.approx(0.50)
@@ -685,7 +688,7 @@ class TestCheckerRegressionGuards:
         # When mkt_a lacks its second outcome on book_alpha, unrelated outcome 6012 must NOT
         # satisfy full-column coverage.
         partial_pool = {k: v for k, v in shared_pool.items() if k != 5012}
-        _, obs_partial = bm._snapshot_series_for_market(mkt_a, outcomes_a, partial_pool)
+        obs_partial = series(mkt_a, partial_pool, start=t0)
         assert len(obs_partial) == 2
         assert all(row["is_vigged"] is True for row in obs_partial)
 
@@ -777,6 +780,37 @@ class TestCheckerRegressionGuards:
         assert {101, 102, 103} <= row_ids
         pbl_row = next(r for r in res.rows if r["market_id"] == 102)
         assert pbl_row["reason"] == "Port City 88ers beat Harbor Blues 4-1."
+
+    def test_a_row_that_cannot_be_read_costs_no_other_its_place(self) -> None:
+        """A volume that is no number is met only when the rows are put in order (gotcha 42)."""
+        healthy = _diverse_baseline_markets()[:3]
+        bad = _open_market(
+            777,
+            "Port Ellery tram opens this winter",
+            0.20,
+            0.50,
+            league="Civic",
+            extra={"liquidity": None, "volume_24h": "a lot", "volume": None},
+        )
+        res = bm.select_biggest_movers([*healthy, bad], window_key="today", now=NOW)
+        assert isinstance(res, RoundupMembers)
+        assert {r["market_id"] for r in res.rows} == {101, 102, 103}
+
+    def test_a_row_says_no_other_number_than_its_page(self) -> None:
+        """The readings say 44%, and the market's page prints 47%."""
+        told = _open_market(
+            778, "Port Ellery tram opens this winter", 0.30, 0.44, league="Civic"
+        )
+        for percent, trapped in ((44, 0), (47, 1)):
+            diag: dict[str, Any] = {}
+            res = bm.select_biggest_movers(
+                [*_diverse_baseline_markets()[:3], {**told, "page_percent": percent}],
+                window_key="today",
+                now=NOW,
+                diagnostics=diag,
+            )
+            assert diag["trap_counts"]["another_number_on_the_page"] == trapped
+            assert (778 in {r["market_id"] for r in res.rows}) is not bool(trapped)
 
     def test_reader_text_excludes_forbidden_question_em_dash_and_venue_names_everywhere(self) -> None:
         """Checker finding 8: copy bans exclude question, em dash, and venue names from name, label, and reason."""
@@ -940,6 +974,7 @@ class TestCheckerRegressionGuards:
                 for cap_at, prob in (
                     (START_30D, p_start),
                     (START_7D, p_start),
+                    (NOW - timedelta(hours=2), p_now),
                     (NOW - timedelta(minutes=15), p_now),
                 ):
                     sync_db.add(
@@ -957,7 +992,8 @@ class TestCheckerRegressionGuards:
                 res = await bm.produce_biggest_movers(window_key, db, now=NOW)
                 assert isinstance(res, RoundupMembers), f"{window_key} got {res!r}"
                 assert {501, 502, 503, 504}.issubset({r["market_id"] for r in res.rows})
-                assert db.queries <= 6
+                # One of them asks what another venue has settled.
+                assert db.queries <= 7
         engine.dispose()
 
     def test_nonfinite_linked_event_id_isolated_from_healthy_rows(self) -> None:
@@ -1060,6 +1096,7 @@ class TestCheckerRegressionGuards:
                 "resolution_date": FUTURE_CLOSE,
                 "outcome_name": "Yes",
                 "observations": [
+                    _obs(START_24H - timedelta(hours=6), 0.35),
                     _obs(START_24H, 0.35),
                     _obs(START_24H + timedelta(minutes=15), 0.59),
                     _obs(NOW - timedelta(minutes=10), 0.59),

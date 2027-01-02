@@ -2,10 +2,11 @@
 
 PILLAR: DISCOVER · TRUTH
 SHIP: Three window-aware movers collections (today, this week, this month) built
-from displayed blended probabilities on an identical basis/source set, excluding
-settled/closed markets, basis swaps, unbacked opening points, newly listed
-markets, and 1-hour transient spikes, diversified across leagues/events, with
-deterministic own-data reasons and zero model calls on the read path.
+from the probabilities that the markets' own pages print, on an identical
+basis/source set, excluding settled/closed markets, basis swaps, unbacked opening
+points, newly listed markets, and 1-hour transient spikes, diversified across
+leagues/events, with deterministic own-data reasons and zero model calls on the
+read path. ``movement_readings`` says what a page prints now and printed then.
 
 All three collections share one kind (``biggest_movers``) and start ``HELD`` in
 ``backend/data/grouping_licences.json``. Both Discover and ``/api/containers/{slug}``
@@ -14,6 +15,7 @@ gate on ``biggest_movers_licensed()``, so readers see nothing until licensed.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import logging
@@ -22,27 +24,75 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from itertools import pairwise
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, NamedTuple, Optional, Sequence
 
 from app.utils.container_presentation import (
     container_public_href,
     market_destination,
 )
-from app.utils.futures_unsupported_price import row_carries_a_verdict
+from app.utils.discover_fun_tags import check_fun_taste_guard
+from app.utils.feed_market_quality import hard_excluded_family
+from app.utils.futures_liveness import BOOK_REFUSED_KEY, VENUE_SETTLED_KEY
+from app.utils.futures_unsupported_price import (
+    market_is_proved_exclusive_field,
+    row_carries_a_verdict,
+)
 from app.utils.graded_card import rendered_percent
 from app.utils.grouping_licence_registry import is_kind_licensed
+from app.utils.hub_cross_venue_fold import is_cross_venue_copy
 from app.utils.lopsided_group_guard import (
     ALL_CALL_217_TRAITS,
     repair_lopsided_group,
 )
+from app.utils.market_staleness import (
+    _BARE_MONTH_RE,
+    _EXPLICIT_MONTH_DAY_RE,
+    _MONTH_YEAR_RE,
+    RUNG_GRACE_DAYS,
+    is_title_implied_stale,
+    outcome_deadline_expired,
+)
+from app.utils.movement_readings import (
+    ONE_SOURCE,
+    RUN_GAP,
+    TOLD_AFTER,
+    Listed,
+    PageNow,
+    Reading,
+    came_and_went,
+    has_a_wide_book,
+    holds_back,
+    known_league,
+    league_of,
+    leave_room,
+    list_an_hour_ago,
+    list_at,
+    lists_it_may_have_had,
+    load_markets,
+    movement_member,
+    pages_now,
+    percent_on_its_own_page,
+    read_every_day,
+    readings_of,
+    same_words,
+    says_the_same,
+    shown_chance,
+    stored_prices,
+    stored_readings,
+    traded_markets,
+    whose_chance,
+    without_marks,
+    without_slips,
+)
 from app.utils.odds_math import devig_consensus
-from app.utils.outcome_display import open_kalshi_yes_bid
 from app.utils.roundup_page_percent import (
     as_on_their_pages,
-    book_columns,
     move_on_its_page,
     nobody_bids,
+    percent_on_its_page,
+    percent_text,
 )
 
 if TYPE_CHECKING:
@@ -74,7 +124,12 @@ MIN_ROWS: int = int(_KIND_DEFINITION["min_rows"])
 MAX_ROWS: int = int(_KIND_DEFINITION["max_rows"])
 
 TRANSIENT_REVERSION_WINDOW_SECONDS = 3600
-_SNAPSHOT_BUCKET = timedelta(minutes=15)
+#: A price of an hour or two says little about "yesterday". For half of the twelve hours around the
+#: start the price has to be one from which two thirds of the move is true.
+_AROUND_START = timedelta(hours=6)
+_MOST_OF_A_MOVE = 2 / 3
+#: So much of a move on the page has to be in the answer's own price. The rest came from the others'.
+_OWN_PART = 0.5
 # Window-specific freshness ceiling for the latest reading so stale series cannot qualify:
 # - today (24h): 3h covers one 2h Kalshi + 1h Polymarket poll cycle with lag buffer (<=12.5% of day)
 # - this_week (168h): 6h covers three poll cycles without serving day-old prices (~3.6% of week)
@@ -90,15 +145,27 @@ _SETTLED_MARKET_STATUSES = frozenset(
     {"resolved", "settled", "closed", "suspended", "finalized", "determined", "void", "cancelled"}
 )
 _FINISHED_EVENT_STATUSES = frozenset({"completed", "final", "finished", "closed"})
+#: A game that is still to be played or finished. Most games that only a venue lists never get a
+#: score: once they are over, or called off, the app stores "suspended" and later "voided".
+_GAME_STILL_ON = frozenset({"", "scheduled", "live"})
 _VIGGED_BASES = frozenset(
     {"raw_vigged", "vigged", "raw_american", "unnormalized", "raw_implied"}
 )
-_PREDICTION_MARKET_SOURCES = frozenset({"kalshi", "polymarket"})
+_ONE_NUMBER_BOOKS = frozenset(ONE_SOURCE.values())
+#: So many points are the noise of a list whose prices are shared out.
+_ABOUT = 2
+#: How far back the result of another venue is looked for: the longest window.
+_SETTLED_LATELY = timedelta(days=30)
+#: How long a sportsbook list keeps the last price of an answer that the books have dropped: a day,
+#: and until the next hourly poll.
+_DROPPED_KEEPS_ITS_PRICE = timedelta(hours=25)
 _GENERIC_OUTCOME_NAMES = frozenset({"yes", "no", "over", "under", ""})
 
+#: Banned in the words that this module writes. ``whose_chance`` holds the shorter list for a
+#: market's own title.
 _FORBIDDEN_READER_COPY_RE = re.compile(
     r"\b(?:"
-    r"container|containers|machinery|page|pages|question|questions"
+    r"container|containers|machinery|page|pages|question|questions|blend|blended"
     r"|kalshi|polymarket|predictit|manifold|draftkings|fanduel"
     r"|betmgm|caesars|betrivers|espnbet|pointsbet|betfair"
     r"|bookmaker|bookmakers|sportsbook|sportsbooks"
@@ -107,24 +174,27 @@ _FORBIDDEN_READER_COPY_RE = re.compile(
 )
 
 _MARKET_SHORTLIST_LIMIT = 120
-_PER_OUTCOME_ENDPOINT_SNAPSHOT_LIMIT = 80
 
-# Deadline phrasing stripped when collapsing multi-deadline families of one thing.
+# Deadline phrasing stripped when collapsing multi-deadline families of one thing. A date
+# counts only behind a word that makes it a deadline: "May" is also a name, and "after
+# October 31" is another thing than "by October 31".
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+    r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?"
+)
+_PERIOD = (
+    rf"(?:(?:mid|early|late)[- ])?(?:{_MONTH}(?:\s+\d{{1,2}}(?!\d)(?:st|nd|rd|th)?)?(?:,?\s*20\d{{2}})?"
+    r"|q[1-4]\b(?:,?\s*20\d{2})?|20\d{2}(?:-\d{2})?\b|\d{1,2}/\d{1,2}(?:/\d{2,4})?\b"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|(?:week|month|quarter|season|year)\b"
+    r"|thanksgiving\b|christmas\b|new year(?:'s)?\b(?: (?:day|eve)\b)?)"
+)
 _DEADLINE_CLAUSES_RE = re.compile(
-    r"(?:"
-    r"\b(?:before|by|prior to|on or before|until|through|in|during)\s+"
-    r"(?:"
-    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
-    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
-    r"(?:\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s*\d{4})?"
-    r"|q[1-4]\s*\d{4}"
-    r"|(?:the\s+)?end\s+of\s+(?:the\s+)?(?:week|month|year|\d{4}|q[1-4](?:\s*\d{4})?)"
-    r"|(?:20\d{2}(?:-\d{2})?)"
-    r"|this\s+(?:week|month|year|season)"
-    r")"
+    r"\b(?:before|by|prior to|on or before|no later than|until|through|in|during)\s+(?:the\s+|this\s+)?"
+    rf"(?:(?:end|start|beginning)\s+of\s+(?:the\s+)?)?{_PERIOD}"
+    r"|\bthis\s+(?:week|month|quarter|season|year)\b"
+    r"|\bwithin\s+(?:the\s+next\s+)?\d+\s+(?:days?|weeks?|months?|years?)\b"
     r"|\b\d{4}-\d{2}-\d{2}\b"
-    r"|\(\s*20\d{2}\s*\)"
-    r")",
+    r"|\(\s*20\d{2}\s*\)",
     re.IGNORECASE,
 )
 _WHITESPACE_PUNCT_RE = re.compile(r"[\s\?\.\!\:\;\,]+")
@@ -139,6 +209,15 @@ TRAP_KEYS = (
     "below_min_move",
     "collapsed_deadline_duplicate",
     "nobody_bids",
+    #: The page prints a dash for the answer now.
+    "price_withheld",
+    #: The page prints another number than the one worked out here.
+    "another_number_on_the_page",
+    "unknown_list_at_start",
+    "moved_in_the_last_hour",
+    #: A family that the owner took off Discover, or a price that we refuse to update.
+    "kept_off_discover",
+    "words_not_for_readers",
 )
 
 
@@ -149,9 +228,12 @@ class BiggestMoverWindowDefinition:
     window_hours: int
     start_tolerance_hours: int
     window_label: str
+    #: The start of the window in a row's words: "Up from 18% a week ago".
+    then_label: str
     title: str
     kicker: str
     section_title: str
+    subtitle: str
     footer: str
 
 
@@ -288,6 +370,16 @@ class _ParsedObservation:
     answers: tuple[Mapping[str, Any], ...] = ()
     #: Nobody bid on the tracked answer, so its page printed no number at this time (418-A).
     nobody_bid: bool = False
+    #: How the source arrived at the number (``movement_readings.kind_of_price``).
+    kind: Optional[str] = None
+    #: False when the other answers were looked for and too little is known about them.
+    list_known: Optional[bool] = None
+    #: False when nobody can say that the page still had this price at the start of the window.
+    stood: bool = True
+
+    def seen_by(self, moment: datetime) -> datetime:
+        """The last time at or before ``moment`` when the source is known to have said this."""
+        return max(self.observed_at, min(self.valid_until or self.observed_at, moment))
 
 
 def _parse_observation(
@@ -325,6 +417,9 @@ def _parse_observation(
         reverted_within_1h=reverted,
         answers=tuple(raw.get("outcomes") or ()),
         nobody_bid=raw.get("nobody_bid") is True,
+        kind=raw.get("kind"),
+        list_known=raw.get("list_known"),
+        stood=raw.get("stood") is not False,
     )
 
 
@@ -383,6 +478,88 @@ def _strip_transient_spikes(
     return cleaned, saw_transient
 
 
+def _day_has_passed(words: str, closes: Optional[datetime], now: datetime) -> bool:
+    """Whether the day that ``words`` name is over.
+
+    The shared rule reads a day without a year as one of this year. On New Year's Day "by December
+    31" would be a day to come. What was over on the last day of the year is over, unless the market
+    has half a year to go.
+    """
+    if outcome_deadline_expired(words, now):
+        return True
+    year_end = datetime(now.year, 1, 1, tzinfo=timezone.utc) - timedelta(seconds=1)
+    if closes is None or closes - year_end > timedelta(days=180):
+        return False
+    since = (now - year_end) / timedelta(days=1)
+    return outcome_deadline_expired(words, year_end, grace_days=RUNG_GRACE_DAYS - since)
+
+
+#: "Above 3.1%", "2.5 Million" and "1,037 Ft", but no name such as "21 Nightglass".
+_A_FIGURE = re.compile(
+    r"(?:(?:above|below|over|under|at (?:least|most)|(?:more|less|fewer) than|between|exactly)\s+)?"
+    r"[^\w\s]*\d(?!\S*\s+(?!(?:thousand|[mbt]r?illion)\b)(?-i:[A-Z][a-z]{2}))",
+    re.IGNORECASE,
+)
+
+
+def _waits_for_its_figure(title: str, answer: str) -> bool:
+    """Whether this is about a month's figure, such as "Above 3.1%" of "CPI in September".
+
+    The figure comes out after its month, so the venue's close date says when it is over.
+    """
+    return bool(
+        _A_FIGURE.match(answer.strip())
+        and (_MONTH_YEAR_RE.search(title) or _BARE_MONTH_RE.search(title))
+        and not _EXPLICIT_MONTH_DAY_RE.search(title)
+    )
+
+
+def _date_has_passed(market: Mapping[str, Any], now: datetime) -> bool:
+    """Whether the title, or the tracked answer, is about a day that is over.
+
+    A venue's close date is often a late pad, so the row stays open for days or weeks after.
+    """
+    title = str(market.get("name") or market.get("title") or "")
+    answer = str(market.get("outcome_name") or "")
+    closes = _parse_utc(market.get("resolution_date"))
+    if _day_has_passed(answer, closes, now):
+        return True
+    if _waits_for_its_figure(title, answer):
+        return False
+    if "week of" not in title.lower() and _day_has_passed(title, closes, now):
+        return True
+    reason = is_title_implied_stale(
+        title, market.get("category"), now, resolution_date=closes
+    )
+    # A day without a year is left to the test above, which knows that it can be next year's.
+    return reason is not None and (
+        reason != "stale_explicit_title_date" or "week of" in title.lower()
+    )
+
+
+def _is_decided(market: Mapping[str, Any]) -> bool:
+    """Whether a grade decides what the tracked answer's chance is.
+
+    One contender who is out leaves the others open. A confirmed winner settles a list with one
+    winner, and nobody else of a list whose chances stand apart.
+    """
+    outcomes = _iter_outcome_dicts(market)
+    names = {same_words(out.get("name")) for out in outcomes}
+    tracked = same_words(market.get("outcome_name"))
+    for out in outcomes:
+        graded = row_carries_a_verdict(out.get("resolution_source"))
+        won = out.get("is_winner") is True
+        if won and market.get("mutually_exclusive") is not False:
+            return True
+        if (won or graded) and (
+            names <= {"yes", "no"} or same_words(out.get("name")) == tracked
+        ):
+            return True
+    return market.get("outcome_is_winner") is True or row_carries_a_verdict(
+        market.get("outcome_resolution_source")
+    )
+
+
 def _has_settlement_verdict(market: Mapping[str, Any], now: datetime) -> bool:
     """True when market or any outcome indicates settlement/closure (Trap 2)."""
     status = str(market.get("status") or "open").strip().lower()
@@ -390,7 +567,7 @@ def _has_settlement_verdict(market: Mapping[str, Any], now: datetime) -> bool:
         return True
     if market.get("settled_at") is not None:
         return True
-    if market.get("prices_withheld"):
+    if market.get("prices_withheld") or market.get("settled_elsewhere"):
         return True
     res_date = _parse_utc(market.get("resolution_date") or market.get("close_time"))
     if res_date is not None and res_date <= now:
@@ -406,38 +583,28 @@ def _has_settlement_verdict(market: Mapping[str, Any], now: datetime) -> bool:
         result_val = meta.get("result")
         if result_val is not None and str(result_val).strip() != "":
             return True
-        if meta.get("settlement_value") is not None:
+        if (
+            meta.get("settlement_value") is not None
+            or meta.get(VENUE_SETTLED_KEY) is not None
+        ):
             return True
 
-    # Outcome-level settlement indicators (Kalshi open-row-with-verdict #1540).
-    for outcome in _iter_outcome_dicts(market):
-        if outcome.get("is_winner") is True:
-            return True
-        res_src = outcome.get("resolution_source")
-        if row_carries_a_verdict(res_src):
-            return True
-        if outcome.get("is_winner") is False and res_src is not None and str(res_src).strip():
-            return True
+    # A game that is over decides everything asked about it, whatever the venue has graded.
+    if str(market.get("event_status") or "").strip().lower() not in _GAME_STILL_ON:
+        return True
+    return _is_decided(market) or _date_has_passed(market, now)
 
-    if market.get("outcome_is_winner") is True:
-        return True
-    out_res_src = market.get("outcome_resolution_source")
-    if row_carries_a_verdict(out_res_src):
-        return True
-    if (
-        market.get("outcome_is_winner") is False
-        and out_res_src is not None
-        and str(out_res_src).strip()
-    ):
-        return True
 
-    # Single-game market whose linked game already finished.
-    group_type = str(market.get("group_type") or market.get("market_type") or "").strip().lower()
-    event_status = str(market.get("event_status") or "").strip().lower()
-    if group_type == "game" and event_status in _FINISHED_EVENT_STATUSES:
-        return True
-
-    return False
+def is_kept_off_discover(market: Mapping[str, Any]) -> bool:
+    """The families the owner took off Discover (#968, #971), a market whose price we refuse to
+    update (198-B), and a person's health or death (273: B, 623: B)."""
+    meta = market.get("market_metadata")
+    title = str(market.get("name") or market.get("title") or "")
+    return (
+        hard_excluded_family(title, market.get("external_id")) is not None
+        or not check_fun_taste_guard(title)[0]
+        or (isinstance(meta, Mapping) and meta.get(BOOK_REFUSED_KEY) is not None)
+    )
 
 
 def _iter_outcome_dicts(market: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -452,8 +619,15 @@ def _same_basis_and_sources(
     now_obs: _ParsedObservation,
     market: Mapping[str, Any],
 ) -> bool:
-    """Trap 1 check: neither end vigged, both carry identical explicit basis & sources."""
-    if start_obs.is_vigged or now_obs.is_vigged:
+    """Trap 1 check: neither end vigged, both carry identical explicit basis & sources.
+
+    One venue also swaps its basis: between the middle of its book and the last trade.
+    """
+    if start_obs.is_vigged or now_obs.is_vigged or market.get("another_edition"):
+        return False
+    if "loose" in (start_obs.kind, now_obs.kind):
+        return False
+    if start_obs.kind and now_obs.kind and start_obs.kind != now_obs.kind:
         return False
     if not start_obs.basis or not now_obs.basis:
         return False
@@ -568,82 +742,82 @@ def _resolve_candidate_pair(
     if not isinstance(raw_obs, Sequence) or isinstance(raw_obs, (str, bytes)):
         return None, "missing_window_start_observation"
 
-    parsed = [
-        p
-        for item in raw_obs
-        if (
-            p := _parse_observation(
-                item, default_basis=default_basis, default_sources=default_sources
+    parsed = sorted(
+        (
+            p
+            for item in raw_obs
+            if (
+                p := _parse_observation(
+                    item, default_basis=default_basis, default_sources=default_sources
+                )
             )
-        )
-        is not None
-        and p.observed_at <= now
-    ]
+            is not None
+            and p.observed_at <= now
+        ),
+        key=lambda o: o.observed_at,
+    )
     if not parsed:
         return None, "missing_window_start_observation"
-
-    tol_seconds = defn.start_tolerance_hours * 3600
-    raw_near_start = [
-        o
-        for o in parsed
-        if abs((o.observed_at - window_start).total_seconds()) <= tol_seconds
-        or (o.valid_until is not None and o.observed_at <= window_start <= o.valid_until)
-    ]
-    raw_best_start = (
-        min(raw_near_start, key=lambda o: abs((o.observed_at - window_start).total_seconds()))
-        if raw_near_start
-        else None
-    )
-    raw_latest = max(parsed, key=lambda o: o.observed_at)
-
     cleaned, saw_transient = _strip_transient_spikes(parsed, min_move_prob=min_move_prob)
-    if not cleaned:
-        return None, "transient_venue_correction" if saw_transient else "missing_window_start_observation"
 
-    near_start = [
-        o
-        for o in cleaned
-        if abs((o.observed_at - window_start).total_seconds()) <= tol_seconds
-        or (o.valid_until is not None and o.observed_at <= window_start <= o.valid_until)
-    ]
-    if not near_start:
-        if saw_transient and raw_near_start:
-            return None, "transient_venue_correction"
-        return None, "missing_window_start_observation"
+    def is_recent(obs: _ParsedObservation) -> bool:
+        return (now - obs.seen_by(now)).total_seconds() <= _max_recent_age_seconds(defn)
 
-    start_obs = min(
-        near_start,
-        key=lambda o: (abs((o.observed_at - window_start).total_seconds()), o.observed_at),
-    )
-
-    max_now_age = _max_recent_age_seconds(defn)
-    recent_now = [
-        o
-        for o in cleaned
-        if o.observed_at > start_obs.observed_at
-        and (now - o.observed_at).total_seconds() <= max_now_age
-    ]
-    if not recent_now:
-        if saw_transient and (now - raw_latest.observed_at).total_seconds() <= max_now_age:
+    if not cleaned or not is_recent(cleaned[-1]):
+        if saw_transient and is_recent(parsed[-1]):
             return None, "transient_venue_correction"
         return None, "missing_recent_observation"
+    now_obs = cleaned[-1]
 
-    now_obs = max(recent_now, key=lambda o: o.observed_at)
-
-    # If the unstripped endpoints looked like >=5pp only because of a transient spike
-    # that reverted within 1h, classify accurately under transient_venue_correction.
+    # The page went on printing the last number it was given before the window began.
+    before = [o for o in parsed if o.observed_at <= window_start]
+    if not before or window_start - before[-1].seen_by(window_start) > timedelta(
+        hours=defn.start_tolerance_hours
+    ):
+        return None, "missing_window_start_observation"
+    start_obs = before[-1]
+    if not start_obs.stood:
+        return None, "missing_window_start_observation"
+    prices = [(o.observed_at, o.probability) for o in parsed]
     if (
-        saw_transient
-        and abs(now_obs.probability - start_obs.probability) < min_move_prob
-        and raw_best_start is not None
-        and abs(raw_latest.probability - raw_best_start.probability) >= min_move_prob
+        not any(o is start_obs for o in cleaned)
+        or came_and_went(prices, len(before) - 1) is not None
     ):
         return None, "transient_venue_correction"
+    if now_obs.observed_at <= start_obs.observed_at:
+        return None, "missing_recent_observation"
 
     if not _same_basis_and_sources(start_obs, now_obs, market):
         return None, "basis_or_source_changed"
 
+    # One reading can be a slip that the next one takes back. The last one that is an hour old,
+    # however old that is, must show the move too. One that came and went shows nothing.
+    an_hour_ago = len([o for o in parsed if o.observed_at <= now - TOLD_AFTER]) - 1
+    while came_and_went(prices, an_hour_ago) is not None:
+        an_hour_ago -= 1
+    move = now_obs.probability - start_obs.probability
+    told = parsed[an_hour_ago].probability - start_obs.probability
+    if abs(move) >= min_move_prob - 1e-9:
+        if told * (1 if move > 0 else -1) < min_move_prob - 1e-9:
+            return None, "moved_in_the_last_hour"
+        if not _was_usual(parsed, window_start, now_obs.probability, move):
+            return None, "transient_venue_correction"
+
     return (start_obs, now_obs), None
+
+
+def _was_usual(
+    ordered: Sequence[_ParsedObservation], start: datetime, now: float, move: float
+) -> bool:
+    """Whether most of ``move`` is true from half of the prices of the twelve hours around the start."""
+    since, until, stood = start - _AROUND_START, start + _AROUND_START, timedelta(0)
+    for one, following in pairwise(ordered):
+        if (now - one.probability) / move >= _MOST_OF_A_MOVE - 1e-9:
+            stood += max(
+                min(following.observed_at, until) - max(one.observed_at, since),
+                timedelta(0),
+            )
+    return stood >= _AROUND_START
 
 
 def deadline_family_key(market: Mapping[str, Any]) -> str:
@@ -663,22 +837,80 @@ def deadline_family_key(market: Mapping[str, Any]) -> str:
     return normalized_name or f"market:{market.get('market_id') or market.get('id')}"
 
 
-def _format_score_clause(event: Mapping[str, Any]) -> Optional[str]:
+def _result(event: Mapping[str, Any]) -> Optional[tuple[str, str, int, int, bool]]:
+    """``(winner, loser, winner's score, loser's score, whether the home side won)``."""
     home = str(event.get("home_team_name") or event.get("home_team") or "").strip()
     away = str(event.get("away_team_name") or event.get("away_team") or "").strip()
-    if not home or not away:
-        title = str(event.get("name") or event.get("title") or "").strip()
-        return f"{title} finished" if title else None
-    hs = event.get("home_score")
-    aws = event.get("away_score")
-    if isinstance(hs, (int, float)) and isinstance(aws, (int, float)):
-        h_int, a_int = int(hs), int(aws)
-        if a_int > h_int:
-            return f"{away} beat {home} {a_int}-{h_int}"
-        if h_int > a_int:
-            return f"{home} beat {away} {h_int}-{a_int}"
-        return f"{away} and {home} tied {a_int}-{h_int}"
-    return f"{away} vs {home} finished"
+    hs, aws = event.get("home_score"), event.get("away_score")
+    if (
+        not home
+        or not away
+        or not isinstance(hs, (int, float))
+        or not isinstance(aws, (int, float))
+    ):
+        return None
+    if int(hs) == int(aws):
+        return None
+    home_won = hs > aws
+    return (
+        (home, away, int(hs), int(aws), True)
+        if home_won
+        else (away, home, int(aws), int(hs), False)
+    )
+
+
+def _told_by_a_game(
+    candidate: Mapping[str, Any],
+    events: Sequence[Mapping[str, Any]],
+    window_start: datetime,
+    now: datetime,
+) -> Optional[str]:
+    """The latest finished game of the side that the row follows, when it goes with the move.
+
+    An earlier game is no reason once a later one was played. ``chance_before`` is the last
+    stored reading from before the game: most of the move has to have come after it.
+    """
+    finished: list[tuple[datetime, Mapping[str, Any]]] = []
+    for event in events:
+        ended = _parse_utc(event.get("completed_at") or event.get("finished_at"))
+        status = str(event.get("status") or "").strip().lower()
+        if (
+            status in _FINISHED_EVENT_STATUSES
+            and ended is not None
+            and window_start <= ended <= now
+        ):
+            finished.append((ended, event))
+    if not finished:
+        return None
+    event = max(finished, key=lambda pair: pair[0])[1]
+    result = _result(event)
+    if result is None:
+        return None
+    winner, loser, high, low, home_won = result
+    team_id = _safe_int(candidate.get("team_id"))
+    if team_id is not None and team_id in (
+        _safe_int(event.get("home_team_id")),
+        _safe_int(event.get("away_team_id")),
+    ):
+        won = (team_id == _safe_int(event.get("home_team_id"))) is home_won
+    else:
+        about = f"{candidate.get('outcome_name') or ''} {candidate.get('name') or ''}".lower()
+        named = [side.lower() in about for side in (winner, loser)]
+        if named[0] is named[1]:
+            return None
+        won = named[0]
+    move = _safe_int(candidate.get("delta_points"))
+    if move is not None and won is not (move > 0):
+        return None
+    before = _valid_probability(event.get("chance_before"))
+    if before is not None:
+        since = float(candidate["now_probability"]) - before
+        whole = float(candidate["now_probability"]) - float(
+            candidate["start_probability"]
+        )
+        if since * (1 if whole > 0 else -1) < abs(whole) / 2:
+            return None
+    return _clean_short_sentence(f"{winner} beat {loser} {high}-{low}.")
 
 
 def derive_mover_reason(
@@ -693,62 +925,48 @@ def derive_mover_reason(
     """Build one short deterministic reason from our own data, or None.
 
     Only two triggers qualify:
-    1. A linked game finished inside ``[window_start, now]``.
-    2. A related market settled inside ``[window_start, now]``.
+    1. The followed side's latest game finished inside ``[window_start, now]``.
+    2. A market of the same group or game settled inside ``[window_start, now]``.
 
-    Never calls any LLM. Omits the reason when neither exists in our data.
+    Never calls any LLM. Omits the reason when neither exists in our data. No screen prints it
+    yet: it travels with the row.
     """
-    # 1. Explicit linked game finished inside window.
-    candidate_event_ids: list[int] = []
-    parsed_cand_event = _safe_int(candidate.get("event_id"))
-    if parsed_cand_event is not None:
-        candidate_event_ids.append(parsed_cand_event)
-    for eid in candidate.get("related_event_ids") or ():
-        parsed_eid = _safe_int(eid)
-        if parsed_eid is not None:
-            candidate_event_ids.append(parsed_eid)
+    event_ids = [
+        eid
+        for raw in (
+            candidate.get("event_id"),
+            *(candidate.get("related_event_ids") or ()),
+        )
+        if (eid := _safe_int(raw)) is not None
+    ]
+    team_id, cand_id = _safe_int(candidate.get("team_id")), _safe_int(
+        candidate.get("market_id")
+    )
+    events = [
+        linked_events_by_id[eid] for eid in event_ids if eid in linked_events_by_id
+    ]
+    if team_id is not None:
+        events += [
+            ev
+            for ev in linked_events_list
+            if isinstance(ev, Mapping)
+            and not ("id" in ev and _safe_int(ev.get("id")) is None)
+            and team_id
+            in (_safe_int(ev.get("home_team_id")), _safe_int(ev.get("away_team_id")))
+            # Two rows can follow one team. Each has its own chance from before the game.
+            and _safe_int(ev.get("market_id")) in (None, cand_id)
+        ]
+    try:
+        sentence = _told_by_a_game(candidate, events, window_start, now)
+        if sentence:
+            return sentence
+    except (TypeError, ValueError, KeyError, AttributeError):
+        logger.warning(
+            "Skipping malformed game for a biggest_movers reason", exc_info=True
+        )
 
-    cand_team_id = _safe_int(candidate.get("team_id"))
-    matching_events: list[Mapping[str, Any]] = []
-    for eid in candidate_event_ids:
-        ev = linked_events_by_id.get(eid)
-        if ev is not None:
-            matching_events.append(ev)
-    if cand_team_id is not None:
-        for ev in linked_events_list:
-            if not isinstance(ev, Mapping):
-                continue
-            if "id" in ev and _safe_int(ev.get("id")) is None:
-                continue
-            if (
-                _safe_int(ev.get("home_team_id")) == cand_team_id
-                or _safe_int(ev.get("away_team_id")) == cand_team_id
-            ):
-                matching_events.append(ev)
-
-    for ev in matching_events:
-        try:
-            ev_status = str(ev.get("status") or "").strip().lower()
-            if ev_status not in _FINISHED_EVENT_STATUSES:
-                continue
-            finished_at = _parse_utc(
-                ev.get("completed_at") or ev.get("finished_at") or ev.get("commence_time") or ev.get("updated_at")
-            )
-            if finished_at is None or not (window_start <= finished_at <= now):
-                continue
-            clause = _format_score_clause(ev)
-            if clause:
-                sentence = _clean_short_sentence(f"{clause}.")
-                if sentence:
-                    return sentence
-        except (TypeError, ValueError, KeyError, AttributeError):
-            continue
-
-    # 2. Related market settled inside window.
-    cand_id = _safe_int(candidate.get("market_id"))
     cand_group = candidate.get("group_id")
-    cand_canon = candidate.get("canonical_market_key")
-    cand_event = parsed_cand_event
+    cand_event = _safe_int(candidate.get("event_id"))
     explicit_rel_ids = {
         parsed_rel
         for x in (candidate.get("related_market_ids") or ())
@@ -770,12 +988,14 @@ def derive_mover_reason(
             if settled_at is None or not (window_start <= settled_at <= now):
                 continue
 
-            rel_event = _safe_int(rel.get("event_id"))
+            # ``canonical_market_key`` is a bucket that unrelated races share, so it is no relation.
             matches_relation = (
                 (rel_id is not None and rel_id in explicit_rel_ids)
                 or (cand_group and rel.get("group_id") == cand_group)
-                or (cand_canon and rel.get("canonical_market_key") == cand_canon)
-                or (cand_event is not None and rel_event == cand_event)
+                or (
+                    cand_event is not None
+                    and _safe_int(rel.get("event_id")) == cand_event
+                )
             )
             if not matches_relation:
                 continue
@@ -787,18 +1007,55 @@ def derive_mover_reason(
                     if out.get("is_winner") is True and out.get("name"):
                         winner = str(out["name"]).strip()
                         break
-            if rel_name and winner:
+            if (
+                rel_name
+                and "?" not in rel_name
+                and winner.lower() not in _GENERIC_OUTCOME_NAMES
+            ):
                 sentence = _clean_short_sentence(f"Related market {rel_name} settled {winner}.")
-                if sentence:
-                    return sentence
-            elif rel_name:
-                sentence = _clean_short_sentence(f"Related market {rel_name} settled.")
                 if sentence:
                     return sentence
         except (TypeError, ValueError, KeyError, AttributeError):
             continue
 
     return None
+
+
+def _by_size(item: Mapping[str, Any]) -> tuple[Any, ...]:
+    """The order of the rows: the biggest move first.
+
+    A Polymarket list and its own member can say the same move. The member says it in a sentence.
+    """
+    return (
+        -abs(int(item["delta_points"])),
+        -abs(float(item["raw_delta_pp"])),
+        item.get("group_type") != "polymarket_sub_market",
+        -float(item["liquidity_score"]),
+        int(item["market_id"]),
+    )
+
+
+def is_the_same_thing(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """One strike with two deadlines, one list and its member, or one race on two venues."""
+    if a["family_key"] == b["family_key"] or says_the_same(a["title"], b["title"]):
+        return True
+    if a.get("group_id") and a["group_id"] == b.get("group_id"):
+        return True
+    cards = []
+    for item in (a, b):
+        closes = _parse_utc(item.get("resolution_date"))
+        cards.append(
+            {
+                "source": item.get("source"),
+                "canonical_market_key": item.get("canonical_market_key"),
+                "resolution_date": closes.isoformat() if closes is not None else None,
+                "name": item.get("market_name"),
+                "top_outcomes": [
+                    {"name": out.get("name")} for out in _iter_outcome_dicts(item)
+                ],
+            }
+        )
+    return is_cross_venue_copy(*cards)
 
 
 def _select_diverse_rows(
@@ -874,7 +1131,8 @@ def _select_diverse_rows(
     if repaired is None or len(repaired) < min_rows:
         return None, f"lopsided_biggest_movers:{hit.trait if hit else 'variety'}"
 
-    final_rows = list(repaired[:max_rows])
+    # The repair puts its replacements at the end. The biggest move stays first.
+    final_rows = sorted(repaired[:max_rows], key=_by_size)
     # Final defense: no duplicate event_id and no single named league > len // 2.
     ev_seen: set[int] = set()
     final_leagues: Counter[str] = Counter()
@@ -893,37 +1151,205 @@ def _select_diverse_rows(
     return final_rows, "ok"
 
 
-def _row_display_label(market: Mapping[str, Any]) -> str:
-    short = str(market.get("short_title") or market.get("short") or "").strip()
-    if short:
-        return short
-    name = str(market.get("name") or market.get("title") or "").strip()
-    outcome = str(market.get("outcome_name") or "").strip()
-    if outcome and outcome.lower() not in _GENERIC_OUTCOME_NAMES and outcome.lower() not in name.lower():
-        return f"{outcome}: {name}"
-    return name
+def _row_display_label(market: Mapping[str, Any]) -> Optional[str]:
+    """Whose chance the row is about, or None when it can't be said in plain words."""
+    return whose_chance(
+        str(
+            market.get("page_title") or market.get("name") or market.get("title") or ""
+        ),
+        str(market.get("outcome_name") or ""),
+        sport=market.get("title_sport"),
+    )
 
 
-def select_biggest_movers(
+class BothEnds(NamedTuple):
+    """An answer's chance at the start of the window and now, with the percents of its page."""
+
+    start: float
+    now: float
+    start_percent: int
+    now_percent: int
+    basis: str
+    sources: tuple[str, ...]
+
+
+def both_ends(
+    market: Mapping[str, Any], defn: BiggestMoverWindowDefinition, now: datetime
+) -> tuple[Optional[BothEnds], str]:
+    """What the market's page printed at both ends of the window, or the trap that it fell into."""
+    resolved, trap = _resolve_candidate_pair(market, defn, now, MIN_MOVE_POINTS)
+    # A page that prints a dash has no number to move to, however recent the last reading is.
+    if (
+        "page_percent" in market
+        and market["page_percent"] is None
+        and trap != "settled_or_closed"
+    ):
+        return None, "price_withheld"
+    if resolved is None:
+        return None, trap or "missing_window_start_observation"
+    start_obs, now_obs = resolved
+    # Neither end may be a price that the page held back. The readings come from their history,
+    # so the answer's own quote is asked for here too. What is known about the answer counts
+    # also when the rest of its list is not known.
+    if (
+        start_obs.nobody_bid
+        or now_obs.nobody_bid
+        or any(
+            out.get("name") == market.get("outcome_name") and nobody_bids(market, out)
+            for out in _iter_outcome_dicts(market)
+        )
+    ):
+        return None, "nobody_bids"
+    # A list that was looked for and is not known: the page may have shared out 100 then.
+    if (
+        start_obs.list_known is False
+        and market.get("mutually_exclusive") is not False
+        and len(_iter_outcome_dicts(market)) > 1
+    ):
+        return None, "unknown_list_at_start"
+    name = str(market.get("outcome_name") or "")
+    is_it = name.__eq__
+    lists_then = lists_it_may_have_had(market, start_obs.answers)
+    if any(answers and holds_back(market, answers, name) for answers in lists_then):
+        return None, "price_withheld"
+    # The percent that the market's own page prints, while the page still shows this reading,
+    # and the earlier one on the same scale. Without that there is no move.
+    move, *others = {
+        move_on_its_page(
+            start_obs.probability,
+            now_obs.probability,
+            market,
+            is_it,
+            answers_then=answers,
+        )
+        for answers in lists_then
+    }
+    if others:
+        return None, "unknown_list_at_start"
+    if move is None:
+        return None, "basis_or_source_changed"
+    start_pct, now_pct = move
+    own_page = any(
+        out.get("own_page")
+        for out in _iter_outcome_dicts(market)
+        if out.get("name") == market.get("outcome_name")
+    )
+    if own_page:
+        start_pct, now_pct = (
+            percent_on_its_own_page(obs.probability) for obs in resolved
+        )
+    if market.get("page_percent") not in (None, now_pct):
+        return None, "another_number_on_the_page"
+    if abs(now_pct - start_pct) >= MIN_MOVE_POINTS and not own_page:
+        # A rival's price can slip for an hour too, and then the page prints another share of 100
+        # for this one. The move has to be there without that, at the start and now, and the
+        # number then has to be about the usual one.
+        up = 1 if now_pct > start_pct else -1
+        usual = move_on_its_page(
+            start_obs.probability,
+            now_obs.probability,
+            market,
+            is_it,
+            answers_then=without_slips(start_obs.answers),
+        )
+        if (
+            usual is None
+            or abs(usual.then - start_pct) > _ABOUT
+            or (now_pct - usual.then) * up < MIN_MOVE_POINTS
+        ):
+            return None, "transient_venue_correction"
+        price, listed = market.get("an_hour_ago") or (None, ())
+        hour_ago = (
+            percent_on_its_page(price, [{**market, "outcomes": listed}], is_it)
+            if listed
+            else None
+        )
+        if hour_ago is not None and (hour_ago - start_pct) * up < MIN_MOVE_POINTS:
+            return None, "moved_in_the_last_hour"
+    if (
+        abs(now_obs.probability - start_obs.probability) * 100
+        < _OWN_PART * abs(now_pct - start_pct) - 1e-9
+    ):
+        return None, "basis_or_source_changed"
+    if not 0 < rendered_percent(now_obs.probability) < 100 or not 0 < now_pct < 100:
+        return None, "settled_or_closed"
+    return (
+        BothEnds(
+            start_obs.probability,
+            now_obs.probability,
+            int(start_pct),
+            int(now_pct),
+            str(now_obs.basis),
+            now_obs.sources,
+        ),
+        "ok",
+    )
+
+
+def _qualify(
+    market: Mapping[str, Any], defn: BiggestMoverWindowDefinition, now: datetime
+) -> tuple[Optional[dict[str, Any]], str]:
+    """One market as a row in the making, or the trap that it fell into."""
+    ends, trap = both_ends(market, defn, now)
+    if ends is None:
+        return None, trap
+    raw_pp = round((ends.now - ends.start) * 100.0, 6)
+    pct_delta = ends.now_percent - ends.start_percent
+    if abs(raw_pp) < MIN_MOVE_POINTS or abs(pct_delta) < MIN_MOVE_POINTS:
+        return None, "below_min_move"
+    if is_kept_off_discover(market):
+        return None, "kept_off_discover"
+    label = _row_display_label(market)
+    if label is None:
+        return None, "words_not_for_readers"
+
+    return {
+        **market,
+        "market_id": _safe_int(
+            market.get("market_id")
+            if market.get("market_id") is not None
+            else market.get("id")
+        ),
+        "market_name": str(market.get("name") or market.get("title") or ""),
+        "title": label,
+        "league": str(
+            market.get("league")
+            or market.get("llm_league")
+            or market.get("sport_key")
+            or ""
+        ).strip(),
+        "event_id": _safe_int(market.get("event_id")),
+        "liquidity_score": float(
+            market.get("liquidity")
+            or market.get("volume_24h")
+            or market.get("volume")
+            or 0.0
+        ),
+        "start_probability": round(ends.start, 6),
+        "now_probability": round(ends.now, 6),
+        "start_shown": shown_chance(ends.start, ends.start_percent),
+        "now_shown": shown_chance(ends.now, ends.now_percent),
+        "start_percent": ends.start_percent,
+        "now_percent": ends.now_percent,
+        "delta_points": pct_delta,
+        "raw_delta_pp": raw_pp,
+        "basis": ends.basis,
+        "sources": list(ends.sources),
+        "family_key": deadline_family_key(market),
+    }, "ok"
+
+
+def _choose(
     markets: Sequence[Mapping[str, Any]],
     *,
-    window_key: str,
+    defn: BiggestMoverWindowDefinition,
     now: datetime,
-    linked_events: Sequence[Mapping[str, Any]] | Mapping[int, Mapping[str, Any]] = (),
-    related_markets: Sequence[Mapping[str, Any]] = (),
     diagnostics: Optional[dict[str, Any]] = None,
-) -> RoundupMembers | RoundupRefusal:
-    """Select one window's ``biggest_movers`` collection or refuse cleanly."""
-    if window_key not in BIGGEST_MOVERS_BY_WINDOW:
-        raise ValueError(f"Unknown biggest_movers window_key: {window_key!r}")
-
-    now_utc = _parse_utc(now) or _now()
-    defn = BIGGEST_MOVERS_BY_WINDOW[window_key]
-    window_start = now_utc - timedelta(hours=defn.window_hours)
-
+) -> tuple[Optional[list[dict[str, Any]]], RoundupRefusal | None]:
+    """The rows of one window's card, biggest move first, or the refusal."""
     trap_counts: dict[str, int] = {k: 0 for k in TRAP_KEYS}
-    qualified_raw: list[dict[str, Any]] = []
-
+    qualified: dict[int, dict[str, Any]] = {}
+    qualified_count = 0
     for raw_market in as_on_their_pages(markets):
         if not isinstance(raw_market, Mapping):
             continue
@@ -933,294 +1359,153 @@ def select_biggest_movers(
                 if raw_market.get("market_id") is not None
                 else raw_market.get("id")
             )
-            market_id = _safe_int(market_id_raw)
-            if market_id is None:
+            if _safe_int(market_id_raw) is None:
                 logger.warning("Skipping biggest_movers market with nonnumeric id: %r", market_id_raw)
                 continue
-
-            resolved, reject_reason = _resolve_candidate_pair(
-                raw_market, defn, now_utc, MIN_MOVE_POINTS
-            )
-            if resolved is None:
-                trap_counts[reject_reason or "missing_window_start_observation"] = (
-                    trap_counts.get(reject_reason or "missing_window_start_observation", 0) + 1
-                )
+            item, trap = _qualify(raw_market, defn, now)
+            if item is None:
+                trap_counts[trap] += 1
                 continue
-
-            start_obs, now_obs = resolved
-            # Neither end may be a price that the page held back. The readings come from their
-            # history, so the answer's own quote is asked for here too. What is known about
-            # the answer counts also when the rest of its list is not known.
-            if start_obs.nobody_bid or now_obs.nobody_bid or any(
-                out.get("name") == raw_market.get("outcome_name") and nobody_bids(raw_market, out)
-                for out in _iter_outcome_dicts(raw_market)
-            ):
-                trap_counts["nobody_bids"] += 1
-                continue
-            # The percent that the market's own page prints, while the page still shows this
-            # reading, and the earlier one on the same scale. Without that there is no move.
-            move = move_on_its_page(
-                start_obs.probability,
-                now_obs.probability,
-                raw_market,
-                str(raw_market.get("outcome_name") or "").__eq__,
-                answers_then=start_obs.answers,
-            )
-            if move is None:
-                trap_counts["basis_or_source_changed"] += 1
-                continue
-            start_pct, now_pct = move
-            if not 0 < rendered_percent(now_obs.probability) < 100 or not 0 < now_pct < 100:
-                trap_counts["settled_or_closed"] += 1
-                continue
-
-            raw_pp = round((now_obs.probability - start_obs.probability) * 100.0, 6)
-            pct_delta = int(now_pct - start_pct)
-            if abs(raw_pp) < MIN_MOVE_POINTS or abs(pct_delta) < MIN_MOVE_POINTS:
-                trap_counts["below_min_move"] += 1
-                continue
-
-            raw_name = str(raw_market.get("name") or raw_market.get("title") or "").strip()
-            raw_label = _row_display_label(raw_market)
-            clean_label = _clean_short_sentence(raw_label)
-            clean_name = _clean_short_sentence(raw_name)
-            if clean_label is None or clean_name is None:
-                continue
-
-            league_val = str(
-                raw_market.get("league")
-                or raw_market.get("llm_league")
-                or raw_market.get("sport_key")
-                or ""
-            ).strip()
-            raw_event_id = raw_market.get("event_id")
-            event_id_val = _safe_int(raw_event_id)
-            liquidity_val = float(
-                raw_market.get("liquidity")
-                or raw_market.get("volume_24h")
-                or raw_market.get("volume")
-                or 0.0
-            )
-
-            enriched = dict(raw_market)
-            enriched.update(
-                {
-                    "id": market_id,
-                    "market_id": market_id,
-                    "name": clean_name,
-                    "title": clean_label,
-                    "clean_label": clean_label,
-                    "league": league_val,
-                    "event_id": event_id_val,
-                    "liquidity_score": liquidity_val,
-                    "start_probability": round(start_obs.probability, 6),
-                    "now_probability": round(now_obs.probability, 6),
-                    "start_percent": int(start_pct),
-                    "now_percent": int(now_pct),
-                    "delta_points": pct_delta,
-                    "raw_delta_pp": raw_pp,
-                    "basis": str(now_obs.basis),
-                    "sources": list(now_obs.sources),
-                    "family_key": deadline_family_key(raw_market),
-                }
-            )
-            qualified_raw.append(enriched)
+            qualified_count += 1
+            twin = qualified.get(item["market_id"])
+            if twin is None or _by_size(item) < _by_size(twin):
+                qualified[item["market_id"]] = item
         except (TypeError, ValueError, KeyError, ArithmeticError, AttributeError):
             logger.warning("Skipping malformed biggest_movers candidate row", exc_info=True)
             continue
 
-    # Collapse multi-deadline families & duplicate markets: keep largest supported dated move.
-    by_family: dict[str, dict[str, Any]] = {}
-    by_market_id: dict[int, dict[str, Any]] = {}
-    for item in qualified_raw:
-        mid = int(item["market_id"])
-        existing_mid = by_market_id.get(mid)
-        score_key = (abs(item["delta_points"]), abs(item["raw_delta_pp"]), item["liquidity_score"], -mid)
-        if existing_mid is not None:
-            old_key = (
-                abs(existing_mid["delta_points"]),
-                abs(existing_mid["raw_delta_pp"]),
-                existing_mid["liquidity_score"],
-                -int(existing_mid["market_id"]),
-            )
-            if score_key <= old_key:
-                continue
-        by_market_id[mid] = item
-
-    for item in by_market_id.values():
-        fkey = str(item["family_key"])
-        prev = by_family.get(fkey)
-        score_key = (
-            abs(item["delta_points"]),
-            abs(item["raw_delta_pp"]),
-            item["liquidity_score"],
-            -int(item["market_id"]),
-        )
-        if prev is None:
-            by_family[fkey] = item
-        else:
-            prev_key = (
-                abs(prev["delta_points"]),
-                abs(prev["raw_delta_pp"]),
-                prev["liquidity_score"],
-                -int(prev["market_id"]),
-            )
+    # One thing takes one row: its largest supported move.
+    ranked: list[dict[str, Any]] = []
+    for item in sorted(qualified.values(), key=_by_size):
+        if any(is_the_same_thing(item, kept) for kept in ranked):
             trap_counts["collapsed_deadline_duplicate"] += 1
-            if score_key > prev_key:
-                by_family[fkey] = item
-
-    ranked = sorted(
-        by_family.values(),
-        key=lambda c: (
-            -abs(int(c["delta_points"])),
-            -abs(float(c["raw_delta_pp"])),
-            -float(c["liquidity_score"]),
-            int(c["market_id"]),
-        ),
-    )
+        else:
+            ranked.append(item)
 
     selected, select_status = _select_diverse_rows(ranked, min_rows=MIN_ROWS, max_rows=MAX_ROWS)
-
-    events_by_id: dict[int, Mapping[str, Any]] = {}
-    events_list: list[Mapping[str, Any]] = []
-    if isinstance(linked_events, Mapping):
-        for k, v in linked_events.items():
-            try:
-                if not isinstance(v, Mapping):
-                    continue
-                eid_parsed = _safe_int(k)
-                if "id" in v:
-                    explicit_vid = _safe_int(v.get("id"))
-                    if explicit_vid is None:
-                        continue
-                    if eid_parsed is None:
-                        eid_parsed = explicit_vid
-                if eid_parsed is None:
-                    continue
-                events_by_id[eid_parsed] = v
-                events_list.append(v)
-            except (TypeError, ValueError, OverflowError, KeyError, AttributeError):
-                logger.warning("Skipping malformed linked event entry", exc_info=True)
-                continue
-    else:
-        for ev in linked_events:
-            try:
-                if not isinstance(ev, Mapping):
-                    continue
-                eid_parsed = _safe_int(ev.get("id"))
-                if eid_parsed is None:
-                    continue
-                events_by_id[eid_parsed] = ev
-                events_list.append(ev)
-            except (TypeError, ValueError, OverflowError, KeyError, AttributeError):
-                logger.warning("Skipping malformed linked event entry", exc_info=True)
-                continue
-
     if diagnostics is not None:
         diagnostics.update(
             {
-                "window_key": window_key,
+                "window_key": defn.window_key,
                 "slug": defn.slug,
                 "candidates_evaluated": len(markets),
-                "qualified_before_dedup": len(qualified_raw),
+                "qualified_before_dedup": qualified_count,
                 "qualified_unique_families": len(ranked),
                 "selected_count": len(selected) if selected is not None else 0,
                 "selection_status": select_status,
                 "trap_counts": trap_counts,
             }
         )
-
     if selected is None:
-        return _rc().RoundupRefusal([(select_status, len(ranked), MIN_ROWS)])
+        return None, _rc().RoundupRefusal([(select_status, len(ranked), MIN_ROWS)])
+    return selected, None
 
+
+def _events_of(
+    linked_events: Sequence[Mapping[str, Any]] | Mapping[int, Mapping[str, Any]],
+) -> tuple[dict[int, Mapping[str, Any]], list[Mapping[str, Any]]]:
+    """The games by id and as a list, without the ones whose id is not a number."""
+    by_id: dict[int, Mapping[str, Any]] = {}
+    listed: list[Mapping[str, Any]] = []
+    pairs = (
+        linked_events.items()
+        if isinstance(linked_events, Mapping)
+        else ((None, ev) for ev in linked_events)
+    )
+    for key, event in pairs:
+        if not isinstance(event, Mapping):
+            continue
+        own_id = _safe_int(event.get("id"))
+        if own_id is None and ("id" in event or key is None):
+            continue
+        event_id = own_id if _safe_int(key) is None else _safe_int(key)
+        if event_id is None:
+            continue
+        by_id[event_id] = event
+        listed.append(event)
+    return by_id, listed
+
+
+def _present(
+    selected: Sequence[Mapping[str, Any]],
+    *,
+    defn: BiggestMoverWindowDefinition,
+    now: datetime,
+    linked_events: Sequence[Mapping[str, Any]] | Mapping[int, Mapping[str, Any]] = (),
+    related_markets: Sequence[Mapping[str, Any]] = (),
+) -> RoundupMembers | RoundupRefusal:
+    """The chosen rows as the card and the page behind it."""
+    for words in (
+        defn.title,
+        defn.kicker,
+        defn.section_title,
+        defn.subtitle,
+        defn.footer,
+    ):
+        _assert_clean_reader_copy(words)
     dest_href = container_public_href(defn.slug)
-    _assert_clean_reader_copy(defn.title)
-    _assert_clean_reader_copy(defn.kicker)
-    _assert_clean_reader_copy(defn.section_title)
-    _assert_clean_reader_copy(defn.footer)
+    events_by_id, events_list = _events_of(linked_events)
 
     rows: list[dict[str, Any]] = []
     members: list[dict[str, Any]] = []
     for item in selected:
         try:
-            mid = _safe_int(item.get("market_id"))
-            if mid is None:
-                continue
+            mid = int(item["market_id"])
+            up = item["delta_points"] > 0
+            row: dict[str, Any] = {
+                "id": mid,
+                "market_id": mid,
+                "type": "futures",
+                # The website prints ``name``, the iPhone ``label``.
+                "label": item["title"],
+                "name": item["title"],
+                "outcome_name": str(item.get("outcome_name") or ""),
+                "probability": item["now_shown"],
+                "rendered_percent": item["now_percent"],
+                "start_probability": item["start_shown"],
+                "start_percent": item["start_percent"],
+                "delta_points": item["delta_points"],
+                "raw_delta_pp": round(float(item["raw_delta_pp"]), 2),
+                "delta_label": (
+                    f"{'Up' if up else 'Down'} from"
+                    f" {percent_text(item['start_probability'], item['start_percent'])} {defn.then_label}"
+                ),
+                "direction": "up" if up else "down",
+                "window_key": defn.window_key,
+                "window_label": defn.window_label,
+                "basis": item["basis"],
+                "sources": item["sources"],
+                "league": item["league"],
+                "category": str(item.get("category") or "general"),
+                "destination": market_destination(mid),
+            }
             reason = derive_mover_reason(
                 item,
-                window_start=window_start,
-                now=now_utc,
+                window_start=now - timedelta(hours=defn.window_hours),
+                now=now,
                 linked_events_by_id=events_by_id,
                 linked_events_list=events_list,
                 related_markets_list=related_markets,
             )
-            raw_label = item.get("clean_label") or _row_display_label(item)
-            label = _clean_short_sentence(str(raw_label))
-            clean_name = _clean_short_sentence(str(item.get("name") or ""))
-            if label is None or clean_name is None:
-                continue
-            label = _assert_clean_reader_copy(label)
-            clean_name = _assert_clean_reader_copy(clean_name)
-
-            delta_pts = int(item["delta_points"])
-            direction = "up" if delta_pts > 0 else "down"
-            dest = market_destination(mid)
-
-            row_entry: dict[str, Any] = {
-                "id": mid,
-                "market_id": mid,
-                "type": "futures",
-                "label": label,
-                "name": clean_name,
-                "outcome_name": str(item.get("outcome_name") or ""),
-                "probability": float(item["now_probability"]),
-                "rendered_percent": int(item["now_percent"]),
-                "start_probability": float(item["start_probability"]),
-                "start_percent": int(item["start_percent"]),
-                "delta_points": delta_pts,
-                "raw_delta_pp": round(float(item["raw_delta_pp"]), 2),
-                "direction": direction,
-                "window_key": defn.window_key,
-                "window_label": defn.window_label,
-                "basis": str(item["basis"]),
-                "sources": list(item["sources"]),
-                "event_id": item.get("event_id"),
-                "league": str(item.get("league") or ""),
-                "category": str(item.get("category") or "general"),
-                "destination": dest,
-            }
             if reason is not None:
-                row_entry["reason"] = _assert_clean_reader_copy(reason)
-
-            rows.append(row_entry)
-            members.append(
-                {
-                    "id": mid,
-                    "type": "futures",
-                    "card": {
-                        "id": mid,
-                        "name": clean_name,
-                        "title": label,
-                        "outcome_name": str(item.get("outcome_name") or ""),
-                        "status": "open",
-                        "probability": float(item["now_probability"]),
-                        "rendered_percent": int(item["now_percent"]),
-                        "start_probability": float(item["start_probability"]),
-                        "start_percent": int(item["start_percent"]),
-                        "delta_points": delta_pts,
-                        "direction": direction,
-                        "window_key": defn.window_key,
-                        "window_label": defn.window_label,
-                        "basis": str(item["basis"]),
-                        "sources": list(item["sources"]),
-                        "reason": row_entry.get("reason"),
-                        "event_id": item.get("event_id"),
-                        "league": str(item.get("league") or ""),
-                        "category": str(item.get("category") or "general"),
-                        "destination": dest,
-                    },
-                }
+                row["reason"] = reason
+            member = movement_member(
+                item,
+                title=item["title"],
+                answer=row["outcome_name"] or "Yes",
+                percent=item["now_percent"],
+                **{
+                    key: row[key]
+                    for key in (
+                        "rendered_percent",
+                        "start_percent",
+                        "delta_points",
+                        "delta_label",
+                    )
+                },
             )
+            rows.append(row)
+            members.append(member)
         except (TypeError, ValueError, KeyError, ArithmeticError, AttributeError):
             logger.warning("Skipping malformed selected biggest_movers row", exc_info=True)
             continue
@@ -1228,14 +1513,11 @@ def select_biggest_movers(
     if len(rows) < MIN_ROWS:
         return _rc().RoundupRefusal([("insufficient_biggest_movers", len(rows), MIN_ROWS)])
 
-    subtitle = _assert_clean_reader_copy(f"Open markets with the biggest blended shifts {defn.window_label}.")
-    count_line = _assert_clean_reader_copy(f"{len(rows)} markets in this collection")
-
     return _rc().RoundupMembers(
         members=members,
         rows=rows,
         footer=defn.footer,
-        count_line=count_line,
+        count_line=_assert_clean_reader_copy(f"{len(rows)} markets in this collection"),
         title=defn.title,
         kicker=defn.kicker,
         destination_href=dest_href,
@@ -1243,7 +1525,7 @@ def select_biggest_movers(
             {
                 "class": f"movers_{defn.window_key}",
                 "title": defn.section_title,
-                "subtitle": subtitle,
+                "subtitle": defn.subtitle,
                 "visual_block": {
                     "form_id": BIGGEST_MOVERS_FORM_ID,
                     "item_noun": "markets",
@@ -1258,7 +1540,7 @@ def select_biggest_movers(
             "form_id": BIGGEST_MOVERS_FORM_ID,
             "title": defn.title,
             "kicker": defn.kicker,
-            "subtitle": subtitle,
+            "subtitle": defn.subtitle,
             "footer": defn.footer,
             "stage": "public",
             "section_count": 1,
@@ -1270,513 +1552,600 @@ def select_biggest_movers(
     )
 
 
-def _answers_at(
-    bucket: datetime,
-    book: str,
-    outcomes: Sequence[Any],
-    snapshots_by_outcome: Mapping[int, Sequence[Any]],
-) -> list[dict[str, Any]]:
-    """Every answer as this venue priced it at the time, or nothing if one is unknown.
-
-    A price that did not change is stored once, with the time until which it held.
-    """
-    answers = []
-    for out in outcomes:
-        held = [
-            (cap, snap)
-            for snap in snapshots_by_outcome.get(int(out.id), ())
-            if str(getattr(snap, "bookmaker", "") or "").strip().lower() == book
-            and (cap := _parse_utc(getattr(snap, "captured_at", None))) is not None
-            and cap < bucket + _SNAPSHOT_BUCKET
-            and (_parse_utc(getattr(snap, "valid_until", None)) or cap) >= bucket
-        ]
-        if not held:
-            return []
-        snap = max(held, key=lambda pair: pair[0])[1]
-        answers.append(
-            {
-                "id": int(out.id),
-                "name": getattr(out, "name", None),
-                "probability": _valid_probability(getattr(snap, "probability", None)),
-                "current_yes_bid": getattr(snap, "yes_bid", None),
-                "current_yes_ask": getattr(snap, "yes_ask", None),
-            }
-        )
-    return answers
+def select_biggest_movers(
+    markets: Sequence[Mapping[str, Any]],
+    *,
+    window_key: str,
+    now: datetime,
+    linked_events: Sequence[Mapping[str, Any]] | Mapping[int, Mapping[str, Any]] = (),
+    related_markets: Sequence[Mapping[str, Any]] = (),
+    diagnostics: Optional[dict[str, Any]] = None,
+) -> RoundupMembers | RoundupRefusal:
+    """Select one window's ``biggest_movers`` collection or refuse cleanly."""
+    if window_key not in BIGGEST_MOVERS_BY_WINDOW:
+        raise ValueError(f"Unknown biggest_movers window_key: {window_key!r}")
+    now_utc = _parse_utc(now) or _now()
+    defn = BIGGEST_MOVERS_BY_WINDOW[window_key]
+    selected, refusal = _choose(
+        markets,
+        defn=defn,
+        now=now_utc,
+        diagnostics=diagnostics,
+    )
+    if selected is None:
+        return refusal
+    return _present(
+        selected,
+        defn=defn,
+        now=now_utc,
+        linked_events=linked_events,
+        related_markets=related_markets,
+    )
 
 
 def _snapshot_series_for_market(
     market: Any,
     outcomes: Sequence[Any],
     snapshots_by_outcome: Mapping[int, Sequence[Any]],
-) -> tuple[Optional[str], list[dict[str, Any]]]:
-    """Build de-vigged blended observations per timestamp bucket from DB snapshots."""
-    if not outcomes:
-        return None, []
-    outcome_by_id = {int(o.id): o for o in outcomes}
-    mutually_exclusive = bool(getattr(market, "mutually_exclusive", True))
+    *,
+    page: PageNow,
+    answer: Mapping[str, Any],
+    start: datetime,
+) -> list[dict[str, Any]]:
+    """The stored readings of ``answer``, one of the market's ``page`` now, as observations.
 
-    # Pick the tracked outcome: Yes if binary, otherwise highest-current-probability non-Other outcome.
-    target_outcome = None
-    for out in outcomes:
-        if str(getattr(out, "name", "") or "").strip().lower() == "yes":
-            target_outcome = out
-            break
-    if target_outcome is None:
-        ranked_outcomes = sorted(
-            outcomes,
-            key=lambda o: (
-                # An answer that nobody bids on has no number on the page, so it can't lead.
-                open_kalshi_yes_bid(market, o) == 0,
-                -(float(getattr(o, "current_probability", None) or 0.0)),
-                int(getattr(o, "id", 0)),
-            ),
-        )
-        for out in ranked_outcomes:
-            if str(getattr(out, "name", "") or "").strip().lower() not in {"other", "others", "the field", "field"}:
-                target_outcome = out
-                break
-        if target_outcome is None:
-            target_outcome = ranked_outcomes[0]
+    Only the reading that is in force at ``start`` carries the whole list.
 
-    target_id = int(target_outcome.id)
-    target_snaps = snapshots_by_outcome.get(target_id, ())
-    if not target_snaps:
-        return str(getattr(target_outcome, "name", "") or ""), []
-
-    # Only read snapshots belonging to this market's own outcomes (never cross-market pools).
-    bucketed: dict[datetime, dict[str, dict[int, float]]] = defaultdict(lambda: defaultdict(dict))
-    raw_valid_until: dict[datetime, Optional[datetime]] = {}
-    unbid: dict[tuple[datetime, str], bool] = {}
-    for oid in outcome_by_id:
-        for snap in snapshots_by_outcome.get(oid, ()):
-            cap = _parse_utc(getattr(snap, "captured_at", None))
-            prob = _valid_probability(getattr(snap, "probability", None))
-            book = str(getattr(snap, "bookmaker", "") or "").strip().lower()
-            if cap is None or prob is None or not book:
-                continue
-            bucket = cap.replace(minute=(cap.minute // 15) * 15, second=0, microsecond=0)
-            bucketed[bucket][book][int(oid)] = prob
-            if int(oid) == target_id:
-                unbid[bucket, book] = (
-                    book == "kalshi" and getattr(snap, "yes_bid", None) == 0
-                )
-            vu = _parse_utc(getattr(snap, "valid_until", None))
-            if int(oid) == target_id and vu is not None:
-                prev_vu = raw_valid_until.get(bucket)
-                if prev_vu is None or vu > prev_vu:
-                    raw_valid_until[bucket] = vu
+    A prediction venue stores the number that its page prints. A sportsbook stores its own
+    prices, with its margin in them, and the page prints the average of all the books' shares.
+    That average can be worked out again only from a poll in which every book prices every
+    answer that the page still prices.
+    """
+    tracked = answer["id"]
+    readings = {
+        int(out.id): readings_of(snapshots_by_outcome.get(int(out.id), ()))
+        for out in outcomes
+    }
+    own: dict[datetime, list[Reading]] = defaultdict(list)
+    for reading in readings.get(tracked, ()):
+        own[reading.at].append(reading)
+    # Only this market's own answers. All the prices of one poll are stored under one time.
+    columns: dict[datetime, dict[str, dict[str, float]]] = defaultdict(
+        lambda: defaultdict(dict)
+    )
+    for outcome_id, theirs in readings.items():
+        for reading in theirs:
+            if reading.at in own and (
+                outcome_id == tracked or reading.book not in _ONE_NUMBER_BOOKS
+            ):
+                columns[reading.at][reading.book][str(outcome_id)] = reading.price
+    priced = {str(a["id"]) for a in page.answers if a["probability"] is not None}
+    exclusive = bool(getattr(market, "mutually_exclusive", True))
+    in_force = max((at for at in own if at <= start), default=None)
 
     observations: list[dict[str, Any]] = []
-    for bucket_ts in sorted(bucketed.keys()):
-        books_map = bucketed[bucket_ts]
-        eligible_books: dict[str, dict[str, Optional[float]]] = {}
-        already_norm: list[str] = []
-        raw_vigged_only = False
-        for book, oid_probs in books_map.items():
-            if target_id not in oid_probs:
-                continue
-            if book in _PREDICTION_MARKET_SOURCES:
-                eligible_books[book] = {str(target_id): oid_probs[target_id]}
-                already_norm.append(book)
-            elif not mutually_exclusive:
-                # Non-exclusive traditional sportsbook snapshot lacks a full column to de-vig.
-                raw_vigged_only = True
-            else:
-                # Require full outcome coverage for traditional books before de-vigging.
-                if len(oid_probs) >= len(outcome_by_id) and sum(oid_probs.values()) > 0:
-                    eligible_books[book] = {str(k): v for k, v in oid_probs.items()}
-                else:
-                    raw_vigged_only = True
-
-        if not eligible_books:
-            if raw_vigged_only:
-                raw_prob = next(
-                    (probs[target_id] for probs in books_map.values() if target_id in probs),
-                    None,
+    for at in sorted(own):
+        books = columns[at]
+        observation: dict[str, Any] = {
+            "observed_at": at,
+            "probability": own[at][-1].price,
+            "sources": tuple(sorted(books)),
+            "nobody_bid": any(r.book == "kalshi" and r.bid == 0 for r in own[at]),
+        }
+        observations.append(observation)
+        shares = [
+            column for book, column in books.items() if book not in _ONE_NUMBER_BOOKS
+        ]
+        if shares and not (
+            exclusive and all(priced <= set(c) and sum(c.values()) > 0 for c in shares)
+        ):
+            observation.update(basis="raw_vigged", is_vigged=True)
+            continue
+        consensus = devig_consensus(
+            {book: dict(column) for book, column in books.items()},
+            method="mean",
+            already_normalized=tuple(
+                book for book in books if book in _ONE_NUMBER_BOOKS
+            ),
+        )
+        observation.update(
+            probability=_valid_probability(consensus.get(str(tracked))),
+            basis="blend" if len(books) > 1 else f"single_{next(iter(books))}",
+            is_vigged=False,
+            de_vigged=True,
+        )
+        if shares:
+            names = {int(out.id): getattr(out, "name", None) for out in outcomes}
+            names.update((a["id"], a["name"]) for a in page.answers)
+            observation["outcomes"] = [
+                {"id": int(key), "name": names[int(key)], "probability": p}
+                for key, p in consensus.items()
+            ]
+            # The page shares 100 out with that price too. It is known only to about this margin.
+            margin = max(sum(column.values()) for column in shares)
+            for key, theirs in readings.items() if at == in_force else ():
+                kept = [r for r in theirs if at - _DROPPED_KEEPS_ITS_PRICE <= r.at < at]
+                if kept and str(key) not in consensus:
+                    observation["outcomes"].append(
+                        {
+                            "id": key,
+                            "name": names[key],
+                            "probability": kept[-1].price / margin,
+                            "unsure": True,
+                        }
+                    )
+        elif len(books) == 1:
+            reading = own[at][-1]
+            observation.update(
+                valid_until=reading.until, kind=reading.kind, nearby=reading.nearby
+            )
+            if at == in_force:
+                listed = list_at(
+                    start,
+                    reading,
+                    tracked,
+                    page.answers,
+                    readings,
+                    page.taken_off,
+                    one_winner=market_is_proved_exclusive_field(
+                        market.market_type, market.market_metadata
+                    ),
                 )
-                observations.append(
+                observation.update(
+                    outcomes=listed, list_known=bool(listed), stood=listed is not None
+                )
+    return observations
+
+
+def _ending_on_the_page(
+    series: Sequence[dict[str, Any]], market: Any, answer: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """The stored readings, then what the page prints now.
+
+    The page can be ahead of its own history: a fast poll writes the row at once and stores a
+    reading only now and then. A reading stored after the row was last written never reached
+    the page.
+    """
+    price, read_at = answer["probability"], answer["read_at"]
+    if price is None or read_at is None:
+        return []
+    page = {
+        "observed_at": read_at,
+        "probability": price,
+        "is_vigged": False,
+        "de_vigged": True,
+    }
+    book = ONE_SOURCE.get(market.source)
+    if book is not None:
+        # The stream moves the price and leaves the book of the last poll beside it.
+        by_stream = [s["nearby"] for s in series if s["observed_at"] <= read_at][-1:]
+        kind = None if answer["wide_book"] or not by_stream else by_stream[0]
+        page.update(
+            basis=f"single_{book}", sources=(book,), kind=kind or answer["kind"]
+        )
+    elif (
+        series
+        and not series[-1]["is_vigged"]
+        and abs(series[-1]["probability"] - price) <= 0.005
+    ):
+        # The sportsbooks behind the number are the ones of the poll that gives the same one.
+        page.update(basis=series[-1]["basis"], sources=series[-1]["sources"])
+    return [*(seen for seen in series if seen["observed_at"] < read_at), page]
+
+
+async def _shortlist(db: Any, start: datetime, now: datetime) -> list[Any]:
+    """The markets whose followed answer has moved most since ``start``, with all their answers.
+
+    ``max_movement_24h`` is the largest single write of the last poll, not a day's change, so the
+    move is measured here. It only orders the markets. What a row says comes from its page.
+    """
+    measured = [
+        (each, leader)
+        for each in await traded_markets(db, start=start, now=now)
+        if (leader := each.leader()) is not None
+        and not has_a_wide_book(leader)
+        and not is_kept_off_discover(
+            {"name": each.market.name, "external_id": each.market.external_id}
+        )
+    ]
+    then = await stored_prices(db, [leader.id for _, leader in measured], start)
+
+    def moved(pair: tuple[Listed, Any]) -> float:
+        before = then.get(int(pair[1].id))
+        return -1.0 if before is None else abs(float(pair[1].price) - before)
+
+    measured.sort(key=moved, reverse=True)
+    return await load_markets(
+        db, leave_room((each for each, _ in measured), _MARKET_SHORTLIST_LIMIT)
+    )
+
+
+async def _games_of(
+    db: Any, markets: Sequence[Any]
+) -> dict[int, tuple[int, Optional[str]]]:
+    """``{market id: (game id, its status)}``.
+
+    Polymarket's main market of a game is never linked to it (#8430), but the other markets of
+    its group are. A group that points to more than one game says nothing.
+    """
+    from sqlalchemy import func, select
+
+    from app.models.models import Event, FuturesMarket
+
+    groups = {m.group_id for m in markets if m.event_id is None and m.group_id}
+    by_group: dict[str, int] = {}
+    if groups:
+        rows = await db.execute(
+            select(
+                FuturesMarket.group_id,
+                func.min(FuturesMarket.event_id),
+                func.max(FuturesMarket.event_id),
+            )
+            .where(
+                FuturesMarket.group_id.in_(groups), FuturesMarket.event_id.is_not(None)
+            )
+            .group_by(FuturesMarket.group_id)
+        )
+        by_group = {group: int(low) for group, low, high in rows if low == high}
+    game_of = {
+        int(m.id): int(game)
+        for m in markets
+        if (game := m.event_id if m.event_id is not None else by_group.get(m.group_id))
+        is not None
+    }
+    if not game_of:
+        return {}
+    statuses = dict(
+        tuple(row)
+        for row in await db.execute(
+            select(Event.id, Event.status).where(Event.id.in_(set(game_of.values())))
+        )
+    )
+    return {
+        market_id: (game, statuses.get(game)) for market_id, game in game_of.items()
+    }
+
+
+async def movement_candidates(
+    db: Any,
+    markets: Sequence[Any],
+    pages: Mapping[int, PageNow],
+    followed: Mapping[int, Sequence[Mapping[str, Any]]],
+    *,
+    start: datetime,
+    now: datetime,
+    copies: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """One candidate for each followed answer: its page now, and the readings that led to it.
+    ``copies`` are what ``copies_elsewhere`` gives for these markets."""
+    told = [market for market in markets if followed.get(int(market.id))]
+    tracked = {answer["id"] for answers in followed.values() for answer in answers}
+    readings = await stored_readings(db, told, tracked, start=start, now=now)
+    games = await _games_of(db, told)
+    # A sportsbook board keeps its row for the next edition of its competition when that is
+    # offered within a week. A day without a reading is the only sign of it.
+    boards = {
+        a["id"] for m in told if m.source not in ONE_SOURCE for a in followed[int(m.id)]
+    }
+    steady = await read_every_day(db, boards, start=start, now=now)
+    candidates: list[dict[str, Any]] = []
+    for market in told:
+        page = pages[int(market.id)]
+        event_id, event_status = games.get(int(market.id), (None, None))
+        for answer in followed[int(market.id)]:
+            try:
+                series = _snapshot_series_for_market(
+                    market,
+                    market.outcomes,
+                    readings,
+                    page=page,
+                    answer=answer,
+                    start=start,
+                )
+                then = now - TOLD_AFTER
+                own = [r for r in readings.get(answer["id"], ()) if r.at <= then]
+                candidates.append(
                     {
-                        "observed_at": bucket_ts,
-                        "probability": raw_prob,
-                        "basis": "raw_vigged",
-                        "sources": sorted(books_map.keys()),
-                        "is_vigged": True,
-                        "valid_until": raw_valid_until.get(bucket_ts),
+                        "an_hour_ago": (
+                            (
+                                own[-1].price,
+                                list_an_hour_ago(
+                                    then, answer["id"], page.answers, readings
+                                ),
+                            )
+                            if own and market.source in ONE_SOURCE
+                            else None
+                        ),
+                        "id": int(market.id),
+                        "external_id": market.external_id,
+                        # The name as stored: the page's rule for a tie reads it.
+                        "name": market.name,
+                        "page_title": page.title,
+                        "title_sport": page.sport,
+                        "category": market.category,
+                        "league": league_of(market),
+                        "known_league": known_league(market),
+                        "group_id": market.group_id,
+                        "group_type": market.group_type,
+                        "canonical_market_key": market.canonical_market_key,
+                        "event_id": event_id,
+                        "event_status": event_status,
+                        "status": market.status,
+                        "source": market.source,
+                        "settled_at": market.settled_at,
+                        "mutually_exclusive": market.mutually_exclusive,
+                        "prices_withheld": bool(
+                            (market.market_metadata or {}).get("prices_withheld")
+                        ),
+                        "resolution_date": market.resolution_date,
+                        "created_at": market.created_at,
+                        "market_metadata": market.market_metadata,
+                        "volume": float(market.volume or 0),
+                        # A venue that reports no trades today is not one that reports nothing.
+                        "volume_24h": (
+                            None
+                            if market.volume_24h is None
+                            else float(market.volume_24h)
+                        ),
+                        "outcome_id": answer["id"],
+                        "outcome_name": answer["name"],
+                        "team_id": answer["team_id"],
+                        "page_percent": answer["percent"],
+                        "outcomes": [dict(listed) for listed in page.answers],
+                        "observations": _ending_on_the_page(series, market, answer),
+                        "another_edition": answer["id"] in boards - steady,
+                        "settled_elsewhere": is_settled_elsewhere(
+                            market, event_id, answer["name"], copies, now
+                        ),
                     }
                 )
-            continue
-
-        consensus = devig_consensus(
-            eligible_books, method="mean", already_normalized=tuple(already_norm)
-        )
-        p = _valid_probability(consensus.get(str(target_id)))
-        if p is None:
-            continue
-        sorted_books = tuple(sorted(eligible_books.keys()))
-        basis = "blend" if len(sorted_books) >= 2 else f"single_{sorted_books[0]}"
-        observations.append(
-            {
-                "observed_at": bucket_ts,
-                "probability": p,
-                "basis": basis,
-                "sources": sorted_books,
-                "is_vigged": False,
-                "de_vigged": True,
-                "valid_until": raw_valid_until.get(bucket_ts),
-                "nobody_bid": any(unbid[bucket_ts, book] for book in sorted_books),
-                "outcomes": (
-                    _answers_at(bucket_ts, already_norm[0], outcomes, snapshots_by_outcome)
-                    if len(sorted_books) == 1 and already_norm
-                    else ()
-                ),
-            }
-        )
-
-    return str(getattr(target_outcome, "name", "") or ""), observations
+            except (TypeError, ValueError, KeyError, ArithmeticError, AttributeError):
+                logger.warning(
+                    "Skipping malformed market %s in a movement card",
+                    market.id,
+                    exc_info=True,
+                )
+        # This runs beside the site's requests.
+        await asyncio.sleep(0)
+    return candidates
 
 
 async def _load_db_inputs(
-    db: Any,
-    defn: BiggestMoverWindowDefinition,
-    now_utc: datetime,
-) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]], list[dict[str, Any]]]:
-    from sqlalchemy import and_, case, func, or_, select, union
+    db: Any, defn: BiggestMoverWindowDefinition, now: datetime
+) -> list[dict[str, Any]]:
+    start = now - timedelta(hours=defn.window_hours)
+    markets = await _shortlist(db, start, now)
+    pages = await pages_now(db, markets, now)
+    followed = {
+        market_id: [lead]
+        for market_id, page in pages.items()
+        if (lead := page.followed()) is not None
+    }
+    return await movement_candidates(
+        db,
+        markets,
+        pages,
+        followed,
+        start=start,
+        now=now,
+        copies=await copies_elsewhere(db, markets, now),
+    )
+
+
+async def copies_elsewhere(
+    db: Any, markets: Sequence[Any], now: datetime
+) -> list[dict[str, Any]]:
+    """The markets of another venue under one of these titles that are open or ended lately, each
+    with its graded answers.
+
+    Two venues share no id of a market, and hardly ever its closing date. They share its title,
+    but for the capitals and the marks in it.
+    """
+    from sqlalchemy import and_, func, or_, select
+
+    from app.models.models import FuturesMarket, FuturesOutcome
+
+    lately = now - _SETTLED_LATELY
+    sources: dict[str, set[Any]] = defaultdict(set)
+    for market in markets:
+        sources[same_words(market.name)].add(market.source)
+    rows = await db.execute(
+        select(
+            FuturesMarket.id,
+            FuturesMarket.name,
+            FuturesMarket.source,
+            FuturesMarket.status,
+            FuturesMarket.settled_at,
+            FuturesMarket.resolution_date,
+            FuturesMarket.event_id,
+            FuturesMarket.group_id,
+            FuturesMarket.mutually_exclusive,
+            FuturesMarket.market_metadata,
+        ).where(
+            or_(
+                and_(
+                    FuturesMarket.status.in_(_OPEN_MARKET_STATUSES),
+                    FuturesMarket.settled_at.is_(None),
+                    or_(
+                        FuturesMarket.resolution_date.is_(None),
+                        FuturesMarket.resolution_date > lately,
+                    ),
+                ),
+                FuturesMarket.settled_at.between(lately, now),
+            ),
+            without_marks(func.lower(FuturesMarket.name), func.replace).in_(
+                {without_marks(str(market.name).lower()) for market in markets}
+            ),
+        )
+    )
+    copies = [row for row in rows if sources[same_words(row.name)] - {row.source}]
+    if not copies:
+        return []
+    games = await _games_of(db, copies)
+    graded = await db.execute(
+        select(
+            FuturesOutcome.market_id,
+            FuturesOutcome.name,
+            FuturesOutcome.is_winner,
+            FuturesOutcome.resolution_source,
+        ).where(
+            FuturesOutcome.market_id.in_([row.id for row in copies]),
+            or_(
+                FuturesOutcome.is_winner.is_(True),
+                FuturesOutcome.resolution_source.is_not(None),
+            ),
+        )
+    )
+    answers: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for answer in graded:
+        answers[int(answer.market_id)].append(dict(answer._mapping))
+    return [
+        {
+            **row._mapping,
+            "event_id": games.get(int(row.id), (None, None))[0],
+            "outcomes": answers[int(row.id)],
+        }
+        for row in copies
+    ]
+
+
+def is_settled_elsewhere(
+    market: Any,
+    event_id: Optional[int],
+    answer: str,
+    copies: Sequence[Mapping[str, Any]],
+    now: datetime,
+) -> bool:
+    """Settled means settled: another venue has decided the market, or this answer of its list.
+
+    An earlier edition decides nothing. It had ended before this market was listed or long ago, or
+    that venue has one that closes nearer to this one.
+    """
+    words, lately = same_words(market.name), now - _SETTLED_LATELY
+    since = max(_parse_utc(market.created_at) or lately, lately)
+    closes_at = _parse_utc(market.resolution_date)
+    editions: dict[str, list[tuple[timedelta, bool]]] = defaultdict(list)
+    for copy in copies:
+        if (
+            copy["source"] == market.source
+            or len({copy["event_id"], event_id} - {None})
+            > 1  # two games with one title
+            or same_words(copy["name"]) != words
+        ):
+            continue
+        ended_at = _parse_utc(copy["settled_at"] or copy["resolution_date"])
+        if ended_at and ended_at <= since:
+            continue
+        there = _parse_utc(copy["resolution_date"] or copy["settled_at"])
+        editions[copy["source"]].append(
+            (
+                abs(there - closes_at) if there and closes_at else timedelta.max,
+                not _has_settlement_verdict({**copy, "outcome_name": answer}, now),
+            )
+        )
+    return any(not min(found)[1] for found in editions.values())
+
+
+async def _load_reasons(
+    db: Any, chosen: Sequence[Mapping[str, Any]], *, start: datetime, now: datetime
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """What happened inside the window to the sides and the groups of the chosen rows."""
+    from sqlalchemy import or_, select
     from sqlalchemy.orm import selectinload
 
-    from app.models.models import Event, FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+    from app.models.models import Event, FuturesMarket, FuturesOddsSnapshot
 
-    window_start = now_utc - timedelta(hours=defn.window_hours)
-    earliest = window_start - timedelta(hours=defn.start_tolerance_hours)
-    start_band_end = window_start + timedelta(hours=defn.start_tolerance_hours)
-    recent_cutoff = now_utc - timedelta(seconds=_max_recent_age_seconds(defn))
-
-    eligible_filter = (
-        FuturesMarket.status.in_(tuple(_OPEN_MARKET_STATUSES)),
-        FuturesMarket.settled_at.is_(None),
-        FuturesMarket.created_at <= window_start,
-        or_(FuturesMarket.resolution_date.is_(None), FuturesMarket.resolution_date > now_utc),
-    )
-
-    if defn.window_hours > 24:
-        # Weekly and monthly windows shortlist by observed move across that window's own endpoints
-        # rather than 24-hour movement, so quiet-today multi-day movers stay in scope.
-        per_outcome = (
-            select(
-                FuturesOutcome.market_id.label("market_id"),
-                func.abs(
-                    func.avg(
-                        case(
-                            (
-                                FuturesOddsSnapshot.captured_at >= recent_cutoff,
-                                FuturesOddsSnapshot.probability,
-                            ),
-                            else_=None,
-                        )
-                    )
-                    - func.avg(
-                        case(
-                            (
-                                or_(
-                                    and_(
-                                        FuturesOddsSnapshot.captured_at >= earliest,
-                                        FuturesOddsSnapshot.captured_at <= start_band_end,
-                                    ),
-                                    and_(
-                                        FuturesOddsSnapshot.captured_at <= window_start,
-                                        FuturesOddsSnapshot.valid_until >= window_start,
-                                    ),
-                                ),
-                                FuturesOddsSnapshot.probability,
-                            ),
-                            else_=None,
-                        )
-                    )
-                ).label("outcome_move"),
-            )
-            .join(FuturesOddsSnapshot, FuturesOddsSnapshot.outcome_id == FuturesOutcome.id)
-            .where(
-                FuturesOddsSnapshot.captured_at <= now_utc,
-                or_(
-                    and_(
-                        FuturesOddsSnapshot.captured_at >= earliest,
-                        FuturesOddsSnapshot.captured_at <= start_band_end,
-                    ),
-                    and_(
-                        FuturesOddsSnapshot.captured_at <= window_start,
-                        FuturesOddsSnapshot.valid_until >= window_start,
-                    ),
-                    FuturesOddsSnapshot.captured_at >= recent_cutoff,
-                ),
-            )
-            .group_by(FuturesOutcome.id, FuturesOutcome.market_id)
-            .subquery()
-        )
-        window_move_sq = (
-            select(
-                per_outcome.c.market_id.label("market_id"),
-                func.max(per_outcome.c.outcome_move).label("window_move"),
-            )
-            .group_by(per_outcome.c.market_id)
-            .subquery()
-        )
-        mkt_stmt = (
-            select(FuturesMarket)
-            .outerjoin(window_move_sq, window_move_sq.c.market_id == FuturesMarket.id)
-            .options(selectinload(FuturesMarket.outcomes))
-            .where(*eligible_filter)
-            .order_by(
-                window_move_sq.c.window_move.desc().nullslast(),
-                FuturesMarket.max_movement_24h.desc().nullslast(),
-                FuturesMarket.volume_24h.desc().nullslast(),
-                FuturesMarket.volume.desc().nullslast(),
-                FuturesMarket.id.asc(),
-            )
-            .limit(_MARKET_SHORTLIST_LIMIT)
-        )
-    else:
-        mkt_stmt = (
-            select(FuturesMarket)
-            .options(selectinload(FuturesMarket.outcomes))
-            .where(*eligible_filter)
-            .order_by(
-                FuturesMarket.max_movement_24h.desc().nullslast(),
-                FuturesMarket.volume_24h.desc().nullslast(),
-                FuturesMarket.volume.desc().nullslast(),
-                FuturesMarket.id.asc(),
-            )
-            .limit(_MARKET_SHORTLIST_LIMIT)
-        )
-
-    markets = list((await db.execute(mkt_stmt)).scalars().all())
-    if not markets:
-        return [], {}, []
-
-    outcome_ids = [
-        oid
-        for mkt in markets
-        for out in (getattr(mkt, "outcomes", None) or ())
-        if (oid := _safe_int(getattr(out, "id", None))) is not None
+    games: list[dict[str, Any]] = []
+    # A sportsbook's own price is not the page's number, so no share of its move is known.
+    followed = [
+        item for item in chosen if item.get("team_id") and item["source"] in ONE_SOURCE
     ]
-    snaps_by_outcome: dict[int, list[Any]] = defaultdict(list)
-    if outcome_ids:
-        # Bound snapshot reads per outcome at each window anchor so dense early outcomes
-        # never crowd out later markets' start or current endpoints.
-        pre_start_sub = (
-            select(
-                FuturesOddsSnapshot.id.label("id"),
-                func.row_number()
-                .over(
-                    partition_by=FuturesOddsSnapshot.outcome_id,
-                    order_by=(FuturesOddsSnapshot.captured_at.desc(), FuturesOddsSnapshot.id.desc()),
-                )
-                .label("rn"),
-            )
+    sides = {item["team_id"] for item in followed}
+    if sides:
+        rows = await db.execute(
+            select(Event)
             .where(
-                FuturesOddsSnapshot.outcome_id.in_(outcome_ids),
-                FuturesOddsSnapshot.captured_at <= window_start,
-                or_(
-                    FuturesOddsSnapshot.captured_at >= earliest,
-                    FuturesOddsSnapshot.valid_until >= window_start,
-                ),
+                or_(Event.home_team_id.in_(sides), Event.away_team_id.in_(sides)),
+                Event.status.in_(tuple(_FINISHED_EVENT_STATUSES)),
+                Event.completed_at > start,
+                Event.completed_at <= now,
             )
-            .subquery()
+            .order_by(Event.completed_at.desc(), Event.id.desc())
         )
-        post_start_sub = (
-            select(
-                FuturesOddsSnapshot.id.label("id"),
-                func.row_number()
-                .over(
-                    partition_by=FuturesOddsSnapshot.outcome_id,
-                    order_by=(FuturesOddsSnapshot.captured_at.asc(), FuturesOddsSnapshot.id.asc()),
+        latest: dict[int, Any] = {}
+        for event in rows.scalars():
+            for team_id in {event.home_team_id, event.away_team_id} & sides:
+                latest.setdefault(team_id, event)
+        for item in followed:
+            event = latest.get(item["team_id"])
+            began = event and _parse_utc(event.commence_time)
+            before = (
+                began
+                and (
+                    await db.execute(
+                        select(FuturesOddsSnapshot.probability)
+                        .where(
+                            FuturesOddsSnapshot.outcome_id == item["outcome_id"],
+                            FuturesOddsSnapshot.captured_at <= began,
+                            FuturesOddsSnapshot.captured_at > began - RUN_GAP,
+                        )
+                        .order_by(
+                            FuturesOddsSnapshot.captured_at.desc(),
+                            FuturesOddsSnapshot.id.desc(),
+                        )
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+            )
+            if before is not None:
+                games.append(
+                    {
+                        "id": int(event.id),
+                        "market_id": item["market_id"],
+                        "status": event.status,
+                        "completed_at": event.completed_at,
+                        "home_team_id": event.home_team_id,
+                        "away_team_id": event.away_team_id,
+                        "home_team_name": event.home_team_name,
+                        "away_team_name": event.away_team_name,
+                        "home_score": event.home_score,
+                        "away_score": event.away_score,
+                        "chance_before": before,
+                    }
                 )
-                .label("rn"),
-            )
-            .where(
-                FuturesOddsSnapshot.outcome_id.in_(outcome_ids),
-                FuturesOddsSnapshot.captured_at >= window_start,
-                FuturesOddsSnapshot.captured_at <= now_utc,
-            )
-            .subquery()
+    groups = {item["group_id"] for item in chosen if item.get("group_id")}
+    if not groups:
+        return games, []
+    settled = await db.execute(
+        select(FuturesMarket)
+        .options(selectinload(FuturesMarket.outcomes))
+        .where(
+            FuturesMarket.group_id.in_(groups),
+            FuturesMarket.status.in_(("resolved", "settled")),
+            FuturesMarket.settled_at > start,
+            FuturesMarket.settled_at <= now,
         )
-        recent_sub = (
-            select(
-                FuturesOddsSnapshot.id.label("id"),
-                func.row_number()
-                .over(
-                    partition_by=FuturesOddsSnapshot.outcome_id,
-                    order_by=(FuturesOddsSnapshot.captured_at.desc(), FuturesOddsSnapshot.id.desc()),
-                )
-                .label("rn"),
-            )
-            .where(
-                FuturesOddsSnapshot.outcome_id.in_(outcome_ids),
-                FuturesOddsSnapshot.captured_at >= recent_cutoff,
-                FuturesOddsSnapshot.captured_at <= now_utc,
-            )
-            .subquery()
-        )
-        bounded_ids_sq = union(
-            select(pre_start_sub.c.id).where(pre_start_sub.c.rn <= _PER_OUTCOME_ENDPOINT_SNAPSHOT_LIMIT),
-            select(post_start_sub.c.id).where(post_start_sub.c.rn <= _PER_OUTCOME_ENDPOINT_SNAPSHOT_LIMIT),
-            select(recent_sub.c.id).where(recent_sub.c.rn <= _PER_OUTCOME_ENDPOINT_SNAPSHOT_LIMIT),
-        ).subquery()
-        snap_stmt = (
-            select(FuturesOddsSnapshot)
-            .join(bounded_ids_sq, FuturesOddsSnapshot.id == bounded_ids_sq.c.id)
-            .order_by(
-                FuturesOddsSnapshot.outcome_id.asc(),
-                FuturesOddsSnapshot.captured_at.asc(),
-                FuturesOddsSnapshot.id.asc(),
-            )
-        )
-        for snap in (await db.execute(snap_stmt)).scalars().all():
-            snap_oid = _safe_int(getattr(snap, "outcome_id", None))
-            if snap_oid is not None:
-                snaps_by_outcome[snap_oid].append(snap)
-
-    event_ids = sorted({int(m.event_id) for m in markets if m.event_id is not None})
-    team_ids = sorted(
-        {
-            int(out.team_id)
-            for m in markets
-            for out in (getattr(m, "outcomes", None) or ())
-            if getattr(out, "team_id", None) is not None
-        }
+        .order_by(FuturesMarket.settled_at.desc(), FuturesMarket.id)
+        .limit(50)
     )
-    events_by_id: dict[int, dict[str, Any]] = {}
-    if event_ids or team_ids:
-        clauses = []
-        if event_ids:
-            clauses.append(Event.id.in_(event_ids))
-        if team_ids:
-            clauses.append(Event.home_team_id.in_(team_ids))
-            clauses.append(Event.away_team_id.in_(team_ids))
-        ev_stmt = select(Event).where(or_(*clauses)).limit(250)
-        for ev in (await db.execute(ev_stmt)).scalars().all():
-            events_by_id[int(ev.id)] = {
-                "id": int(ev.id),
-                "status": ev.status,
-                "home_team_id": ev.home_team_id,
-                "away_team_id": ev.away_team_id,
-                "home_team_name": ev.home_team_name,
-                "away_team_name": ev.away_team_name,
-                "home_score": ev.home_score,
-                "away_score": ev.away_score,
-                "commence_time": ev.commence_time,
-                "updated_at": ev.updated_at,
-            }
-
-    group_ids = sorted({str(m.group_id) for m in markets if m.group_id})
-    canon_keys = sorted({str(m.canonical_market_key) for m in markets if m.canonical_market_key})
-    related_markets: list[dict[str, Any]] = []
-    rel_clauses = []
-    if group_ids:
-        rel_clauses.append(FuturesMarket.group_id.in_(group_ids))
-    if canon_keys:
-        rel_clauses.append(FuturesMarket.canonical_market_key.in_(canon_keys))
-    if event_ids:
-        rel_clauses.append(FuturesMarket.event_id.in_(event_ids))
-    if rel_clauses:
-        rel_stmt = (
-            select(FuturesMarket)
-            .options(selectinload(FuturesMarket.outcomes))
-            .where(
-                or_(*rel_clauses),
-                FuturesMarket.status.in_(("resolved", "settled")),
-                FuturesMarket.settled_at.is_not(None),
-                FuturesMarket.settled_at >= window_start,
-                FuturesMarket.settled_at <= now_utc,
-            )
-            .limit(200)
-        )
-        for rm in (await db.execute(rel_stmt)).scalars().all():
-            winner_name = next(
+    return games, [
+        {
+            "id": int(market.id),
+            "name": market.name,
+            "status": market.status,
+            "settled_at": market.settled_at,
+            "group_id": market.group_id,
+            "winning_outcome": next(
                 (
                     str(o.name)
-                    for o in (getattr(rm, "outcomes", None) or ())
+                    for o in market.outcomes
                     if o.is_winner is True and o.name
                 ),
                 None,
-            )
-            related_markets.append(
-                {
-                    "id": int(rm.id),
-                    "name": rm.name,
-                    "status": rm.status,
-                    "settled_at": rm.settled_at,
-                    "group_id": rm.group_id,
-                    "canonical_market_key": rm.canonical_market_key,
-                    "event_id": rm.event_id,
-                    "winning_outcome": winner_name,
-                }
-            )
-
-    candidate_dicts: list[dict[str, Any]] = []
-    for mkt in markets:
-        try:
-            mkt_id = _safe_int(getattr(mkt, "id", None))
-            if mkt_id is None:
-                continue
-            outcomes = list(getattr(mkt, "outcomes", None) or ())
-            outcome_name, obs_series = _snapshot_series_for_market(mkt, outcomes, snaps_by_outcome)
-            ev_id = _safe_int(getattr(mkt, "event_id", None))
-            ev = events_by_id.get(ev_id) if ev_id is not None else None
-            candidate_dicts.append(
-                {
-                    "id": mkt_id,
-                    "name": mkt.name,
-                    "category": mkt.category,
-                    "league": mkt.llm_league,
-                    "group_id": mkt.group_id,
-                    "group_type": mkt.group_type,
-                    "market_type": mkt.market_type,
-                    "canonical_market_key": mkt.canonical_market_key,
-                    "event_id": ev_id,
-                    "event_status": ev.get("status") if ev else None,
-                    "status": mkt.status,
-                    "source": mkt.source,
-                    "settled_at": mkt.settled_at,
-                    "mutually_exclusive": getattr(mkt, "mutually_exclusive", None),
-                    "prices_withheld": bool(
-                        getattr(mkt, "prices_withheld", False)
-                        or (isinstance(mkt.market_metadata, Mapping) and mkt.market_metadata.get("prices_withheld"))
-                    ),
-                    "resolution_date": mkt.resolution_date,
-                    "created_at": mkt.created_at,
-                    "market_metadata": mkt.market_metadata,
-                    "volume": float(mkt.volume) if mkt.volume is not None else 0.0,
-                    "volume_24h": float(mkt.volume_24h) if mkt.volume_24h is not None else 0.0,
-                    "outcome_name": outcome_name,
-                    "outcomes": [
-                        {
-                            "id": oid,
-                            "name": o.name,
-                            "probability": getattr(o, "current_probability", None),
-                            "is_winner": o.is_winner,
-                            "resolution_source": o.resolution_source,
-                            "team_id": _safe_int(getattr(o, "team_id", None)),
-                            **book_columns(mkt, o),
-                        }
-                        for o in outcomes
-                        if (oid := _safe_int(getattr(o, "id", None))) is not None
-                    ],
-                    "team_id": next(
-                        (
-                            tid
-                            for o in outcomes
-                            if (tid := _safe_int(getattr(o, "team_id", None))) is not None
-                        ),
-                        None,
-                    ),
-                    "observations": obs_series,
-                }
-            )
-        except (TypeError, ValueError, KeyError, ArithmeticError, AttributeError):
-            logger.warning("Skipping malformed FuturesMarket row in _load_db_inputs", exc_info=True)
-            continue
-
-    return candidate_dicts, events_by_id, related_markets
+            ),
+        }
+        for market in settled.scalars()
+    ]
 
 
 async def produce_biggest_movers(
@@ -1811,20 +2180,28 @@ async def produce_biggest_movers(
     if db is None or not hasattr(db, "execute"):
         return _rc().RoundupRefusal([("unsupported_db_session", 0, MIN_ROWS)])
 
-    markets, events_by_id, related_markets = await _load_db_inputs(db, defn, now_utc)
-    return select_biggest_movers(
-        markets,
-        window_key=window_key,
+    chosen, refusal = _choose(
+        await _load_db_inputs(db, defn, now_utc),
+        defn=defn,
         now=now_utc,
-        linked_events=events_by_id,
-        related_markets=related_markets,
         diagnostics=diagnostics,
+    )
+    if chosen is None:
+        return refusal
+    games, related = await _load_reasons(
+        db, chosen, start=now_utc - timedelta(hours=defn.window_hours), now=now_utc
+    )
+    return _present(
+        chosen, defn=defn, now=now_utc, linked_events=games, related_markets=related
     )
 
 
 def _make_producer(defn: BiggestMoverWindowDefinition) -> RoundupProducer:
-    async def _produce(db: Any) -> RoundupMembers | RoundupRefusal:
-        return await produce_biggest_movers(defn.window_key, db)
+
+    async def _produce(
+        db: Any, now: Optional[datetime] = None
+    ) -> RoundupMembers | RoundupRefusal:
+        return await produce_biggest_movers(defn.window_key, db, now=now)
 
     return _rc().RoundupProducer(
         slug=defn.slug,

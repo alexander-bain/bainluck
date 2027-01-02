@@ -15,10 +15,12 @@
       "window_hours": 24,
       "start_tolerance_hours": 6,
       "window_label": "since yesterday",
+      "then_label": "yesterday",
       "title": "Biggest movers today",
       "kicker": "MOVERS · TODAY",
       "section_title": "Biggest moves since yesterday",
-      "footer": "Blended probability shift since yesterday (5+ points)."
+      "subtitle": "Open markets with the biggest changes since yesterday.",
+      "footer": "Change in probability since yesterday (5+ points)."
     },
     {
       "slug": "biggest-movers-this-week",
@@ -26,10 +28,12 @@
       "window_hours": 168,
       "start_tolerance_hours": 24,
       "window_label": "this week",
+      "then_label": "a week ago",
       "title": "Biggest movers this week",
       "kicker": "MOVERS · THIS WEEK",
       "section_title": "Biggest moves this week",
-      "footer": "Blended probability shift this week (5+ points)."
+      "subtitle": "Open markets with the biggest changes in the last 7 days.",
+      "footer": "Change in probability over the last 7 days (5+ points)."
     },
     {
       "slug": "biggest-movers-this-month",
@@ -37,10 +41,12 @@
       "window_hours": 720,
       "start_tolerance_hours": 72,
       "window_label": "this month",
+      "then_label": "a month ago",
       "title": "Biggest movers this month",
       "kicker": "MOVERS · THIS MONTH",
       "section_title": "Biggest moves this month",
-      "footer": "Blended probability shift this month (5+ points)."
+      "subtitle": "Open markets with the biggest changes in the last 30 days.",
+      "footer": "Change in probability over the last 30 days (5+ points)."
     }
   ]
 }
