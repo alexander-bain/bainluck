@@ -123,7 +123,7 @@ struct PreferencesView: View {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel(loadedPrefs: loadedPrefsForTest))
         _scrollToActionsForTest = State(initialValue: scrollToActionsForTest)
         _showsEveryInterest14346 = State(initialValue: showEveryInterestForTest)
-        _developerToolsExpanded = State(initialValue: developerToolsExpandedForTest)
+        _ = developerToolsExpandedForTest
         _deletionCoordinator = StateObject(wrappedValue: deletionCoordinatorForTest ?? AccountDeletionCoordinator15370())
         self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
     }
@@ -161,8 +161,6 @@ struct PreferencesView: View {
     /// `onAppear`, never the thing that decides.
     @State private var analyticsConsentGranted = TelemetryConsent.shared.isGranted
     @State private var telemetryPersistence = TelemetryConsent.shared.persistence
-    @State private var groupingMachineryEnabled = false
-    @State private var developerToolsExpanded = false
     @State private var gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
     @State private var dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
     @State private var labelerReminderEnabled = false
@@ -175,7 +173,6 @@ struct PreferencesView: View {
     @State private var pinGameAlertsStateForTest = false
     @State private var scrollToActionsForTest = false
     #endif
-    @State private var devSourcesOverlayEnabled = false
     #if os(iOS)
     @State private var appIconSwitcher = AppIconSwitcher423A.live
     @State private var selectedAppIconOption = AppIconListOption640A.from(alternateIconName: AppIconSwitcher423A.live.currentIconName())
@@ -419,8 +416,6 @@ struct PreferencesView: View {
                 // constructed (the first-run prompt, or a previous visit).
                 analyticsConsentGranted = TelemetryConsent.shared.isGranted
                 telemetryPersistence = TelemetryConsent.shared.persistence
-                groupingMachineryEnabled = GroupingMachineryGate12288.isSwitchEnabled(for: authManager.user)
-                devSourcesOverlayEnabled = DevSourcesOverlay11920.isSwitchEnabled(for: authManager.user)
                 #if os(iOS)
                 selectedAppIconOption = AppIconListOption640A.from(alternateIconName: appIconSwitcher.currentIconName())
                 #endif
@@ -432,17 +427,13 @@ struct PreferencesView: View {
                 }
                 #endif
             }
-            .onChange(of: authManager.user?.id) { _, _ in
-                groupingMachineryEnabled = GroupingMachineryGate12288.isSwitchEnabled(for: authManager.user)
-                devSourcesOverlayEnabled = DevSourcesOverlay11920.isSwitchEnabled(for: authManager.user)
-            }
         }
     }
 
     // MARK: - Account Hero
 
     private var accountHero: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 14) {
             // Avatar
             if let photoUrl = authManager.user?.photoUrl, let url = URL(string: photoUrl) {
                 AsyncImage(url: url) { image in
@@ -454,16 +445,16 @@ struct PreferencesView: View {
                 .clipShape(Circle())
                 .overlay(
                     Circle()
-                        .stroke(Color.white, lineWidth: 3)
+                        .stroke(Color.cardBackground, lineWidth: 3)
                 )
-                .shadow(color: .black.opacity(0.12), radius: 8, x: 0, y: 4)
+                .shadow(color: .black.opacity(0.10), radius: 6, x: 0, y: 3)
             } else {
                 accountInitialCircle(size: 72)
                     .overlay(
                         Circle()
-                            .stroke(Color.white, lineWidth: 3)
+                            .stroke(Color.cardBackground, lineWidth: 3)
                     )
-                    .shadow(color: .black.opacity(0.12), radius: 8, x: 0, y: 4)
+                    .shadow(color: .black.opacity(0.10), radius: 6, x: 0, y: 3)
             }
 
             // Name & email
@@ -472,74 +463,96 @@ struct PreferencesView: View {
                     Text(name)
                         .font(.title3)
                         .fontWeight(.bold)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let email = authManager.user?.email {
                     Text(email)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.footnote)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
-            // Stats row
-            HStack(spacing: 20) {
-                statBadge(
-                    icon: "heart.fill",
-                    value: "\(viewModel.unifiedTeams.count)",
-                    label: "Teams"
-                )
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(viewModel.unifiedTeams.count) Teams")
-                .accessibilityIdentifier("preferences.teamsBadge")
-                statBadge(
-                    icon: "sparkles",
-                    value: "\(viewModel.interests(at: .more).count)",
-                    label: "Interests"
-                )
-                if viewModel.prefs?.homeLocation != nil {
-                    statBadge(
-                        icon: "location.fill",
-                        value: viewModel.prefs?.homeLocation ?? "",
-                        label: "Location"
-                    )
+            // Stats row — stays horizontal when room allows, stacks cleanly at narrow/AX sizes (#17021).
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 20) {
+                    accountStatBadges
+                }
+                VStack(spacing: 10) {
+                    accountStatBadges
                 }
             }
+            .padding(.top, 2)
         }
         .padding(.vertical, 20)
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
         .background(
-            LinearGradient(
-                colors: [
-                    Color.accentColor.opacity(0.08),
-                    Color.accentColor.opacity(0.03),
-                    Color.clear
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            ZStack {
+                Color.cardBackground
+                LinearGradient(
+                    colors: [
+                        Color.accentColor.opacity(0.08),
+                        Color.accentColor.opacity(0.02),
+                        Color.clear
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
         )
-        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 18)
-                .stroke(Color.accentColor.opacity(0.12), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.barTrack.opacity(0.45), lineWidth: 0.5)
         )
-        .shadow(color: .black.opacity(0.04), radius: 8, x: 0, y: 4)
+        .shadow(color: .black.opacity(0.04), radius: 6, x: 0, y: 3)
         .padding(.horizontal)
     }
 
+    @ViewBuilder
+    private var accountStatBadges: some View {
+        statBadge(
+            icon: "heart.fill",
+            value: "\(viewModel.unifiedTeams.count)",
+            label: "Teams"
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(viewModel.unifiedTeams.count) Teams")
+        .accessibilityIdentifier("preferences.teamsBadge")
+        statBadge(
+            icon: "sparkles",
+            value: "\(viewModel.interests(at: .more).count)",
+            label: "Interests"
+        )
+        if let location = viewModel.prefs?.homeLocation, !location.isEmpty {
+            statBadge(
+                icon: "location.fill",
+                value: location,
+                label: "Location"
+            )
+        }
+    }
+
     private func statBadge(icon: String, value: String, label: String) -> some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 3) {
             HStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.caption2.weight(.bold))
                     .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
                 Text(value)
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .font(.subheadline.weight(.bold))
                     .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text(label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.tertiary)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -1181,38 +1194,6 @@ struct PreferencesView: View {
                 )
             }
 
-            #if DEBUG
-            Button {
-                fatalError("Crashlytics test crash")
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "ant.circle.fill")
-                        .font(.system(size: 20))
-                        .foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Test Crash")
-                            .font(.subheadline)
-                            .fontWeight(.medium)
-                            .foregroundStyle(.primary)
-                        Text("Trigger a test crash for Crashlytics")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .background(Color.cardBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.orange.opacity(0.12), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
-            }
-            .buttonStyle(.plain)
-            #endif
-
             accountActions
         }
         .padding(.horizontal)
@@ -1592,98 +1573,50 @@ struct PreferencesView: View {
         .accessibilityIdentifier("preferences.morningDigestToggle")
     }
 
-    // MARK: - Owner-Only Developer Tools (#12288, #11920, #17021)
+    // MARK: - Owner-Only Developer Tools Entry (#12288, #11920, #17021)
 
-    /// Shown ONLY to the owner account (`id == 364`), default collapsed and switches `off`.
-    /// Tucked at the bottom of Preferences so `Your Teams` leads immediately.
-    /// Non-owner and signed-out accounts never see this section or either toggle.
+    /// Shown ONLY to the owner account (`id == 364`), tucked at the bottom of Preferences
+    /// as a quiet `NavigationLink` into `DeveloperToolsView17021` so internal grouping
+    /// machinery and source-breadth toggles never live on the main reader-facing Profile /
+    /// Preferences screen. Non-owner and signed-out accounts never see this row or sub-screen.
     @ViewBuilder
     private var ownerGroupingMachinerySection: some View {
         if GroupingMachineryGate12288.isOwnerUser(authManager.user) {
-            DisclosureGroup(isExpanded: $developerToolsExpanded) {
-                VStack(spacing: 12) {
-                    Toggle(isOn: Binding(
-                        get: { groupingMachineryEnabled },
-                        set: { enabled in
-                            groupingMachineryEnabled = enabled
-                            GroupingMachineryGate12288.setSwitchEnabled(enabled, for: authManager.user)
-                        }
-                    )) {
-                        HStack(spacing: 10) {
-                            Image(systemName: "rectangle.grid.2x2.fill")
-                                .font(.system(size: 18))
-                                .foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Grouping machinery preview")
-                                    .font(.subheadline)
-                                    .fontWeight(.medium)
-                                    .foregroundStyle(.primary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Text("Show proposed machinery groupings on Discover (default off)")
-                                    .font(.caption2)
-                                    .foregroundStyle(Color.secondary.opacity(0.75))
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    .tint(Color.accentColor)
-                    .accessibilityIdentifier("preferences.ownerGroupingMachineryToggle")
-
-                    Divider()
-
-                    Toggle(isOn: Binding(
-                        get: { devSourcesOverlayEnabled },
-                        set: { enabled in
-                            devSourcesOverlayEnabled = enabled
-                            DevSourcesOverlay11920.setSwitchEnabled(enabled, for: authManager.user)
-                        }
-                    )) {
-                        HStack(spacing: 10) {
-                            Image(systemName: "info.circle")
-                                .font(.system(size: 18))
-                                .foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Source breadth overlay")
-                                    .font(.subheadline)
-                                    .fontWeight(.medium)
-                                    .foregroundStyle(.primary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Text("Show source counts and weights in the source sheet (default off)")
-                                    .font(.caption2)
-                                    .foregroundStyle(Color.secondary.opacity(0.75))
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    .tint(Color.accentColor)
-                    .accessibilityIdentifier("preferences.ownerDevSourcesOverlayToggle11920")
-                }
-                .padding(.top, 10)
+            NavigationLink {
+                DeveloperToolsView17021()
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "wrench.and.screwdriver")
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Developer Tools")
                             .font(.subheadline)
                             .fontWeight(.medium)
                             .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text("Internal display switches")
                             .font(.caption2)
-                            .foregroundStyle(Color.secondary.opacity(0.75))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .accessibilityHidden(true)
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .background(Color.cardBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
             }
-            .tint(.secondary)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .background(Color.cardBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
+            .buttonStyle(.plain)
             .padding(.horizontal)
             .accessibilityIdentifier("preferences.developerToolsDisclosure")
         }
@@ -1894,6 +1827,209 @@ private struct OptionalAccessibilityIdentifierModifier: ViewModifier {
             content.accessibilityIdentifier(identifier)
         } else {
             content
+        }
+    }
+}
+
+// MARK: - Owner-Only Developer Tools Sub-Screen (#17021, #12288, #11920)
+
+/// Dedicated sub-screen pushed from the bottom of Preferences so internal grouping
+/// machinery and source-breadth switches never appear on the main reader-facing Profile /
+/// Preferences screen. Double-gated on `GroupingMachineryGate12288.isOwnerUser` and
+/// backed by the exact existing `GroupingMachineryGate12288` / `DevSourcesOverlay11920`
+/// persistence so existing saved values are preserved with zero resets.
+struct DeveloperToolsView17021: View {
+    @EnvironmentObject private var authManager: AuthManager
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var groupingMachineryEnabled = false
+    @State private var devSourcesOverlayEnabled = false
+
+    var body: some View {
+        Group {
+            if GroupingMachineryGate12288.isOwnerUser(authManager.user) {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Internal display switches")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .textCase(.uppercase)
+                                .padding(.horizontal, 4)
+
+                            VStack(spacing: 12) {
+                                switchRow(
+                                    title: "Grouping machinery preview",
+                                    subtitle: "Show proposed machinery groupings on Discover (default off)",
+                                    iconName: "rectangle.grid.2x2.fill",
+                                    isOn: Binding(
+                                        get: { groupingMachineryEnabled },
+                                        set: { enabled in
+                                            groupingMachineryEnabled = enabled
+                                            GroupingMachineryGate12288.setSwitchEnabled(enabled, for: authManager.user)
+                                        }
+                                    ),
+                                    accessibilityIdentifier: "preferences.ownerGroupingMachineryToggle"
+                                )
+
+                                Divider()
+
+                                switchRow(
+                                    title: "Source breadth overlay",
+                                    subtitle: "Show source counts and weights in the source sheet (default off)",
+                                    iconName: "info.circle",
+                                    isOn: Binding(
+                                        get: { devSourcesOverlayEnabled },
+                                        set: { enabled in
+                                            devSourcesOverlayEnabled = enabled
+                                            DevSourcesOverlay11920.setSwitchEnabled(enabled, for: authManager.user)
+                                        }
+                                    ),
+                                    accessibilityIdentifier: "preferences.ownerDevSourcesOverlayToggle11920"
+                                )
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
+                            .background(Color.cardBackground)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
+                            .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
+                        }
+                        .padding(.horizontal)
+
+                        #if DEBUG
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Diagnostics")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .textCase(.uppercase)
+                                .padding(.horizontal, 4)
+
+                            Button {
+                                fatalError("Crashlytics test crash")
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "ant.circle.fill")
+                                        .font(.system(size: 20))
+                                        .foregroundStyle(.orange)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Test Crash")
+                                            .font(.subheadline)
+                                            .fontWeight(.medium)
+                                            .foregroundStyle(.primary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Text("Trigger a test crash for Crashlytics")
+                                            .font(.caption2)
+                                            .foregroundStyle(DS.textSecondaryReadable)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(DS.textSecondaryReadable)
+                                        .accessibilityHidden(true)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 14)
+                                .background(Color.cardBackground)
+                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.orange.opacity(0.2), lineWidth: 0.5))
+                                .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal)
+                        #endif
+                    }
+                    .padding(.vertical)
+                    .frame(maxWidth: PreferencesView.readableDetailMaxWidth)
+                    .frame(maxWidth: .infinity)
+                }
+                .background(Color.groupedBackground)
+                .onAppear { syncSwitchesFromAuthority() }
+                .onChange(of: authManager.user?.id) { _, _ in syncSwitchesFromAuthority() }
+            } else {
+                Color.groupedBackground
+                    .ignoresSafeArea()
+            }
+        }
+        .navigationTitle("Developer Tools")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+
+    private func syncSwitchesFromAuthority() {
+        groupingMachineryEnabled = GroupingMachineryGate12288.isSwitchEnabled(for: authManager.user)
+        devSourcesOverlayEnabled = DevSourcesOverlay11920.isSwitchEnabled(for: authManager.user)
+    }
+
+    @ViewBuilder
+    private func switchRow(
+        title: String,
+        subtitle: String,
+        iconName: String,
+        isOn: Binding<Bool>,
+        accessibilityIdentifier: String
+    ) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            let switchControl = Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(Color.accentColor)
+                .accessibilityLabel(title)
+                .accessibilityIdentifier(accessibilityIdentifier)
+            VStack(alignment: .leading, spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 10) {
+                        Text(title)
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 8)
+                        switchControl
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(title)
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Spacer(minLength: 0)
+                            switchControl
+                        }
+                    }
+                }
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            Toggle(isOn: isOn) {
+                HStack(spacing: 10) {
+                    Image(systemName: iconName)
+                        .font(.system(size: 18))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .toggleStyle(.switch)
+            .tint(Color.accentColor)
+            .accessibilityIdentifier(accessibilityIdentifier)
         }
     }
 }

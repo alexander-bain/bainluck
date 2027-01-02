@@ -151,6 +151,26 @@ final class GroupingMachinery12288Tests: XCTestCase {
                     "Non-owner \(String(describing: nonOwner?.email)) must never see source breadth switch: \(ocr)"
                 )
             }
+            let auth = AuthManager()
+            auth.user = nonOwner
+            let devImg = renderView(
+                NavigationStack {
+                    DeveloperToolsView17021()
+                        .environmentObject(auth)
+                }
+                .frame(width: 390),
+                width: 390,
+                maxHeight: 844
+            )
+            let devOCR = try recognizeStrings(in: XCTUnwrap(devImg.cgImage)).joined(separator: " | ")
+            XCTAssertFalse(
+                devOCR.localizedCaseInsensitiveContains("Grouping machinery preview"),
+                "Non-owner \(String(describing: nonOwner?.email)) must never see owner switch on DeveloperToolsView17021: \(devOCR)"
+            )
+            XCTAssertFalse(
+                devOCR.localizedCaseInsensitiveContains("Source breadth overlay"),
+                "Non-owner \(String(describing: nonOwner?.email)) must never see source breadth switch on DeveloperToolsView17021: \(devOCR)"
+            )
         }
 
         let ownerAuth = AuthManager()
@@ -166,15 +186,12 @@ final class GroupingMachinery12288Tests: XCTestCase {
         )
         let ownerExpandedImg = renderView(
             NavigationStack {
-                PreferencesView(
-                    loadedPrefsForTest: samplePrefs,
-                    developerToolsExpandedForTest: true
-                )
-                .environmentObject(ownerAuth)
+                DeveloperToolsView17021()
+                    .environmentObject(ownerAuth)
             }
             .frame(width: 390),
             width: 390,
-            maxHeight: 2_400
+            maxHeight: 900
         )
         if let dir = ProcessInfo.processInfo.environment["SLICE1_17021_RENDER_DIR"], !dir.isEmpty {
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -192,11 +209,15 @@ final class GroupingMachinery12288Tests: XCTestCase {
         )
         XCTAssertTrue(
             ownerCollapsedOCR.localizedCaseInsensitiveContains("Developer Tools"),
-            "Owner must see collapsed Developer Tools row at bottom: \(ownerCollapsedOCR)"
+            "Owner must see bottom Developer Tools row: \(ownerCollapsedOCR)"
         )
         XCTAssertFalse(
             ownerCollapsedOCR.localizedCaseInsensitiveContains("Grouping machinery preview"),
-            "Grouping machinery preview must stay hidden while Developer Tools is collapsed: \(ownerCollapsedOCR)"
+            "Grouping machinery preview must stay off the main Preferences screen: \(ownerCollapsedOCR)"
+        )
+        XCTAssertFalse(
+            ownerCollapsedOCR.localizedCaseInsensitiveContains("Source breadth overlay"),
+            "Source breadth overlay must stay off the main Preferences screen: \(ownerCollapsedOCR)"
         )
         XCTAssertFalse(
             ownerCollapsedOCR.localizedCaseInsensitiveContains("Owner Preview"),
@@ -207,23 +228,14 @@ final class GroupingMachinery12288Tests: XCTestCase {
             XCTAssertLessThan(teamsRange.lowerBound, devRange.lowerBound, "Your Teams must appear above Developer Tools")
         }
 
-        let ownerExpandedCG = try XCTUnwrap(ownerExpandedImg.cgImage)
-        let cropHeight = min(ownerExpandedCG.height, Int(Double(ownerExpandedCG.height) * 0.35))
-        let cropRect = CGRect(
-            x: 0,
-            y: max(0, ownerExpandedCG.height - cropHeight),
-            width: ownerExpandedCG.width,
-            height: cropHeight
-        )
-        let bottomSliceCG = ownerExpandedCG.cropping(to: cropRect) ?? ownerExpandedCG
-        let ownerExpandedOCR = try recognizeStrings(in: bottomSliceCG).joined(separator: " | ")
+        let ownerExpandedOCR = try recognizeStrings(in: XCTUnwrap(ownerExpandedImg.cgImage)).joined(separator: " | ")
         XCTAssertTrue(
             ownerExpandedOCR.localizedCaseInsensitiveContains("Grouping machinery preview"),
-            "Alex must see 'Grouping machinery preview' when Developer Tools is expanded: \(ownerExpandedOCR)"
+            "Alex must see 'Grouping machinery preview' inside DeveloperToolsView17021: \(ownerExpandedOCR)"
         )
         XCTAssertTrue(
             ownerExpandedOCR.localizedCaseInsensitiveContains("Source breadth overlay"),
-            "Alex must see 'Source breadth overlay' when Developer Tools is expanded: \(ownerExpandedOCR)"
+            "Alex must see 'Source breadth overlay' inside DeveloperToolsView17021: \(ownerExpandedOCR)"
         )
 
         // 252: A — 1.0.7 sends `machinery=1` on Discover `GET /api/feed` (default nil mode and
