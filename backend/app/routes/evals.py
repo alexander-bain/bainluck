@@ -8,7 +8,7 @@ import logging
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -58,6 +58,37 @@ _REDIS_KEY = "evals:search_summary:v1"
 _GROUPINGS_REDIS_KEY = "evals:groupings_summary:v1"
 _cache: dict[str, Any] = {"data": None, "timestamp": 0.0}
 _groupings_cache: dict[str, Any] = {"data": None, "timestamp": 0.0}
+_live_summary_cache: dict[str, Any] = {"data": None, "expires_at": 0.0}
+
+
+def _clear_evals_live_summary_cache() -> None:
+    _live_summary_cache["data"] = None
+    _live_summary_cache["expires_at"] = 0.0
+
+
+def _live_summary_has_available_section(payload: dict[str, Any]) -> bool:
+    for sec in ("watchers_detail", "watchers", "latency", "source_coverage", "daily_card_ratings"):
+        val = payload.get(sec)
+        if isinstance(val, dict) and val.get("status") not in (None, "unavailable"):
+            return True
+    return False
+
+
+def _remaining_ttl_from_as_of(payload: dict[str, Any], max_ttl_s: float) -> float | None:
+    raw_as_of = payload.get("as_of") or payload.get("generated_at")
+    if not isinstance(raw_as_of, str) or not raw_as_of.strip():
+        return None
+    try:
+        normalized = raw_as_of[:-1] + "+00:00" if raw_as_of.endswith("Z") else raw_as_of
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    age_s = (datetime.now(timezone.utc) - dt).total_seconds()
+    return min(max_ttl_s, max_ttl_s - max(0.0, age_s))
 
 
 def _utc_sort_key(dt: datetime | None, row_id: int | None) -> tuple[datetime, int]:
@@ -294,5 +325,85 @@ async def get_public_evals_groupings(
             )
     except Exception:
         logger.debug("evals groupings redis write skipped", exc_info=True)
+
+    return payload
+
+
+@router.get("/evals/live-summary")
+async def get_public_evals_live_summary(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Cached, read-only public live summary feeding /evals and /admin.
+
+    Zero secrets, zero private URLs, zero user data. Each section fails closed
+    with ``status: "unavailable"`` instead of fabricating zeros when its backing
+    source is missing or unreadable.
+    """
+    from app.services.evals_live_summary import (
+        LIVE_SUMMARY_CACHE_TTL_S,
+        LIVE_SUMMARY_REDIS_KEY,
+        build_evals_live_summary,
+    )
+
+    now_mono = time.monotonic()
+    if (
+        _live_summary_cache["data"] is not None
+        and now_mono < float(_live_summary_cache["expires_at"] or 0.0)
+    ):
+        has_any = _live_summary_has_available_section(_live_summary_cache["data"])
+        response.headers["Cache-Control"] = "public, max-age=60" if has_any else "no-store"
+        return _live_summary_cache["data"]
+
+    try:
+        redis = await _rc.get_shared_async_redis()
+        if redis is not None:
+            cached_res = await _rc.bounded_redis_call(lambda: redis.get(LIVE_SUMMARY_REDIS_KEY))
+            cached_raw = cached_res.value if cached_res.is_ok else None
+            if cached_raw:
+                payload = json.loads(cached_raw)
+                remaining_ttl: float | None = None
+                if hasattr(redis, "ttl"):
+                    ttl_res = await _rc.bounded_redis_call(
+                        lambda: redis.ttl(LIVE_SUMMARY_REDIS_KEY)
+                    )
+                    ttl_val = ttl_res.value if ttl_res.is_ok else None
+                    if isinstance(ttl_val, (int, float)) and not isinstance(ttl_val, bool):
+                        if ttl_val > 0:
+                            remaining_ttl = min(float(ttl_val), LIVE_SUMMARY_CACHE_TTL_S)
+                        elif ttl_val != -1:
+                            remaining_ttl = 0.0
+                if remaining_ttl is None:
+                    remaining_ttl = _remaining_ttl_from_as_of(payload, LIVE_SUMMARY_CACHE_TTL_S)
+                if remaining_ttl is not None and remaining_ttl > 0.0:
+                    has_any = _live_summary_has_available_section(payload)
+                    if has_any:
+                        _live_summary_cache["data"] = payload
+                        _live_summary_cache["expires_at"] = now_mono + remaining_ttl
+                        response.headers["Cache-Control"] = "public, max-age=60"
+                        return payload
+    except Exception:
+        logger.debug("evals live-summary redis read skipped", exc_info=True)
+
+    payload = await build_evals_live_summary(db)
+    any_available = _live_summary_has_available_section(payload)
+    if any_available:
+        response.headers["Cache-Control"] = "public, max-age=60"
+        _live_summary_cache["data"] = payload
+        _live_summary_cache["expires_at"] = now_mono + LIVE_SUMMARY_CACHE_TTL_S
+        try:
+            redis = await _rc.get_shared_async_redis()
+            if redis is not None:
+                await _rc.bounded_redis_call(
+                    lambda: redis.set(
+                        LIVE_SUMMARY_REDIS_KEY,
+                        json.dumps(payload),
+                        ex=int(LIVE_SUMMARY_CACHE_TTL_S),
+                    )
+                )
+        except Exception:
+            logger.debug("evals live-summary redis write skipped", exc_info=True)
+    else:
+        response.headers["Cache-Control"] = "no-store"
 
     return payload
