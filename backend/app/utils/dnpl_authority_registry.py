@@ -364,6 +364,8 @@ PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX = "bainluck:preview_authority_stopped:"
 PREVIEW_AUTHORITY_HEALTH_TTL_S = 300
 PREVIEW_AUTHORITY_LIVE_KEY_PREFIX = "bainluck:preview_authority_live:"
 PREVIEW_AUTHORITY_LIVE_TTL_S = 180
+PREVIEW_MONITOR_STATE_REDIS_KEY = "bainluck:dnpl_alert_monitor:state"
+PREVIEW_AUTHORITY_MAX_FUTURE_SKEW_S = 5.0
 PREVIEW_AUTHORITY_MARKER_TIMEOUT_S = 0.5
 PREVIEW_AUTHORITY_HEALTH_SOURCES = ("kalshi", "polymarket")
 ALLOWED_HALT_REASONS: frozenset[str] = frozenset(
@@ -376,6 +378,44 @@ ALLOWED_HALT_REASONS: frozenset[str] = frozenset(
         "lost_admission",
         "policy_mismatch",
         "authority_stopped",
+    }
+)
+ALLOWED_MONITOR_ALERT_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "active_market_silence",
+        "preview_errors",
+        "authority_refused",
+        "explicit_stop",
+        "both_sources_stopped",
+        "single_source_stopped",
+        "failed_reconnect",
+        "committed_only_fallback",
+        "conflict_stop_outlasts_live",
+        "frozen_counter",
+        "silent_worker",
+        "missing_receipt",
+        "stale_receipt",
+        "unavailable_evidence",
+        "unconfirmed_recovery",
+        "stale_recovery_marker",
+    }
+)
+ALLOWED_MONITOR_ALERT_REASONS: frozenset[str] = ALLOWED_HALT_REASONS | frozenset(
+    {
+        "active_markets_without_live_blend",
+        "recovery_requires_post_outage_live_blend",
+        "fresh_receipt_preview_errors",
+        "fresh_receipt_authority_refused",
+        "committed_without_preview",
+        "unseen_receipt_failure",
+        "counter_or_marker_stale",
+        "no_fresh_live_marker",
+        "no_fresh_live_marker_or_receipt",
+        "minute_receipt_missing_or_invalid",
+        "minute_receipt_stale",
+        "missing_source_health",
+        "recovery_requires_bound_positive_publish",
+        "no_post_outage_evidence",
     }
 )
 
@@ -460,10 +500,65 @@ def _marker_time(value: Any) -> Optional[datetime]:
     return at if at.tzinfo is not None else None
 
 
+def _read_monitor_alert_summary(raw_state: Any) -> Optional[dict[str, Any]]:
+    """Allow-listed read-only summary of persisted monitor alert state (#6404 / #4196)."""
+    doc = _read_health_marker(raw_state)
+    if doc is None or not isinstance(doc.get("active_outage"), bool):
+        return None
+    updated_at = _marker_time(doc.get("state_updated_at"))
+    if doc["active_outage"] is False:
+        return {
+            "active": False,
+            "category": None,
+            "reason": None,
+            "opened_at": None,
+            "updated_at": updated_at.isoformat() if updated_at is not None else None,
+            "sources": [],
+        }
+    raw_cat = doc.get("alert_category") if isinstance(doc.get("alert_category"), str) else doc.get("outage_category")
+    category = raw_cat if isinstance(raw_cat, str) and raw_cat in ALLOWED_MONITOR_ALERT_CATEGORIES else "alert"
+    raw_reason = doc.get("alert_reason") if isinstance(doc.get("alert_reason"), str) else doc.get("outage_reason")
+    reason = raw_reason if isinstance(raw_reason, str) and raw_reason in ALLOWED_MONITOR_ALERT_REASONS else None
+    opened_at = _marker_time(doc.get("outage_opened_at"))
+    alert_sources: list[str] = []
+    raw_alert_sources = doc.get("alert_sources")
+    if isinstance(raw_alert_sources, list):
+        alert_sources = sorted(
+            {
+                part.strip()
+                for part in raw_alert_sources
+                if isinstance(part, str) and part.strip() in PREVIEW_AUTHORITY_HEALTH_SOURCES
+            }
+        )
+    else:
+        fp = doc.get("outage_fingerprint")
+        if isinstance(fp, str) and ":" in fp:
+            _, raw_sources = fp.split(":", 1)
+            alert_sources = sorted(
+                {
+                    part.strip()
+                    for part in raw_sources.split(",")
+                    if part.strip() in PREVIEW_AUTHORITY_HEALTH_SOURCES
+                }
+            )
+    return {
+        "active": True,
+        "category": category,
+        "reason": reason,
+        "opened_at": opened_at.isoformat() if opened_at is not None else None,
+        "updated_at": updated_at.isoformat() if updated_at is not None else None,
+        "sources": alert_sources,
+    }
+
+
 def read_preview_authority_health(
-    redis_client, *, now: Optional[datetime] = None,
+    redis_client,
+    *,
+    now: Optional[datetime] = None,
+    future_live_out: Optional[dict[str, datetime]] = None,
+    include_monitor_alert: bool = True,
 ) -> Optional[dict[str, Any]]:
-    """Read stop reports and recent publication evidence in one bounded MGET."""
+    """Read stop reports, recent publication evidence, and optional monitor alert state in one MGET."""
     if redis_client is None:
         return None
     keys = [
@@ -471,6 +566,8 @@ def read_preview_authority_health(
         for prefix in (PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX, PREVIEW_AUTHORITY_LIVE_KEY_PREFIX)
         for src in PREVIEW_AUTHORITY_HEALTH_SOURCES
     ]
+    if include_monitor_alert:
+        keys.append(PREVIEW_MONITOR_STATE_REDIS_KEY)
     try:
         raw_values = redis_client.mget(keys)
     except Exception:
@@ -480,8 +577,15 @@ def read_preview_authority_health(
     sources = {}
     stop_reported = False
     source_count = len(PREVIEW_AUTHORITY_HEALTH_SOURCES)
+    raw_stops = raw_values[:source_count]
+    raw_lives = raw_values[source_count : 2 * source_count]
+    raw_monitor = (
+        raw_values[2 * source_count]
+        if include_monitor_alert and len(raw_values) > 2 * source_count
+        else None
+    )
     for src, raw_stop, raw_live in zip(
-        PREVIEW_AUTHORITY_HEALTH_SOURCES, raw_values[:source_count], raw_values[source_count:],
+        PREVIEW_AUTHORITY_HEALTH_SOURCES, raw_stops, raw_lives,
         strict=True,
     ):
         stop = _read_health_marker(raw_stop)
@@ -489,10 +593,22 @@ def read_preview_authority_health(
         published_at = _marker_time(live.get("last_frame_published_at"))
         incarnation = live.get("incarnation")
         count = live.get("frames_published_total")
+        raw_age_s = (now - published_at).total_seconds() if published_at is not None else None
+        age_s = max(0.0, raw_age_s) if raw_age_s is not None else None
+        if (
+            future_live_out is not None
+            and published_at is not None
+            and raw_age_s is not None
+            and raw_age_s < -PREVIEW_AUTHORITY_MAX_FUTURE_SKEW_S
+        ):
+            future_live_out[src] = published_at
         recent = (
             live.get("bound") is True and live.get("authority_state") == "ready"
             and type(incarnation) is int and incarnation >= 0
             and type(count) is int and count > 0 and published_at is not None
+            and raw_age_s is not None
+            and raw_age_s >= -PREVIEW_AUTHORITY_MAX_FUTURE_SKEW_S
+            and age_s is not None and age_s <= PREVIEW_AUTHORITY_LIVE_TTL_S
         )
         source = {
             "bound": recent,
@@ -500,7 +616,7 @@ def read_preview_authority_health(
             "incarnation": incarnation if recent else None,
             "frames_published_total": count if recent else 0,
             "last_frame_published_at": published_at.isoformat() if recent else None,
-            "last_frame_age_s": max(0.0, (now - published_at).total_seconds()) if recent else None,
+            "last_frame_age_s": age_s if recent else None,
             "dyno": _live_marker_dyno(live.get("dyno")) if recent else None,
         }
         if stop is not None:
@@ -514,9 +630,12 @@ def read_preview_authority_health(
                 dyno = stop.get("dyno")
                 source["dyno"] = dyno if isinstance(dyno, str) else None
         sources[src] = source
-    return {
+    result = {
         "stop_reported": stop_reported,
         "window_s": PREVIEW_AUTHORITY_HEALTH_TTL_S,
         "bound": all(source["bound"] for source in sources.values()),
         "sources": sources,
     }
+    if include_monitor_alert:
+        result["monitor_alert"] = _read_monitor_alert_summary(raw_monitor)
+    return result
