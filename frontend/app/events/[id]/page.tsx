@@ -96,6 +96,7 @@ import {
 import EventPageHeadline199 from "@/components/event/EventPageHeadline199";
 import { isEndedWithoutReportedResult, resolveEventPageHeadline199 } from "@/lib/eventPageHeadline199";
 import FinalGameWinnerQuote from "@/components/event/FinalGameWinnerQuote";
+import InlineMakeYourCall from "@/components/inline-call/InlineMakeYourCall";
 import GamePlayCardPlaceholder from "@/components/event/GamePlayCardPlaceholder";
 const ChartSkeleton = () => <div className="animate-pulse min-h-[412px] bg-surface-card rounded-xl" />;
 const OddsChart = preloadableDynamic(() => import("@/components/OddsChart"), { loading: ChartSkeleton });
@@ -3812,6 +3813,14 @@ export default function EventPage({ params }: EventPageProps) {
 
       <FinalGameWinnerQuote quote={servedGameMarkets?.open_winner_quote}
         eventId={event.id} finished={isFinished} closedIds={servedGameMarkets?.closed_winner_market_ids} />
+      <InlineMakeYourCall
+        kind="event" id={event.id} subject={event.home_team}
+        percent={homePct} printed={formatProbability(homeProb, { rendered: homePct })}
+        open={
+          !isFinished && !isSuspended && !venueVoided && !event.venue_settled && calledOffStoppage === null &&
+          awayProb !== null && resolvedProbability?.selectedProbabilitySource === "hero-blend"
+        }
+      />
       </>
       ) : (
         <div
