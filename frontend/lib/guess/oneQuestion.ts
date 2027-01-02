@@ -44,9 +44,12 @@ function finished(words: string): string {
   return /[?.!]$/.test(text) ? text : `${text}.`;
 }
 
+/** Words that end in a shortened one, like "the U.S.", "Jr." or "Dec.", keep its full stop. */
+const ENDS_SHORTENED = /(?:\.\p{L}|\b(?:Jr|Sr|Inc|Ltd|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec))\.$/u;
+
 /** The words with what is asked about them in place of their own end. */
 function asked(words: string, ask: string): string {
-  return `${words.replace(/[?:.]+$/, "")}${ask}`;
+  return `${ENDS_SHORTENED.test(words) ? words : words.replace(/[?!:.]+$/, "")}${ask}`;
 }
 
 /**

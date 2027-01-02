@@ -14,7 +14,7 @@ jest.mock("next/server", () => ({ __esModule: true }));
 
 import { GET } from "@/app/guess/share-image/route";
 import { highlightShareText } from "@/lib/guess/callHighlights";
-import { dareShareText } from "@/lib/guess/oneQuestion";
+import { dareShareText, questionInWords } from "@/lib/guess/oneQuestion";
 import { challengeWords, renderQuestionShareCard } from "@/lib/guess/shareCardImage";
 import { buildGuessShareMetadata } from "@/lib/guess/sharePreview";
 import type { GamePack, PackCard } from "@/lib/guess/types";
@@ -199,7 +199,8 @@ describe("#15273: nothing sent about a card says that it happened", () => {
 
   it.each(worded.map((card) => [card.kind, card.prompt, card] as const))("%s: %s", (_kind, prompt, card) => {
     expect(dareShareText(card)).toMatch(ASKS);
-    expect(highlightShareText(card, 0)).toMatch(ASKS);
+    // #17084 stops passing the pick, so this reads the same before and after it.
+    expect((highlightShareText as (card: PackCard, pick: number) => string)(card, 0)).toMatch(ASKS);
 
     const meta = buildGuessShareMetadata({ pack: { ...PACK, cards: [card] }, rawDay: DAY, rawAsk: "0" });
     expect(meta.openGraph?.title).toMatch(ASKS);
@@ -211,6 +212,16 @@ describe("#15273: nothing sent about a card says that it happened", () => {
     const after = picture[picture.indexOf(prompt.trim()) + 1];
     if (card.kind === "versus" || card.kind === "leader") expect(after).toBe(names[0]);
     else expect(after).toBe("What's the chance?");
+  });
+
+  it.each([
+    ["A cafe opens in the U.S.", "A cafe opens in the U.S.: what's the chance?"],
+    ["The cup goes to Otter Jr.", "The cup goes to Otter Jr.: what's the chance?"],
+    ["It snows by the end of Dec.", "It snows by the end of Dec.: what's the chance?"],
+    ["It snows this year!", "It snows this year: what's the chance?"],
+    ["The otters win the cup.", "The otters win the cup: what's the chance?"],
+  ])("ends the card's own words cleanly: %s", (prompt, words) => {
+    expect(questionInWords({ ...CHANCE, prompt } as PackCard)).toBe(words);
   });
 
   it("keeps the words of a card that asks by itself", () => {

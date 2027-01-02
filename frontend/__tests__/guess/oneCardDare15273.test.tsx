@@ -266,7 +266,7 @@ describe("#15273: daring a friend with one card", () => {
     for (const post of posts) expect(post).toMatch(/funnel/);
   });
 
-  const NOTE = "If they tap Keep score, you'll see each other's scores.";
+  const NOTE = "If they tap Keep score and you both finish, you'll see each other's scores.";
   /** Presses the one send on the screen, and says whether its link held a board's code. */
   const sentABoard = async () => {
     await click(find("send-row-button") ? "send-row-button" : "ask-a-friend-send");
@@ -329,6 +329,17 @@ describe("#15273: daring a friend with one card", () => {
     await click("friend-card-play");
     await answer(pick);
     expect(await sentWords(offer)).toBe("Synthetic card 1? kite record, or lantern parade. I made my call. What's yours?");
+  });
+
+  // That button is there only after a miss, so a pick in the message would name the wrong answer of two.
+  it("doesn't say what they picked on a later card of a game that began with a friend's card", async () => {
+    await open(fromFriend(1));
+    await answer(0);
+    await click("next-button");
+    await play([1]);
+    await answer(1);
+    expect(find("prompt")?.textContent).toBe("Synthetic card 3");
+    expect(await sentWords("Ask a friend")).toBe("Synthetic card 3: above or below a 50% chance? I made my call. What's yours?");
   });
 
   it("keeps a dare's row readable with large text, and nothing shows through it", async () => {

@@ -71,7 +71,7 @@ export const DARE_LABEL = "Stump a friend on this one";
 function SharesBoardNote() {
   return (
     <p className="mt-1 text-center text-xs leading-tight text-text-secondary" data-testid="shares-board-note">
-      If they tap Keep score, you&apos;ll see each other&apos;s scores.
+      If they tap Keep score and you both finish, you&apos;ll see each other&apos;s scores.
     </p>
   );
 }
@@ -245,8 +245,8 @@ export function FriendCompare({ card, mine, theirs, verdict }: { card: PackCard;
     <div className="space-y-2">
       {/* Beside a slider's longer mark there is no room for the sentence, and it gets the line under it. */}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <div className="shrink-0">{verdict}</div>
-        <p className="min-w-[9rem] flex-1 text-base font-black leading-tight text-text-primary" data-testid="friend-compare">
+        <div className="max-w-full shrink-0">{verdict}</div>
+        <p className="min-w-[min(9rem,100%)] flex-1 text-base font-black leading-tight text-text-primary" data-testid="friend-compare">
           {winnerLine(card, mine, theirs)}
         </p>
       </div>

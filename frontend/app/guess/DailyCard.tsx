@@ -592,7 +592,7 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
               <SendRow
                 next={nextButton}
                 inTest={adGame}
-                text={adGame || game.index > 0 ? questionShareText(card, selfGuess) : dareShareText(card)}
+                text={adGame ? questionShareText(card, selfGuess) : dareShareText(card)}
                 url={questionShareUrl(pack, selfGuess, adGame ? CARD_SURPRISE_TAG : ONE_QUESTION_PASSED_ON_TAG, game.index)}
                 onSent={cardSent}
               />

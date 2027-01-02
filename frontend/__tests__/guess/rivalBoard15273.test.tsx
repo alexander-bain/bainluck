@@ -615,7 +615,9 @@ describe("#15273: a friend dared with one card", () => {
     expect(find("friend-compare")!.parentElement!.contains(find("reveal-verdict"))).toBe(true);
     // A slider's mark is longer, and then the sentence goes under it instead of into a narrow column.
     expect(find("friend-compare")!.parentElement!.className).toContain("flex-wrap");
-    expect(find("friend-compare")!.className).toContain("min-w-[9rem]");
+    // With large text neither of them is wider than the card.
+    expect(find("friend-compare")!.className).toContain("min-w-[min(9rem,100%)]");
+    expect(find("reveal-verdict")!.parentElement!.className).toContain("max-w-full");
     expect(host.textContent).not.toContain(`Context ${card}`);
     expect(find("reveal")!.textContent).not.toContain("The world says");
     expect(find("reveal")!.className).toContain("space-y-2");
