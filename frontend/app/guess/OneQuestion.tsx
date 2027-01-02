@@ -78,9 +78,16 @@ function SharesBoardNote() {
 
 /**
  * A dare: one card, and for today's cards the board the two can end up on. An earlier day's link has no
- * board to offer, since the friend goes on to today's game from it.
+ * board to offer, since the friend goes on to today's game from it. `versionTest` is the test of ad
+ * visitors that counts the send, if one does.
  */
-export function dareSending(pack: GamePack, { index, pick }: FriendQuestion, tag: string, isToday: boolean): Sending {
+export function dareSending(
+  pack: GamePack,
+  { index, pick }: FriendQuestion,
+  tag: string,
+  isToday: boolean,
+  versionTest?: string,
+): Sending {
   const rival = isToday ? myRivalCode(pack.id) : null;
   const boardLeft = () => {
     if (rival) noteRivalSent(pack.id);
@@ -93,7 +100,7 @@ export function dareSending(pack: GamePack, { index, pick }: FriendQuestion, tag
     onSent: (method) => {
       boardLeft();
       recordFunnelStep("G", "invite_sent", { flushImmediately: true });
-      recordDailyFunnelStep("question_share", { roundKey: pack.id, versionStep: null });
+      recordDailyFunnelStep("question_share", { roundKey: pack.id, ...(versionTest ? { versionTest } : { versionStep: null }) });
       trackGuessLinkShare({
         guess_day: pack.id,
         share_method: method,
@@ -200,8 +207,8 @@ export function SendRow({
 }
 
 /** Counts that an answer surprised this ad visitor, in both versions, so each has the same base. */
-export function CountSurprise({ round }: { round: string }) {
-  useEffect(() => recordSurpriseForVersions(round), [round]);
+export function CountSurprise({ round, test }: { round: string; test?: string }) {
+  useEffect(() => recordSurpriseForVersions(round, test), [round, test]);
   return null;
 }
 

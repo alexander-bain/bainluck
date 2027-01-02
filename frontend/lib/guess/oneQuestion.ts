@@ -33,6 +33,9 @@ export const RESULTS_HIGHLIGHT_TAG = "results_highlight";
 /** The same, for someone dared with a card right where its answer shocked the player, or they nailed it. */
 export const DARE_TAG = "dare";
 
+/** The same, sent by somebody from an ad, on one of cards 6 to 15. */
+export const DARE_AD_TAG = "dare_ad";
+
 /** The same, for someone dared with the hardest of the first five, from the screen after them. */
 export const DARE_FIVE_TAG = "dare_five";
 

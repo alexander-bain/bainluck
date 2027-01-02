@@ -14,6 +14,7 @@ import { isFirstDay, noteFirstDayStage, noteFirstDayTomorrow } from "@/lib/guess
 import { forgetAdPick, keepAdPickWithGame } from "@/lib/guess/adPick";
 import { keepBotsMet, keepsBotsRecord, loadBots, metBotsOn, type BotGame } from "@/lib/guess/bots";
 import { nextBotsLine, wasToldOfBots } from "@/lib/guess/nextBots";
+import { dareMoment } from "@/lib/guess/surprise";
 import { addToCrowd, loadCrowd, rightOfFirstTen, type Crowd } from "@/lib/guess/crowd";
 import {
   AFTER_FIVE_TEST,
@@ -29,6 +30,8 @@ import {
   TOMORROW_TEST,
   TOMORROW_VERSIONS,
   versionOf,
+  AD_DARE_TEST,
+  AD_DARE_VERSIONS,
 } from "@/lib/guess/versions";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
@@ -2522,6 +2525,14 @@ export function useDailyGame({
             : null;
         if (right !== null) addToCrowd(pack.id, right);
       }
+      // Drawn after this card's own step is counted, so every later step is one they went on to with the
+      // button, or without it. Never on the first five cards.
+      if (
+        adGame && isToday && !isLegacyPack && !groupCode && game.here.length === 1 &&
+        game.index >= pack.perRound && dareMoment(card, guess) !== null
+      ) {
+        drawVersion(AD_DARE_TEST, AD_DARE_VERSIONS, pack.id);
+      }
       if (!answeredInAd) {
         trackGuessStepCardAnswer({
           guess_day: pack.id,
@@ -2551,7 +2562,7 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [card, draftAt, pack, kept, game.turn, game.here, game.index, isLegacyPack, isToday, friendPick, adFiveCards, pickedInAd, toldOfBots, keepsRecord, metBots]);
+  }, [card, draftAt, pack, kept, game.turn, game.here, game.index, isLegacyPack, isToday, friendPick, adGame, groupCode, adFiveCards, pickedInAd, toldOfBots, keepsRecord, metBots]);
 
   const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
 
