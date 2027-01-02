@@ -583,6 +583,29 @@ async def find_or_create_event(
                     if away_filled:
                         event.away_team_id = resolved_away_id
                 await session.flush()
+                if (
+                    same_record
+                    and not also_matched
+                    and identity.claim.schedule_derived
+                    and (home_filled or away_filled)
+                    and not is_placeholder(event.home_team_name)
+                    and not is_placeholder(event.away_team_name)
+                    and event.commence_time is not None
+                ):
+                    # #16899: A Step-1 TBD -> real fill (e.g. ESPN naming an
+                    # existing bowl placeholder) now knows both real teams;
+                    # scan for matching siblings so `_record_proven_duplicates`
+                    # can tag any bare duplicate row instead of orphaning it.
+                    filled_siblings = await _structured_matches(
+                        session,
+                        sport_id,
+                        event.home_team_name,
+                        event.away_team_name,
+                        event.commence_time,
+                        claim=identity.claim,
+                        same_game_only=identity.same_game_only,
+                    )
+                    also_matched = [c for c in filled_siblings if c.id != event.id]
                 # A correspondence is established when a previously-empty column
                 # just took this id, or when the provider has no column that
                 # could ever have held it. Anything else is a repeat poll and
@@ -1150,6 +1173,7 @@ async def _structured_matches(
                 if candidate.status == "scheduled"
                 and _match_one_sided_placeholder(candidate, home_team, away_team) is not None
                 and _could_be_this_game(candidate, commence_time, claim)
+                and not _placeholder_owned_by_other_schedule_source(candidate, claim)
             ]
             if len(placeholder_matches) == 1:
                 return placeholder_matches
@@ -1192,6 +1216,23 @@ def _match_one_sided_placeholder(
     if names_match_one_team(away_team, candidate.home_team_name):
         return True
     return None
+
+
+def _placeholder_owned_by_other_schedule_source(
+    candidate: Event, claim: EventClaim
+) -> bool:
+    """Refuse to let a lower-ranked schedule source fill a one-sided placeholder
+    already owned by a higher-ranked authority's id (#16899).
+
+    Without this guard, a StatPal claim for a competing bracket possibility
+    (e.g. Tennessee @ Notre Dame) can fill ESPN's TBD @ Notre Dame row and
+    inherit ESPN's game id before the first-round game decides the real team.
+    """
+    if claim.source != "espn" and _claim_id_value(candidate, "espn") is not None:
+        return True
+    if claim.source == "odds_api" and _claim_id_value(candidate, "statpal") is not None:
+        return True
+    return False
 
 
 def _could_be_this_game(

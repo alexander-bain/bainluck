@@ -2722,6 +2722,7 @@ async def create_events_from_unmatched_espn(session, our_events, espn_events, sp
     boards ATTACH to rows we already hold and never mint one.
     """
     from app.models.models import Event, ESPNSnapshot
+    from app.utils.authority_agreement import is_placeholder as _is_placeholder
     from app.utils.sport_keys import ESPN_GROUP_SCOPED_BOARDS
 
     if sport_key in ESPN_GROUP_SCOPED_BOARDS:
@@ -2748,6 +2749,15 @@ async def create_events_from_unmatched_espn(session, our_events, espn_events, sp
         espn_home = ee.home_team.display_name or ee.home_team.name or ""
         espn_away = ee.away_team.display_name or ee.away_team.name or ""
         if not espn_home or not espn_away:
+            continue
+        # #16899: Never mint an unmatched placeholder row (e.g. "TBD @ Notre Dame")
+        # carrying a real espn_id. Once the matchup is named, the next pass sends
+        # both real teams through Step 3 and binds directly to the canonical row
+        # instead of creating a permanent duplicate (15362932..15362935).
+        if _is_placeholder(espn_home) or _is_placeholder(espn_away):
+            stats["espn_create_skipped_placeholder"] = (
+                stats.get("espn_create_skipped_placeholder", 0) + 1
+            )
             continue
 
         try:
