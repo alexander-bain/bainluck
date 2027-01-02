@@ -98,6 +98,16 @@ export const OPENER_SEND_TEST = "share_3";
 export const OPENER_SEND_VERSIONS = ["a", "b"] as const;
 export type OpenerSendVersion = (typeof OPENER_SEND_VERSIONS)[number];
 
+/**
+ * After an answer worth daring a friend with (`dareMoment` in `surprise.ts`), on cards 6 to 15 only.
+ * a: "Next card" alone, as it was. b: "Stump a friend on this one" beside it, as for players from no ad.
+ * Drawn at the first such answer (`useDailyGame.ts`), so both versions have the same base: `surprise`.
+ * To end it, take out that call, and keep b by dropping the version from `DailyCard.tsx` if it won.
+ */
+export const AD_DARE_TEST = "share_4";
+export const AD_DARE_VERSIONS = ["a", "b"] as const;
+export type AdDareVersion = (typeof AD_DARE_VERSIONS)[number];
+
 export const VERSIONS_STORE = "bl_guess_versions";
 
 /** The steps a version is compared on. The server refuses any other. */
@@ -120,7 +130,8 @@ const COUNTED = new Set([
   "card_1_waited",
 ]);
 
-/** Steps that only one test counts, so another test's messages never carry them.
+/** Steps that only one test counts, so another test's messages never carry them. `share_4` counts the
+ *  first two as well, by name (`countVersionStep`'s `onlyFor`), and then `share_2` doesn't.
  *  `question_share` is strictly a pre-score send for `share_2` (`guess_versions.py:14-15`). */
 const COUNTED_BY: Record<string, string> = {
   surprise: SURPRISE_SEND_TEST,
@@ -289,6 +300,7 @@ export function cardOneNudge(round: string): CardOneNudgeVersion | null {
   if (mine?.round !== round || mine.left || answered === round || counted(mine, "card_1")) return null;
   return versionOf(CARD_ONE_NUDGE_TEST, CARD_ONE_NUDGE_VERSIONS, round);
 }
+export const adDareVersion = (round: string): AdDareVersion => versionOf(AD_DARE_TEST, AD_DARE_VERSIONS, round);
 export const surpriseSendVersion = (round: string): SurpriseSendVersion =>
   versionOf(SURPRISE_SEND_TEST, SURPRISE_SEND_VERSIONS, round);
 export const openerSendVersion = (round: string): OpenerSendVersion =>
@@ -298,15 +310,17 @@ export const afterFiveVersion = (round: string): AfterFiveVersion => versionOf(A
 /**
  * Counts a step for every test this visit is in, once a visit, reloads included. The visit keeps the
  * version and the ad it began with, whatever link this tab opens next, so that every answer has its
- * own landing in the same row.
+ * own landing in the same row. With `onlyFor`, that one test alone counts it.
  */
-export function countVersionStep(step: string, round: string, tags: AdTags): void {
+export function countVersionStep(step: string, round: string, tags: AdTags, onlyFor?: string): void {
   if (step === "card_1") answered = round;
   // Nothing drawn or picked up: not an ad visitor's game, so the tab's storage isn't touched.
   if (drawn === null || !COUNTED.has(step) || isLooking()) return;
-  const only = COUNTED_BY[step];
-  const rows = Object.entries(all()).filter(([test, one]) => one.round === round && (!only || only === test));
-  const first = rows.find(([, one]) => one.tags)?.[1].tags ?? {
+  const only = onlyFor ?? COUNTED_BY[step];
+  const today = Object.entries(all()).filter(([, one]) => one.round === round);
+  const rows = today.filter(([test]) => !only || only === test);
+  // From any test of the visit: one drawn in the middle of the game has no step of its own yet.
+  const first = today.find(([, one]) => one.tags)?.[1].tags ?? {
     utm_source: tags.utm_source,
     utm_content: tags.utm_content,
   };

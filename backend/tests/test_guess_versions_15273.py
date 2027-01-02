@@ -109,10 +109,12 @@ def test_a_surprise_and_a_card_sent_from_it_are_counted(store, send):
     steps = ["landing", "surprise", "question_share"]
     assert send("b", test="share_2", steps=steps).status_code == 202
     assert send("b", test="share_3", steps=["rival_share"]).status_code == 202
+    assert send("b", test="share_4", steps=steps[1:]).status_code == 202
     assert send("b", test="card_one_3", steps=["landing", "nudge_due", "card_1_waited"]).status_code == 202
     assert store.rows() == {
         "share_2|b|meta|ad_a": {step: 1 for step in steps},
         "share_3|b|meta|ad_a": {"rival_share": 1},
+        "share_4|b|meta|ad_a": {"surprise": 1, "question_share": 1},
         "card_one_3|b|meta|ad_a": {"landing": 1, "nudge_due": 1, "card_1_waited": 1},
     }
 

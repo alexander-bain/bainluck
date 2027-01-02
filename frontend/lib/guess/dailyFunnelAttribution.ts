@@ -178,10 +178,13 @@ export function recordCardSixForVersions(roundKey: string): void {
   countVersionStep("card_6", roundKey, utm);
 }
 
-/** An answer that surprised an ad visitor, whether or not their version offers to send it. Not in the Daily funnel. */
-export function recordSurpriseForVersions(roundKey: string): void {
+/**
+ * An answer that surprised an ad visitor, whether or not their version offers to send it. Not in the Daily
+ * funnel. `test` is the one it counts for, where that isn't the test on the first five cards.
+ */
+export function recordSurpriseForVersions(roundKey: string, test?: string): void {
   const utm = inMemoryUtm ?? captureDailyFunnelAttribution();
-  countVersionStep("surprise", roundKey, utm);
+  countVersionStep("surprise", roundKey, utm, test);
 }
 
 /** An ad visitor's first card has been up for the nudge's wait with no tap, in both versions. Not in the Daily funnel. */
@@ -209,7 +212,14 @@ export function dailyFunnelStepCounted(step: DailyFunnelStep, roundKey: string):
  */
 export function recordDailyFunnelStep(
   step: DailyFunnelStep,
-  options: { roundKey?: string; search?: string | null; viewportWidth?: number; versionStep?: string | null } = {},
+  options: {
+    roundKey?: string;
+    search?: string | null;
+    viewportWidth?: number;
+    versionStep?: string | null;
+    /** Counts the step for this test alone. */
+    versionTest?: string;
+  } = {},
 ): boolean {
   const roundKey = (options.roundKey || "daily").trim() || "daily";
   const versionStep = options.versionStep === undefined ? step : options.versionStep;
@@ -219,7 +229,7 @@ export function recordDailyFunnelStep(
     // of the two tests still counts its own first send. A post-score send passes `versionStep: null`
     // so it never credits a pre-score experiment step.
     if (step === "question_share" && versionStep && inMemoryUtm) {
-      countVersionStep(versionStep, roundKey, inMemoryUtm);
+      countVersionStep(versionStep, roundKey, inMemoryUtm, options.versionTest);
     }
     return false;
   }
@@ -239,7 +249,7 @@ export function recordDailyFunnelStep(
   // `versionStep` is the name a test counts this step by, where it isn't the funnel's own, or `null`
   // when a step (such as a post-score results highlight share) should not credit an experiment step.
   if (versionStep) {
-    countVersionStep(versionStep, roundKey, utm);
+    countVersionStep(versionStep, roundKey, utm, options.versionTest);
   }
 
   if (typeof fetch !== "function") return false;

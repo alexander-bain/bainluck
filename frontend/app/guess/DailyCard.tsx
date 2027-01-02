@@ -19,10 +19,11 @@ import { shareMessage } from "@/lib/guess/link";
 import { offeredRivalBoard } from "@/lib/guess/rivalBoard";
 import { hasShortQuestion } from "@/lib/guess/shortQuestion";
 import { dareMoment, isSurprise } from "@/lib/guess/surprise";
-import { cardOneVersion, cardOneWords, surpriseSendVersion } from "@/lib/guess/versions";
+import { AD_DARE_TEST, adDareVersion, cardOneVersion, cardOneWords, surpriseSendVersion } from "@/lib/guess/versions";
 import {
   CARD_SURPRISE_TAG,
   comparePicks,
+  DARE_AD_TAG,
   DARE_TAG,
   ONE_QUESTION_PASSED_ON_TAG,
   ONE_QUESTION_TAG,
@@ -476,13 +477,21 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
       dareSending(pack, { index: game.index, pick }, game.index === 0 ? ONE_QUESTION_TAG : tag, isToday);
     // An answer that shocked the player, or a bold call that came off, on any of the fifteen. It is the
     // one thing to send on this screen, so it takes the place of the milder offers below. A card that a
-    // friend sent was offered beside how the two compared. Nobody from an ad gets it: what they can
-    // send is being tested.
+    // friend sent was offered beside how the two compared. Somebody from an ad never gets it on the
+    // first five cards, where what they can send is another test. From card 6 on, half of them do.
     const moment =
-      !adGame && !isLegacyPack && !groupCode && game.here.length === 1 && askedPick === null && !keepsScore && !keptHere
+      (!adGame || (isToday && game.index >= pack.perRound)) && !isLegacyPack && !groupCode && game.here.length === 1 && askedPick === null && !keepsScore && !keptHere
         ? dareMoment(card, selfGuess)
         : null;
-    const dare = moment !== null && selfGuess !== null ? sending(selfGuess, DARE_TAG) : null;
+    const adMoment = adGame && moment !== null;
+    const dare =
+      moment === null || selfGuess === null
+        ? null
+        : !adGame
+          ? sending(selfGuess, DARE_TAG)
+          : adDareVersion(pack.id) === "b"
+            ? dareSending(pack, { index: game.index, pick: selfGuess }, DARE_AD_TAG, isToday, AD_DARE_TEST)
+            : null;
     // An answer on the way to the score that surprised someone who came from an ad or from a friend.
     // A card that a friend sent has its own button, beside how the two compared.
     const surprised =
@@ -589,6 +598,7 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
               </p>
             )}
             {surprised && adGame && <CountSurprise round={pack.id} />}
+            {adMoment && <CountSurprise round={pack.id} test={AD_DARE_TEST} />}
             {dare ? (
               <SendRow next={nextButton} label={DARE_LABEL} twoLines {...dare} />
             ) : sendSurprise ? (

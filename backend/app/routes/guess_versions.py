@@ -11,8 +11,11 @@ device, session or address, and no answer (608: A). Any other field is refused.
 - All of a message's steps are stored or none. 409 means that nothing was stored.
 - Each stored message writes one ``guess_version_count`` line with the row's running totals to
   the private server log, like ``daily_funnel_count``.
-- Only ``share_2`` counts ``surprise``, a miss by ten points or more on one of the first five
-  cards, and ``question_share``, one card sent to a friend before the score.
+- ``share_2`` counts ``surprise``, a miss by ten points or more on one of the first five cards, and
+  ``question_share``, one card sent to a friend before the score.
+- ``share_4`` counts the same two names on cards 6 to 15: ``surprise`` is a miss by 25 points or
+  more, or a bold call that came off. It is drawn there, so its rows have no step before that.
+  In the Daily funnel, friends who open its link land on ``utm_content=dare_ad``.
 - Only ``share_3`` counts ``rival_share``, an ad's own question sent to a friend.
 - Only ``card_one_3`` counts ``nudge_due``: a first card still unanswered after the nudge's wait,
   in the version that nudges and in the one that doesn't. ``card_1_waited`` is how many of those
