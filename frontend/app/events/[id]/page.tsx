@@ -96,6 +96,8 @@ import {
 import EventPageHeadline199 from "@/components/event/EventPageHeadline199";
 import { isEndedWithoutReportedResult, resolveEventPageHeadline199 } from "@/lib/eventPageHeadline199";
 import FinalGameWinnerQuote from "@/components/event/FinalGameWinnerQuote";
+import InlineMakeYourCall from "@/components/inline-call/InlineMakeYourCall";
+import { isOpenEnded } from "@/components/inline-call/inlineCall";
 import GamePlayCardPlaceholder from "@/components/event/GamePlayCardPlaceholder";
 const ChartSkeleton = () => <div className="animate-pulse min-h-[412px] bg-surface-card rounded-xl" />;
 const OddsChart = preloadableDynamic(() => import("@/components/OddsChart"), { loading: ChartSkeleton });
@@ -3258,6 +3260,7 @@ export default function EventPage({ params }: EventPageProps) {
           }
         : null,
   });
+  const homeHeadlineChance = headlineModel.rows.find((row) => row.role === "home")?.cells.slice(-1)[0] ?? "";
 
   return (
     <ErrorBoundary fallback={
@@ -3812,6 +3815,16 @@ export default function EventPage({ params }: EventPageProps) {
 
       <FinalGameWinnerQuote quote={servedGameMarkets?.open_winner_quote}
         eventId={event.id} finished={isFinished} closedIds={servedGameMarkets?.closed_winner_market_ids} />
+      <InlineMakeYourCall
+        kind="event" id={event.id} subject={event.home_team} showPlay={!isSharedLink}
+        percent={homePct}
+        // The headline's tenths are a whole percent here. At the ends it prints no number, and neither does this.
+        printed={isOpenEnded(homeHeadlineChance) ? homeHeadlineChance : formatProbability(homeProb, { rendered: homePct })}
+        open={
+          !isFinished && !isSuspended && !venueVoided && !event.venue_settled && calledOffStoppage === null &&
+          awayProb !== null && resolvedProbability?.selectedProbabilitySource === "hero-blend"
+        }
+      />
       </>
       ) : (
         <div
