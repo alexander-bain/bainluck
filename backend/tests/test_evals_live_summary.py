@@ -311,6 +311,87 @@ def test_watchers_failure_advances_run_at_and_preserves_unknown_vs_zero():
         assert entry["has_issue_evidence"] is False
 
 
+def test_watchers_recovered_after_historical_failure_counts_as_working():
+    """Checker case: fail at 1:55 AM, recover at 3:55 AM (now 4:00 AM, cadence+grace 3h)."""
+    t_fail_old = (NOW - timedelta(minutes=125)).isoformat()
+    t_ok_fresh = (NOW - timedelta(minutes=5)).isoformat()
+    t_ok_stale = (NOW - timedelta(minutes=181)).isoformat()
+    t_fail_new = (NOW - timedelta(minutes=2)).isoformat()
+
+    def _healthy_all(_name):
+        return {
+            "status": "ok",
+            "health": "healthy",
+            "last_success_at": t_ok_fresh,
+            "consecutive_failures": 0,
+            "failures_24h": 0,
+        }
+
+    # 1. Recovered watchdog: 1 historical failure in 24h, newer success, healthy -> 12 working.
+    def _recovered(name):
+        if name == "data_quality_watchdog":
+            return {
+                "status": "ok",
+                "health": "healthy",
+                "last_failure_at": t_fail_old,
+                "last_success_at": t_ok_fresh,
+                "consecutive_failures": 0,
+                "failures_24h": 1,
+            }
+        return _healthy_all(name)
+
+    sec_rec = svc.build_watchers_section(
+        now=NOW, get_task_metrics_fn=_recovered, use_default_redis=False
+    )
+    assert (sec_rec["reporting"], sec_rec["working"], sec_rec["overdue"]) == (12, 12, 0)
+    rec_dqw = {e["id"]: e for e in sec_rec["entries"]}["data-quality-watchdog"]
+    assert rec_dqw["execution_health"] == "working"
+    assert rec_dqw["failures_24h"] == 1
+    assert rec_dqw["consecutive_failures"] == 0
+    assert rec_dqw["run_at"] == t_ok_fresh
+
+    # 2. Control: omit earlier failure -> still 12 working.
+    sec_clean = svc.build_watchers_section(
+        now=NOW, get_task_metrics_fn=_healthy_all, use_default_redis=False
+    )
+    assert (sec_clean["reporting"], sec_clean["working"], sec_clean["overdue"]) == (12, 12, 0)
+
+    # 3. Control: 181-minute-old success on 3h cadence+grace -> overdue.
+    def _stale_ok(name):
+        if name == "data_quality_watchdog":
+            return {
+                "status": "ok",
+                "health": "healthy",
+                "last_success_at": t_ok_stale,
+                "consecutive_failures": 0,
+                "failures_24h": 0,
+            }
+        return _healthy_all(name)
+
+    sec_stale = svc.build_watchers_section(
+        now=NOW, get_task_metrics_fn=_stale_ok, use_default_redis=False
+    )
+    assert (sec_stale["reporting"], sec_stale["working"], sec_stale["overdue"]) == (12, 11, 1)
+
+    # 4. Control: failure newer than success even if consecutive_failures == 0 -> overdue.
+    def _newer_fail(name):
+        if name == "data_quality_watchdog":
+            return {
+                "status": "ok",
+                "health": "healthy",
+                "last_success_at": t_ok_fresh,
+                "last_failure_at": t_fail_new,
+                "consecutive_failures": 0,
+                "failures_24h": 1,
+            }
+        return _healthy_all(name)
+
+    sec_new_fail = svc.build_watchers_section(
+        now=NOW, get_task_metrics_fn=_newer_fail, use_default_redis=False
+    )
+    assert (sec_new_fail["reporting"], sec_new_fail["working"], sec_new_fail["overdue"]) == (12, 11, 1)
+
+
 def test_latency_labels_retained_samples_across_methods():
     ts = NOW.timestamp()
     # 25 samples so both p50 and p95 are meaningful; 5 strictly over 2000ms => 20.0%.

@@ -280,20 +280,27 @@ def build_watchers_section(
         reporting += 1
 
         parsed_run_at = _parse_iso_utc(run_at)
+        parsed_success = _parse_iso_utc(last_success_at)
+        parsed_failure = _parse_iso_utc(last_failure_at)
+        has_unrecovered_failure = parsed_failure is not None and (
+            parsed_success is None or parsed_failure > parsed_success
+        )
         is_schedule_overdue = (
             parsed_run_at is not None
             and (ref - parsed_run_at).total_seconds() > float(cadence_s + grace_s)
         )
         # Task execution health ONLY — never fabricate issue-filing verdicts
         # (closed_fixed / red_reporting / red_stopped) without linked issues,
-        # closures, or receipt evidence.
+        # closures, or receipt evidence. A historical failure inside the 24h
+        # counter does not keep a recovered watcher marked overdue once a newer
+        # success resets consecutive_failures to 0 and reports healthy.
         if health == "critical" or (consecutive_failures is not None and consecutive_failures >= 5):
             stopped += 1
             exec_bucket = "stopped"
         elif (
             health == "degraded"
             or (consecutive_failures is not None and consecutive_failures > 0)
-            or (failures_24h is not None and failures_24h > 0)
+            or has_unrecovered_failure
             or is_schedule_overdue
         ):
             overdue += 1
