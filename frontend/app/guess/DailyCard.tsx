@@ -45,6 +45,7 @@ import { FiveCardScoreBar } from "./FiveCardScoreBar";
 import { AdVisitorIdentity } from "./FirstScreenHero";
 import {
   AskAFriend,
+  cardsToGo,
   CountSurprise,
   DARE_LABEL,
   dareSending,
@@ -156,7 +157,7 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
   const context = game.index === 0 ? withoutClosingMarket(firstCardContext) : firstCardContext;
   // The play screen has to fit a phone with the answer in view above the Lock in
   // button, so the head is kept short: tags, the place in the step, the sentence.
-  const cardHead = (answered: boolean) => (
+  const cardHead = (answered: boolean, withContext = true) => (
     <div>
       {!answered && look === "a" && (
         <div
@@ -186,7 +187,7 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
         </p>
       )}
       {card.sub && !answered && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
-      {context && (answered || look === "a") && (
+      {context && withContext && (answered || look === "a") && (
         <p className="mt-1.5 text-sm leading-snug text-text-secondary" data-testid="context">
           {context}
         </p>
@@ -461,12 +462,16 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
         is_legacy_pack: false,
       });
     };
+    // The offer stands until they take it, also when they come back to card 1's answer after a reload.
+    const keepsScore =
+      friendGame && !adGame && game.index === 0 && game.here.length === 1 && isToday && !isLegacyPack && !groupCode &&
+      offeredRivalBoard(pack.id) !== null;
     // An answer that shocked the player, or a bold call that came off, on any of the fifteen. It is the
     // one thing to send on this screen, so it takes the place of the milder offers below. A card that a
     // friend sent was offered beside how the two compared. Nobody from an ad gets it: what they can
     // send is being tested.
     const moment =
-      !adGame && !isLegacyPack && !groupCode && game.here.length === 1 && askedPick === null && !keptHere
+      !adGame && !isLegacyPack && !groupCode && game.here.length === 1 && askedPick === null && !keepsScore && !keptHere
         ? dareMoment(card, selfGuess)
         : null;
     const dare =
@@ -476,7 +481,7 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
     // An answer on the way to the score that surprised someone who came from an ad or from a friend.
     // A card that a friend sent has its own button, beside how the two compared.
     const surprised =
-      dare === null && canSendCard && opensOnCard && game.index < pack.perRound && askedPick === null && !keptHere && isSurprise(card, selfGuess);
+      dare === null && canSendCard && opensOnCard && game.index < pack.perRound && askedPick === null && !keepsScore && !keptHere && isSurprise(card, selfGuess);
     const sendSurprise = surprised && (!adGame || surpriseSendVersion(pack.id) === "b");
     // The day's lead question is the one worth sending by itself. A friend who was sent it gets this
     // under the answer, and can pass it on (#15273).
@@ -491,10 +496,16 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
     );
     // A game that began at an ad keeps the screen it has, also when a friend's link found it on card 1.
     const friendScreen = askedPick !== null && selfGuess !== null && !adGame;
-    const keepsScore = friendScreen && isToday && !isLegacyPack && !groupCode && offeredRivalBoard(pack.id) !== null;
-    // Someone who opened on a card usually has the privacy notice up for the whole game. On a short
-    // phone their answer goes above the scores and marks, so its percentage and the button both fit.
-    const answerFirst = opensOnCard ? " [@media(max-width:767px)_and_(max-height:700px)]:order-first" : "";
+    // Someone who opened on a card usually has the privacy notice up for the whole game, and a dare puts a
+    // second button in the row. On a short phone that answer goes above the scores and marks, so its
+    // percentage and the buttons all fit.
+    const answerFirst = opensOnCard || dare !== null ? " [@media(max-width:767px)_and_(max-height:700px)]:order-first" : "";
+    // A dare and a friend's comparison have more to say than other answers, and on a short phone the
+    // percentages and the button under them still have to be on screen together.
+    const tighter = dare !== null || friendScreen;
+    const verdictBar = (
+      <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} label={adAnswered ? note : selfVerdictMissLabel} />
+    );
     const nextButton = (
       <button type="button" className={`${PRIMARY} ${dare === null ? "" : "leading-tight "}shadow-lg`} onClick={() => next(0)} data-testid="next-button">
         {nextWord}
@@ -518,21 +529,24 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
           ) : (
             aboveReveal
           )}
-          <section className={`${PANEL} space-y-3${answerFirst}${adAnswered ? " [@media(max-width:767px)_and_(max-height:700px)]:space-y-2" : ""}`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
+          <section className={`${PANEL} ${tighter ? "space-y-2" : "space-y-3"}${answerFirst}${adAnswered ? " [@media(max-width:767px)_and_(max-height:700px)]:space-y-2" : ""}`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
             {keptHere && (
               <p className="text-sm font-semibold text-text-primary" data-testid="kept-answer-note">
                 You already answered this one, from your friend&apos;s link.
               </p>
             )}
             {/* Nothing was tapped here, so on a short phone the words must be up top too. */}
-            <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} label={adAnswered ? note : selfVerdictMissLabel} />
+            {friendScreen ? (
+              <FriendCompare card={card} mine={selfGuess} theirs={askedPick} verdict={verdictBar} />
+            ) : (
+              verdictBar
+            )}
             {adAnswered && selfGuess !== null && (
               <PickedInAd
                 side={guessLabel(card, selfGuess)}
                 next={adScoreAfterFive ? `${pack.perRound - 1} more guesses, then your score.` : null}
               />
             )}
-            {friendScreen && <FriendCompare card={card} mine={selfGuess} theirs={askedPick} />}
             {askedPick !== null && selfGuess !== null && adGame && (
               <div className="space-y-2" data-testid="friend-pass-on">
                 <p className="text-center text-base font-black text-text-primary" data-testid="friend-compare">
@@ -542,11 +556,11 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
                 <FirstMomentShield>{sendCardOne}</FirstMomentShield>
               </div>
             )}
-            {adAnswered ? <div className="[@media(max-width:767px)_and_(max-height:700px)]:hidden">{cardHead(true)}</div> : cardHead(true)}
-            <CardReveal card={card} slots={slots} tight={adAnswered} />
-            {note && askedPick === null && !adAnswered && (
+            {adAnswered ? <div className="[@media(max-width:767px)_and_(max-height:700px)]:hidden">{cardHead(true)}</div> : cardHead(true, !friendScreen)}
+            <CardReveal card={card} slots={slots} tight={adAnswered} heading={!tighter} />
+            {note && askedPick === null && !adAnswered && dare === null && (
               <p className="text-center text-base font-black text-text-primary" data-testid="tap-note">
-                {sendSurprise || moment === "shock" ? `${note} Would a friend get it?` : note}
+                {sendSurprise ? `${note} Would a friend get it?` : note}
               </p>
             )}
             {/* A tap card's answer already shows who tapped what, so the chips are for sliders. */}
@@ -582,7 +596,7 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
                     Play today&apos;s game
                   </a>
                 ) : keepsScore ? (
-                  <KeepScoreButton pack={pack} index={game.index} onGo={() => next(0)} testId="next-button" />
+                  <KeepScoreButton pack={pack} left={cardsToGo(pack, selfEntry.guesses, daily.kept)} onGo={() => next(0)} testId="next-button" />
                 ) : (
                   nextButton
                 )}

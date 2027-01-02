@@ -61,6 +61,10 @@ const PACK: GamePack = {
   cards: [VERSUS, SIDE, FOUR, LEADER, CHANCE, COUNT],
 };
 
+/** One line while the longest name fits its box at that size, and two otherwise. */
+const linesOf = (names: string[], size: number) =>
+  Math.max(...names.map((name) => name.length)) * size * 0.56 < (names.length > 2 ? 486 : 1044) ? 1 : 2;
+
 /** Everything a picture says, as text. */
 async function wordsOn(element: React.ReactElement): Promise<string> {
   const host = document.createElement("div");
@@ -93,6 +97,50 @@ describe("#15273: the picture of one card sent to a friend", () => {
   it("keeps the two sides of a card in the order the friend will see them", () => {
     const swapped = { ...VERSUS, options: [option("zeppelin race", 70), option("apple fair", 20)] } as PackCard;
     expect(challengeWords(swapped).names).toEqual(["The zeppelin race", "The apple fair"]);
+  });
+
+  /** Every piece of text on a picture, with the style it is set in. */
+  const textOn = (node: React.ReactNode): { text: string; style: React.CSSProperties }[] => {
+    if (!React.isValidElement<{ children?: React.ReactNode; style?: React.CSSProperties }>(node)) return [];
+    const { children, style = {} } = node.props;
+    return typeof children === "string" ? [{ text: children, style }] : React.Children.toArray(children).flatMap(textOn);
+  };
+  const sizeOf = (card: PackCard, words: string) => {
+    const found = textOn(renderQuestionShareCard(challengeWords(card))).find(({ text }) => text === words)!;
+    return { size: Number(found.style.fontSize), lines: Number(found.style.lineClamp) };
+  };
+
+  it("says the challenge in a band across the foot, large enough to read in a message", () => {
+    const picture = renderQuestionShareCard(challengeWords(VERSUS)) as React.ReactElement<{ children: React.ReactElement[] }>;
+    const foot = picture.props.children[picture.props.children.length - 1] as React.ReactElement<{ style: React.CSSProperties }>;
+    expect(foot.props.style).toMatchObject({ width: "100%", background: "#0369a1" });
+    const [line] = textOn(foot);
+    expect(line.text).toBe("My call is locked. Make yours before you see the number.");
+    expect(line.style.color).toBe("#ffffff");
+    expect(Number(line.style.fontSize)).toBeGreaterThanOrEqual(40);
+  });
+
+  // The space between the two bands, in the picture's own pixels.
+  const SPACE = 630 - 108 - 90;
+  const LONG = "Which synthetic harbor committee member wins the most medals at the summer games this year, and by how many more";
+  const long = (size: number) => "The Grand Synthetic Harbor Lantern Company sells out every single evening of the long summer fair in the city".slice(0, size);
+
+  it.each([
+    ["a short prompt alone", SIDE, 90],
+    ["a long prompt alone", { ...SIDE, prompt: LONG }, 60],
+    ["two short names", VERSUS, 70],
+    ["two long names under a long prompt", { ...VERSUS, prompt: LONG, options: [option(long(100), 71), option(`${long(99)}.`, 18)] }, 34],
+    ["four short names", LEADER, 54],
+    ["four long names under a long prompt", { ...LEADER, prompt: LONG, options: ["A", "B", "C", "D"].map((first, i) => option(`${first} ${long(38)}`, 41 - i)) }, 34],
+  ] as [string, PackCard, number][])("fills the space with %s and never runs over it", (_what, card, atLeast) => {
+    const { names } = challengeWords(card);
+    const words = sizeOf(card, card.prompt);
+    const name = names.map((one) => sizeOf(card, one));
+    expect(names.length > 0 ? name[0].size : words.size).toBeGreaterThanOrEqual(atLeast);
+    // At their most lines, with the boxes' own edges and the gaps between them.
+    const rows = names.length > 2 ? 2 : names.length;
+    const inBoxes = rows === 0 ? 0 : rows * (name[0].size * (1.14 * linesOf(names, name[0].size) + 0.1) + 24) + (rows - 1) * 12 + 14;
+    expect(words.size * (1.14 * words.lines + 0.1) + inBoxes).toBeLessThanOrEqual(SPACE);
   });
 
   it("changes no card on the way", () => {

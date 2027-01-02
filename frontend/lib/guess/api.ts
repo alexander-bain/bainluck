@@ -5,7 +5,7 @@
 import { API_URL } from "../api";
 import { describeLoadFailure } from "../loadFailure";
 import { earlyTodayPackAnswer } from "./earlyTodayPack";
-import { freshGroupCode, GROUP_CODE_RE, isValidGroupCode, takeRivalBoard } from "./rivalBoard";
+import { freshGroupCode, GROUP_CODE_RE, isValidGroupCode, noteBoardSaved, openRivalBoard } from "./rivalBoard";
 import type { GamePack, PlayerEntry } from "./types";
 
 export { GROUP_CODE_RE, isValidGroupCode };
@@ -283,7 +283,7 @@ export function extractLegacyHashCode(fragment: string, knownCodes: Record<strin
 
 /** The code for a finished game's board: the one shared with a friend over a single card, or a new one. */
 export function generateGroupCode(): string {
-  return takeRivalBoard() ?? freshGroupCode();
+  return openRivalBoard() ?? freshGroupCode();
 }
 
 export async function readErrorInfo(res: Response, fallback: string): Promise<{ detail: string; reason: string | null }> {
@@ -338,7 +338,10 @@ function isWholeEdition(data: unknown): data is DailyEditionResponse {
 
 export async function fetchGroupBoard(groupCode: string, day?: string | null): Promise<GroupBoardResponse> {
   const qs = day ? `?day=${encodeURIComponent(day)}` : "";
-  const res = await fetch(`${API_URL}/api/guess/groups/${encodeURIComponent(groupCode)}${qs}`, { cache: "no-store" });
+  const res = await fetch(`${API_URL}/api/guess/groups/${encodeURIComponent(groupCode)}${qs}`, {
+    cache: "no-store",
+    credentials: "omit",
+  });
   if (!res.ok) {
     const info = await readErrorInfo(res, "Could not load the group board right now.");
     throw new GuessApiError(res.status, info.detail, info.reason);
@@ -445,6 +448,7 @@ export async function submitGroupEntry(
     const info = await readErrorInfo(res, "Could not save your finished game right now.");
     throw new GuessApiError(res.status, info.detail, info.reason);
   }
+  noteBoardSaved(payload.day, groupCode);
   return (await res.json()) as GroupBoardResponse;
 }
 

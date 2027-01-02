@@ -5,13 +5,12 @@
 // always gets a board. It isn't called `group` on the link, because a group opens on its own screen and
 // the one card would never show.
 //
-// This browser remembers one thing per Pacific day: the code on its own dares, or the friend's board
-// its player chose to join. Never both, so a friend's board is not passed on to a third person.
+// This browser remembers, per Pacific day, the code on its own dares and the friend's board its player
+// chose to join. A friend's board is never put on a one-card dare. Once a finished game is on it, it is
+// that game's group board, and "Challenge on all 15" passes it on the way it passes on any group.
 //
 // This file imports nothing that runs. `api.ts` reads it when a game finishes, and `storage.ts` reads
 // `api.ts`.
-
-import type { FriendQuestion } from "./oneQuestion";
 
 export const GROUP_CODE_RE = /^[a-z0-9]{8,24}$/;
 
@@ -36,20 +35,15 @@ export function freshGroupCode(): string {
   return Array.from(bytes, (byte) => CODE_CHARS[byte & 31]).join("");
 }
 
-/** A friend's board, and the card and answer that came with it, which tell their row from the others. */
-export interface RivalBoard extends FriendQuestion {
-  code: string;
-}
-
 interface RivalDay {
   /** The code on this browser's own dares. */
   mine?: string;
-  /** One of those was really sent, so a friend may be on that board. */
+  /** One of those left this page, so a friend may be on that board. */
   sent?: true;
   /** A friend's link offered this board. Nothing is joined until the player says so. */
-  offered?: RivalBoard;
-  joined?: RivalBoard;
-  /** A finished game has gone on the board. Another go that day gets a board of its own. */
+  offered?: string;
+  joined?: string;
+  /** A finished game was saved on the board. Another go that day gets a board of its own. */
   used?: true;
 }
 
@@ -59,14 +53,8 @@ const slotFor = (day: string) => `bainluck_guess_rival_v1:${day}`;
 /** Days this browser would not store. They last as long as the page does. */
 const unstored = new Map<string, RivalDay>();
 
-function readBoard(raw: unknown): RivalBoard | undefined {
-  const { code, index, pick } = (raw ?? {}) as Record<string, unknown>;
-  const whole = (value: unknown, most: number): value is number =>
-    typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= most;
-  return typeof code === "string" && isValidGroupCode(code) && whole(index, 14) && whole(pick, 100)
-    ? { code, index, pick }
-    : undefined;
-}
+const readCode = (raw: unknown): string | undefined =>
+  typeof raw === "string" && isValidGroupCode(raw) ? raw : undefined;
 
 function read(day: string): RivalDay {
   if (typeof window === "undefined" || !DAY.test(day)) return {};
@@ -74,12 +62,12 @@ function read(day: string): RivalDay {
   if (kept) return kept;
   try {
     const raw = JSON.parse(window.localStorage.getItem(slotFor(day)) ?? "{}") as Record<string, unknown> | null;
-    const mine = typeof raw?.mine === "string" && isValidGroupCode(raw.mine) ? raw.mine : undefined;
+    const mine = readCode(raw?.mine);
     return {
       mine,
       sent: mine && raw?.sent === true ? true : undefined,
-      offered: readBoard(raw?.offered),
-      joined: readBoard(raw?.joined),
+      offered: readCode(raw?.offered),
+      joined: readCode(raw?.joined),
       used: raw?.used === true ? true : undefined,
     };
   } catch {
@@ -107,7 +95,7 @@ export function myRivalCode(day: string): string | null {
   return mine;
 }
 
-/** A dare with that code on it was really sent. */
+/** A dare with that code on it was sent, or its link was shown to copy by hand. From then on no friend's board is offered. */
 export function noteRivalSent(day: string): void {
   const now = read(day);
   if (now.mine && !now.joined) write(day, { ...now, sent: true });
@@ -118,14 +106,14 @@ export function noteRivalSent(day: string): void {
  * screen, so a later link replaces it: nobody joins one friend's board from another friend's card.
  * This browser's own dare, or a board already joined, stands.
  */
-export function offerRivalBoard(day: string, board: RivalBoard | null): void {
+export function offerRivalBoard(day: string, code: string | null): void {
   const now = read(day);
-  const offered = board && board.code !== now.mine ? readBoard(board) : undefined;
+  const offered = code === now.mine ? undefined : readCode(code);
   if (offered || now.offered) write(day, { ...now, offered });
 }
 
 /** The board a friend offered that is still there to join. */
-export function offeredRivalBoard(day: string): RivalBoard | null {
+export function offeredRivalBoard(day: string): string | null {
   const now = read(day);
   return now.sent || now.joined ? null : now.offered ?? null;
 }
@@ -136,15 +124,22 @@ export function joinRivalBoard(day: string): void {
   if (offered) write(day, { ...read(day), joined: offered });
 }
 
-export function joinedRivalBoard(day: string): RivalBoard | null {
+export function joinedRivalBoard(day: string): string | null {
   return read(day).joined ?? null;
 }
 
-/** The board this browser's finished game goes on: the friend's it joined, or its own once one was sent. */
+/** The board this browser's finished game goes on: the friend's it joined, or the one on its own dares. */
 export function rivalBoardForFinish(day: string): string | null {
   const now = read(day);
-  if (now.used) return null;
-  return now.joined?.code ?? (now.sent ? now.mine ?? null : null);
+  return now.used ? null : now.joined ?? now.mine ?? null;
+}
+
+/**
+ * A finished game was saved on this board. Only then is the shared code used up: a save that failed is
+ * tried again on the same board, and a second go would clash with the first one's name.
+ */
+export function noteBoardSaved(day: string, code: string): void {
+  if (rivalBoardForFinish(day) === code) write(day, { ...read(day), used: true });
 }
 
 let openDay: string | null = null;
@@ -154,10 +149,7 @@ export function noteOpenGame(day: string | null): void {
   openDay = day;
 }
 
-/** The shared board for the game that just finished, given out once. A second go would clash with the first's name. */
-export function takeRivalBoard(): string | null {
-  if (openDay === null) return null;
-  const code = rivalBoardForFinish(openDay);
-  if (code) write(openDay, { ...read(openDay), used: true });
-  return code;
+/** The shared board for the game on screen, when it has one. */
+export function openRivalBoard(): string | null {
+  return openDay === null ? null : rivalBoardForFinish(openDay);
 }

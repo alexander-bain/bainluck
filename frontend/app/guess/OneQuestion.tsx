@@ -57,6 +57,8 @@ interface Sending {
   text: string;
   url: string;
   onSent: (method: "native_share" | "copy") => void;
+  /** Nothing could be sent or copied, so the link is on screen to copy by hand. */
+  onLinkShown?: () => void;
 }
 
 /** The words on every button that dares a friend with one card. */
@@ -68,11 +70,15 @@ export const DARE_LABEL = "Stump a friend on this one";
  */
 export function dareSending(pack: GamePack, { index, pick }: FriendQuestion, tag: string, isToday: boolean): Sending {
   const rival = isToday ? myRivalCode(pack.id) : null;
+  const boardLeft = () => {
+    if (rival) noteRivalSent(pack.id);
+  };
   return {
     text: dareShareText(pack.cards[index], pick),
     url: questionShareUrl(pack, pick, tag, index, rival),
+    onLinkShown: boardLeft,
     onSent: (method) => {
-      if (rival) noteRivalSent(pack.id);
+      boardLeft();
       recordFunnelStep("G", "invite_sent", { flushImmediately: true });
       recordDailyFunnelStep("question_share", { roundKey: pack.id, versionStep: null });
       trackGuessLinkShare({
@@ -87,21 +93,25 @@ export function dareSending(pack: GamePack, { index, pick }: FriendQuestion, tag
 }
 
 /** One tap opens the share sheet. Where there is none, it copies the message and the link. */
-function useSendToFriend({ text, url, onSent }: Sending) {
+function useSendToFriend({ text, url, onSent, onLinkShown }: Sending) {
   const [state, setState] = useState<"" | "sent" | "copied" | "failed">("");
+  const showLink = () => {
+    setState("failed");
+    onLinkShown?.();
+  };
   const send = async () => {
     setState("");
     try {
       const method = await shareContent({ title: "Oddly Fun", text, url, clipboardText: `${text}\n${url}` }, navigator);
       if (method === null) {
-        setState("failed");
+        showLink();
         return;
       }
       setState(method === "native" ? "sent" : "copied");
       onSent(method === "native" ? "native_share" : "copy");
     } catch (error) {
       // Closing the share sheet is not a share and not a failure.
-      if (!(error instanceof Error && error.name === "AbortError")) setState("failed");
+      if (!(error instanceof Error && error.name === "AbortError")) showLink();
     }
   };
   return { state, send };
@@ -188,41 +198,49 @@ export function FriendAsk({ card, pick }: { card: PackCard; pick: number }) {
 }
 
 /**
- * How the two did on the card one of them sent: who won it, and the three answers side by side. The
- * site's own percentage keeps a line to itself, so a long name can never cut it off.
+ * How the two did on the card one of them sent: this player's own mark and who won it on one row, and
+ * the three answers side by side. The site's own percentage sits on the line with its name, so a long
+ * answer under it can never cut it off.
  */
-export function FriendCompare({ card, mine, theirs }: { card: PackCard; mine: number; theirs: number }) {
+export function FriendCompare({ card, mine, theirs, verdict }: { card: PackCard; mine: number; theirs: number; verdict: ReactNode }) {
   const named = card.kind === "versus" || card.kind === "leader" ? card.options[fullGuess(card)] : null;
+  const ours = named ? named.short : cardAnswerLabel(card);
+  const said = [guessLabel(card, mine), guessLabel(card, theirs)];
+  // Two lines hold the names a day has, the longer ones in the smaller size.
+  const answer = `line-clamp-2 break-words font-black leading-tight ${[...said, ours].some((name) => name.length > 18) ? "text-xs" : "text-sm"}`;
   return (
     <div className="space-y-2">
-      <p className="text-center text-lg font-black leading-tight text-text-primary" data-testid="friend-compare">
-        {winnerLine(card, mine, theirs)}
-      </p>
-      <dl className="grid grid-cols-3 gap-1.5 text-center" data-testid="friend-strip">
-        {[
-          { who: "You", said: guessLabel(card, mine) },
-          { who: "Your friend", said: guessLabel(card, theirs) },
-        ].map(({ who, said }) => (
-          <div key={who} className="min-w-0 rounded-xl bg-surface-elevated px-1.5 py-1.5">
+      {/* Beside a slider's longer mark there is no room for the sentence, and it gets the line under it. */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <div className="shrink-0">{verdict}</div>
+        <p className="min-w-[9rem] flex-1 text-base font-black leading-tight text-text-primary" data-testid="friend-compare">
+          {winnerLine(card, mine, theirs)}
+        </p>
+      </div>
+      <dl className="grid grid-cols-[1fr_1fr_1.15fr] gap-1.5 text-center" data-testid="friend-strip">
+        {["You", "Your friend"].map((who, i) => (
+          <div key={who} className="min-w-0 rounded-xl bg-surface-elevated px-1 py-1.5">
             <dt className="text-xs font-semibold leading-tight text-text-secondary">{who}</dt>
-            <dd className="line-clamp-2 break-words text-sm font-black leading-tight text-text-primary">{said}</dd>
+            <dd className={`${answer} text-text-primary`}>{said[i]}</dd>
           </div>
         ))}
-        <div className="min-w-0 rounded-xl bg-text-primary px-1.5 py-1.5 text-white">
-          <dt className="text-xs font-semibold leading-tight">Bain Luck</dt>
-          <dd className="text-sm font-black leading-tight">
-            {named && <span className="block truncate">{named.short}</span>}
-            <span className="block tabular-nums">{named ? `${named.percent}%` : cardAnswerLabel(card)}</span>
-          </dd>
+        <div className="min-w-0 rounded-xl bg-text-primary px-1 py-1.5 text-white">
+          <dt className="text-xs font-semibold leading-tight">
+            <span className="whitespace-nowrap">Bain Luck</span>
+            {named && <span className="whitespace-nowrap font-black tabular-nums"> {named.percent}%</span>}
+          </dt>
+          <dd className={answer}>{ours}</dd>
         </div>
       </dl>
     </div>
   );
 }
 
-/** Cards left in the five a friend goes on to. The one they were sent counts when it is one of them. */
-function cardsToGo(pack: GamePack, index: number): number {
-  return index < pack.perRound ? pack.perRound - 1 : pack.perRound;
+/** How many of the first five this player has still to answer, from their game and what they answered on friends' links. */
+export function cardsToGo(pack: GamePack, guesses: readonly (number | null)[], kept: readonly FriendQuestion[]): number {
+  return pack.cards
+    .slice(0, pack.perRound)
+    .filter((_, i) => typeof guesses[i] !== "number" && !kept.some((answer) => answer.index === i)).length;
 }
 
 /**
@@ -231,12 +249,13 @@ function cardsToGo(pack: GamePack, index: number): number {
  */
 export function KeepScoreButton({
   pack,
-  index,
+  left,
   onGo,
   testId,
 }: {
   pack: GamePack;
-  index: number;
+  /** `cardsToGo`. None when they are past the first five, where there is nothing to count down to. */
+  left: number;
   onGo: () => void;
   testId: string;
 }) {
@@ -252,7 +271,7 @@ export function KeepScoreButton({
         data-testid={testId}
         data-keeps-score="yes"
       >
-        Keep score across {cardsToGo(pack, index)} more cards
+        {left === 0 ? "Keep score with your friend" : `Keep score across ${left} more ${left === 1 ? "card" : "cards"}`}
       </button>
     </FirstMomentShield>
   );

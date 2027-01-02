@@ -209,29 +209,64 @@ export function challengeWords(card: PackCard): ChallengeWords {
   return { kind: card.kind, words: card.prompt.trim(), names };
 }
 
-/**
- * No font is loaded, so weight changes nothing here: size, color and space say what matters. The
- * smallest sizes hold the longest card there can be: three lines of words over names of two lines each.
- */
-function challengeSizes({ words, names }: ChallengeWords): { words: number; lines: number; names: number } {
-  const longestName = Math.max(0, ...names.map((name) => name.length));
-  const longWords = words.length > 50;
-  if (names.length > 2) return { words: longWords ? 40 : 54, lines: 3, names: longWords || longestName > 26 ? 34 : 44 };
-  if (names.length > 0) {
-    const roomy = longestName > 60 ? 38 : longestName > 30 ? 48 : 60;
-    return { words: longWords ? 40 : 50, lines: 3, names: longWords ? 34 : roomy };
+/** The space between the two bands for the card's own words, and the lines it is filled with. */
+const ROOM = { width: 1104, height: 396, gap: 14 };
+/** How tall a line is for its size, and what the last one needs under it for the tail of a "y". */
+const LINE = 1.14;
+const TAIL = 0.1;
+/** What a name's box adds around its text, and the gap between two boxes. */
+const BOX = { across: 60, down: 24, gap: 12 };
+
+/** The lines some words take. Letters are a little over half as wide as they are tall, and capitals wider. */
+function linesFor(words: string, size: number, width: number): number {
+  let lines = 1;
+  let used = 0;
+  for (const word of words.split(" ")) {
+    const wide = (word.length * 0.56 + (word.match(/[A-Z]/g) ?? []).length * 0.2) * size;
+    if (used > 0 && used + wide > width) {
+      lines += 1;
+      used = 0;
+    }
+    used += wide + size * 0.26;
   }
-  return { words: words.length > 80 ? 62 : words.length > 45 ? 80 : 96, lines: words.length > 80 ? 5 : 4, names: 0 };
+  return lines;
 }
 
-/** Long words end in an ellipsis rather than run into what is under them. */
-const clamp = (lines: number): React.CSSProperties => ({ display: "block", overflow: "hidden", lineClamp: lines });
+/**
+ * No font is loaded, so weight changes nothing here: size, color and space say what matters. Most
+ * people see the picture about 300 px wide in a message, so the type is the largest that fits: a short
+ * card fills the space, and the longest there can be still has two lines for each name.
+ */
+function challengeSizes({ words, names }: ChallengeWords): { words: number; lines: number; names: number } {
+  const across = names.length > 2 ? 2 : 1;
+  const nameWidth = (across === 2 ? 546 : ROOM.width) - BOX.across;
+  const rows = Math.ceil(names.length / across);
+  const fit = (size: number) => {
+    const ask = names.length === 0 ? size : Math.max(40, Math.round(size * 0.85));
+    const nameLines = Math.max(0, ...names.map((name) => linesFor(name, size, nameWidth)));
+    const boxes = rows * ((Math.min(nameLines, 2) * LINE + TAIL) * size + BOX.down) + Math.max(0, rows - 1) * BOX.gap + (rows > 0 ? ROOM.gap : 0);
+    const lines = Math.floor(((ROOM.height - boxes) / ask - TAIL) / LINE);
+    return { fits: nameLines <= 2 && linesFor(words, ask, ROOM.width) <= lines, words: ask, lines: Math.max(1, lines), names: size };
+  };
+  let size = names.length === 0 ? 132 : 84;
+  while (size > 34 && !fit(size).fits) size -= 2;
+  return fit(size);
+}
+
+/** Long words end in an ellipsis rather than run into what is under them. The font's own line is already `LINE` tall. */
+const text = (size: number, lines: number): React.CSSProperties => ({
+  display: "block",
+  overflow: "hidden",
+  lineClamp: lines,
+  fontSize: size,
+  lineHeight: 1,
+  paddingBottom: Math.round(size * TAIL),
+});
 
 /** The picture for one card sent to a friend (#15273): the card's own words, and nothing that answers it. */
 export function renderQuestionShareCard(challenge: ChallengeWords): React.ReactElement {
   const { words, names } = challenge;
   const size = challengeSizes(challenge);
-  const four = names.length > 2;
   return (
     <div
       style={{
@@ -251,7 +286,7 @@ export function renderQuestionShareCard(challenge: ChallengeWords): React.ReactE
           alignItems: "center",
           justifyContent: "space-between",
           width: "100%",
-          padding: "22px 48px",
+          padding: "18px 48px",
           background: "#0f172a",
           color: "#ffffff",
         }}
@@ -262,44 +297,43 @@ export function renderQuestionShareCard(challenge: ChallengeWords): React.ReactE
           </div>
           <span style={{ fontSize: 58, lineHeight: 1.0 }}>Oddly Fun</span>
         </div>
-        <span style={{ fontSize: 38, color: "#bae6fd", lineHeight: 1.0 }}>Free daily game</span>
+        <span style={{ fontSize: 42, color: "#bae6fd", lineHeight: 1.0 }}>Free daily game</span>
       </div>
       <div
         style={{
           display: "flex",
           flexDirection: "column",
           flexGrow: 1,
-          justifyContent: "space-between",
+          justifyContent: "center",
           width: "100%",
-          padding: "24px 48px 28px",
+          gap: ROOM.gap,
+          padding: "0 48px",
         }}
       >
-        <div style={{ display: "flex", flexDirection: "column", flexGrow: 1, justifyContent: "center", width: "100%", gap: 14 }}>
-          <div style={{ ...clamp(size.lines), fontSize: size.words, lineHeight: 1.14 }}>{words}</div>
-          {names.length > 0 && (
-            <div style={{ display: "flex", flexWrap: "wrap", width: "100%", gap: 12 }}>
-              {names.map((name) => (
-                <div
-                  key={name}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    width: four ? 546 : "100%",
-                    padding: "8px 26px",
-                    borderRadius: 24,
-                    border: "4px solid #0369a1",
-                    background: "#f0f9ff",
-                  }}
-                >
-                  <div style={{ ...clamp(2), fontSize: size.names, lineHeight: 1.14 }}>{name}</div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-        <span style={{ marginTop: 16, fontSize: 38, color: "#0369a1", lineHeight: 1.0 }}>
-          My call is locked. Make yours before you see the number.
-        </span>
+        <div style={text(size.words, size.lines)}>{words}</div>
+        {names.length > 0 && (
+          <div style={{ display: "flex", flexWrap: "wrap", width: "100%", gap: BOX.gap }}>
+            {names.map((name) => (
+              <div
+                key={name}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  width: names.length > 2 ? 546 : "100%",
+                  padding: "8px 26px",
+                  borderRadius: 24,
+                  border: "4px solid #0369a1",
+                  background: "#f0f9ff",
+                }}
+              >
+                <div style={text(size.names, 2)}>{name}</div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      <div style={{ display: "flex", justifyContent: "center", width: "100%", padding: "24px 0", background: "#0369a1" }}>
+        <span style={{ fontSize: 42, color: "#ffffff", lineHeight: 1.0 }}>My call is locked. Make yours before you see the number.</span>
       </div>
     </div>
   );

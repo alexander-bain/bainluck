@@ -11,12 +11,18 @@ jest.mock("@/lib/guess/analytics", () => ({
   ...jest.requireActual("@/lib/guess/analytics"),
   trackGuessLinkShare: jest.fn(),
 }));
+jest.mock("@/lib/guess/dailyFunnelAttribution", () => {
+  const actual = jest.requireActual("@/lib/guess/dailyFunnelAttribution");
+  return { ...actual, recordDailyFunnelStep: jest.fn(actual.recordDailyFunnelStep) };
+});
 
 import GuessPageClient from "@/app/guess/GuessPageClient";
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
-import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
+import { recordDailyFunnelStep, resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
+import { saveFriendAnswer } from "@/lib/guess/friendAnswers";
 import { friendQuestionFrom } from "@/lib/guess/oneQuestion";
+import { GUESS_PACKS } from "@/lib/guess/packs";
 import { saveBetCheckAnswer, saveGame, type SavedGame } from "@/lib/guess/storage";
 import { bestDare, dareMoment } from "@/lib/guess/surprise";
 import type { ChanceCard, CountCard, FourCard, GamePack, PackCard, SideCard, VersusCard } from "@/lib/guess/types";
@@ -118,6 +124,7 @@ describe("#15273: daring a friend with one card", () => {
   let root: ReturnType<typeof createRoot> | null = null;
   let share: jest.Mock;
   let served: GamePack;
+  let today: string;
   const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
   const sends = () =>
     Array.from(host.querySelectorAll('[data-testid="send-row-button"], [data-testid="ask-a-friend-send"]'), (el) => el.textContent);
@@ -187,12 +194,14 @@ describe("#15273: daring a friend with one card", () => {
     saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
     jest.mocked(trackGuessLinkShare).mockClear();
+    jest.mocked(recordDailyFunnelStep).mockClear();
     served = PACK;
+    today = DAY;
     share = jest.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "share", { configurable: true, value: share });
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const body = String(input).includes("/api/guess/today")
-        ? { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack: served }
+        ? { day: DAY, today_day: today, is_today: today === DAY, edition_code: PACK.code, pack: served }
         : { entries: [] };
       return { ok: true, status: 200, json: async () => body } as unknown as Response;
     }) as typeof fetch;
@@ -219,7 +228,12 @@ describe("#15273: daring a friend with one card", () => {
     expect(sends()).toEqual([DARE]);
     expect(find("next-button-sticky")?.contains(find("send-row-button"))).toBe(true);
     expect(find("next-button-sticky")?.contains(find("next-button"))).toBe(true);
-    expect(find("tap-note")?.textContent).toMatch(/ Would a friend get it\?$/);
+    // The row under it needs the room: the cross, the +0 and the button say what a note would.
+    expect(find("reveal-verdict")?.textContent).toContain("+0");
+    expect(find("tap-note")).toBeNull();
+    expect(find("reveal")?.textContent).not.toContain("The world says");
+    expect(find("reveal")?.className).toMatch(/space-y-2 .*:order-first/);
+    expect(find("context")?.textContent).toBe("Context 1");
 
     // The second half of a double tap on the answer sends nothing.
     await act(async () => find("send-row-button")?.click());
@@ -239,6 +253,10 @@ describe("#15273: daring a friend with one card", () => {
     expect(params.get("utm_content")).toBe("dare");
     expect(params.get("rival")).toMatch(/^[a-z0-9]{10}$/);
     expect(params.has("group")).toBe(false);
+    // Never a step of a test some ad visitors are in.
+    expect(jest.mocked(recordDailyFunnelStep).mock.calls.filter(([step]) => step === "question_share")).toEqual([
+      ["question_share", { roundKey: DAY, versionStep: null }],
+    ]);
     expect(trackGuessLinkShare).toHaveBeenCalledTimes(1);
     expect(trackGuessLinkShare).toHaveBeenCalledWith(
       expect.objectContaining({ guess_day: DAY, share_surface: "one_question", share_method: "native_share", has_group: false }),
@@ -275,11 +293,15 @@ describe("#15273: daring a friend with one card", () => {
     expect(sends()).toEqual(expected);
   });
 
-  it("says the friend line after a shock only, never after a bold call", async () => {
+  it("keeps the note and the heading on an answer with no dare", async () => {
     await open(ORDINARY);
-    await play([0, 1, 0, 0, 1]);
-    await answer(0);
-    expect(find("tap-note")?.textContent).not.toContain("Would a friend get it?");
+    await play([0, 1]);
+    await answer(1);
+    expect(sends()).toEqual([]);
+    expect(find("tap-note")?.textContent).toMatch(/^[^?]+\.$/);
+    expect(find("reveal")?.textContent).toContain("The world says");
+    expect(find("reveal")?.className).toContain("space-y-3");
+    expect(find("reveal")?.className).not.toContain("order-first");
   });
 
   const shocked = (name: string) => ({ ...emptyEntry(PACK, name, "here"), guesses: CARDS.map((_, i) => (i === 0 ? 1 : null)) });
@@ -302,6 +324,60 @@ describe("#15273: daring a friend with one card", () => {
     expect(sends()).not.toContain(DARE);
     for (const send of sends()) expect(send).toBe("Ask a friend");
     expect(host.textContent).not.toContain(DARE);
+    expect(find("reveal")?.textContent).toContain("The world says");
+    expect(find("reveal")?.className).toContain("space-y-3");
+    expect(Object.keys(window.localStorage).filter((key) => key.includes("rival"))).toEqual([]);
+  });
+
+  it("changes nothing on card 1 from a friend's link in a game that began at an ad", async () => {
+    saveGame({ packId: DAY, phase: "play", index: 0, turn: 0, here: [emptyEntry(PACK, "You", "here")], link: [], betCheckBeforeCardTwo: true });
+    await open(`${fromFriend(0)}&rival=friend1234`);
+    if (find("carry-on")) await click("carry-on");
+    await answer(1);
+    expect(find("friend-compare")?.textContent).toMatch(/Your friend/);
+    expect(find("friend-pass-on")).not.toBeNull();
+    expect(find("friend-strip")).toBeNull();
+    expect(find("keep-score-note")).toBeNull();
+    expect(find("next-button")?.textContent).not.toContain("Keep score");
+    expect(find("context")?.textContent).toBe("Context 1");
+    expect(find("reveal")?.textContent).toContain("The world says");
+    expect(find("reveal")?.className).toContain("space-y-3");
+  });
+
+  it("is not offered on a built-in set", async () => {
+    const legacy = GUESS_PACKS[0];
+    const index = legacy.cards.findIndex((card) => [0, 1].some((pick) => dareMoment(card, pick) === "shock"));
+    const pick = [0, 1].find((one) => dareMoment(legacy.cards[index], one) === "shock")!;
+    const here = [{ ...emptyEntry(legacy, "You", "here"), guesses: legacy.cards.map((card, i) => (i < index ? fullGuess(card) : i === index ? pick : null)) }];
+    saveGame({ packId: legacy.id, phase: "reveal", index, turn: 0, here, link: [] });
+    await open(`/guess#g=${legacy.code}`);
+    if (find("carry-on")) await click("carry-on");
+    await settle(() => find("reveal") !== null);
+    expect(find("reveal-verdict")?.textContent).toContain("+0");
+    expect(sends()).toEqual([]);
+    expect(Object.keys(window.localStorage).filter((key) => key.includes("rival"))).toEqual([]);
+  });
+
+  it("is not offered on a card kept from a friend's link", async () => {
+    saveFriendAnswer(PACK, { index: 1, pick: 0 });
+    await open(ORDINARY);
+    await play([0]);
+    await settle(() => find("reveal") !== null);
+    expect(find("kept-answer-note")).not.toBeNull();
+    expect(find("reveal-verdict")?.textContent).toContain("+0");
+    expect(sends()).toEqual([]);
+  });
+
+  it("puts no board on a dare from an earlier day's cards", async () => {
+    today = "2024-07-16";
+    await open(`/guess?day=${DAY}`);
+    if (!find("card")) await click("start-button");
+    await answer(1);
+    expect(sends()).toEqual([DARE]);
+    await click("send-row-button");
+    const params = new URL((share.mock.calls[0][0] as { url: string }).url).searchParams;
+    expect(params.get("day")).toBe(DAY);
+    expect(params.has("rival")).toBe(false);
     expect(Object.keys(window.localStorage).filter((key) => key.includes("rival"))).toEqual([]);
   });
 
@@ -371,6 +447,27 @@ describe("#15273: daring a friend with one card", () => {
       }
       expect(find("step-end")?.getAttribute("data-step")).toBe("2");
       expect(sends()).toEqual([]);
+    });
+
+    const missed = (name: string) => ({
+      ...emptyEntry(PACK, name, "here"),
+      guesses: CARDS.map((_, i) => ([1, 0, 1, 1, 0][i] ?? null)),
+    });
+
+    it.each([
+      ["two playing on one phone", "/guess", { here: [missed("Jordan"), missed("Taylor")] }, null],
+      ["a group", "/guess?group=group12345", { here: [missed("You")], groupCode: "group12345", joinedGroups: ["group12345"] }, null],
+      ["a game that began at an ad", "/guess", { here: [missed("You")], betCheckBeforeCardTwo: true }, null],
+      ["the same answers from one person", "/guess", { here: [missed("You")] }, DARE],
+    ] as [string, string, Partial<SavedGame> & Pick<SavedGame, "here">, string | null][])("for %s", async (_what, address, game, send) => {
+      // With a slider among them, the five end on this screen for somebody from an ad too.
+      served = { ...PACK, cards: CARDS.map((card, i) => (i === 3 ? CARDS[10] : card)) };
+      saveGame({ packId: DAY, phase: "round", index: 4, turn: 0, link: [], ...game });
+      await open(address);
+      if (find("carry-on")) await click("carry-on");
+      await settle(() => find("step-end") !== null);
+      expect(find("step-end")).not.toBeNull();
+      expect(find("dare-five")?.querySelector("button")?.textContent ?? null).toBe(send);
     });
 
     it("isn't there for somebody from an ad", async () => {

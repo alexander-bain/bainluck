@@ -5,9 +5,10 @@ import { useEffect, useState } from "react";
 import { fetchGroupBoard, groupEntryToPlayerEntry, type GroupBoardEntry } from "@/lib/guess/api";
 import { stepIsTaps, stepMax, stepScore, stepScoreLabel, totalPoints } from "@/lib/guess/engine";
 import { DARE_FIVE_TAG, questionInWords, type FriendQuestion } from "@/lib/guess/oneQuestion";
-import { joinedRivalBoard, type RivalBoard } from "@/lib/guess/rivalBoard";
+import { joinedRivalBoard } from "@/lib/guess/rivalBoard";
 import { fiveCardScore } from "@/lib/guess/scoreBack";
 import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
+import { normalizeBlockedBoardName } from "@/lib/guess/storage";
 import { bestDare, dareMoment } from "@/lib/guess/surprise";
 import type { GamePack } from "@/lib/guess/types";
 
@@ -23,28 +24,47 @@ import { ReturnForecastCard } from "./ReturnForecastCard";
 import { SendScoreBack } from "./ScoreBack";
 import type { Daily } from "./useDailyGame";
 
-/**
- * What a finished row on the shared board says about the friend. Others may be on it too, sent the
- * same card, so the friend is the one row with the answer that came on their link. When that isn't
- * one row exactly, nothing is said.
- */
-function rivalLine(pack: GamePack, entries: GroupBoardEntry[], rival: RivalBoard, mine: number): string | null {
-  if (entries.length === 0) return "Your friend hasn't finished yet.";
-  const theirs = entries.filter((row) => row.answers[rival.index] === rival.pick);
-  const score = theirs.length === 1 ? fiveCardScore(pack, groupEntryToPlayerEntry(pack, theirs[0])) : null;
-  return score === null ? null : `After ${pack.perRound} cards: you ${mine}, your friend ${score}.`;
+/** How many of the others on a shared board the line has room for. */
+const RIVALS_NAMED = 3;
+
+interface RivalScoreProps {
+  pack: GamePack;
+  code: string;
+  mine: number;
+  /** Names this player has blocked. The board leaves them out too. */
+  blocked: ReadonlySet<string>;
+  /** Rows that are this player's own, from an earlier go. */
+  own: ReadonlySet<number>;
 }
 
-/** The friend's first five beside this player's, read once from the board the two share. */
-function RivalScore({ pack, rival, mine }: { pack: GamePack; rival: RivalBoard; mine: number }) {
+/**
+ * The first five of whoever has finished on the shared board, best first. Everyone dared from one
+ * browser that day shares its board, so each goes by their own name there and nobody is "your friend".
+ */
+function rivalLine(entries: GroupBoardEntry[], { pack, mine, blocked, own }: RivalScoreProps): string | null {
+  const others = entries.filter((row) => row.entry_id === undefined || !own.has(row.entry_id));
+  if (others.length === 0) return "Your friend hasn't finished yet.";
+  const scores = others
+    .map((row) => groupEntryToPlayerEntry(pack, row))
+    .filter((player) => !blocked.has(normalizeBlockedBoardName(player.name)))
+    .map((player) => ({ name: player.name, five: fiveCardScore(pack, player) ?? -1 }))
+    .filter(({ five }) => five >= 0)
+    .sort((a, b) => b.five - a.five)
+    .slice(0, RIVALS_NAMED);
+  if (scores.length === 0) return null;
+  // A space that doesn't break, so a long name never leaves its score on the next line.
+  return `After ${pack.perRound} cards: you ${mine}, ${scores.map(({ name, five }) => `${name}\u00a0${five}`).join(", ")}.`;
+}
+
+/** Their first five beside this player's, read from the board they share. */
+function RivalScore({ pack, code, mine, blocked, own }: RivalScoreProps) {
   // The line's own height is kept while it loads, so the button under it doesn't move away from a finger.
   const [line, setLine] = useState<string | null>("");
-  const { code, index, pick } = rival;
   useEffect(() => {
     let here = true;
     fetchGroupBoard(code, pack.id)
       .then((board) => {
-        if (here) setLine(rivalLine(pack, board.entries, { code, index, pick }, mine));
+        if (here) setLine(rivalLine(board.entries, { pack, code, mine, blocked, own }));
       })
       .catch(() => {
         if (here) setLine(null);
@@ -52,10 +72,10 @@ function RivalScore({ pack, rival, mine }: { pack: GamePack; rival: RivalBoard; 
     return () => {
       here = false;
     };
-  }, [pack, code, index, pick, mine]);
+  }, [pack, code, mine, blocked, own]);
   if (line === null) return null;
   return (
-    <p className="min-h-6 text-center text-base font-black text-text-primary" role="status" data-testid="rival-score">
+    <p className="min-h-6 break-words text-center text-base font-black text-text-primary" role="status" data-testid="rival-score">
       {line}
     </p>
   );
@@ -87,6 +107,7 @@ export function dailyStepEnd(daily: Daily) {
     returnForecastSyncPending, liveReturnForecast, effectiveReturnStage, chooseReturnSelfForecast,
     retryReturnForecastSync, loadBoard, leaveFailedGroup, step, ownEntryIdSet, visiblePeople, board,
     boardSkills, leaveRound, friendGame, adGame, isToday, packChanged,
+    blockedNameKeySet,
   } = daily;
 
   const last = game.index + 1 >= total;
@@ -171,7 +192,9 @@ export function dailyStepEnd(daily: Daily) {
           </p>
         )}
         {/* A friend who came from one sent card. Whoever sent it sees the two scores together. */}
-        {myFive !== null && rival && <RivalScore pack={pack} rival={rival} mine={myFive} />}
+        {myFive !== null && rival && (
+          <RivalScore pack={pack} code={rival} mine={myFive} blocked={blockedNameKeySet} own={ownEntryIdSet} />
+        )}
         {canSend && friendGame && <SendScoreBack pack={pack} score={myFive} label="Send your score back" />}
         {dare && <DarePanel pack={pack} dare={dare} isToday={isToday} />}
         {!last && (() => {

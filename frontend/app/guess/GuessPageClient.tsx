@@ -272,7 +272,7 @@ export default function GuessPage({
         const hasGroup = Boolean(effectiveGroup || savedGame?.groupCode || savedGame?.joinedGroups?.length);
         offerRivalBoard(
           resp.pack.id,
-          isValidGroupCode(rival) && !hasGroup && !savedGame?.betCheckBeforeCardTwo ? { code: rival, ...asked } : null,
+          isValidGroupCode(rival) && !hasGroup && !savedGame?.betCheckBeforeCardTwo ? rival : null,
         );
       }
       // The same for an ad's question that a friend sent. Without it, theirs is an ordinary first visit.

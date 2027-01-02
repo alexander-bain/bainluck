@@ -9,7 +9,7 @@ import { useState } from "react";
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { fullGuess, isTap, missFor, pointsFor, startGuess } from "@/lib/guess/engine";
-import { saveFriendAnswer } from "@/lib/guess/friendAnswers";
+import { loadFriendAnswers, saveFriendAnswer } from "@/lib/guess/friendAnswers";
 import {
   ONE_QUESTION_PASSED_ON_TAG,
   questionShareText,
@@ -17,6 +17,7 @@ import {
   type FriendQuestion,
 } from "@/lib/guess/oneQuestion";
 import { offeredRivalBoard } from "@/lib/guess/rivalBoard";
+import { loadGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 import { recordFunnelStep } from "@/lib/funnelCount";
 
@@ -25,7 +26,7 @@ import CardReveal, { RevealVerdictBar } from "./CardReveal";
 import { DOTS } from "./DailyBoard";
 import { withoutMarketWord } from "./DailyCard";
 import { FirstMomentShield } from "./FirstMomentShield";
-import { AskAFriend, FriendAsk, FriendCompare, KeepScoreButton, KeepScoreNote, questionShareUrl } from "./OneQuestion";
+import { AskAFriend, cardsToGo, FriendAsk, FriendCompare, KeepScoreButton, KeepScoreNote, questionShareUrl } from "./OneQuestion";
 import { PinnedNext } from "./PinnedNext";
 import { PANEL, PRIMARY } from "./playStyles";
 
@@ -66,7 +67,8 @@ export function FriendCard({
         {card.prompt}
       </h2>
       {card.sub && mine === null && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
-      {context && <p className="mt-1.5 text-sm leading-snug text-text-secondary">{context}</p>}
+      {/* They have just read it over their answer, and the result needs the room. */}
+      {context && mine === null && <p className="mt-1.5 text-sm leading-snug text-text-secondary">{context}</p>}
     </div>
   );
 
@@ -115,14 +117,23 @@ export function FriendCard({
       className="mx-auto max-w-md px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4"
       data-testid="friend-card-answered"
     >
-      <section className={`${PANEL} space-y-3`} data-testid="reveal" data-kind={card.kind}>
-        <RevealVerdictBar outcome={verdictOutcome} points={myPoints} label={verdictLabel} />
-        <FriendCompare card={card} mine={mine} theirs={asked.pick} />
+      <section className={`${PANEL} space-y-2`} data-testid="reveal" data-kind={card.kind}>
+        <FriendCompare
+          card={card}
+          mine={mine}
+          theirs={asked.pick}
+          verdict={<RevealVerdictBar outcome={verdictOutcome} points={myPoints} label={verdictLabel} />}
+        />
         {head}
-        <CardReveal card={card} slots={slots} />
+        <CardReveal card={card} slots={slots} heading={false} />
         <PinnedNext>
           {keepsScore ? (
-            <KeepScoreButton pack={pack} index={asked.index} onGo={() => onPlay(mine)} testId="friend-card-play" />
+            <KeepScoreButton
+              pack={pack}
+              left={cardsToGo(pack, loadGame(pack)?.here[0]?.guesses ?? [], [...loadFriendAnswers(pack), asked])}
+              onGo={() => onPlay(mine)}
+              testId="friend-card-play"
+            />
           ) : (
             <FirstMomentShield>
               {isToday ? (

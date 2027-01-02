@@ -191,11 +191,11 @@ function BarRow({ label, percent, strong }: { label: string; percent: number; st
   );
 }
 
-function ChanceReveal({ card, slots }: { card: ChanceCard; slots: RevealSlot[] }) {
+function ChanceReveal({ card, slots, heading }: { card: ChanceCard; slots: RevealSlot[]; heading: boolean }) {
   return (
     <div className="space-y-2">
       <div className="text-center">
-        <div className="text-sm font-bold uppercase tracking-wide text-text-secondary">The world says</div>
+        {heading && <div className="text-sm font-bold uppercase tracking-wide text-text-secondary">The world says</div>}
         <div className="text-5xl font-black tabular-nums text-text-primary" data-testid="world-number">
           {card.answer}% chance
         </div>
@@ -376,10 +376,10 @@ function ChoiceRows({ rows, right, slots }: { rows: ChoiceRow[]; right: number; 
   );
 }
 
-function WorldNumber({ percent }: { percent: number }) {
+function WorldNumber({ percent, heading }: { percent: number; heading: boolean }) {
   return (
     <div className="text-center">
-      <div className="text-sm font-bold uppercase tracking-wide text-text-secondary">The world says</div>
+      {heading && <div className="text-sm font-bold uppercase tracking-wide text-text-secondary">The world says</div>}
       <div className="text-5xl font-black tabular-nums text-text-primary" data-testid="world-number">
         {percent}% chance
       </div>
@@ -387,10 +387,10 @@ function WorldNumber({ percent }: { percent: number }) {
   );
 }
 
-function SideReveal({ card, slots }: { card: SideCard; slots: RevealSlot[] }) {
+function SideReveal({ card, slots, heading }: { card: SideCard; slots: RevealSlot[]; heading: boolean }) {
   return (
     <div className="space-y-2">
-      <WorldNumber percent={card.answer} />
+      <WorldNumber percent={card.answer} heading={heading} />
       <ChoiceRows
         right={fullGuess(card)}
         slots={slots}
@@ -403,12 +403,14 @@ function SideReveal({ card, slots }: { card: SideCard; slots: RevealSlot[] }) {
   );
 }
 
-function VersusReveal({ card, slots, tight = false }: { card: VersusCard; slots: RevealSlot[]; tight?: boolean }) {
+function VersusReveal({ card, slots, tight = false, heading }: { card: VersusCard; slots: RevealSlot[]; tight?: boolean; heading: boolean }) {
   return (
     <div className="space-y-2">
-      <div className={`text-center text-sm font-bold uppercase tracking-wide text-text-secondary${tight ? " [@media(max-width:767px)_and_(max-height:700px)]:hidden" : ""}`}>
-        The world says
-      </div>
+      {heading && (
+        <div className={`text-center text-sm font-bold uppercase tracking-wide text-text-secondary${tight ? " [@media(max-width:767px)_and_(max-height:700px)]:hidden" : ""}`}>
+          The world says
+        </div>
+      )}
       <ChoiceRows
         right={fullGuess(card)}
         slots={slots}
@@ -418,11 +420,11 @@ function VersusReveal({ card, slots, tight = false }: { card: VersusCard; slots:
   );
 }
 
-function FourReveal({ card, slots }: { card: FourCard; slots: RevealSlot[] }) {
+function FourReveal({ card, slots, heading }: { card: FourCard; slots: RevealSlot[]; heading: boolean }) {
   const right = fullGuess(card);
   return (
     <div className="space-y-2">
-      <WorldNumber percent={card.answer} />
+      <WorldNumber percent={card.answer} heading={heading} />
       <ul className="grid grid-cols-4 gap-1.5" data-testid="choices">
         {card.options.map((percent, place) => {
           const won = place === right;
@@ -470,32 +472,36 @@ function FourReveal({ card, slots }: { card: FourCard; slots: RevealSlot[] }) {
   );
 }
 
-function LeaderReveal({ card, slots }: { card: LeaderCard; slots: RevealSlot[] }) {
+function LeaderReveal({ card, slots, heading }: { card: LeaderCard; slots: RevealSlot[]; heading: boolean }) {
   const rows = card.options
     .map((option, place) => ({ place, label: option.label, emoji: option.emoji, percent: option.percent }))
     .sort((a, b) => b.percent - a.percent);
   return (
     <div className="space-y-2">
-      <div className="text-center text-sm font-bold uppercase tracking-wide text-text-secondary">The world says</div>
+      {heading && <div className="text-center text-sm font-bold uppercase tracking-wide text-text-secondary">The world says</div>}
       <ChoiceRows right={fullGuess(card)} slots={slots} rows={rows} />
       {card.independent && <p className="text-center text-sm font-semibold text-text-secondary">Each is its own chance. More than one can happen.</p>}
     </div>
   );
 }
 
-/** `tight`: the answer to a pick made in an ad. On a short phone its two rows and the button come first (#15273). */
-export default function CardReveal({ card, slots, tight }: { card: PackCard; slots: RevealSlot[]; tight?: boolean }) {
+/**
+ * `tight`: the answer to a pick made in an ad. On a short phone its two rows and the button come first (#15273).
+ * `heading={false}` leaves out "The world says" where the screen has more to fit: every percentage already
+ * says "chance" beside it.
+ */
+export default function CardReveal({ card, slots, tight, heading = true }: { card: PackCard; slots: RevealSlot[]; tight?: boolean; heading?: boolean }) {
   switch (card.kind) {
     case "side":
-      return <SideReveal card={card} slots={slots} />;
+      return <SideReveal card={card} slots={slots} heading={heading} />;
     case "versus":
-      return <VersusReveal card={card} slots={slots} tight={tight} />;
+      return <VersusReveal card={card} slots={slots} tight={tight} heading={heading} />;
     case "four":
-      return <FourReveal card={card} slots={slots} />;
+      return <FourReveal card={card} slots={slots} heading={heading} />;
     case "leader":
-      return <LeaderReveal card={card} slots={slots} />;
+      return <LeaderReveal card={card} slots={slots} heading={heading} />;
     case "chance":
-      return <ChanceReveal card={card} slots={slots} />;
+      return <ChanceReveal card={card} slots={slots} heading={heading} />;
     case "count":
       return <CountReveal card={card} slots={slots} />;
     case "duo":

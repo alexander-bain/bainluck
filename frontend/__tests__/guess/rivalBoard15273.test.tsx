@@ -9,7 +9,7 @@ jest.mock("@/hooks", () => ({
 }));
 
 import GuessPageClient from "@/app/guess/GuessPageClient";
-import { generateGroupCode, GROUP_CODE_RE } from "@/lib/guess/api";
+import { fetchGroupBoard, generateGroupCode, GROUP_CODE_RE, submitGroupEntry } from "@/lib/guess/api";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { winnerLine } from "@/lib/guess/oneQuestion";
@@ -18,12 +18,12 @@ import {
   joinedRivalBoard,
   joinRivalBoard,
   myRivalCode,
+  noteBoardSaved,
   noteOpenGame,
   noteRivalSent,
   offeredRivalBoard,
   offerRivalBoard,
   rivalBoardForFinish,
-  type RivalBoard,
 } from "@/lib/guess/rivalBoard";
 import { clearAllGuessDeviceData, loadGame, saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { ChanceCard, FourCard, GamePack, PackCard, SideCard, VersusCard } from "@/lib/guess/types";
@@ -35,7 +35,6 @@ const DAY = "2024-07-15";
 const NEXT_DAY = "2024-07-16";
 const CODE = "friend1234";
 const SLOT = `bainluck_guess_rival_v1:${DAY}`;
-const theirs: RivalBoard = { code: CODE, index: 2, pick: 0 };
 const base = (n: number) => ({
   id: `synthetic-${n}`,
   ours: false,
@@ -87,70 +86,120 @@ describe("#15273: the board two people can share from one card", () => {
     expect(new Set(codes).size).toBe(200);
   });
 
-  it("is the sender's only once a dare was really sent", () => {
+  it("is the one on this browser's own dares from the first of them, sent or not", () => {
+    expect(rivalBoardForFinish(DAY)).toBeNull();
     const mine = myRivalCode(DAY);
     expect(mine).toMatch(GROUP_CODE_RE);
     expect(myRivalCode(DAY)).toBe(mine);
-    expect(rivalBoardForFinish(DAY)).toBeNull();
+    expect(rivalBoardForFinish(DAY)).toBe(mine);
     noteRivalSent(DAY);
     expect(rivalBoardForFinish(DAY)).toBe(mine);
   });
 
   it("is a friend's only once they said yes", () => {
-    offerRivalBoard(DAY, theirs);
-    expect(offeredRivalBoard(DAY)).toEqual(theirs);
+    offerRivalBoard(DAY, CODE);
+    expect(offeredRivalBoard(DAY)).toBe(CODE);
     expect(joinedRivalBoard(DAY)).toBeNull();
     expect(rivalBoardForFinish(DAY)).toBeNull();
     joinRivalBoard(DAY);
-    expect(joinedRivalBoard(DAY)).toEqual(theirs);
+    expect(joinedRivalBoard(DAY)).toBe(CODE);
     expect(offeredRivalBoard(DAY)).toBeNull();
     expect(rivalBoardForFinish(DAY)).toBe(CODE);
   });
 
-  it("never has both, so a friend's board is not handed to a third person", () => {
-    offerRivalBoard(DAY, theirs);
+  it("can still be a friend's after a dare that nobody was sent", () => {
+    myRivalCode(DAY);
+    offerRivalBoard(DAY, CODE);
+    expect(offeredRivalBoard(DAY)).toBe(CODE);
+    joinRivalBoard(DAY);
+    expect(rivalBoardForFinish(DAY)).toBe(CODE);
+  });
+
+  it("puts no friend's board on a dare, and swaps no board somebody was sent", () => {
+    offerRivalBoard(DAY, CODE);
     joinRivalBoard(DAY);
     expect(myRivalCode(DAY)).toBeNull();
-    offerRivalBoard(DAY, { ...theirs, code: "someone999" });
+    offerRivalBoard(DAY, "someone999");
     joinRivalBoard(DAY);
     expect(rivalBoardForFinish(DAY)).toBe(CODE);
 
     window.localStorage.clear();
     const mine = myRivalCode(DAY);
     noteRivalSent(DAY);
-    offerRivalBoard(DAY, theirs);
+    offerRivalBoard(DAY, CODE);
     expect(offeredRivalBoard(DAY)).toBeNull();
     joinRivalBoard(DAY);
     expect(rivalBoardForFinish(DAY)).toBe(mine);
   });
 
   it("is the one from the last link opened, and a player's own link offers them nothing", () => {
-    offerRivalBoard(DAY, theirs);
-    offerRivalBoard(DAY, { code: "another999", index: 4, pick: 1 });
-    expect(offeredRivalBoard(DAY)).toEqual({ code: "another999", index: 4, pick: 1 });
+    offerRivalBoard(DAY, CODE);
+    offerRivalBoard(DAY, "another999");
+    expect(offeredRivalBoard(DAY)).toBe("another999");
     offerRivalBoard(DAY, null);
     expect(offeredRivalBoard(DAY)).toBeNull();
-    offerRivalBoard(DAY, { ...theirs, code: myRivalCode(DAY)! });
+    offerRivalBoard(DAY, myRivalCode(DAY));
     expect(offeredRivalBoard(DAY)).toBeNull();
   });
 
-  it("goes with the finished game once, and another go gets a board of its own", () => {
-    offerRivalBoard(DAY, theirs);
+  it("goes with the finished game until it is saved there, and another go gets a board of its own", () => {
+    offerRivalBoard(DAY, CODE);
     joinRivalBoard(DAY);
     noteOpenGame(DAY);
     expect(generateGroupCode()).toBe(CODE);
+    expect(generateGroupCode()).toBe(CODE);
+    // Some other board's save, or the same code on another day, uses nothing up.
+    noteBoardSaved(DAY, "another999");
+    noteBoardSaved(NEXT_DAY, CODE);
+    expect(generateGroupCode()).toBe(CODE);
+    noteBoardSaved(DAY, CODE);
     const second = generateGroupCode();
     expect(second).toMatch(GROUP_CODE_RE);
     expect(second).not.toBe(CODE);
   });
 
+  it.each([
+    ["the friend", () => { offerRivalBoard(DAY, CODE); joinRivalBoard(DAY); }],
+    ["the sender", () => { myRivalCode(DAY); noteRivalSent(DAY); }],
+  ])("is still there for %s after a save that failed", async (_who, begin) => {
+    const realFetch = globalThis.fetch;
+    const reply = jest.fn();
+    globalThis.fetch = reply as unknown as typeof fetch;
+    const entry = { day: DAY, nickname: "Otter", answers: RIGHT, step_times: [9, 9, 9] };
+    try {
+      begin();
+      noteOpenGame(DAY);
+      const code = generateGroupCode();
+      reply.mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ detail: "Try again." }) });
+      await expect(submitGroupEntry(code, entry)).rejects.toThrow();
+      reply.mockRejectedValueOnce(new TypeError("offline"));
+      await expect(submitGroupEntry(code, entry)).rejects.toThrow();
+      expect(generateGroupCode()).toBe(code);
+      reply.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ entries: [] }) });
+      await submitGroupEntry(code, entry);
+      expect(generateGroupCode()).not.toBe(code);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("is read without saying who is asking", async () => {
+    const realFetch = globalThis.fetch;
+    const reply = jest.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ entries: [] }) });
+    globalThis.fetch = reply as unknown as typeof fetch;
+    try {
+      await fetchGroupBoard(CODE, DAY);
+      expect(reply.mock.calls[0][1]).toEqual({ cache: "no-store", credentials: "omit" });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   it("leaves every other finished game's code as it was", () => {
     noteOpenGame(DAY);
     expect(generateGroupCode()).toMatch(/^[a-z0-9]{10}$/);
-    myRivalCode(DAY);
-    offerRivalBoard(DAY, theirs);
+    offerRivalBoard(DAY, CODE);
     expect(generateGroupCode()).not.toBe(CODE);
-    expect(window.localStorage.getItem(SLOT)).not.toContain("used");
     joinRivalBoard(DAY);
     noteOpenGame(null);
     expect(generateGroupCode()).not.toBe(CODE);
@@ -177,11 +226,9 @@ describe("#15273: the board two people can share from one card", () => {
     ["not JSON", "{"],
     ["a list", "[1]"],
     ["nothing", "null"],
-    ["a code that is too short", JSON.stringify({ mine: "short", sent: true, joined: { ...theirs, code: "abc" } })],
-    ["a code with markup in it", JSON.stringify({ mine: "<b>1234</b>", sent: true, joined: { ...theirs, code: "../../admin" } })],
-    ["a card that isn't there", JSON.stringify({ joined: { ...theirs, index: 15 } })],
-    ["an answer in words", JSON.stringify({ joined: { ...theirs, pick: "0" } })],
-    ["a board with no card", JSON.stringify({ joined: { code: CODE } })],
+    ["a code that is too short", JSON.stringify({ mine: "short", sent: true, joined: "abc" })],
+    ["a code with markup in it", JSON.stringify({ mine: "<b>1234</b>", sent: true, joined: "../../admin" })],
+    ["something that isn't a code", JSON.stringify({ mine: 1234567890, joined: { code: CODE } })],
   ])("ignores a slot holding %s", (_what, stored) => {
     window.localStorage.setItem(SLOT, stored);
     expect(rivalBoardForFinish(DAY)).toBeNull();
@@ -191,7 +238,7 @@ describe("#15273: the board two people can share from one card", () => {
 
   it("writes nothing for a day that isn't one", () => {
     expect(myRivalCode("../x")).toBeNull();
-    offerRivalBoard("../x", theirs);
+    offerRivalBoard("../x", CODE);
     expect(window.localStorage).toHaveLength(0);
   });
 
@@ -234,6 +281,8 @@ describe("#15273: a friend dared with one card", () => {
   let root: ReturnType<typeof createRoot> | null = null;
   let share: jest.Mock;
   let board: { status: number; entries: unknown[] };
+  let save: number;
+  let served: GamePack;
   const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
   const text = (testId: string) => find(testId)?.textContent ?? null;
   const requests = (method: string) =>
@@ -294,13 +343,15 @@ describe("#15273: a friend dared with one card", () => {
     saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
     board = { status: 200, entries: [] };
+    save = 200;
+    served = PACK;
     share = jest.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "share", { configurable: true, value: share });
-    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const earlier = url.includes("day=2024-07-14");
       if (url.includes("/api/guess/today")) {
-        const pack = earlier ? { ...PACK, id: "2024-07-14" } : PACK;
+        const pack = earlier ? { ...PACK, id: "2024-07-14" } : served;
         return {
           ok: true,
           status: 200,
@@ -308,9 +359,10 @@ describe("#15273: a friend dared with one card", () => {
         } as unknown as Response;
       }
       if (url.includes("/api/guess/groups/")) {
+        const status = init?.method === "POST" ? save : board.status;
         return {
-          ok: board.status < 300,
-          status: board.status,
+          ok: status < 300,
+          status,
           json: async () => ({ day: DAY, edition_code: PACK.code, group_code: CODE, entries: board.entries }),
         } as unknown as Response;
       }
@@ -344,8 +396,8 @@ describe("#15273: a friend dared with one card", () => {
     await answer(0);
     expect(find("friend-ask")).toBeNull();
     expect(text("friend-compare")).toBe("You won by 10 points.");
-    expect(Array.from(find("friend-strip")!.querySelectorAll("dt"), (el) => el.textContent)).toEqual(["You", "Your friend", "Bain Luck"]);
-    expect(Array.from(find("friend-strip")!.querySelectorAll("dd"), (el) => el.textContent)).toEqual(["kite record", "lantern parade", "kite record71%"]);
+    expect(Array.from(find("friend-strip")!.querySelectorAll("dt"), (el) => el.textContent)).toEqual(["You", "Your friend", "Bain Luck 71%"]);
+    expect(Array.from(find("friend-strip")!.querySelectorAll("dd"), (el) => el.textContent)).toEqual(["kite record", "lantern parade", "kite record"]);
     expect(text(go)).toBe("Keep score across 4 more cards");
     expect(text("keep-score-note")).toBe("Finish all 15 and you both land on one board.");
     expect(text("ask-a-friend-send")).toBe("Ask another friend");
@@ -357,10 +409,99 @@ describe("#15273: a friend dared with one card", () => {
     });
   });
 
+  it.each([
+    ["card 1", 1],
+    ["a later card", 3],
+  ])("keeps the result short on %s, so the way on is on screen with the percentages", async (_what, card) => {
+    await open(link(card, 1));
+    expect(host.textContent).toContain(`Context ${card}`);
+    await answer(0);
+    // One row for their own points and who won, and nothing they have just read.
+    expect(find("friend-compare")!.parentElement!.contains(find("reveal-verdict"))).toBe(true);
+    // A slider's mark is longer, and then the sentence goes under it instead of into a narrow column.
+    expect(find("friend-compare")!.parentElement!.className).toContain("flex-wrap");
+    expect(find("friend-compare")!.className).toContain("min-w-[9rem]");
+    expect(host.textContent).not.toContain(`Context ${card}`);
+    expect(find("reveal")!.textContent).not.toContain("The world says");
+    expect(find("reveal")!.className).toContain("space-y-2");
+    expect(find("prompt")!.textContent).toBe(`Synthetic card ${card}`);
+  });
+
+  it.each([
+    ["long", "Maple Otters take it", "text-xs"],
+    ["short", "Maple Otters", "text-sm"],
+  ])("gives a %s name two lines and its percentage the line above", async (_what, name, size) => {
+    const [first, ...rest] = CARDS;
+    served = { ...PACK, cards: [{ ...first, options: [option(name, 71), option("lantern parade", 18)] } as PackCard, ...rest] };
+    await open(link(1, 1));
+    await answer(0);
+    const [, , ours] = Array.from(find("friend-strip")!.children);
+    expect(ours.querySelector("dt")!.textContent).toBe("Bain Luck 71%");
+    expect(ours.querySelector("dd")!.textContent).toBe(name);
+    expect(ours.querySelector("dd")!.className).toContain("line-clamp-2");
+    expect(ours.querySelector("dd")!.className).toContain(size);
+    expect(ours.querySelector(".truncate")).toBeNull();
+  });
+
+  it.each([
+    ["an answer they got", 0],
+    ["an answer worth daring somebody with", 1],
+  ])("still offers the board to a friend who reloads on card 1's answer: %s", async (_what, mine) => {
+    await open(link(1, 1));
+    await answer(mine);
+    await close();
+    await open(link(1, 1));
+    if (find("carry-on")) await click("carry-on");
+    await settle(() => find("reveal") !== null);
+    expect(text("next-button")).toBe("Keep score across 4 more cards");
+    expect(text("keep-score-note")).toBe("Finish all 15 and you both land on one board.");
+    // One thing to do on this screen, and it isn't a dare of their own.
+    expect(find("send-row-button")).toBeNull();
+    await click("next-button");
+    expect(joinedRivalBoard(DAY)).toBe(CODE);
+    expect(text("prompt")).toBe("Synthetic card 2");
+  });
+
+  it("offers no board in a game that began at an ad, whatever was offered before it", async () => {
+    offerRivalBoard(DAY, CODE);
+    saveGame({
+      packId: DAY, phase: "reveal", index: 0, turn: 0, link: [], betCheckBeforeCardTwo: true, fromFriendQuestion: true,
+      here: [{ ...emptyEntry(PACK, "You", "here"), guesses: CARDS.map((_, i) => (i === 0 ? RIGHT[0] : null)) }],
+    });
+    await open("/guess");
+    if (find("carry-on")) await click("carry-on");
+    await settle(() => find("reveal") !== null);
+    expect(find("keep-score-note")).toBeNull();
+    expect(text("next-button")).not.toContain("Keep score");
+  });
+
+  it.each([
+    ["one of the five still to answer", 4, "Keep score across 1 more card"],
+    ["two still to answer", 3, "Keep score across 2 more cards"],
+    ["the five behind them", 5, "Keep score with your friend"],
+    ["more than the five behind them", 8, "Keep score with your friend"],
+  ])("counts what is left for a friend with %s", async (_what, done, label) => {
+    const here = [{ ...emptyEntry(PACK, "You", "here"), guesses: CARDS.map((_, i) => (i < done ? RIGHT[i] : null)) }];
+    saveGame({ packId: DAY, phase: "play", index: done, turn: 0, here, link: [] });
+    await open(link(10, 1));
+    await answer(0);
+    expect(text("friend-card-play")).toBe(label);
+  });
+
+  it("counts a card of the five answered on an earlier link as answered", async () => {
+    await open(link(3, 1));
+    await answer(0);
+    await close();
+    await open(link(4, 1));
+    await answer(0);
+    expect(text("friend-card-play")).toBe("Keep score across 3 more cards");
+  });
+
   it("counts the five to come from a card past the first five", async () => {
     await open(link(7, 2));
     await answer(0);
     expect(text("friend-compare")).toBe("You won by 15 points.");
+    expect(Array.from(find("friend-strip")!.querySelectorAll("dt"), (el) => el.textContent)).toEqual(["You", "Your friend", "Bain Luck"]);
     expect(Array.from(find("friend-strip")!.querySelectorAll("dd"), (el) => el.textContent)).toEqual(["8%", "55%", "8%"]);
     expect(text("friend-card-play")).toBe("Keep score across 5 more cards");
   });
@@ -368,13 +509,13 @@ describe("#15273: a friend dared with one card", () => {
   it("joins only on a real tap, and never from a double tap on the answer", async () => {
     await open(link(3, 1));
     await answer(0);
-    expect(offeredRivalBoard(DAY)).toEqual({ code: CODE, index: 2, pick: 1 });
+    expect(offeredRivalBoard(DAY)).toBe(CODE);
     expect(joinedRivalBoard(DAY)).toBeNull();
     await act(async () => find("friend-card-play")?.click());
     expect(joinedRivalBoard(DAY)).toBeNull();
     expect(find("friend-card-answered")).not.toBeNull();
     await click("friend-card-play");
-    expect(joinedRivalBoard(DAY)?.code).toBe(CODE);
+    expect(joinedRivalBoard(DAY)).toBe(CODE);
     await settle(() => find("card") !== null);
     expect(text("prompt")).toBe("Synthetic card 1");
     // Saying yes costs the server nothing. The board gets its first row when somebody finishes.
@@ -442,16 +583,47 @@ describe("#15273: a friend dared with one card", () => {
     for (const url of posts) expect(url).toContain(`/api/guess/groups/${sent}/entries`);
   }, 30_000);
 
-  it("leaves a dare that was never sent off the board", async () => {
+  it.each([
+    ["the friend", link(1, 1), 0, "next-button"],
+    ["the sender", "/guess?from=start", 1, "send-row-button"],
+  ])("tries the same board again for %s, after a save that failed and a reload", async (_who, address, pick, go) => {
+    save = 503;
+    await open(address);
+    await answer(pick);
+    await click(go);
+    if (go === "send-row-button") await click("next-button");
+    const failed = await finish(1);
+    expect(failed.length).toBeGreaterThan(0);
+    const code = address.includes("rival") ? CODE : new URL((share.mock.calls[0][0] as { url: string }).url).searchParams.get("rival");
+    for (const url of failed) expect(url).toContain(`/api/guess/groups/${code}/entries`);
+    await close();
+
+    save = 200;
+    jest.mocked(globalThis.fetch).mockClear();
+    await open("/guess");
+    await settle(() => requests("POST").some((url) => url.includes("/api/guess/groups/")));
+    const again = requests("POST").filter((url) => url.includes("/api/guess/groups/"));
+    expect(again.length).toBeGreaterThan(0);
+    for (const url of again) expect(url).toContain(`/api/guess/groups/${code}/entries`);
+    expect(rivalBoardForFinish(DAY)).toBeNull();
+  }, 30_000);
+
+  it("keeps a sender on their own board when sharing is blocked and the link is there to copy by hand", async () => {
+    Object.defineProperty(navigator, "share", { configurable: true, value: undefined });
     await open("/guess?from=start");
     await answer(1);
-    expect(find("send-row-button")).not.toBeNull();
-    const shown = JSON.parse(window.localStorage.getItem(SLOT) ?? "{}").mine;
-    expect(shown).toMatch(GROUP_CODE_RE);
+    const mine = myRivalCode(DAY);
+    expect(JSON.parse(window.localStorage.getItem(SLOT)!).sent).toBeUndefined();
+    await click("send-row-button");
+    await settle(() => find("send-row-status")?.textContent !== "");
+    expect(text("send-row-status")).toContain("Sharing is blocked here.");
+    expect(find("send-row-status")!.querySelector("input")!.value).toContain(`rival=${mine}`);
+    offerRivalBoard(DAY, CODE);
+    expect(offeredRivalBoard(DAY)).toBeNull();
     await click("next-button");
     const posts = await finish(1);
     expect(posts.length).toBeGreaterThan(0);
-    for (const url of posts) expect(url).not.toContain(shown);
+    for (const url of posts) expect(url).toContain(`/api/guess/groups/${mine}/entries`);
   }, 30_000);
 
   describe("after five cards", () => {
@@ -467,15 +639,19 @@ describe("#15273: a friend dared with one card", () => {
       expect(find("step-end")).not.toBeNull();
       await settle(() => text("rival-score") !== "");
     };
-    const friendRow = row(1, [1, ...RIGHT.slice(1, 4), 1 - RIGHT[4], ...RIGHT.slice(5)]);
+    // 5, 3, 2 and 1 of the first five.
+    const got = (right: number) => RIGHT.map((answer, i) => (i < 5 && i >= right ? 1 - answer : answer));
+    const named = (id: number, nickname: string, right: number) => ({ ...row(id, got(right)), nickname });
 
     it.each([
-      ["both scores, once the friend has finished", 200, [friendRow], "After 5 cards: you 5, your friend 3."],
-      ["that one score, with a stranger to the card on the board", 200, [friendRow, row(2, RIGHT)], "After 5 cards: you 5, your friend 3."],
+      ["both scores, once the friend has finished", 200, [named(1, "Sam", 3)], "After 5 cards: you 5, Sam\u00a03."],
+      ["the best three others, best first", 200, [named(1, "Jo", 2), named(2, "Ash", 1), named(3, "Sam", 3), named(4, "Kit", 5)], "After 5 cards: you 5, Kit\u00a05, Sam\u00a03, Jo\u00a02."],
+      ["nobody this player has blocked", 200, [named(1, "  MUTED ", 5), named(2, "Sam", 3)], "After 5 cards: you 5, Sam\u00a03."],
+      ["nothing when everyone there is blocked", 200, [named(1, "Muted", 5)], null],
       ["that they are still playing", 200, [], "Your friend hasn't finished yet."],
-      ["nothing when two rows could be the friend", 200, [friendRow, row(2, friendRow.answers)], null],
       ["nothing when the board can't be read", 500, [], null],
     ] as [string, number, unknown[], string | null][])("shows %s", async (_what, status, entries, line) => {
+      window.localStorage.setItem("bainluck_guess_blocked_names_v1", JSON.stringify(["Muted"]));
       board = { status, entries };
       await five();
       expect(text("rival-score")).toBe(line);
