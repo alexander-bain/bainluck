@@ -14,7 +14,7 @@ import { GUESS_PACK } from "@/lib/guess/pack";
 import { coinEntry, emptyEntry, stepScore } from "@/lib/guess/engine";
 import { saveBetCheckAnswer } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
-import { AFTER_FIVE_TEST, resetVersionsForTests } from "@/lib/guess/versions";
+import { AFTER_FIVE_TEST, resetVersionsForTests, VERSIONS_STORE } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -24,7 +24,7 @@ const PACK: GamePack = { ...GUESS_PACK, id: DAY, code: "after5" };
 const RIGHT = stepScore(PACK, { ...emptyEntry(PACK, "You", "here"), guesses: PACK.cards.map((_, i) => (i < 5 ? 0 : null)) }, 0).right;
 const AD = "/guess?utm_source=meta&utm_medium=paid_social&utm_campaign=made_up&utm_content=ad_a";
 
-describe("#15273: an ad visitor's five-card score, on its own screen or in a bar above card 6", () => {
+describe("#15273: an ad visitor's five-card score is in a bar above card 6, and was on its own screen for half of them", () => {
   const realFetch = globalThis.fetch;
   const realScrollTo = window.scrollTo;
   let host: HTMLDivElement;
@@ -120,8 +120,15 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
       .mock.calls.filter(([input]) => String(input).includes("/api/guess/funnel/event"))
       .map(([, init]) => JSON.parse(String(init?.body)).step);
 
-  it("a: the score has its own screen, and its button leads to card 6", async () => {
-    jest.spyOn(Math, "random").mockReturnValue(0);
+  it("a tab that drew a before the test ended keeps the score's own screen, and is counted on", async () => {
+    // It was drawn with the fifth answer, so the test never counted a step before that.
+    const before = ["landing", "card_1", "card_2", "card_3", "card_4", "card_5"];
+    window.sessionStorage.setItem(
+      VERSIONS_STORE,
+      JSON.stringify({ [AFTER_FIVE_TEST]: { round: DAY, version: "a", owed: [], told: before } }),
+    );
+    // A roll of b: nobody is drawn again.
+    jest.spyOn(Math, "random").mockReturnValue(0.9);
     await open(AD);
     for (let i = 0; i < 5; i++) {
       await answer();
@@ -147,8 +154,8 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(funnel().filter((step) => step === "five_card_continue")).toHaveLength(1);
   });
 
-  it("b: the game goes straight on, with the score in a bar above card 6", async () => {
-    jest.spyOn(Math, "random").mockReturnValue(0.9);
+  it.each([0, 0.9])("every ad visitor's game goes straight on, with the score in a bar above card 6 (roll %s)", async (roll) => {
+    jest.spyOn(Math, "random").mockReturnValue(roll);
     await open(AD);
     for (let i = 0; i < 5; i++) {
       await answer();
@@ -162,16 +169,15 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     // The bar takes the place of the board and the marks, so the answers stay as high as before.
     expect(find("board")).toBeNull();
     expect(find("card-progress-marks")).toBeNull();
-    // The score was reached, so both versions divide by the same step.
-    expect(counted()).toEqual([["b", "five_card_result"]]);
+    // The score was reached. The Daily's own count says so, and the test that ended counts nobody.
     expect(funnel().filter((step) => step === "five_card_result")).toHaveLength(1);
 
     // Only card 6 has it.
     await answer();
     expect(find("five-card-bar")).toBeNull();
     expect(find("board")).not.toBeNull();
-    await settle(() => counted().length > 1);
-    expect(counted()).toEqual([["b", "five_card_result"], ["b", "card_6"]]);
+    await settle(() => funnel().includes("five_card_continue"));
+    expect(counted()).toEqual([]);
     // The bar's score is one they reached too, so going on from it counts the same.
     expect(funnel().filter((step) => step === "five_card_continue")).toHaveLength(1);
     await click("next-button");
@@ -179,8 +185,7 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(find("five-card-bar")).toBeNull();
   });
 
-  it("b: the bar opens the whole score, with Pure Luck, and its button leads back", async () => {
-    jest.spyOn(Math, "random").mockReturnValue(0.9);
+  it("the bar opens the whole score, with Pure Luck, and its button leads back", async () => {
     await open(AD);
     await playToScore();
     await click("five-card-bar-open");
@@ -194,22 +199,23 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(find("five-card-bar")).not.toBeNull();
     // None of the five answers was lost or asked for again, and nothing was counted twice.
     expect(find("five-card-bar-score")?.textContent).toBe(`You got ${RIGHT} of 5`);
-    expect(counted()).toEqual([["b", "five_card_result"]]);
     expect(funnel().filter((step) => step === "five_card_result")).toHaveLength(1);
   });
 
-  it("a bar shown by the link's own ?look=b counts nobody", async () => {
-    jest.spyOn(Math, "random").mockReturnValue(0);
-    await open(`${AD}&look=b`);
+  it.each([
+    ["a", "five-card-score"],
+    ["b", "five-card-bar"],
+    // Card 1's other looks say nothing of the score, so it shows as it does for everyone.
+    ["c", "five-card-bar"],
+  ])("?look=%s on an ad's link shows %s, and counts nobody", async (look, shown) => {
+    await open(`${AD}&look=${look}`);
     await playToScore();
-    await click("five-card-bar-open");
-    expect(find("five-card-score")).not.toBeNull();
+    expect(["five-card-score", "five-card-bar"].filter((id) => find(id) !== null)).toEqual([shown]);
     expect(counted()).toEqual([]);
   });
 
-  it("b: time on card 6 counts before and after a look at the score, and the look doesn't", async () => {
+  it("time on card 6 counts before and after a look at the score, and the look doesn't", async () => {
     const wait = (seconds: number) => jest.setSystemTime(Date.now() + seconds * 1000);
-    jest.spyOn(Math, "random").mockReturnValue(0.9);
     await open(AD);
     await playToScore();
     wait(7);
@@ -223,8 +229,7 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(JSON.parse(kept ?? "{}").here[0].times[1]).toBe(13);
   });
 
-  it("b: a double tap on Next card doesn't open the score", async () => {
-    jest.spyOn(Math, "random").mockReturnValue(0.9);
+  it("a double tap on Next card doesn't open the score", async () => {
     await open(AD);
     for (let i = 0; i < 5; i++) {
       await answer();
@@ -237,22 +242,19 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(find("five-card-result")).toBeNull();
   });
 
-  it("b: a reload on card 6 brings the bar back, counted once", async () => {
-    const random = jest.spyOn(Math, "random").mockReturnValue(0.9);
+  it.each(["a reload", "a new tab"])("%s on card 6 brings the bar back, counted once", async (how) => {
     await open(AD);
     await playToScore();
     await close();
+    if (how === "a new tab") window.sessionStorage.clear();
     resetVersionsForTests();
-    random.mockReturnValue(0);
     await open("/guess");
     await click("carry-on");
     expect(find("five-card-bar-score")?.textContent).toBe(`You got ${RIGHT} of 5`);
-    expect(counted()).toEqual([["b", "five_card_result"]]);
+    expect(funnel().filter((step) => step === "five_card_result")).toHaveLength(1);
   });
 
-  it("draws nothing for an ordinary visitor, and card 6 is not a way on from the score", async () => {
-    // As if the roll were the bar's: it is never made.
-    jest.spyOn(Math, "random").mockReturnValue(0.9);
+  it("leaves an ordinary visitor's stop after card 5 as it was, and card 6 is not a way on from the score", async () => {
     await open("/guess?from=start");
     await playToScore();
     expect(find("five-card-result")).toBeNull();

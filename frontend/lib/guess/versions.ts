@@ -60,6 +60,10 @@ export type CloverFirstVersion = (typeof CLOVER_FIRST_VERSIONS)[number];
  * Where the five-card score shows. a: on a screen of its own, before card 6. b: in a slim bar above
  * card 6, so the game never stops, and a tap on the bar opens that same screen. `after_five_1` was
  * three buttons on the screen.
+ *
+ * Ended January 1: more of b's visitors went on to card 10, and no fewer of them finished, so b is
+ * for every ad visitor. No visit draws it any more. A tab that drew a keeps it, `&look=a` still shows it,
+ * and so does the ad that promised the bots, whose names are on that screen (`showPromisedBots`).
  */
 export const AFTER_FIVE_TEST = "after_five_2";
 export const AFTER_FIVE_VERSIONS = ["a", "b"] as const;
@@ -74,7 +78,8 @@ export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
 export const RIVALS_TEST = "after_five_4";
 export const RIVALS_VERSIONS = ["a", "b"] as const;
 
-/** The five-card score. a: as it was. b: it says that the AI bots play the next cards overnight.
+/** The five-card score. a: as it was. b: it says that the AI bots play the next cards overnight. Since
+ * `after_five_2` ended, almost nobody gets that screen before card 6, so almost nobody is drawn.
  * Drawn only on a browser's first day (`firstDayGroup.ts`), which is what the returns are counted for. */
 export const TOMORROW_TEST = "tomorrow_1";
 export const TOMORROW_VERSIONS = ["a", "b"] as const;
@@ -293,7 +298,13 @@ export const surpriseSendVersion = (round: string): SurpriseSendVersion =>
   versionOf(SURPRISE_SEND_TEST, SURPRISE_SEND_VERSIONS, round);
 export const openerSendVersion = (round: string): OpenerSendVersion =>
   versionOf(OPENER_SEND_TEST, OPENER_SEND_VERSIONS, round);
-export const afterFiveVersion = (round: string): AfterFiveVersion => versionOf(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, round);
+/** b, unless the link asks for a or this tab already holds it. */
+export function afterFiveVersion(round: string): AfterFiveVersion {
+  if (typeof window === "undefined") return "b";
+  const mine = all()[AFTER_FIVE_TEST];
+  const held = mine?.round === round ? mine.version : null;
+  return AFTER_FIVE_VERSIONS.find((one) => one === asked("look")) ?? (held === "a" ? "a" : "b");
+}
 
 /**
  * Counts a step for every test this visit is in, once a visit, reloads included. The visit keeps the

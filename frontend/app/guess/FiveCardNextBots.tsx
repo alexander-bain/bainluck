@@ -1,7 +1,8 @@
 "use client";
 
 // Who plays the next cards, under an ad visitor's five-card score (#15273): a reason to come back,
-// right above the way to be reminded. Half of them see it (`tomorrow_1` in `lib/guess/versions.ts`).
+// right above the way to be reminded. Half of those who get this screen before card 6 see it
+// (`tomorrow_1` in `lib/guess/versions.ts`).
 
 import { useEffect } from "react";
 

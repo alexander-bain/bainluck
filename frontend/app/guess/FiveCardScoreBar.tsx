@@ -1,8 +1,7 @@
 "use client";
 
-// The five-card score in one slim bar above card 6, for half of the visitors from paid ads (#15273).
-// The game goes straight on, and the score's own screen, with the share and the way to stop, is a
-// tap away.
+// The five-card score in one slim bar above card 6, for visitors from paid ads (#15273). The game goes
+// straight on, and the score's own screen, with Pure Luck's score and the way to stop, is a tap away.
 
 import { stepScore } from "@/lib/guess/engine";
 
