@@ -131,8 +131,8 @@ export function scrollToShowOnPage(doc: Document, viewportHeight: number, target
   return scrollToShow(spans, anchorTop, clearArea(doc, viewportHeight, anchorTop), words);
 }
 
-/** An answer's percentages and the words that explain them: what the button under it must not cover. */
-const ANSWER_TO_READ = '[data-testid="context"], [data-testid^="world-number"], [data-testid="row-percent"]';
+/** An answer's percentages, choice rows, and the words that explain them: what the button under it must not cover. */
+const ANSWER_TO_READ = '[data-testid="context"], [data-testid^="world-number"], [data-testid="row-percent"], [data-testid="choices"]';
 
 /** Where the answer's percentages and explanation are now, or null when `cta` isn't under one. */
 function answerToRead(cta: HTMLElement | null): Span | null {
@@ -143,18 +143,46 @@ function answerToRead(cta: HTMLElement | null): Span | null {
   return { top: Math.min(...read.map((s) => s.top)), bottom: Math.max(...read.map((s) => s.bottom)) };
 }
 
+/** Bottom space reserved by fixed navigation and privacy bars (even if a bar is mid-slide animation). */
+function fixedBottomBarReserve(doc: Document, win: Window): number {
+  let reserve = 0;
+  const nav = doc.querySelector('nav[aria-label="Mobile navigation"]');
+  const navSpan = spanOf(nav);
+  const navPos = nav ? win.getComputedStyle(nav).position : "";
+  const navHeight = navSpan && navPos === "fixed" ? Math.max(0, win.innerHeight - navSpan.top) : 0;
+  if (navHeight > 0) reserve = navHeight;
+
+  const banner = doc.querySelector('[data-testid="consent-banner"]');
+  const bannerSpan = spanOf(banner);
+  const bannerPos = banner ? win.getComputedStyle(banner).position : "";
+  if (bannerSpan && bannerPos === "fixed") {
+    const bannerHeight = bannerSpan.bottom - bannerSpan.top;
+    const fromBottom = Math.max(0, win.innerHeight - bannerSpan.top);
+    // While `animate-slide-up` runs, `top` starts below the viewport even though full height is known.
+    const resting = navHeight + bannerHeight;
+    reserve = Math.max(reserve, fromBottom, resting);
+  }
+
+  return reserve > 0 ? reserve + VIEW_MARGIN_PX : 0;
+}
+
 /**
  * Whether the button under an answer, pinned above the bars, would sit on the answer's percentages
  * or explanation with the page at its top. `cta` keeps its `bottom` when it isn't pinned, so the
- * answer is the same in both states and the button can't flip back and forth.
+ * answer is the same in both states and the button can't flip back and forth. Also measures the
+ * fixed bottom bars directly so WebKit's `bottom: auto` on `!static` elements (or a privacy banner
+ * updating after first paint / mid-slide animation) cannot leave the button covering the readout.
  */
 export function pinnedButtonCovers(cta: HTMLElement | null): boolean {
   const win = cta?.ownerDocument.defaultView;
   const read = answerToRead(cta);
   if (!cta || !win || !read) return false;
   const height = cta.getBoundingClientRect().height;
-  const gap = Number.parseFloat(win.getComputedStyle(cta).bottom);
-  if (height <= 0 || !Number.isFinite(gap)) return false;
+  if (height <= 0) return false;
+  const cssGap = Number.parseFloat(win.getComputedStyle(cta).bottom);
+  const barGap = fixedBottomBarReserve(cta.ownerDocument, win);
+  const gap = Number.isFinite(cssGap) ? Math.max(cssGap, barGap) : barGap;
+  if (gap <= 0) return false;
   return read.bottom + win.scrollY + VIEW_MARGIN_PX > win.innerHeight - gap - height;
 }
 

@@ -75,10 +75,18 @@ export const PIN_RESYNC_MIN_INTERVAL_MS = 15_000;
 
 const inFlightMutationsByBucket = new Map<string, number>();
 const mutationVersionByBucket = new Map<string, number>();
+const fetchSeqByBucket = new Map<string, number>();
+const latestAppliedFetchSeqByBucket = new Map<string, number>();
 const pendingFailedByBucket = new Map<string, Map<number, number>>();
 const latestAttemptByBucket = new Map<string, Map<number, number>>();
 const lastSyncAtByBucket = new Map<string, number>();
 let nextMutationAttemptToken = 0;
+
+function nextFetchSeq(key: string): number {
+  const next = (fetchSeqByBucket.get(key) ?? 0) + 1;
+  fetchSeqByBucket.set(key, next);
+  return next;
+}
 
 function bumpMutationVersion(key: string): number {
   const next = (mutationVersionByBucket.get(key) ?? 0) + 1;
@@ -101,6 +109,8 @@ function hasPendingUnsavedForBucket(
 export function _resetPinnedSyncStateForTests(): void {
   inFlightMutationsByBucket.clear();
   mutationVersionByBucket.clear();
+  fetchSeqByBucket.clear();
+  latestAppliedFetchSeqByBucket.clear();
   pendingFailedByBucket.clear();
   latestAttemptByBucket.clear();
   lastSyncAtByBucket.clear();
@@ -223,6 +233,7 @@ export function usePinnedIds(
     let cancelled = false;
     lastSyncAtByBucket.set(key, Date.now());
     const versionAtStart = mutationVersionByBucket.get(key) ?? 0;
+    const fetchSeq = nextFetchSeq(key);
 
     (async () => {
       try {
@@ -235,12 +246,14 @@ export function usePinnedIds(
 
         const { merged, toPush } = mergeForMigration(serverIds, migrateIds, max);
 
-        // Do not overwrite an optimistic/unsaved pin mutation that started or finished while this read was in flight.
+        // Do not overwrite a newer fetch response or an optimistic/unsaved pin mutation.
         if (
+          fetchSeq > (latestAppliedFetchSeqByBucket.get(key) ?? 0) &&
           (inFlightMutationsByBucket.get(key) ?? 0) === 0 &&
           (mutationVersionByBucket.get(key) ?? 0) === versionAtStart &&
           !hasPendingUnsavedForBucket(key, principal, pinType)
         ) {
+          latestAppliedFetchSeqByBucket.set(key, fetchSeq);
           setState({ bucket: key, ids: merged });
           store.setItem(key, serializeIds(merged));
         }
@@ -297,15 +310,18 @@ export function usePinnedIds(
 
       lastSyncAtByBucket.set(key, now);
       const versionAtStart = mutationVersionByBucket.get(key) ?? 0;
+      const fetchSeq = nextFetchSeq(key);
       resyncInFlight = true;
       void (async () => {
         try {
           const serverPins = await fetchUserPins();
           if (cancelled) return;
           if (activeBucketRef.current !== key || activePrincipalRef.current !== principal) return;
+          if (fetchSeq <= (latestAppliedFetchSeqByBucket.get(key) ?? 0)) return;
           if ((inFlightMutationsByBucket.get(key) ?? 0) > 0) return;
           if ((mutationVersionByBucket.get(key) ?? 0) !== versionAtStart) return;
           if (hasPendingUnsavedForBucket(key, principal, pinType)) return;
+          latestAppliedFetchSeqByBucket.set(key, fetchSeq);
           const serverIds = serverPins[serverField] ?? [];
           setState({ bucket: key, ids: serverIds });
           store.setItem(key, serializeIds(serverIds));

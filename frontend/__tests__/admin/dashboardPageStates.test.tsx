@@ -194,6 +194,41 @@ describe("worker fields that did not come", () => {
     expect(text(html)).toMatch(/poll_curling NOT READ - - - - poll_darts OK 3 0 - -/);
   });
 
+  it("counts distinct jobs that ran across success, failure, and partial runs, and omits zero totals when unread", () => {
+    const mixed = {
+      worker_status: "healthy",
+      overall_health: "degraded",
+      critical_tasks: [],
+      degraded_tasks: ["calibration_prices", "precompute_calibration_main"],
+      tasks: [
+        { task: "idle_job", health: "no_data", successes_24h: 0, failures_24h: 0, incompletes_24h: 0 },
+        { task: "poll_odds", health: "healthy", successes_24h: 5, failures_24h: 0, incompletes_24h: 0 },
+        { task: "calibration_prices", health: "degraded", successes_24h: 0, failures_24h: 2, incompletes_24h: 0 },
+        { task: "precompute_calibration_main", health: "degraded", successes_24h: 0, failures_24h: 0, incompletes_24h: 1 },
+      ],
+    };
+    const mixedText = text(render({ data: { ...counted, worker: mixed } }));
+    expect(mixedText).toContain("4 tasks tracked. 3 ran in last 24h.");
+
+    const failedOnly = {
+      ...mixed,
+      tasks: [{ task: "calibration_prices", health: "degraded", successes_24h: 0, failures_24h: 1 }],
+    };
+    expect(text(render({ data: { ...counted, worker: failedOnly } }))).toContain(
+      "1 task tracked. 1 ran in last 24h.",
+    );
+
+    const unreadableList = {
+      ...late,
+      tasks: [{ status: "error" }],
+      unread_words: "The job records could not be read.",
+    };
+    const unreadableText = text(render({ data: { ...counted, worker: unreadableList } }));
+    expect(unreadableText).toContain("The job records could not be read.");
+    expect(unreadableText).not.toContain("0 tasks tracked");
+    expect(unreadableText).not.toContain("0 ran in last 24h");
+  });
+
   it.each([
     ["unhealthy", "worker_down", "critical"],
     ["unknown", "worker_down", "critical"],

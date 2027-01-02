@@ -25,6 +25,7 @@ import {
   readBudget,
   readWorkers,
   workersDown,
+  workerTasksDetail,
   type Budget,
   type DailyByTask,
   type DailyUsage,
@@ -1536,10 +1537,7 @@ export default function AdminDashboard() {
                   : workers.status === "error" ? "The heartbeat could not be read" : "No heartbeat"
               }
               health={workers.overall}
-              detail={[
-                `${workers.tasks.filter((t) => !isUnread(t)).length} tasks tracked. ${workers.tasks.filter((t) => (t.successes_24h ?? 0) > 0).length} ran in last 24h.`,
-                workers.unread,
-              ].filter(Boolean).join(" ")}
+              detail={workerTasksDetail(workers)}
             />
           </div>
 

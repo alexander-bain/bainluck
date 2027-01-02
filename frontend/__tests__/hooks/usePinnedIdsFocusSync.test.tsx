@@ -461,4 +461,77 @@ describe("usePinnedIds cross-device tab focus / visibility sync", () => {
     expect(latest!.pinnedIds).toEqual([10, 20]);
     expect(parseIds(window.localStorage.getItem(BUCKET_A))).toEqual([10, 20]);
   });
+
+  it.each([
+    { label: "add on focus", trigger: "focus" as const, initial: [10], newer: [10, 20], focusFirst: true },
+    { label: "add on visibility", trigger: "visibility" as const, initial: [10], newer: [10, 20], focusFirst: true },
+    { label: "remove on focus", trigger: "focus" as const, initial: [10, 20], newer: [20], focusFirst: true },
+    { label: "remove on visibility", trigger: "visibility" as const, initial: [10, 20], newer: [20], focusFirst: true },
+    { label: "add on focus (initial first)", trigger: "focus" as const, initial: [10], newer: [10, 20], focusFirst: false },
+    { label: "remove on visibility (initial first)", trigger: "visibility" as const, initial: [10, 20], newer: [20], focusFirst: false },
+  ])("keeps newer focus read over slower initial read ($label)", async ({ trigger, initial, newer, focusFirst }) => {
+    let resolveInitial!: (val: { events: number[]; futures: number[] }) => void;
+    let resolveFocus!: (val: { events: number[]; futures: number[] }) => void;
+
+    mockFetchUserPins
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveInitial = res;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveFocus = res;
+          }),
+      );
+
+    await act(async () => {
+      root!.render(<Harness />);
+    });
+    await flush();
+    expect(mockFetchUserPins).toHaveBeenCalledTimes(1);
+
+    // Tab returns after throttle window while initial fetch is still pending.
+    jest.advanceTimersByTime(PIN_RESYNC_MIN_INTERVAL_MS + 1000);
+    await act(async () => {
+      if (trigger === "visibility") {
+        setVisibility("visible");
+        document.dispatchEvent(new Event("visibilitychange"));
+      } else {
+        window.dispatchEvent(new Event("focus"));
+      }
+    });
+    await flush();
+    expect(mockFetchUserPins).toHaveBeenCalledTimes(2);
+
+    if (focusFirst) {
+      await act(async () => {
+        resolveFocus({ events: newer, futures: [] });
+      });
+      await flush();
+      expect(latest!.pinnedIds).toEqual(newer);
+      expect(parseIds(window.localStorage.getItem(BUCKET_A))).toEqual(newer);
+
+      await act(async () => {
+        resolveInitial({ events: initial, futures: [] });
+      });
+      await flush();
+    } else {
+      await act(async () => {
+        resolveInitial({ events: initial, futures: [] });
+      });
+      await flush();
+      expect(latest!.pinnedIds).toEqual(initial);
+
+      await act(async () => {
+        resolveFocus({ events: newer, futures: [] });
+      });
+      await flush();
+    }
+
+    expect(latest!.pinnedIds).toEqual(newer);
+    expect(parseIds(window.localStorage.getItem(BUCKET_A))).toEqual(newer);
+  });
 });
