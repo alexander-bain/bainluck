@@ -48,6 +48,7 @@ import { buildChartData, GameChartsPair } from "./DailyBoard";
 import { BotsResult } from "./BotsResult";
 import { EditionNotices, Header } from "./DailyHeader";
 import LiveCallsPulseCard from "./LiveCallsPulseCard";
+import LiveCallTonight from "./LiveCallTonight";
 import { AskAFriend, questionShareUrl } from "./OneQuestion";
 import { PANEL, PRIMARY, QUIET } from "./playStyles";
 import { PublicBoardPanel } from "./PublicBoardPanel";
@@ -97,6 +98,7 @@ function CallSheetShareSection({
   isUnnamedSolo,
   boardNickname,
   highlightCard,
+  dare,
   renderAll15,
 }: {
   pack: Daily["pack"];
@@ -109,6 +111,8 @@ function CallSheetShareSection({
   isUnnamedSolo: boolean;
   boardNickname: string | null;
   highlightCard: CallHighlight | null;
+  /** What the one card asks of a friend. */
+  dare: { heading: string; button: string };
   renderAll15: () => React.ReactNode;
 }) {
   const [mode, setMode] = useState<"highlight" | "all15">(highlightCard ? "highlight" : "all15");
@@ -157,7 +161,7 @@ function CallSheetShareSection({
       {activeMode === "highlight" && highlightCard ? (
         <div data-testid="share-highlight-panel">
           <div className="text-sm font-black text-text-primary">
-            Send your standout call to a friend
+            {dare.heading}
           </div>
           <p className="mt-1 text-sm text-text-secondary">
             They see only this card and your pick, never your score.
@@ -171,7 +175,7 @@ function CallSheetShareSection({
             </p>
           </div>
           <AskAFriend
-            label="Send this card to a friend"
+            label={dare.button}
             text={highlightShareText(highlightCard.card, highlightCard.pick)}
             url={questionShareUrl(pack, highlightCard.pick, RESULTS_HIGHLIGHT_TAG, highlightCard.index)}
             onSent={(method) => {
@@ -212,8 +216,25 @@ function CallSheetShareSection({
   );
 }
 
-/** After the last card: who won, the boards, the charts and sending it. */
-export function dailyResults(daily: Daily) {
+/** What the one card to send says. Missed cards are the better dare, and are the ones offered first. */
+function cardDare(card: CallHighlight | null, adGame: boolean) {
+  // Paid ads' visitors keep the words they have while their tests run (#15273).
+  if (adGame) return { heading: "Send your standout call to a friend", button: "Send this card to a friend" };
+  const missed = card?.kind === "twist" && card.points < card.maxPoints;
+  return {
+    heading: `${missed ? "Your hardest card" : "Your best call"}. Would a friend get it?`,
+    button: "Stump a friend on this one",
+  };
+}
+
+/**
+ * After the last card: who won, the boards, the charts and sending it. `liveCall` says whether the
+ * game to call tonight is on the screen, null until that is known.
+ */
+export function dailyResults(
+  daily: Daily,
+  liveCall: { shown: boolean | null; onShown: (shown: boolean) => void },
+) {
   const {
     pack, isLegacyPack, isToday, earlierDayNotice, expiredDayNotice, showDailyEmailReminder, isDesktop,
     boardVisibilityNotice, game, setGame, canShare, groupCode, pendingJoinBoard, boardLoading, boardError,
@@ -240,7 +261,7 @@ export function dailyResults(daily: Daily) {
     primaryEntryId, myEntryIds, foreignOrPendingJoinedOwner, handleUnhideEntry, handleUnblockName,
     flushDailyAndForecastPending, persistOddlyFunReminder, startReminderSignIn, activeRefusedBoardName,
     commitUnnamedPlayerName, renameUnnamedBoardEntry, renameConflictAndSave, retrySave, voteFun, hashPart,
-    buildChallengeShareUrl, url, boardAdminModeration, boardReport, boardBlock, bots,
+    buildChallengeShareUrl, url, boardAdminModeration, boardReport, boardBlock, bots, adGame,
   } = daily;
 
   const final = standings(pack, board, total);
@@ -265,6 +286,9 @@ export function dailyResults(daily: Daily) {
   const solo = visiblePeople.length === 1;
   const me = game.here[0];
   const callSheet = me ? buildCallSheet(pack, me.guesses) : null;
+  // `tomorrow_1` counts who comes back the next day, and a call is a reason to, so a paid ad's
+  // visitors don't get one while it runs (#15273).
+  const offersCall = Boolean(isToday && !isLegacyPack && solo && me && !adGame);
   const bestTopic = solo && wins.length > 0
     ? wins.slice().sort((a, b) => b.average - a.average)[0]
     : null;
@@ -966,6 +990,7 @@ export function dailyResults(daily: Daily) {
           isUnnamedSolo={isUnnamedSolo}
           boardNickname={boardNickname}
           highlightCard={callSheet?.shareableCard ?? null}
+          dare={cardDare(callSheet?.shareableCard ?? null, adGame)}
           renderAll15={() => (
           <SharePanel
             message={message}
@@ -1115,6 +1140,10 @@ export function dailyResults(daily: Daily) {
           />
           )}
         />
+
+        {offersCall && me && (
+          <LiveCallTonight key={`call-${pack.id}`} pack={pack} guesses={me.guesses} onShown={liveCall.onShown} />
+        )}
 
         {(!isLegacyPack || boardContextLine) && (
           <div className="flex min-h-[20px] items-center px-1" data-testid="board-context-slot">
@@ -1356,7 +1385,8 @@ export function dailyResults(daily: Daily) {
           );
         })()}
 
-        {!isLegacyPack && <LiveCallsPulseCard key={pack.id} dayPt={pack.id} />}
+        {/* On the day itself this says to come back tomorrow, and so does a call for tonight. */}
+        {!isLegacyPack && (!offersCall || liveCall.shown === false) && <LiveCallsPulseCard key={pack.id} dayPt={pack.id} />}
         {!isLegacyPack && SHOW_WEBSITE_GET_APP_ROW && (
           <ComeBackAskCard
             done={

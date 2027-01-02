@@ -15,6 +15,7 @@ import { PANEL, PRIMARY, QUIET } from "./playStyles";
 import { PublicBoardPanel } from "./PublicBoardPanel";
 import PureLuckFace from "./PureLuckFace";
 import { SendTodaysGame } from "./SharePanel";
+import SinceYouPlayed from "./SinceYouPlayed";
 import { type Daily, MAX_HERE } from "./useDailyGame";
 
 const EMPTY_ENTRY_IDS = new Set<number>();
@@ -231,6 +232,8 @@ export function dailyHome(daily: Daily) {
               </div>
               </>
             )}
+
+            {!isLegacyPack && <SinceYouPlayed />}
           </div>
 
           <div className="space-y-4 lg:col-span-5">

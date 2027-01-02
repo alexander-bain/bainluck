@@ -25,6 +25,7 @@ import { hasEverFinishedAnyDaily, hasPlayedTodayGame, pacificTodayPackId } from 
 import { fetchMyGuessGames } from "@/lib/guess/sync";
 
 import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "../FirstScreenHero";
+import SinceYouPlayed from "../SinceYouPlayed";
 import YourCallsRecapStrip from "../YourCallsRecapStrip";
 import KnownForRodeoEntrance from "./KnownForRodeoEntrance";
 
@@ -151,6 +152,9 @@ export default function StartPageClient({
           </Link>
         ))}
       </div>
+
+      {/* Below the doors, so that Play and both of them stay where they are when it comes up. */}
+      {!auth?.isLoading && <SinceYouPlayed callOnly={Boolean(auth?.isAuthenticated)} />}
 
       <p className="text-center text-sm text-text-secondary sm:text-base" data-testid="start-free-note">
         Free. No account. A new set every day.

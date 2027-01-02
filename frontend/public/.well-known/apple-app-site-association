@@ -27,6 +27,12 @@
           { "/": "/my-stuff" },
           { "/": "/preferences" },
           { "/": "/guess", "?": { "five": "?" }, "exclude": true, "comment": "A friend's five-card score: the browser holds the game it is compared with, and the app has no screen for it." },
+          { "/": "/guess", "?": { "opener": "?*" }, "exclude": true, "comment": "An ad's own card is answered before the day's cards, and the app has no screen for it." },
+          { "/": "/guess/share-image", "exclude": true, "comment": "A picture for a shared link, not a screen." },
+          { "/": "/guess/opengraph-image", "exclude": true, "comment": "A picture for a shared link, not a screen." },
+          { "/": "/guess/showdown/r/*/opengraph-image", "exclude": true, "comment": "A picture for a shared link, not a screen." },
+          { "/": "/guess/reminder", "exclude": true, "comment": "The calendar file behind a reminder, not a screen." },
+          { "/": "/guess/known-for-rodeo", "exclude": true, "comment": "A game that only the website has." },
           { "/": "/guess" },
           { "/": "/guess/*" }
         ]

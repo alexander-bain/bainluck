@@ -482,6 +482,23 @@ export function savedAloneWithFirst(packId: string, count: number): boolean {
   }
 }
 
+/**
+ * The places, from 1, of the cards answered on a day in this browser. None when that day's cards were
+ * changed after they were answered, because a place would then name another card.
+ */
+export function savedCardNumbers(packId: string): number[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = JSON.parse(readSavedSlot(packId) ?? "null") as Record<string, unknown> | null;
+    if (!raw || raw.packId !== packId || raw.packChanged === true || !Array.isArray(raw.here)) return [];
+    const guesses = (raw.here[0] as { guesses?: unknown } | null | undefined)?.guesses;
+    if (!Array.isArray(guesses)) return [];
+    return guesses.flatMap((guess, i) => (typeof guess === "number" ? [i + 1] : []));
+  } catch {
+    return [];
+  }
+}
+
 export function loadGame(pack: GamePack): SavedGame | null {
   try {
     pruneExpiredSavedGames();
