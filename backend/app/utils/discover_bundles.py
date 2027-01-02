@@ -1586,6 +1586,17 @@ def _make_theme_bundle_item(
 #: side only, which is a pure penalty in a Jaccard.
 _TRAILING_QUALIFIER_RE = re.compile(r"\s*\(([^()]{1,24})\)\s*$")
 
+
+def _drop_catalogue_note(title: str) -> str:
+    """The title without a trailing "(Tennis)"; "(Party)" stays, it changes the ask (#1810)."""
+    from app.utils.cross_source_matching import QUESTION_CHANGING_TOKENS
+
+    note = _TRAILING_QUALIFIER_RE.search(title)
+    if note and set(note.group(1).casefold().split()) & QUESTION_CHANGING_TOKENS:
+        return title
+    return _TRAILING_QUALIFIER_RE.sub("", title)
+
+
 #: A leading edition year on a market title (#4479).
 _LEADING_YEAR_RE = re.compile(r"^\s*(19|20)\d{2}\s+")
 
@@ -1933,8 +1944,8 @@ def _comparison_title(data: dict[str, Any], other: dict[str, Any]) -> str:
     title = str(data.get("name") or "")
     other_title = str(other.get("name") or "")
 
-    title = _TRAILING_QUALIFIER_RE.sub("", title)
-    other_stripped = _TRAILING_QUALIFIER_RE.sub("", other_title)
+    title = _drop_catalogue_note(title)
+    other_stripped = _drop_catalogue_note(other_title)
 
     if _LEADING_YEAR_RE.match(title) and not _ANY_YEAR_RE.search(other_stripped):
         year = int(_LEADING_YEAR_RE.match(title).group(0).strip())

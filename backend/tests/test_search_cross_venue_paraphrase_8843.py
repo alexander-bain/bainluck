@@ -132,11 +132,22 @@ def test_the_page_as_served_keeps_the_party_board():
     ids=["person-first", "party-first"],
 )
 def test_the_party_board_is_a_different_question(first, second):
-    """The house matcher alone pairs these titles — the field gate refuses."""
+    """Since #1810 the house matcher reads "(Party)" itself."""
     from app.utils.cross_source_matching import is_same_question
 
-    assert is_same_question(first.name, second.name)
+    assert not is_same_question(first.name, second.name)
     assert _page([first, second]) == [first.id, second.id]
+
+
+def test_a_party_board_whose_title_does_not_say_so_is_refused_by_its_field():
+    """The matcher pairs these titles, so only the field gate can refuse."""
+    from app.utils.cross_source_matching import is_same_question
+
+    unmarked = _Market(
+        9005, "kalshi", "2028 U.S. Presidential Election winner?", 1, [o.name for o in KALSHI_PARTY.outcomes]
+    )
+    assert is_same_question(POLY_2028.name, unmarked.name)
+    assert _page([POLY_2028, unmarked]) == [POLY_2028.id, unmarked.id]
 
 
 def test_the_us_open_is_not_the_open_championship():

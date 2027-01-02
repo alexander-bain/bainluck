@@ -143,6 +143,27 @@ _PLACE_TOKENS = frozenset(
     }
 )
 
+#: Words that make a title ask something else when only ONE side has them (#1810). Each
+#: was served beside its near-twin in one evening's Discover, or is #9448's own control:
+#: "Presidential Election winner? (Party)" asks for a party and "Presidential Election
+#: Winner" for a person; the lieutenant governor is another race than the governor; Best
+#: Supporting Actor is another prize than Best Actor; a nomination is not a win; the jury's
+#: Eurovision winner is not the winner; a primary is not the election.
+QUESTION_CHANGING_TOKENS = frozenset(
+    {
+        "party", "lieutenant", "vice", "supporting", "jury", "primary", "runoff",
+        "nominee", "nominees", "nominated", "nomination", "nominations",
+    }
+)
+#: Words that may differ between two titles that ask the same thing.
+_SAME_ASK_TOKENS = frozenset(
+    {
+        "champion", "champions", "championship", "win", "won", "title", "s",
+        "has", "have", "had", "get", "gets", "make", "makes", "happen", "happens",
+        "hit", "hits", "reach", "reaches", "what", "which", "who", "when", "there", "any",
+    }
+)
+
 #: A dotted acronym — ``u.s.``, ``u.k.``, ``a.m.`` — matched on the lowercased
 #: title so :func:`_near_match_tokens` can rejoin it into one token instead of
 #: letting ``_TOKEN_RE`` shatter it into single characters. Requires at least two
@@ -374,6 +395,26 @@ def _is_conservative_near_match(left: str, right: str) -> bool:
     )
 
 
+def _asks_something_else(left: set[str], right: set[str]) -> bool:
+    """Do the words the two titles do NOT share name two different things? (#1810)
+
+    A score cannot tell. "Will the New York Islanders make the playoffs?" and "Will the
+    New York Rangers make the playoffs?" share more words than a real pair of twins does.
+    What tells is which words differ, the reading #6985 already gives two places:
+
+    * each side has a word of its own that is not mere wording ("islanders", "rangers"), or
+    * one side alone has a word that changes the contest (``QUESTION_CHANGING_TOKENS``).
+
+    Only for what a reader is shown. ``clob_resolve`` compares one market's stored name
+    with the venue's current name for the SAME id, where a renamed team is no other market,
+    so it keeps :func:`_is_conservative_near_match` as it is.
+    """
+    left_own, right_own = left - right, right - left
+    if (left_own | right_own) & QUESTION_CHANGING_TOKENS:
+        return True
+    return bool(left_own - _SAME_ASK_TOKENS and right_own - _SAME_ASK_TOKENS)
+
+
 def is_same_question(left: str | None, right: str | None) -> bool:
     """Are these two market titles the SAME question asked by two venues?
 
@@ -384,7 +425,7 @@ def is_same_question(left: str | None, right: str | None) -> bool:
     guards — three tokens minimum, identical numeric tokens, identical direction
     tokens, no two-sided place difference (#6985), Jaccard >= 0.72 AND
     containment >= 0.85 — are what make it usable outside a spotlight that a
-    reader can eyeball.
+    reader can eyeball. Then the words that differ must not name another thing (#1810).
 
     The exact arm is not redundant with the near-match arm: a two-token title
     ("Oscar Winner") is refused by the near-match token-count guard, and two
@@ -407,7 +448,9 @@ def is_same_question(left: str | None, right: str | None) -> bool:
         return False
     if normalize_question(left) == normalize_question(right):
         return True
-    return _is_conservative_near_match(left, right)
+    if not _is_conservative_near_match(left, right):
+        return False
+    return not _asks_something_else(_near_match_tokens(left), _near_match_tokens(right))
 
 
 # Minimum shared tokens a pair must have before :func:`is_same_question` can
@@ -708,6 +751,8 @@ def find_cross_source_markets(
             if p["market_id"] in matched_market_ids or k_norm == p_norm:
                 continue
             score = _conservative_near_match_score(k_sig, p_sig)
+            if score is not None and _asks_something_else(k_sig[0], p_sig[0]):
+                continue
             if score is not None and score > best_score:
                 best_poly = p
                 best_score = score
