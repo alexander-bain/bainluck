@@ -2,6 +2,9 @@
 // compare the two, and the small record that brings the call back after a reload. Browser storage
 // only. Nothing here sends anything, and nothing here grades anyone.
 
+import { isPaidAdLink } from "@/lib/guess/adLink";
+import { getCurrentDailyFunnelAttribution } from "@/lib/guess/dailyFunnelAttribution";
+import { hasPlayedTodayGame } from "@/lib/guess/storage";
 import { countOf } from "@/lib/plural";
 import { ABOVE_NINETY_NINE_PERCENT, BELOW_ONE_PERCENT } from "@/lib/probabilityDisplay";
 
@@ -10,6 +13,17 @@ export const INLINE_CALL_CHANCES = [10, 30, 50, 70, 90] as const;
 
 /** Straight to the cards. The tag counts arrivals; with no `utm_medium` it is never read as a paid ad's link. */
 export const INLINE_CALL_PLAY_HREF = "/guess?from=start&utm_content=inline_call";
+
+/**
+ * The way on from an answer. Someone who has played today gets the start page's words and address for
+ * that. A visit that came from a paid ad keeps the ad for its later steps: a tag of our own here would
+ * replace the ad's. Reads this browser, so call it only once there is an answer to show.
+ */
+export function inlineCallWayIn(): { href: string; words: string } {
+  if (hasPlayedTodayGame()) return { href: "/guess?view=today", words: "See today's game" };
+  const visit = new URLSearchParams({ ...getCurrentDailyFunnelAttribution() });
+  return { href: isPaidAdLink(visit) ? "/guess?from=start" : INLINE_CALL_PLAY_HREF, words: "Play today's 5 cards" };
+}
 
 export type InlineCallKind = "event" | "futures";
 
@@ -30,7 +44,7 @@ const KEPT = 20;
 const CLOSE_POINTS = 2;
 
 /** `<1%` and `>99%` are not whole points, so a gap from them has a direction and no size. */
-function isOpenEnded(printed: string): boolean {
+export function isOpenEnded(printed: string): boolean {
   return printed === BELOW_ONE_PERCENT || printed === ABOVE_NINETY_NINE_PERCENT;
 }
 
@@ -63,8 +77,8 @@ function isInlineCall(value: unknown): value is InlineCall {
     INLINE_CALL_CHANCES.some((chance) => chance === call.said) &&
     typeof percent === "number" && Number.isInteger(percent) && percent >= 0 && percent <= 100 &&
     (call.printed === `${percent}%` ||
-      (percent === 0 && call.printed === BELOW_ONE_PERCENT) ||
-      (percent === 100 && call.printed === ABOVE_NINETY_NINE_PERCENT))
+      (percent <= 1 && call.printed === BELOW_ONE_PERCENT) ||
+      (percent >= 99 && call.printed === ABOVE_NINETY_NINE_PERCENT))
   );
 }
 

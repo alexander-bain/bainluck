@@ -15,6 +15,7 @@ import {
   saveInlineCall,
   type InlineCall,
 } from "@/components/inline-call/inlineCall";
+import { formatSingleLiveTenths } from "@/components/EventCard183A";
 import { formatProbability } from "@/lib/api";
 import { isPaidAdLink } from "@/lib/guess/adLink";
 import {
@@ -101,6 +102,17 @@ describe("the words that compare a call with Bain Luck's number", () => {
     ]);
   });
 
+  it("gives no number of points there when the whole percent is 1 or 99, as it is during play", () => {
+    expect(lines({ said: 10, percent: 1, printed: formatSingleLiveTenths(0.0095)! }).slice(1)).toEqual([
+      "Bain Luck says <1%.",
+      "You're higher on Redwood Stags.",
+    ]);
+    expect(lines({ said: 90, percent: 99, printed: formatSingleLiveTenths(0.991)! }).slice(1)).toEqual([
+      "Bain Luck says >99%.",
+      "You're lower on Redwood Stags.",
+    ]);
+  });
+
   it("puts the comparison in the past once the page prints another number", () => {
     expect(lines({}, true)).toEqual([
       "You said 70%.",
@@ -135,6 +147,8 @@ describe("what this browser keeps", () => {
     ["a number that isn't the one printed", { percent: 40 }],
     ["a print that isn't a percent", { printed: "61% <b>" }],
     ["an open end on a whole number", { percent: 61, printed: ">99%" }],
+    ["an open end beside 98%", { percent: 98, printed: ">99%" }],
+    ["an open end beside 2%", { percent: 2, printed: "<1%" }],
     ["a percent over 100", { percent: 161, printed: "161%" }],
     ["another kind", { kind: "team" }],
     ["no team", { subject: "" }],
@@ -146,6 +160,14 @@ describe("what this browser keeps", () => {
     expect(said()).toBeNull();
     expect(byId("inline-call-70")).not.toBeNull();
   });
+
+  it.each([[0, "<1%"], [1, "<1%"], [99, ">99%"], [100, ">99%"], [0, "0%"], [1, "1%"], [99, "99%"], [100, "100%"]])(
+    "keeps a call compared with %i%% printed as %s",
+    (percent, printed) => {
+      saveInlineCall({ ...CALL, percent, printed });
+      expect(loadInlineCall("event", 7701, CALL.subject)).toEqual({ ...CALL, percent, printed });
+    },
+  );
 
   it.each(["{", "{}", "null", '"x"'])("reads %s as nothing kept", (text) => {
     window.localStorage.setItem(SLOT, text);
@@ -198,6 +220,25 @@ describe("the card", () => {
     expect(stored()).toEqual([CALL]);
   });
 
+  it("keeps the present tense through a number that came and went while the card was away", () => {
+    draw();
+    tap("inline-call-70");
+    draw({ open: false, percent: 58, printed: "58%" });
+    draw();
+    expect(said()).toBe("You said 70%. Bain Luck says 61%.");
+    // Back with another number, it is the past.
+    draw({ open: false, percent: 58, printed: "58%" });
+    draw({ percent: 58, printed: "58%" });
+    expect(said()).toBe("You said 70%. Bain Luck said 61% then.");
+  });
+
+  it("keeps the present tense on a reload that starts with no number yet", () => {
+    saveInlineCall(CALL);
+    draw({ percent: null, printed: "-" });
+    draw();
+    expect(said()).toBe("You said 70%. Bain Luck says 61%.");
+  });
+
   it("compares a changed call with the number of that moment", () => {
     draw();
     tap("inline-call-70");
@@ -233,6 +274,30 @@ describe("the card", () => {
     draw();
     expect(said()).toBe("You said 70%. Bain Luck says 61%.");
     expect(document.activeElement).toBe(document.body);
+  });
+
+  it("brings the answer clear of the bars once on a tap, and moves nothing on Change or a reload", () => {
+    const moves = jest.fn();
+    Element.prototype.scrollIntoView = function (this: Element, how) { moves(this.getAttribute("data-testid"), how); };
+    try {
+      draw();
+      expect(moves).not.toHaveBeenCalled();
+      tap("inline-call-70");
+      expect(moves.mock.calls).toEqual([["inline-make-your-call", { block: "nearest" }]]);
+      // Clear of the header above, and of the tab bar and the privacy notice below.
+      expect(byId("inline-make-your-call")!.className).toMatch(
+        /(?:^| )scroll-mt-20 scroll-mb-\[calc\(57px\+env\(safe-area-inset-bottom\)\+var\(--consent-banner-height,0px\)\+8px\)\] /,
+      );
+      tap("inline-call-change");
+      draw({ percent: 45, printed: "45%" });
+      act(() => root!.unmount());
+      root = createRoot(host);
+      draw();
+      expect(said()).not.toBeNull();
+      expect(moves).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
   });
 
   it("starts from the server's picture when a call is kept, and then shows the call", () => {
@@ -275,6 +340,65 @@ describe("the card", () => {
       utm_source: "direct", utm_medium: "none", utm_campaign: "none", utm_content: "inline_call",
     });
     resetDailyFunnelAttributionForTests();
+  });
+
+  describe("the way on from an answer", () => {
+    const way = () => [byId("inline-call-play")?.textContent?.replace("→", ""), byId("inline-call-play")?.getAttribute("href")];
+    const AD = "?utm_source=meta&utm_medium=paid_social&utm_campaign=made_up&utm_content=ad_x";
+    const played = (phase: string) =>
+      window.localStorage.setItem("bainluck_guess_v1:2024-07-15", JSON.stringify({ packId: "2024-07-15", phase }));
+
+    beforeEach(() => {
+      resetDailyFunnelAttributionForTests();
+      jest.useFakeTimers({ now: new Date("2024-07-15T19:00:00Z") });
+    });
+    afterEach(() => {
+      resetDailyFunnelAttributionForTests();
+      jest.useRealTimers();
+    });
+
+    it("leaves a paid ad's visit with its ad", () => {
+      const ad = captureDailyFunnelAttribution(AD);
+      draw();
+      tap("inline-call-70");
+      expect(way()).toEqual(["Play today's 5 cards", "/guess?from=start"]);
+      expect(captureDailyFunnelAttribution(new URL(way()[1]!, "https://example.test").search)).toEqual(ad);
+    });
+
+    it.each(["", "?utm_source=reddit&utm_medium=social"])("keeps its own tag on a visit that is not from an ad (%s)", (from) => {
+      captureDailyFunnelAttribution(from);
+      draw();
+      tap("inline-call-70");
+      expect(way()).toEqual(["Play today's 5 cards", INLINE_CALL_PLAY_HREF]);
+    });
+
+    it("shows someone who has played today their game, on a tap and on a reload", () => {
+      played("results");
+      draw();
+      expect(byId("inline-call-play")).toBeNull();
+      tap("inline-call-70");
+      expect(way()).toEqual(["See today's game", "/guess?view=today"]);
+      act(() => root!.unmount());
+      root = createRoot(host);
+      draw();
+      expect(way()).toEqual(["See today's game", "/guess?view=today"]);
+    });
+
+    it("still says Play to someone part way through today's cards", () => {
+      played("play");
+      draw();
+      tap("inline-call-70");
+      expect(way()[0]).toBe("Play today's 5 cards");
+    });
+
+    it("leaves it out, with its line, where the page has its own", () => {
+      draw({ showPlay: false });
+      tap("inline-call-70");
+      expect([said(), gap()]).toEqual(["You said 70%. Bain Luck says 61%.", "You're 9 points higher on Redwood Stags."]);
+      expect(byId("inline-call-change")).not.toBeNull();
+      expect(host.querySelector("a")).toBeNull();
+      expect(host.textContent).not.toContain("Free. No account.");
+    });
   });
 
   it("keeps the site's colours, sizes and words", () => {

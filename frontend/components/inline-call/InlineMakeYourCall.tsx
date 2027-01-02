@@ -13,8 +13,8 @@ import SectionErrorBoundary from "@/components/SectionErrorBoundary";
 
 import {
   INLINE_CALL_CHANCES,
-  INLINE_CALL_PLAY_HREF,
   inlineCallLines,
+  inlineCallWayIn,
   loadInlineCall,
   saveInlineCall,
   type InlineCall,
@@ -40,6 +40,8 @@ export interface InlineMakeYourCallProps {
   printed: string;
   /** False when the page has no live chance to compare with: over, stopped, called off, or not our own number. */
   open: boolean;
+  /** False where the page has its own button into the game right under this card. */
+  showPlay?: boolean;
 }
 
 export default function InlineMakeYourCall(props: InlineMakeYourCallProps) {
@@ -51,7 +53,7 @@ export default function InlineMakeYourCall(props: InlineMakeYourCallProps) {
   );
 }
 
-function MakeYourCall({ kind, id, subject, percent, printed, open }: InlineMakeYourCallProps) {
+function MakeYourCall({ kind, id, subject, percent, printed, open, showPlay = true }: InlineMakeYourCallProps) {
   const card = useRef<HTMLElement>(null);
   const chips = useRef<HTMLDivElement>(null);
   const [call, setCall] = useState<InlineCall | null>(null);
@@ -67,10 +69,13 @@ function MakeYourCall({ kind, id, subject, percent, printed, open }: InlineMakeY
     setChoosing(saved === null);
   }, [kind, id, subject]);
 
-  // Latched: a number that moves away and back doesn't flip the words each time.
+  const showing = open && percent !== null;
+
+  // Latched: a number that moves away and back doesn't flip the words each time. Only a number the
+  // reader could see counts, so not one that came while the card was away.
   useBeforePaint(() => {
-    if (call && call.printed !== printed) setMoved(true);
-  }, [call, printed]);
+    if (showing && call && call.printed !== printed) setMoved(true);
+  }, [showing, call, printed]);
 
   useBeforePaint(() => {
     if (tapped === "chance") {
@@ -81,7 +86,7 @@ function MakeYourCall({ kind, id, subject, percent, printed, open }: InlineMakeY
     }
   }, [tapped]);
 
-  if (!open || percent === null) return null;
+  if (!showing) return null;
 
   const say = (said: number) => {
     const next: InlineCall = { kind, id, subject, said, percent, printed };
@@ -99,6 +104,7 @@ function MakeYourCall({ kind, id, subject, percent, printed, open }: InlineMakeY
   const headingId = `inline-call-${kind}-${id}`;
   const answered = call !== null && !choosing;
   const lines = answered ? inlineCallLines(call, moved) : null;
+  const wayIn = answered && showPlay ? inlineCallWayIn() : null;
 
   return (
     <section ref={card} tabIndex={-1} aria-labelledby={headingId} data-testid="inline-make-your-call" className={CARD}>
@@ -161,16 +167,16 @@ function MakeYourCall({ kind, id, subject, percent, printed, open }: InlineMakeY
         )}
       </div>
 
-      {answered && (
+      {wayIn && (
         <>
           {/* No prefetch: nothing on this card asks the network for anything until the reader goes. */}
           <Link
-            href={INLINE_CALL_PLAY_HREF}
+            href={wayIn.href}
             prefetch={false}
             data-testid="inline-call-play"
             className={`mt-3 flex min-h-[48px] items-center justify-between rounded-xl bg-accent-brand px-4 text-[15px] font-bold text-text-inverse transition-opacity hover:opacity-90 motion-reduce:transition-none ${FOCUS_RING}`}
           >
-            <span>Play today&apos;s 5 cards</span>
+            <span>{wayIn.words}</span>
             <span aria-hidden="true">&rarr;</span>
           </Link>
           <p className="mt-1.5 text-center text-xs text-text-secondary">Free. No account.</p>
