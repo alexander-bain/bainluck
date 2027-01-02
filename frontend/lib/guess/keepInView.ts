@@ -159,6 +159,20 @@ export function pinnedButtonCovers(cta: HTMLElement | null): boolean {
 }
 
 /**
+ * Whether the slider that `cta` locks in is still further down the page than the pinned button, so that a
+ * tap would lock in an answer nobody has seen. With large text the card's words can push it that far.
+ */
+export function pinnedButtonIsAheadOfSlider(cta: HTMLElement | null): boolean {
+  const win = cta?.ownerDocument.defaultView;
+  const slider = spanOf(cta?.parentElement?.querySelector('input[type="range"]') ?? null);
+  if (!cta || !win || !slider) return false;
+  const gap = Number.parseFloat(win.getComputedStyle(cta).bottom);
+  if (!Number.isFinite(gap)) return false;
+  // Its handle is in the middle of it.
+  return (slider.top + slider.bottom) / 2 > win.innerHeight - gap - cta.getBoundingClientRect().height;
+}
+
+/**
  * How far to move the page as an answer comes up (down is positive, 0 to leave it).
  *
  * The question may have left the page scrolled past where the answer starts. So the page goes back

@@ -136,7 +136,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     jest.useRealTimers();
   });
 
-  it("sends card 1 with the player's pick, and nothing else about them or the answer", async () => {
+  it("sends card 1 with a link to the player's pick, and words that say nothing about them or the answer", async () => {
     const share = jest
       .fn()
       .mockRejectedValueOnce(Object.assign(new Error("closed"), { name: "AbortError" }))
@@ -159,7 +159,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     expect(counted().at(-1)?.step).toBe("question_share");
 
     const sent = share.mock.calls[1][0] as { text: string; url: string };
-    expect(sent.text).toBe("Which is more likely? A kite record, or a pie shortage. I said “A kite record.” What do you think?");
+    expect(sent.text).toBe("Which is more likely? A kite record, or a pie shortage. I made my call. What's yours?");
     expect(sent.text).not.toMatch(BANNED);
     expect(sent.text).not.toMatch(/71|18|right|wrong/);
     const link = new URL(sent.url);
@@ -194,7 +194,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     await click(find("ask-a-friend-send"));
     await settle(() => steps().includes("question_share"));
     expect(find("ask-a-friend-send")?.textContent).toBe("Copied. Now paste it to a friend");
-    expect(writeText).toHaveBeenLastCalledWith(expect.stringMatching(/I said “A kite record\.” What do you think\?\nhttps:\/\//));
+    expect(writeText).toHaveBeenLastCalledWith(expect.stringMatching(/I made my call\. What's yours\?\nhttps:\/\//));
   });
 
   it("doesn't ask an ad visitor to send card 1, right or wrong", async () => {

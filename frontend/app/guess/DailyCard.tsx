@@ -24,6 +24,7 @@ import {
   CARD_SURPRISE_TAG,
   comparePicks,
   DARE_TAG,
+  dareShareText,
   ONE_QUESTION_PASSED_ON_TAG,
   ONE_QUESTION_TAG,
   questionShareText,
@@ -489,10 +490,12 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
     // The day's lead question is the one worth sending by itself. A friend who was sent it gets this
     // under the answer, and can pass it on (#15273).
     // Not someone from an ad: none of them ever sent it, so they get the next card alone.
+    // It goes out in a dare's own words, here and in the row under the answer. If only one of them named
+    // the pick, the words alone would say whether the sender got it right.
     const sendCardOne = game.index === 0 && canSendCard && dare === null && !sendSurprise && (!adGame || askedPick !== null) && (
       <AskAFriend
         label={askedPick === null ? undefined : "Ask another friend"}
-        text={questionShareText(card, selfGuess)}
+        text={askedPick === null ? dareShareText(card) : questionShareText(card, selfGuess)}
         url={questionShareUrl(pack, selfGuess, askedPick === null ? ONE_QUESTION_TAG : ONE_QUESTION_PASSED_ON_TAG)}
         onSent={cardSent}
       />
@@ -560,7 +563,7 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
               </div>
             )}
             {adAnswered ? <div className="[@media(max-width:767px)_and_(max-height:700px)]:hidden">{cardHead(true)}</div> : cardHead(true, !friendScreen)}
-            <CardReveal card={card} slots={slots} tight={adAnswered} heading={!friendScreen} />
+            <CardReveal card={card} slots={slots} tight={adAnswered} heading={!friendScreen} compact={tighter} />
             {note && askedPick === null && !adAnswered && dare === null && (
               <p className="text-center text-base font-black text-text-primary" data-testid="tap-note">
                 {sendSurprise ? `${note} Would a friend get it?` : note}
@@ -589,7 +592,7 @@ export function dailyCard(daily: Daily, nudged = false, cloverPick: CloverPick |
               <SendRow
                 next={nextButton}
                 inTest={adGame}
-                text={questionShareText(card, selfGuess)}
+                text={adGame || game.index > 0 ? questionShareText(card, selfGuess) : dareShareText(card)}
                 url={questionShareUrl(pack, selfGuess, adGame ? CARD_SURPRISE_TAG : ONE_QUESTION_PASSED_ON_TAG, game.index)}
                 onSent={cardSent}
               />

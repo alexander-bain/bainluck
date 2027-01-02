@@ -39,12 +39,20 @@ export const DARE_FIVE_TAG = "dare_five";
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** The words with an end to them, unless they have one already. */
-function finished(words: string, end = "."): string {
+function finished(words: string): string {
   const text = words.trim();
-  return /[?.!]$/.test(text) ? text : `${text}${end}`;
+  return /[?.!]$/.test(text) ? text : `${text}.`;
 }
 
-/** The question in words that make sense in a text message, with no number that gives it away. */
+/** The words with what is asked about them in place of their own end. */
+function asked(words: string, ask: string): string {
+  return `${words.replace(/[?:.]+$/, "")}${ask}`;
+}
+
+/**
+ * The question in words that make sense in a text message, with no number that gives it away. Most cards
+ * are worded as if the thing had happened. By itself in a message that reads as news, so it always asks.
+ */
 export function questionInWords(card: PackCard): string {
   const prompt = card.prompt.trim();
   switch (card.kind) {
@@ -52,14 +60,17 @@ export function questionInWords(card: PackCard): string {
       // A pair's own short line is written to be read: "The 49ers win the Super Bowl, or the U.S.
       // confirms aliens exist". Without one, the two buttons' short names stand in.
       const pair = card.short.includes(", or ") ? card.short : card.options.map((option) => option.short).join(", or ");
-      return `${finished(prompt, "?")} ${finished(pair)}`;
+      return `${asked(prompt, "?")} ${finished(pair)}`;
     }
     case "side":
-      return `${prompt.replace(/[?:.]+$/, "")}: above or below a 50% chance?`;
+      return asked(prompt, ": above or below a 50% chance?");
+    case "chance":
+      if (prompt.endsWith("?")) return prompt;
+      return asked(prompt, ": what's the chance?");
     case "four":
-      return `${prompt.replace(/[?:.]+$/, "")}: what's the chance?`;
+      return asked(prompt, ": what's the chance?");
     default:
-      return finished(prompt);
+      return asked(prompt, "?");
   }
 }
 

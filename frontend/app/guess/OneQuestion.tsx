@@ -71,7 +71,7 @@ export const DARE_LABEL = "Stump a friend on this one";
 function SharesBoardNote() {
   return (
     <p className="mt-1 text-center text-xs leading-tight text-text-secondary" data-testid="shares-board-note">
-      If you both finish, you&apos;ll see each other&apos;s scores.
+      If they tap Keep score, you&apos;ll see each other&apos;s scores.
     </p>
   );
 }
@@ -222,6 +222,9 @@ export function FriendAsk({ card }: { card: PackCard }) {
   );
 }
 
+/** Letters of an answer that a cell of the strip has room for: three lines on most phones. The card under it has them all. */
+const LONGEST_IN_CELL = 30;
+
 /**
  * How the two did on the card one of them sent: this player's own mark and who won it on one row, and
  * the three answers side by side, or under each other where the phone's text is set large. The site's own
@@ -232,8 +235,12 @@ export function FriendCompare({ card, mine, theirs, verdict }: { card: PackCard;
   const named = card.kind === "versus" || card.kind === "leader" ? card.options[fullGuess(card)] : null;
   const ours = named ? named.short : cardAnswerLabel(card);
   const said = [guessLabel(card, mine), guessLabel(card, theirs)];
-  // Two lines hold the names a day has, the longer ones in the smaller size.
-  const answer = `line-clamp-2 break-words font-black leading-tight ${[...said, ours].some((name) => name.length > 18) ? "text-xs" : "text-sm"}`;
+  // The smaller size when one of them is long or has a long word. All three are cut at the same letter, so
+  // the same answer never looks longer in one cell than in another.
+  const answer = `break-words font-black leading-tight ${[...said, ours].some((name) => name.length > 18 || /\S{10}/.test(name)) ? "text-xs" : "text-sm"}`;
+  const inCell = (name: string) => (name.length > LONGEST_IN_CELL ? `${name.slice(0, LONGEST_IN_CELL).trimEnd()}…` : name);
+  // No cell is narrower than its longest word, so the cells go under each other before a word breaks.
+  const cell = "min-w-min max-w-full rounded-xl px-1 py-1.5";
   return (
     <div className="space-y-2">
       {/* Beside a slider's longer mark there is no room for the sentence, and it gets the line under it. */}
@@ -245,17 +252,17 @@ export function FriendCompare({ card, mine, theirs, verdict }: { card: PackCard;
       </div>
       <dl className="flex flex-wrap gap-1.5 text-center" data-testid="friend-strip">
         {["You", "Your friend"].map((who, i) => (
-          <div key={who} className="min-w-0 flex-[1_1_4.7rem] rounded-xl bg-surface-elevated px-1 py-1.5">
+          <div key={who} className={`${cell} flex-[1_1_4.7rem] bg-surface-elevated`}>
             <dt className="text-xs font-semibold leading-tight text-text-secondary-strong">{who}</dt>
-            <dd className={`${answer} text-text-primary`}>{said[i]}</dd>
+            <dd className={`${answer} text-text-primary`}>{inCell(said[i])}</dd>
           </div>
         ))}
-        <div className="min-w-0 flex-[1.15_1_5.4rem] rounded-xl bg-text-primary px-1 py-1.5 text-white">
+        <div className={`${cell} flex-[1.15_1_5.4rem] bg-text-primary text-white`}>
           <dt className="text-xs font-semibold leading-tight">
             Bain Luck{named && " "}
             {named && <span className="font-black tabular-nums">{named.percent}%</span>}
           </dt>
-          <dd className={answer}>{ours}</dd>
+          <dd className={answer}>{inCell(ours)}</dd>
         </div>
       </dl>
     </div>

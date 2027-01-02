@@ -523,6 +523,87 @@ describe("#15273: a friend dared with one card", () => {
     expect(find("guess-number")!.className).toContain("text-5xl");
   });
 
+  describe("on a phone 667px tall", () => {
+    const realRect = HTMLElement.prototype.getBoundingClientRect;
+    const realStyle = window.getComputedStyle;
+    const realHeight = window.innerHeight;
+    /** Where the slider's middle is. The button is 52px tall, and is pinned 65px over the foot of the screen. */
+    let slider: number;
+    const at = (top: number, height: number) => ({ top, bottom: top + height, left: 0, right: 300, width: 300, height }) as DOMRect;
+    const moveTo = async (middle: number, how: string) => {
+      slider = middle;
+      await act(async () => window.dispatchEvent(new Event(how)));
+    };
+
+    beforeEach(() => {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 667 });
+      HTMLElement.prototype.getBoundingClientRect = function rect(this: HTMLElement) {
+        if (this instanceof HTMLInputElement && this.type === "range") return at(slider - 20, 40);
+        return this.dataset.testid === "lock-button-sticky" ? at(550, 52) : at(0, 0);
+      };
+      window.getComputedStyle = ((el: HTMLElement, pseudo?: string) =>
+        el.dataset?.testid === "lock-button-sticky" ? { position: "sticky", bottom: "65px" } : realStyle.call(window, el, pseudo)) as typeof window.getComputedStyle;
+    });
+    afterEach(() => {
+      HTMLElement.prototype.getBoundingClientRect = realRect;
+      window.getComputedStyle = realStyle;
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: realHeight });
+    });
+
+    it("locks in no answer that is still under the button or off the screen", async () => {
+      slider = 700;
+      await open(link(11, 60));
+      const pinned = () => !find("lock-button-sticky")!.className.split(" ").includes("!static");
+      expect(pinned()).toBe(false);
+      await moveTo(560, "scroll");
+      expect(pinned()).toBe(false);
+      await moveTo(540, "scroll");
+      expect(pinned()).toBe(true);
+      await moveTo(580, "resize");
+      expect(pinned()).toBe(false);
+      // Opening the notice's details moves the button, and nothing on the page.
+      slider = 540;
+      await act(async () => {
+        document.documentElement.style.setProperty("--consent-banner-height", "1px");
+      });
+      await settle(pinned);
+      expect(pinned()).toBe(true);
+      document.documentElement.removeAttribute("style");
+    });
+
+    it("leaves the day's own slider card as it was", async () => {
+      slider = 700;
+      saveGame({
+        packId: DAY, phase: "play", index: 10, turn: 0, link: [],
+        here: [{ ...emptyEntry(PACK, "You", "here"), guesses: RIGHT.map((answer, i) => (i < 10 ? answer : null)) }],
+      });
+      await open("/guess");
+      if (find("carry-on")) await click("carry-on");
+      await settle(() => find("guess-number") !== null);
+      expect(find("lock-button-sticky")!.className).toBe(GAME_STICKY_CTA_CLASS);
+    });
+  });
+
+  it("draws four names in low rows, so the way on fits under them with the privacy notice up", async () => {
+    served = { ...PACK, cards: CARDS.map((card, i) => (i === 0 || i === 7 ? leader(i + 1) : card)) };
+    for (const place of [1, 8]) {
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      saveBetCheckAnswer("no");
+      await open(link(place, 1));
+      await answer(0);
+      const rows = Array.from(find("choices")!.children);
+      expect(rows).toHaveLength(4);
+      for (const row of rows) {
+        expect(row.className.split(" ")).toContain("py-1");
+        // Low, and no smaller to read.
+        expect(row.innerHTML).toContain("text-sm");
+        expect(row.innerHTML).toContain("text-base");
+      }
+      await close();
+    }
+  });
+
   it.each([
     ["card 1", 1],
     ["a later card", 3],
@@ -543,8 +624,9 @@ describe("#15273: a friend dared with one card", () => {
 
   it.each([
     ["long", "Maple Otters take it", "text-xs"],
+    ["one-word", "Philadelphia", "text-xs"],
     ["short", "Maple Otters", "text-sm"],
-  ])("gives a %s name two lines and its percentage the line above", async (_what, name, size) => {
+  ])("gives a %s name its own lines and its percentage the line above", async (_what, name, size) => {
     const [first, ...rest] = CARDS;
     served = { ...PACK, cards: [{ ...first, options: [option(name, 71), option("lantern parade", 18)] } as PackCard, ...rest] };
     await open(link(1, 1));
@@ -552,8 +634,13 @@ describe("#15273: a friend dared with one card", () => {
     const [, , ours] = Array.from(find("friend-strip")!.children);
     expect(ours.querySelector("dt")!.textContent).toBe("Bain Luck 71%");
     expect(ours.querySelector("dd")!.textContent).toBe(name);
-    expect(ours.querySelector("dd")!.className).toContain("line-clamp-2");
     expect(ours.querySelector("dd")!.className).toContain(size);
+    // No cell gets narrower than its longest word, and no name is cut at a line.
+    for (const cell of Array.from(find("friend-strip")!.children)) {
+      expect(cell.className).toContain("min-w-min");
+      expect(cell.className).not.toContain("min-w-0");
+      expect(cell.querySelector("dd")!.className).not.toMatch(/line-clamp|truncate|break-all|anywhere/);
+    }
     expect(ours.querySelector(".truncate")).toBeNull();
     // On a narrow phone, or with large text, the number goes under the name, and the three under each other.
     expect(ours.querySelector(".whitespace-nowrap")).toBeNull();
@@ -561,6 +648,16 @@ describe("#15273: a friend dared with one card", () => {
     for (const label of Array.from(find("friend-strip")!.querySelectorAll("dt")).slice(0, 2)) {
       expect(label.className).toContain("text-text-secondary-strong");
     }
+  });
+
+  it("cuts a very long name at the same letter in every cell", async () => {
+    const [first, ...rest] = CARDS;
+    const long = "The Synthetic Harbor Lantern Company sells out every evening";
+    served = { ...PACK, cards: [{ ...first, options: [option(long, 71), option("lantern parade", 18)] } as PackCard, ...rest] };
+    await open(link(1, 0));
+    await answer(0);
+    const said = Array.from(find("friend-strip")!.querySelectorAll("dd"), (dd) => dd.textContent);
+    expect(said).toEqual(Array(3).fill("The Synthetic Harbor Lantern C…"));
   });
 
   it.each([

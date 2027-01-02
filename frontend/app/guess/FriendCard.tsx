@@ -27,7 +27,7 @@ import { DOTS } from "./DailyBoard";
 import { withoutMarketWord } from "./DailyCard";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { AskAFriend, cardsToGo, FriendAsk, FriendCompare, KeepScoreButton, KeepScoreNote, questionShareUrl } from "./OneQuestion";
-import { PinnedLock } from "./PinnedLock";
+import { PinnedLockWithSlider } from "./PinnedLock";
 import { PinnedNext } from "./PinnedNext";
 import { PANEL, PRIMARY } from "./playStyles";
 
@@ -95,7 +95,7 @@ export function FriendCard({
         {isTapCard ? (
           <p className="text-center text-base font-bold text-text-primary">Tap your answer</p>
         ) : (
-          <PinnedLock>
+          <PinnedLockWithSlider>
             <button
               type="button"
               className={`${PRIMARY} shadow-lg`}
@@ -107,7 +107,7 @@ export function FriendCard({
             >
               Lock in
             </button>
-          </PinnedLock>
+          </PinnedLockWithSlider>
         )}
       </div>
     );
@@ -135,7 +135,7 @@ export function FriendCard({
         />
         {/* Without its context: they have just read it over their answer, and the result needs the room. */}
         {prompt}
-        <CardReveal card={card} slots={slots} heading={false} />
+        <CardReveal card={card} slots={slots} heading={false} compact />
         <PinnedNext>
           {board !== null ? (
             <KeepScoreButton

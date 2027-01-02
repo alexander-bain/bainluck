@@ -266,7 +266,7 @@ describe("#15273: daring a friend with one card", () => {
     for (const post of posts) expect(post).toMatch(/funnel/);
   });
 
-  const NOTE = "If you both finish, you'll see each other's scores.";
+  const NOTE = "If they tap Keep score, you'll see each other's scores.";
   /** Presses the one send on the screen, and says whether its link held a board's code. */
   const sentABoard = async () => {
     await click(find("send-row-button") ? "send-row-button" : "ask-a-friend-send");
@@ -294,6 +294,43 @@ describe("#15273: daring a friend with one card", () => {
     expect(await sentABoard()).toBe(boarded);
   });
 
+  /** What a tap on the one send on this screen says. */
+  const sentWords = async (offer: string) => {
+    expect(sends()).toEqual([offer]);
+    await click(find("send-row-button") ? "send-row-button" : "ask-a-friend-send");
+    return (share.mock.calls.at(-1)![0] as { text: string }).text;
+  };
+  const startOver = async () => {
+    await act(async () => root?.unmount());
+    root = null;
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    saveBetCheckAnswer("no");
+  };
+
+  it("says the same about card 1 whether they got it right or wrong", async () => {
+    await open(ORDINARY);
+    await answer(1);
+    const missed = await sentWords(DARE);
+    expect(missed).toBe("Synthetic card 1? kite record, or lantern parade. I made my call. What's yours?");
+    await startOver();
+    await open(ORDINARY);
+    await answer(0);
+    expect(await sentWords("Ask a friend this one")).toBe(missed);
+  });
+
+  it.each([
+    ["right", 0, "Ask a friend this one"],
+    ["wrong by 16", 1, "Ask a friend"],
+  ])("says the same about card 1 after a friend's other card: %s", async (_what, pick, offer) => {
+    served = { ...PACK, cards: [versus(1, 60, 44), ...CARDS.slice(1)] };
+    await open(`${fromFriend(1)}&card=5`);
+    await click("tap-1");
+    await click("friend-card-play");
+    await answer(pick);
+    expect(await sentWords(offer)).toBe("Synthetic card 1? kite record, or lantern parade. I made my call. What's yours?");
+  });
+
   it("keeps a dare's row readable with large text, and nothing shows through it", async () => {
     await open(ORDINARY);
     await answer(1);
@@ -301,6 +338,24 @@ describe("#15273: daring a friend with one card", () => {
     expect(find("next-button-sticky")?.className).toContain("bg-surface-card");
     // The next card's button is as wide as its words at least, so it takes a line of its own when it must.
     expect(find("next-button")!.closest("[class*='flex-[999_1_0%]']")?.className).not.toContain("min-w-0");
+  });
+
+  it.each([
+    ["a dare", ORDINARY, [1, 3], "py-1"],
+    ["an ordinary answer", ORDINARY, [1, 0], "py-2"],
+    ["an ad visitor's", AD, [1, 3], "py-2"],
+  ])("draws four names in low rows only where a dare's buttons go under them: %s", async (_what, address, picks, padding) => {
+    const leader = {
+      ...base(2), kind: "leader", flavor: "leader", independent: false,
+      options: [option("otters", 41), option("herons", 22), option("foxes", 14), option("maples", 9)],
+    } as PackCard;
+    served = { ...PACK, cards: [CARDS[0], leader, ...CARDS.slice(2)] };
+    await open(address);
+    await play(picks.slice(0, 1));
+    await answer(picks[1]);
+    const rows = Array.from(find("choices")!.children);
+    expect(rows).toHaveLength(4);
+    for (const row of rows) expect(row.className.split(" ")).toContain(padding);
   });
 
   it("keeps the same board on a second dare the same day", async () => {
