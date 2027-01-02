@@ -25158,6 +25158,74 @@ class _WithheldBoardProxy:
         return getattr(self._market, name)
 
 
+_RIPPLE_1H_BOUNDED_SNAPSHOTS_SQL = text(
+    """
+    WITH market_outcomes(market_id, outcome_id) AS (
+        SELECT * FROM unnest(
+            CAST(:market_ids AS integer[]),
+            CAST(:outcome_ids AS integer[])
+        )
+    ),
+    per_outcome_bounds AS (
+        SELECT
+            mo.market_id,
+            mo.outcome_id,
+            (
+                SELECT s.captured_at
+                FROM futures_odds_snapshots s
+                WHERE s.outcome_id = mo.outcome_id
+                  AND s.captured_at >= :h1_floor
+                  AND s.captured_at <= :h1_cutoff
+                ORDER BY s.captured_at DESC
+                LIMIT 1
+            ) AS pre_ts,
+            (
+                SELECT s.captured_at
+                FROM futures_odds_snapshots s
+                WHERE s.outcome_id = mo.outcome_id
+                  AND s.captured_at > :h1_cutoff
+                  AND s.captured_at <= :story_now
+                ORDER BY s.captured_at DESC
+                LIMIT 1
+            ) AS post_ts
+        FROM market_outcomes mo
+    ),
+    market_target_times AS (
+        SELECT
+            market_id,
+            MAX(pre_ts) AS base_ts,
+            MAX(post_ts) AS now_ts
+        FROM per_outcome_bounds
+        GROUP BY market_id
+        HAVING MAX(pre_ts) IS NOT NULL
+    ),
+    outcome_targets AS (
+        SELECT mo.outcome_id, mtt.base_ts AS target_ts
+        FROM market_outcomes mo
+        JOIN market_target_times mtt ON mtt.market_id = mo.market_id
+        UNION
+        SELECT mo.outcome_id, mtt.now_ts AS target_ts
+        FROM market_outcomes mo
+        JOIN market_target_times mtt ON mtt.market_id = mo.market_id
+        WHERE mtt.now_ts IS NOT NULL
+    )
+    SELECT
+        s.id,
+        s.outcome_id,
+        s.bookmaker,
+        s.probability,
+        s.captured_at,
+        s.yes_bid,
+        s.yes_ask
+    FROM outcome_targets ot
+    JOIN futures_odds_snapshots s
+      ON s.outcome_id = ot.outcome_id
+     AND s.captured_at = ot.target_ts
+    ORDER BY s.captured_at ASC, s.id ASC
+    """
+)
+
+
 async def _related_futures_withheld_ids(
     db: AsyncSession,
     market_ids,
@@ -25165,6 +25233,7 @@ async def _related_futures_withheld_ids(
     live_play: bool = False,
     only_outcome_ids_by_market: dict[int, set[int]] | None = None,
     markets_by_id: dict[int, Any] | None = None,
+    outcomes_by_market_out: dict[int, list[Any]] | None = None,
 ) -> set[int]:
     """The outcome ids each market's OWN page refuses to price (#9008).
 
@@ -25258,6 +25327,11 @@ async def _related_futures_withheld_ids(
         ).scalars().all()
     if not boards:
         return set()
+    if outcomes_by_market_out is not None:
+        for _b in boards:
+            _b_id = getattr(_b, "id", None)
+            if isinstance(_b_id, int) and not isinstance(_b_id, bool):
+                outcomes_by_market_out[_b_id] = list(getattr(_b, "outcomes", None) or ())
 
     def _live_play_ids(board) -> set[int]:
         if not live_play:
@@ -25892,21 +25966,32 @@ async def _build_related_futures(
     away_team_patterns = list(away_patterns)
 
     # Look up Team records for alternate names, roster players, AND team_ids
+    # Coalesce both teams into one indexed query while preserving per-side order.
     home_team_ids = set()
     away_team_ids = set()
     # Build player metadata lookup: name_lower → {espn_id, headshot}
     player_metadata: dict[str, dict] = {}
-    for team_name, patterns, team_patterns, id_set in [
+    _team_specs = [
         (event.home_team_name, home_patterns, home_team_patterns, home_team_ids),
         (event.away_team_name, away_patterns, away_team_patterns, away_team_ids),
-    ]:
-        team_filters = [Team.name == team_name]
+    ]
+    _team_names_to_load = list(
+        dict.fromkeys(tn for tn, _, _, _ in _team_specs if tn)
+    )
+    _team_rows_by_name: dict[str, Any] = {}
+    if _team_names_to_load:
+        team_filters = [Team.name.in_(_team_names_to_load)]
         if event.sport_id:
             team_filters.append(Team.sport_id == event.sport_id)
         team_result = await db.execute(
-            select(Team.id, Team.alternate_names, Team.roster_players).where(*team_filters)
+            select(Team.name, Team.id, Team.alternate_names, Team.roster_players).where(*team_filters)
         )
-        team_row = team_result.first()
+        for _trow in team_result.all():
+            _tname = getattr(_trow, "name", None)
+            if _tname and _tname not in _team_rows_by_name:
+                _team_rows_by_name[_tname] = _trow
+    for team_name, patterns, team_patterns, id_set in _team_specs:
+        team_row = _team_rows_by_name.get(team_name) if team_name else None
         if team_row:
             id_set.add(team_row.id)
             # Add alternate team names (e.g., "Celtics", "BOS", "A's")
@@ -26717,8 +26802,12 @@ async def _build_related_futures(
     # so a refused Kalshi leg could otherwise beat a priced Polymarket copy of the
     # same answer, and `relevance_score` above was scored off the refused number.
     _mark_stage("classify")
+    _loaded_outcomes_by_market: dict[int, list[Any]] = {}
     rail_withheld_kwargs = (
-        {"markets_by_id": row_markets}
+        {
+            "markets_by_id": row_markets,
+            "outcomes_by_market_out": _loaded_outcomes_by_market,
+        }
         if _related_futures_withheld_ids is _DEFAULT_RELATED_FUTURES_WITHHELD_IDS
         else {}
     )
@@ -26936,12 +27025,20 @@ async def _build_related_futures(
     stored_leg_counts: dict = {}
     judgeable_market_ids = _judgeable_field_market_ids(row_markets)
     if judgeable_market_ids:
-        stored_counts_result = await db.execute(
-            select(FuturesOutcome.market_id, func.count())
-            .where(FuturesOutcome.market_id.in_(judgeable_market_ids))
-            .group_by(FuturesOutcome.market_id)
-        )
-        stored_leg_counts = {mid: n for mid, n in stored_counts_result.all()}
+        _missing_judgeable: list[int] = []
+        for _jmid in judgeable_market_ids:
+            if _jmid in _loaded_outcomes_by_market:
+                stored_leg_counts[_jmid] = len(_loaded_outcomes_by_market[_jmid])
+            else:
+                _missing_judgeable.append(_jmid)
+        if _missing_judgeable:
+            stored_counts_result = await db.execute(
+                select(FuturesOutcome.market_id, func.count())
+                .where(FuturesOutcome.market_id.in_(_missing_judgeable))
+                .group_by(FuturesOutcome.market_id)
+            )
+            for mid, n in stored_counts_result.all():
+                stored_leg_counts[mid] = n
 
     home_futures, away_futures = _withhold_partial_field_futures(
         home_futures,
@@ -27349,6 +27446,7 @@ async def _build_related_futures(
 
         from app.models import FuturesOddsSnapshot
         from app.utils.event_story_composer import (
+            _is_cross_source_blend as _is_story_cross_blend,
             _parse_iso_utc as _parse_story_ts,
             compose_event_story,
             compute_comparable_1h_moves,
@@ -27402,65 +27500,122 @@ async def _build_related_futures(
         _move_1h_by_oid: dict[int, float] = {}
         if _story_phase in ("in_play", "intermission", "delayed") and _ripple_candidates:
             try:
+                import math as _math
+
                 _cand_mids = sorted({
                     int(f["market_id"])
                     for f in _ripple_candidates
-                    if isinstance(f.get("market_id"), int) and not isinstance(f.get("market_id"), bool)
+                    if isinstance(f.get("market_id"), int)
+                    and not isinstance(f.get("market_id"), bool)
+                    and f.get("probability") is not None
+                    and not isinstance(f.get("probability"), bool)
+                    and _math.isfinite(float(f["probability"]))
+                    and not _is_story_cross_blend(f)
                 })
                 if _cand_mids:
                     _h1_cutoff = _story_now - timedelta(hours=1)
                     _h1_floor = _story_now - timedelta(hours=3)
-                    _field_res = await db.execute(
-                        select(
-                            FuturesOutcome.id,
-                            FuturesOutcome.market_id,
-                            FuturesOutcome.name,
-                            FuturesOutcome.is_winner,
-                            FuturesOutcome.resolution_source,
-                        ).where(FuturesOutcome.market_id.in_(_cand_mids))
-                    )
-                    _field_rows = _field_res.all() if hasattr(_field_res, "all") else []
                     _outcomes_by_market: dict[int, list] = {}
                     _field_oids: list[int] = []
-                    for _frow in _field_rows:
-                        _fid = getattr(_frow, "id", None)
-                        _fmid = getattr(_frow, "market_id", None)
-                        if (
-                            _fid is None
-                            and isinstance(_frow, _Seq)
-                            and not isinstance(_frow, (str, bytes))
-                            and len(_frow) >= 2
-                        ):
-                            _fid, _fmid = _frow[0], _frow[1]
-                        if (
-                            isinstance(_fid, int)
-                            and not isinstance(_fid, bool)
-                            and isinstance(_fmid, int)
-                            and not isinstance(_fmid, bool)
-                        ):
-                            _outcomes_by_market.setdefault(_fmid, []).append(_frow)
-                            _field_oids.append(_fid)
-                    if _field_oids:
-                        _h1_res = await db.execute(
+                    _missing_field_mids: list[int] = []
+                    for _cmid in _cand_mids:
+                        _cached_outcomes = _loaded_outcomes_by_market.get(_cmid)
+                        if _cached_outcomes is not None:
+                            for _crow in _cached_outcomes:
+                                _cid = getattr(_crow, "id", None)
+                                if isinstance(_cid, int) and not isinstance(_cid, bool):
+                                    _outcomes_by_market.setdefault(_cmid, []).append(_crow)
+                                    _field_oids.append(_cid)
+                        else:
+                            _missing_field_mids.append(_cmid)
+                    if _missing_field_mids:
+                        _field_res = await db.execute(
                             select(
-                                FuturesOddsSnapshot.id,
-                                FuturesOddsSnapshot.outcome_id,
-                                FuturesOddsSnapshot.bookmaker,
-                                FuturesOddsSnapshot.probability,
-                                FuturesOddsSnapshot.captured_at,
-                                FuturesOddsSnapshot.yes_bid,
-                                FuturesOddsSnapshot.yes_ask,
-                            )
-                            .where(
-                                FuturesOddsSnapshot.outcome_id.in_(sorted(set(_field_oids))),
-                                FuturesOddsSnapshot.captured_at >= _h1_floor,
-                                FuturesOddsSnapshot.captured_at <= _story_now,
-                            )
-                            .order_by(
-                                FuturesOddsSnapshot.captured_at.asc(),
-                                FuturesOddsSnapshot.id.asc(),
-                            )
+                                FuturesOutcome.id,
+                                FuturesOutcome.market_id,
+                                FuturesOutcome.name,
+                                FuturesOutcome.is_winner,
+                                FuturesOutcome.resolution_source,
+                            ).where(FuturesOutcome.market_id.in_(_missing_field_mids))
                         )
+                        _field_rows = _field_res.all() if hasattr(_field_res, "all") else []
+                        for _frow in _field_rows:
+                            _fid = getattr(_frow, "id", None)
+                            _fmid = getattr(_frow, "market_id", None)
+                            if (
+                                _fid is None
+                                and isinstance(_frow, _Seq)
+                                and not isinstance(_frow, (str, bytes))
+                                and len(_frow) >= 2
+                            ):
+                                _fid, _fmid = _frow[0], _frow[1]
+                            if (
+                                isinstance(_fid, int)
+                                and not isinstance(_fid, bool)
+                                and isinstance(_fmid, int)
+                                and not isinstance(_fmid, bool)
+                            ):
+                                _outcomes_by_market.setdefault(_fmid, []).append(_frow)
+                                _field_oids.append(_fid)
+                    if _field_oids:
+                        _db_bind = db.get_bind() if hasattr(db, "get_bind") else getattr(db, "bind", None)
+                        _is_pg = (
+                            getattr(getattr(_db_bind, "dialect", None), "name", None) == "postgresql"
+                            and isinstance(db, AsyncSession)
+                        )
+                        if _is_pg:
+                            _pair_mids: list[int] = []
+                            _pair_oids: list[int] = []
+                            _seen_pairs: set[tuple[int, int]] = set()
+                            for _pm, _prows in _outcomes_by_market.items():
+                                for _pr in _prows:
+                                    _poid = getattr(_pr, "id", None)
+                                    if (
+                                        _poid is None
+                                        and isinstance(_pr, _Seq)
+                                        and not isinstance(_pr, (str, bytes))
+                                        and len(_pr) >= 1
+                                    ):
+                                        _poid = _pr[0]
+                                    if (
+                                        isinstance(_poid, int)
+                                        and not isinstance(_poid, bool)
+                                        and (_pm, _poid) not in _seen_pairs
+                                    ):
+                                        _seen_pairs.add((_pm, _poid))
+                                        _pair_mids.append(_pm)
+                                        _pair_oids.append(_poid)
+                            _h1_res = await db.execute(
+                                _RIPPLE_1H_BOUNDED_SNAPSHOTS_SQL,
+                                {
+                                    "market_ids": _pair_mids,
+                                    "outcome_ids": _pair_oids,
+                                    "h1_floor": _h1_floor,
+                                    "h1_cutoff": _h1_cutoff,
+                                    "story_now": _story_now,
+                                },
+                            )
+                        else:
+                            _h1_res = await db.execute(
+                                select(
+                                    FuturesOddsSnapshot.id,
+                                    FuturesOddsSnapshot.outcome_id,
+                                    FuturesOddsSnapshot.bookmaker,
+                                    FuturesOddsSnapshot.probability,
+                                    FuturesOddsSnapshot.captured_at,
+                                    FuturesOddsSnapshot.yes_bid,
+                                    FuturesOddsSnapshot.yes_ask,
+                                )
+                                .where(
+                                    FuturesOddsSnapshot.outcome_id.in_(sorted(set(_field_oids))),
+                                    FuturesOddsSnapshot.captured_at >= _h1_floor,
+                                    FuturesOddsSnapshot.captured_at <= _story_now,
+                                )
+                                .order_by(
+                                    FuturesOddsSnapshot.captured_at.asc(),
+                                    FuturesOddsSnapshot.id.asc(),
+                                )
+                            )
                         _h1_rows = _h1_res.all() if hasattr(_h1_res, "all") else []
                         _move_1h_by_oid = compute_comparable_1h_moves(
                             _ripple_candidates,
