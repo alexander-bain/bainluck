@@ -459,7 +459,7 @@ def _halves_of(cards, markets) -> set[str]:
 
 @pytest.mark.asyncio
 async def test_easy_cards_all_on_one_side_of_50_bring_in_one_from_the_other():
-    """January 2, 2027: 19 cards passed, and six tries in a row went to cards that could not fix the easy step."""
+    """Seen in #17057: 19 cards passed, and six retries in a row went to cards that could not fix the easy step."""
     cards, markets = _one_sided_day()
     entry, metrics, passed, client = await _one_try(cards, markets=markets, client=_sides_client(cards))
     assert entry is not None, metrics["rejections"]
