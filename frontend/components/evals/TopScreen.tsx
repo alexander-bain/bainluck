@@ -405,16 +405,23 @@ function resolveWatcherCounts(
     isFiniteNumber(live.working) &&
     isFiniteNumber(live.overdue);
   if (liveValid && live && liveSummary) {
-    const stopped = isFiniteNumber(live.stopped) ? live.stopped : 0;
-    const unknown = isFiniteNumber(live.unknown) ? live.unknown : 0;
+    const eh = live.execution_health ?? null;
+    const working = eh && isFiniteNumber(eh.working) ? eh.working : live.working;
+    const overdue = eh && isFiniteNumber(eh.overdue) ? eh.overdue : live.overdue;
+    const stopped = eh && isFiniteNumber(eh.stopped)
+      ? eh.stopped
+      : isFiniteNumber(live.stopped) ? live.stopped : 0;
+    const unknown = eh && isFiniteNumber(eh.unknown)
+      ? eh.unknown
+      : isFiniteNumber(live.unknown) ? live.unknown : 0;
     const reporting = isFiniteNumber(live.reporting)
       ? live.reporting
       : Math.max(0, live.total - stopped - unknown);
     return {
       total: live.total,
-      working: live.working,
+      working,
       reporting,
-      overdue: live.overdue,
+      overdue,
       stopped,
       unknown,
       foundProblems: base?.foundProblems ?? 0,
@@ -431,25 +438,33 @@ function resolveWatcherCounts(
 }
 
 /** One smoke alarm per watcher, faint where there is no public record: the top screen's picture, and its topic's. */
-export function WatcherAlarms({ list, large = false }: { list: WatcherList; large?: boolean }) {
+export function WatcherAlarms({
+  list,
+  large = false,
+  dotsOverride = null,
+  truthOverride = null,
+}: {
+  list: WatcherList;
+  large?: boolean;
+  dotsOverride?: { key: string; dot: Dot }[] | null;
+  truthOverride?: FigureTruth | null;
+}) {
   const now = useNow();
-  const truth: FigureTruth = { kind: "reviewed", asOf: list.reviewedAt, source: list.scheduleSource };
+  const truth: FigureTruth = truthOverride ?? { kind: "reviewed", asOf: list.reviewedAt, source: list.scheduleSource };
   const size = large ? "h-9 w-9" : "h-6 w-6";
+  const renderedDots = dotsOverride ?? list.watchers.map((w) => ({ key: w.id, dot: dotOf(w.verdict, now) }));
   return (
     <Exhibit truth={truth} label={COPY.watchersChartLabel}>
       {/* Large, the alarms sit in rows of six, so a dozen read as two even rows. */}
       <div className={large ? "grid w-fit grid-cols-6 gap-2" : "flex flex-wrap gap-1"} aria-hidden="true">
-        {list.watchers.map((w) => {
-          const dot = dotOf(w.verdict, now);
-          return (
-            <AlarmSmoke
-              key={w.id}
-              data-watcher-dot={dot}
-              className={`${size} shrink-0 ${DOT_CLASS[dot]}`}
-              strokeWidth={dot === "unknown" || dot === "overdue" ? 1.75 : 2.25}
-            />
-          );
-        })}
+        {renderedDots.map(({ key, dot }) => (
+          <AlarmSmoke
+            key={key}
+            data-watcher-dot={dot}
+            className={`${size} shrink-0 ${DOT_CLASS[dot]}`}
+            strokeWidth={dot === "unknown" || dot === "overdue" ? 1.75 : 2.25}
+          />
+        ))}
       </div>
     </Exhibit>
   );
@@ -471,11 +486,41 @@ function WatchersCard({
       {String(value)}
     </Figure>
   );
-  const dots = list.watchers.map((w) => ({
-    id: w.id,
-    dot: dotOf(w.verdict, now),
-    hasLinkedIssueOrClosure: Boolean(w.verdict && (w.verdict.issues.length > 0 || w.verdict.closed.length > 0)),
-  }));
+  // When live execution health arrives with `items: []` (no issue/closure evidence),
+  // draw the alarms and legend from live execution health instead of stale static verdicts.
+  const hasLiveExecutionOnly =
+    truth.kind === "live" && (!liveSummary?.watchers?.items || liveSummary.watchers.items.length === 0);
+  const liveDots: { key: string; dot: Dot; hasLinkedIssueOrClosure: boolean }[] | null = hasLiveExecutionOnly
+    ? [
+        ...Array.from({ length: Math.max(0, health.working) }, (_, i) => ({
+          key: `live-working-${i}`,
+          dot: "fixed" as Dot,
+          hasLinkedIssueOrClosure: false,
+        })),
+        ...Array.from({ length: Math.max(0, health.overdue) }, (_, i) => ({
+          key: `live-overdue-${i}`,
+          dot: "overdue" as Dot,
+          hasLinkedIssueOrClosure: false,
+        })),
+        ...Array.from({ length: Math.max(0, health.stopped) }, (_, i) => ({
+          key: `live-stopped-${i}`,
+          dot: "stopped" as Dot,
+          hasLinkedIssueOrClosure: false,
+        })),
+        ...Array.from({ length: Math.max(0, health.unknown) }, (_, i) => ({
+          key: `live-unknown-${i}`,
+          dot: "unknown" as Dot,
+          hasLinkedIssueOrClosure: false,
+        })),
+      ]
+    : null;
+  const dots =
+    liveDots ??
+    list.watchers.map((w) => ({
+      key: w.id,
+      dot: dotOf(w.verdict, now),
+      hasLinkedIssueOrClosure: Boolean(w.verdict && (w.verdict.issues.length > 0 || w.verdict.closed.length > 0)),
+    }));
   // The sentence names only the kinds of circle the picture has.
   const present = (["problems", "fixed", "overdue", "stopped", "unknown"] as Dot[]).filter((k) => dots.some((d) => d.dot === k));
   const dotWordFor = (k: Dot) => {
@@ -508,14 +553,18 @@ function WatchersCard({
           </>
         )}
       </p>
-      <WatcherAlarms list={list} />
+      <WatcherAlarms
+        list={list}
+        dotsOverride={liveDots ? liveDots.map(({ key, dot }) => ({ key, dot })) : null}
+        truthOverride={hasLiveExecutionOnly ? truth : null}
+      />
       <p className="text-caption text-text-primary">
         {COPY.watchersSentenceStart}:{" "}
         {present.map((k, i) => (
           <span key={k}>
             {i > 0 && "; "}
             {dotWordFor(k)}
-            {k === "unknown" && (
+            {k === "unknown" && !hasLiveExecutionOnly && (
               <>
                 {" "}
                 <time dateTime={list.sinceAt}>{pacificDayLabel(list.sinceAt)}</time>
@@ -525,6 +574,11 @@ function WatchersCard({
         ))}
         .
       </p>
+      {hasLiveExecutionOnly && (
+        <p className="text-caption text-text-tertiary" data-watchers-history-note="true">
+          Historical issue record is dated separately below.
+        </p>
+      )}
     </Card>
   );
 }
@@ -688,9 +742,18 @@ function ProgramTopSection({
 
   const liveCardQuality = liveSummary?.card_quality ?? null;
   const writerRated = isRatedCardQualitySlice(liveCardQuality?.writer);
-  const writerUnrated = !writerRated && isUnratedCardQualitySlice(liveCardQuality?.writer);
   const scheduledRated = isRatedCardQualitySlice(liveCardQuality?.scheduled);
-  const scheduledUnrated = !scheduledRated && isUnratedCardQualitySlice(liveCardQuality?.scheduled);
+  // In #17038's live 14-day window, an empty group is emitted as `null` rather than 0/0.
+  // When the sibling group IS rated in this live window, treat the `null` group as unrated
+  // in the same live window so we never mix two different date periods side by side.
+  const writerUnrated =
+    !writerRated &&
+    (isUnratedCardQualitySlice(liveCardQuality?.writer) ||
+      (scheduledRated && liveCardQuality?.writer === null));
+  const scheduledUnrated =
+    !scheduledRated &&
+    (isUnratedCardQualitySlice(liveCardQuality?.scheduled) ||
+      (writerRated && liveCardQuality?.scheduled === null));
   const writerHasLive = writerRated || writerUnrated;
   const scheduledHasLive = scheduledRated || scheduledUnrated;
   const liveCardTruth: FigureTruth | null =

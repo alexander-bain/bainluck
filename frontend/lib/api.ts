@@ -3338,6 +3338,12 @@ export interface EvalsLiveSummaryResponse {
     reporting?: number;
     stopped?: number;
     unknown?: number;
+    execution_health?: {
+      working: number;
+      overdue: number;
+      stopped: number;
+      unknown: number;
+    } | null;
     items?: EvalsLiveSummaryWatcher[];
   } | null;
   speed?: {

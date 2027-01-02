@@ -303,17 +303,50 @@ describe("Unmocked GET /api/evals/live-summary reader-to-UI contract (#14083 / #
     );
   });
 
-  it("reconciles 12 reporting / 11 working / 1 overdue across header and Code row, drops stale receipts, and avoids issue claims without evidence", async () => {
-    const watcherIds = (watchersBase?.watchers ?? []).map((w) => w.id);
-    expect(watcherIds).toHaveLength(12);
-    const items = watcherIds.map((id, idx) => ({
-      id,
-      state: idx === 0 ? ("red_reporting" as const) : ("closed_fixed" as const),
-      run_at: idx === 0 ? "2024-07-15T18:59:00Z" : "2024-07-15T18:55:00Z",
-      issues: [],
-      closed: [],
-    }));
-    const payload: EvalsLiveSummaryResponse = {
+  it("reconciles live execution health with items: [] (no stale alarms/verdicts) and matches #17038", async () => {
+    // 1. All 12 recovered/healthy with items: [] (matches #17038 e447d00f78 wire format).
+    const allHealthy: EvalsLiveSummaryResponse = {
+      as_of: "2024-07-15T19:00:00Z",
+      watchers: {
+        total: 12,
+        reporting: 12,
+        working: 12,
+        overdue: 0,
+        stopped: 0,
+        unknown: 0,
+        execution_health: { working: 12, overdue: 0, stopped: 0, unknown: 0 },
+        items: [],
+      },
+    };
+    stubHttpFetch(() => jsonResponse(allHealthy, 200));
+
+    const healthyPage = await mountUnmockedPage();
+    const hHeader = healthyPage.querySelector('[data-evals-top-card="watchers"]');
+    const hCount = hHeader?.querySelector("[data-watchers-working]");
+    expect(hCount?.getAttribute("data-watchers-working")).toBe("12");
+    expect(hCount?.getAttribute("data-watchers-overdue")).toBe("0");
+    expect(hCount?.getAttribute("data-watchers-reporting")).toBe("12");
+    // Alarm dots reflect live 12/12 healthy, NOT the static file's 9 overdue / 3 unknown.
+    expect(hHeader?.querySelectorAll('[data-watcher-dot="fixed"]')).toHaveLength(12);
+    expect(hHeader?.querySelectorAll('[data-watcher-dot="overdue"]')).toHaveLength(0);
+    expect(hHeader?.querySelectorAll('[data-watcher-dot="unknown"]')).toHaveLength(0);
+    expect(hHeader?.textContent).toContain("completed its last run cleanly");
+    expect(hHeader?.textContent).not.toContain("overdue");
+    expect(hHeader?.textContent).not.toContain("found its problem fixed");
+    expect(hHeader?.textContent).not.toContain("found problems and filed them");
+    expect(hHeader?.querySelector("[data-watchers-history-note]")?.textContent).toContain(
+      "Historical issue record is dated separately",
+    );
+
+    const hCodeRow = healthyPage.querySelector('[data-evals-program-row="code-checks"]');
+    expect(hCodeRow?.textContent).toContain("12 of 12");
+    expect(hCodeRow?.textContent).not.toContain("overdue");
+
+    await act(async () => root?.unmount());
+    host?.remove();
+
+    // 2. 11 working / 1 overdue with items: [] (no issue evidence fabricated).
+    const oneOverdue: EvalsLiveSummaryResponse = {
       as_of: "2024-07-15T19:00:00Z",
       watchers: {
         total: 12,
@@ -322,58 +355,48 @@ describe("Unmocked GET /api/evals/live-summary reader-to-UI contract (#14083 / #
         overdue: 1,
         stopped: 0,
         unknown: 0,
-        items,
+        execution_health: { working: 11, overdue: 1, stopped: 0, unknown: 0 },
+        items: [],
       },
     };
-    stubHttpFetch(() => jsonResponse(payload, 200));
+    stubHttpFetch(() => jsonResponse(oneOverdue, 200));
 
-    const page = await mountUnmockedPage();
+    const overduePage = await mountUnmockedPage();
+    const oHeader = overduePage.querySelector('[data-evals-top-card="watchers"]');
+    const oCount = oHeader?.querySelector("[data-watchers-working]");
+    expect(oCount?.getAttribute("data-watchers-working")).toBe("11");
+    expect(oCount?.getAttribute("data-watchers-overdue")).toBe("1");
+    expect(oCount?.getAttribute("data-watchers-reporting")).toBe("12");
+    expect(oHeader?.querySelectorAll('[data-watcher-dot="fixed"]')).toHaveLength(11);
+    expect(oHeader?.querySelectorAll('[data-watcher-dot="overdue"]')).toHaveLength(1);
+    expect(oHeader?.querySelectorAll('[data-watcher-dot="unknown"]')).toHaveLength(0);
+    expect(oHeader?.textContent).toContain("1 overdue");
+    expect(oHeader?.textContent).toContain("12 reporting");
+    expect(oHeader?.textContent).not.toContain("found problems and filed them");
+    expect(oHeader?.textContent).not.toContain("found its problem fixed");
 
-    // Header WatchersCard and Code row agree: 11 working, 1 overdue, 12 reporting.
-    const headerCard = page.querySelector('[data-evals-top-card="watchers"]');
-    const headerCount = headerCard?.querySelector("[data-watchers-working]");
-    expect(headerCount?.getAttribute("data-watchers-working")).toBe("11");
-    expect(headerCount?.getAttribute("data-watchers-overdue")).toBe("1");
-    expect(headerCount?.getAttribute("data-watchers-reporting")).toBe("12");
-    expect(headerCard?.textContent).toContain("1 overdue");
-    expect(headerCard?.textContent).toContain("12 reporting");
-    // No unbacked issue filing/closing wording on live health observations without issues/closures.
-    expect(headerCard?.textContent).not.toContain("found problems and filed them");
-    expect(headerCard?.textContent).not.toContain("found its problem fixed");
-
-    const codeRow = page.querySelector('[data-evals-program-row="code-checks"]');
-    expect(codeRow?.textContent).toContain("11 of 12");
-    expect(codeRow?.textContent).toContain("1 overdue");
-    expect(codeRow?.textContent).toContain("12 reporting");
-
-    // Stale static receipt links are cleared when live observations carry none.
-    expect(page.querySelectorAll("[data-verdict-receipt]")).toHaveLength(0);
-    // Empty issue/closure arrays render honest task-health labels, never "0 issues ()".
-    const watcherRows = Array.from(page.querySelectorAll("[data-watcher]"));
-    expect(watcherRows.length).toBe(12);
-    expect(page.querySelectorAll("[data-verdict-filed-count]")).toHaveLength(0);
-    expect(page.textContent).toContain("Recent run failed");
-    expect(page.textContent).toContain("Recent run healthy");
-    expect(page.textContent).not.toContain("Found problems and filed them");
-    expect(page.textContent).not.toContain("Found its problem fixed");
+    const oCodeRow = overduePage.querySelector('[data-evals-program-row="code-checks"]');
+    expect(oCodeRow?.textContent).toContain("11 of 12");
+    expect(oCodeRow?.textContent).toContain("1 overdue");
+    expect(oCodeRow?.textContent).toContain("12 reporting");
   });
 
   it.each([
     {
-      name: "writer rated, scheduled 0/0",
+      name: "writer rated, scheduled null (#17038 format)",
       writer: { thumbs_up_pct: 66.7, thumbs_up: 28, ratings: 42 },
-      scheduled: { thumbs_up_pct: 0, thumbs_up: 0, ratings: 0 },
+      scheduled: null,
       ratedPct: "66.7%",
       unratedKey: "scheduled",
     },
     {
-      name: "scheduled rated, writer 0/0",
-      writer: { thumbs_up_pct: 0, thumbs_up: 0, ratings: 0 },
+      name: "scheduled rated, writer null (#17038 format)",
+      writer: null,
       scheduled: { thumbs_up_pct: 75.0, thumbs_up: 15, ratings: 20 },
       ratedPct: "75.0%",
       unratedKey: "writer",
     },
-  ])("renders unrated rather than 0.0% for empty card-quality bucket ($name)", async ({ writer, scheduled, ratedPct, unratedKey }) => {
+  ])("renders unrated in the same live window rather than 0.0% or Dec 12 saved rate ($name)", async ({ writer, scheduled, ratedPct, unratedKey }) => {
     const payload: EvalsLiveSummaryResponse = {
       as_of: "2024-07-15T19:00:00Z",
       card_quality: {
@@ -389,6 +412,7 @@ describe("Unmocked GET /api/evals/live-summary reader-to-UI contract (#14083 / #
     expect(cardRow?.getAttribute("data-truth-scope")).toBe("live");
     expect(cardRow?.textContent).toContain(ratedPct);
     expect(cardRow?.textContent).not.toContain("0.0%");
+    expect(cardRow?.textContent).not.toContain("DEC 12");
     const unrated = cardRow?.querySelector(`[data-card-quality-unrated="${unratedKey}"]`);
     expect(unrated?.textContent).toContain("unrated (0 ratings)");
   });
