@@ -164,7 +164,7 @@ function CallSheetShareSection({
             {dare.heading}
           </div>
           <p className="mt-1 text-sm text-text-secondary">
-            They see only this card and your pick, never your score.
+            This link has only this card and your pick, never your score.
           </p>
           <div className="my-2.5 rounded-2xl border border-surface-border bg-surface-elevated px-3 py-2">
             <p className="line-clamp-2 text-sm font-bold leading-snug text-text-primary">
@@ -176,7 +176,7 @@ function CallSheetShareSection({
           </div>
           <AskAFriend
             label={dare.button}
-            text={highlightShareText(highlightCard.card, highlightCard.pick)}
+            text={highlightShareText(highlightCard.card)}
             url={questionShareUrl(pack, highlightCard.pick, RESULTS_HIGHLIGHT_TAG, highlightCard.index)}
             onSent={(method) => {
               recordFunnelStep("G", "invite_sent", { flushImmediately: true });

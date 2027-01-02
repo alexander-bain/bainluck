@@ -621,15 +621,20 @@ async def test_the_address_serves_the_follow_ups_and_reads_no_page_of_a_market_t
             _card("c", 3, 40),
             {"_writer_meta": True},
         ],
-        pack={"cards": [{"id": "a"}, {"id": "b"}, {"id": "z"}]},
+        pack={
+            "asOf": "Mon Jul 15, 9:00 AM PT",
+            "cards": [{"id": "a"}, {"id": "b"}, {"id": "z"}],
+        },
     )
     (res,) = await _get()
     assert res.status_code == 200
     body = res.json()
-    assert {key: body[key] for key in ("day", "frozen_at", "checked_at")} == {
+    assert {key: body[key] for key in ("day", "frozen_at", "checked_at", "as_of")} == {
         "day": "2024-07-15",
         "frozen_at": FROZEN.isoformat(),
         "checked_at": NOW.isoformat(),
+        # The phone keeps this line with its answers, and so knows a replaced set.
+        "as_of": "Mon Jul 15, 9:00 AM PT",
     }
     assert [(i["card_id"], i["status"], i["href"]) for i in body["items"]] == [
         ("b", "settled", "/futures/2"),

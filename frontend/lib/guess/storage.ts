@@ -427,6 +427,7 @@ function cleanEntry(pack: GamePack, raw: unknown, from: PlayerEntry["from"]): Pl
     fun,
     from,
     ...(entryId !== undefined ? { entryId } : {}),
+    ...(typeof r.asOf === "string" && r.asOf ? { asOf: r.asOf } : {}),
   };
 }
 
@@ -483,19 +484,21 @@ export function savedAloneWithFirst(packId: string, count: number): boolean {
 }
 
 /**
- * The places, from 1, of the cards answered on a day in this browser. None when that day's cards were
- * changed after they were answered, because a place would then name another card.
+ * The places, from 1, of the cards answered on a day in this browser, and the set they were in (null
+ * in a game saved before sets were noted). Null when there are none, or when that day's cards are
+ * known to have changed after the answers, because a place would then name another card.
  */
-export function savedCardNumbers(packId: string): number[] {
-  if (typeof window === "undefined") return [];
+export function savedAnswers(packId: string): { cardNumbers: number[]; asOf: string | null } | null {
+  if (typeof window === "undefined") return null;
   try {
     const raw = JSON.parse(readSavedSlot(packId) ?? "null") as Record<string, unknown> | null;
-    if (!raw || raw.packId !== packId || raw.packChanged === true || !Array.isArray(raw.here)) return [];
-    const guesses = (raw.here[0] as { guesses?: unknown } | null | undefined)?.guesses;
-    if (!Array.isArray(guesses)) return [];
-    return guesses.flatMap((guess, i) => (typeof guess === "number" ? [i + 1] : []));
+    if (!raw || raw.packId !== packId || raw.packChanged === true || !Array.isArray(raw.here)) return null;
+    const { guesses, asOf } = (raw.here[0] ?? {}) as { guesses?: unknown; asOf?: unknown };
+    if (!Array.isArray(guesses)) return null;
+    const cardNumbers = guesses.flatMap((guess, i) => (typeof guess === "number" ? [i + 1] : []));
+    return cardNumbers.length > 0 ? { cardNumbers, asOf: typeof asOf === "string" && asOf ? asOf : null } : null;
   } catch {
-    return [];
+    return null;
   }
 }
 

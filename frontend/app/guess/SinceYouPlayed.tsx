@@ -5,22 +5,25 @@
 // certain to say, so it sits below whatever must not move.
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import usePacificDay from "@/hooks/usePacificGuessDay";
 import { formatDayLabel } from "@/lib/guess/api";
-import { callOutcome, callsToTell, endWith, fetchLiveCall, matchup, type LiveCall } from "@/lib/guess/liveCall";
+import { callOutcome, callsToTell, endWith, fetchLiveCall, markCallTold, matchup, type LiveCall } from "@/lib/guess/liveCall";
 import { BIG_MOVE_POINTS, fetchDayFollowUps, sinceYouPlayed, type SinceYouPlayed as Followed } from "@/lib/guess/livePulse";
 import { dayBefore, lastDayAnswered } from "@/lib/guess/yesterday";
 
 import { LivePulseRow } from "./LiveCallsPulseCard";
 import { PANEL } from "./playStyles";
+import { whenSeen } from "./whenSeen";
 
 const MOST_CALLS = 3;
 
 interface ToldCall {
   call: LiveCall;
   outcome: string;
+  /** Its game is over, so this is the last that there is to tell. */
+  over: boolean;
 }
 
 interface Told {
@@ -31,15 +34,38 @@ interface Told {
 }
 
 /** The newest calls that anybody can say something about. A failed read is never a result. */
-async function readCalls(today: string, lastPlayed: string | null, signal: AbortSignal): Promise<ToldCall[]> {
+async function readCalls(today: string, signal: AbortSignal): Promise<ToldCall[]> {
   const told = await Promise.all(
-    callsToTell(today, lastPlayed).map(async (call) => {
+    callsToTell(today).map(async (call) => {
       const state = await fetchLiveCall(call.event_id, { signal });
       const outcome = callOutcome(call, state);
-      return outcome && (call.day < today || state?.status === "settled") ? { call, outcome } : null;
+      const over = state?.status === "settled";
+      return outcome && (call.day < today || over) ? { call, outcome, over } : null;
     }),
   );
   return told.filter((one): one is ToldCall => one !== null).slice(0, MOST_CALLS);
+}
+
+function CalledRow({ call, outcome, over }: ToldCall) {
+  const words = useRef<HTMLSpanElement>(null);
+  const { event_id: game } = call;
+  useEffect(() => (over && words.current ? whenSeen(words.current, () => markCallTold(game)) : undefined), [over, game]);
+  // No prefetch: asking for the page before a tap would tell the site which game was called.
+  return (
+    <Link
+      href={`/events/${game}`}
+      prefetch={false}
+      className="flex min-h-[44px] flex-col justify-center gap-0.5 rounded-2xl bg-surface-elevated px-3 py-2.5 transition-opacity active:opacity-75 motion-reduce:transition-none"
+      data-testid="since-you-played-call"
+    >
+      <span ref={words} className="text-sm font-black leading-snug text-text-primary">
+        You called {endWith(call.name)} {outcome}
+      </span>
+      <span className="text-xs leading-snug text-text-secondary-strong">
+        {endWith(matchup(call))} {call.percent_display} when you called it.
+      </span>
+    </Link>
+  );
 }
 
 /**
@@ -56,8 +82,8 @@ export default function SinceYouPlayed({ callOnly = false }: { callOnly?: boolea
     const { signal } = controller;
     const last = lastDayAnswered(today);
     void Promise.all([
-      last && !callOnly ? fetchDayFollowUps(last.day, { signal }) : null,
-      readCalls(today, last?.day ?? null, signal),
+      last && !callOnly ? fetchDayFollowUps(last.day, { signal, asOf: last.asOf }) : null,
+      readCalls(today, signal),
     ]).then(([cards, called]) => {
       if (signal.aborted) return;
       setTold({
@@ -84,7 +110,7 @@ export default function SinceYouPlayed({ callOnly = false }: { callOnly?: boolea
         <h2 id="since-you-played" className="text-base font-black leading-tight text-text-primary">
           {followed ? (
             <>
-              Since you played: <span className="whitespace-nowrap">{counts.join(" · ")}</span>
+              Since you played: <span className="inline-block">{counts.join(" · ")}</span>
             </>
           ) : (
             `Your live call${called.length > 1 ? "s" : ""}`
@@ -96,20 +122,8 @@ export default function SinceYouPlayed({ callOnly = false }: { callOnly?: boolea
           </p>
         )}
       </div>
-      {called.map(({ call, outcome }) => (
-        <Link
-          key={call.event_id}
-          href={`/events/${call.event_id}`}
-          className="flex min-h-[44px] flex-col justify-center gap-0.5 rounded-2xl bg-surface-elevated px-3 py-2.5 transition-opacity active:opacity-75 motion-reduce:transition-none"
-          data-testid="since-you-played-call"
-        >
-          <span className="text-sm font-black leading-snug text-text-primary">
-            You called {endWith(call.name)} {outcome}
-          </span>
-          <span className="text-xs leading-snug text-text-secondary-strong">
-            {endWith(matchup(call))} {call.percent_display} when you called it.
-          </span>
-        </Link>
+      {called.map((one) => (
+        <CalledRow key={one.call.event_id} {...one} />
       ))}
       {followed && (
         <ul className="divide-y divide-surface-border" data-testid="since-you-played-cards">

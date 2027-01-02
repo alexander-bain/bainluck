@@ -8,7 +8,7 @@
 
 import { fetchTodayPack } from "./api";
 import { stepScore, totalPoints } from "./engine";
-import { loadGame, loadGuessLastSignedIn, savedAloneWithFirst, savedCardNumbers } from "./storage";
+import { loadGame, loadGuessLastSignedIn, savedAloneWithFirst, savedAnswers } from "./storage";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** Five cards are a day's game (570: A). */
@@ -26,14 +26,14 @@ export function daysInARow(day: string): number {
   return count;
 }
 
-/** The last day before `today` with a card answered in this browser, and which cards those were. */
-export function lastDayAnswered(today: string): { day: string; cardNumbers: number[] } | null {
+/** The last day before `today` with a card answered in this browser, which cards, and of which set. */
+export function lastDayAnswered(today: string): { day: string; cardNumbers: number[]; asOf: string | null } | null {
   if (!DAY.test(today)) return null;
   let day = today;
   for (let back = 0; back < LOOK_BACK_DAYS; back += 1) {
     day = dayBefore(day);
-    const cardNumbers = savedCardNumbers(day);
-    if (cardNumbers.length > 0) return { day, cardNumbers };
+    const answers = savedAnswers(day);
+    if (answers) return { day, ...answers };
   }
   return null;
 }

@@ -153,9 +153,6 @@ export default function StartPageClient({
         ))}
       </div>
 
-      {/* Below the doors, so that Play and both of them stay where they are when it comes up. */}
-      {!auth?.isLoading && <SinceYouPlayed callOnly={Boolean(auth?.isAuthenticated)} />}
-
       <p className="text-center text-sm text-text-secondary sm:text-base" data-testid="start-free-note">
         Free. No account. A new set every day.
       </p>
@@ -232,6 +229,9 @@ export default function StartPageClient({
       ) : null}
 
       <YourCallsRecapStrip playedToday={playedToday} />
+
+      {/* Last, because it comes up after the page does: nothing already on the screen may move. */}
+      {!auth?.isLoading && <SinceYouPlayed callOnly={Boolean(auth?.isAuthenticated)} />}
     </div>
   );
 

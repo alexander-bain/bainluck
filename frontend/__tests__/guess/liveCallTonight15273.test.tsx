@@ -10,6 +10,11 @@ import { createRoot, type Root } from "react-dom/client";
 
 jest.mock("@/hooks", () => ({ usePageTracking: jest.fn(), useScrollDepth: jest.fn(), useEngagementTime: jest.fn() }));
 jest.mock("@/lib/analytics/core", () => ({ trackEvent: jest.fn() }));
+// A link's own `prefetch` leaves no mark on the page, so it is written on it here.
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ prefetch, ...props }: React.ComponentProps<"a"> & { prefetch?: boolean }) => <a {...props} data-prefetch={String(prefetch)} />,
+}));
 /** What a test puts over the real game's own state. */
 let mockDaily: Record<string, unknown> = {};
 jest.mock("@/app/guess/useDailyGame", () => {
@@ -124,6 +129,7 @@ async function tap(id: string, wait = 1000) {
   jest.setSystemTime(Date.now() + wait);
   const el = find(id);
   if (!el) throw new Error(`Nothing to tap: ${id}`);
+  el.focus();
   await act(async () => el.click());
   await settle();
 }
@@ -142,6 +148,10 @@ describe("the offer", () => {
       expect(button.className).toContain("min-h-[52px]");
       expect(button.className).not.toMatch(/truncate|line-clamp/);
     }
+    // Side by side only where both have the room, so that large text doesn't break a name in two.
+    for (const pair of find("live-call-tonight")!.querySelectorAll('[role="group"]')) {
+      expect(pair.className).toContain("grid-cols-[repeat(auto-fit,minmax(min(100%,8.5rem),1fr))]");
+    }
   });
 
   it("keeps nothing until a team is tapped, and then only in this browser", async () => {
@@ -152,6 +162,7 @@ describe("the offer", () => {
     expect(text("live-call-made")).toBe("Your call: Harbor Gulls 2, 61%.");
     expect(text("live-call-detail")).toBe("Cedar Foxes 2 vs Harbor Gulls 2. Starts 10:30\u00a0PM\u00a0UTC.");
     expect(find("live-call-open")?.getAttribute("href")).toBe("/events/2");
+    expect(find("live-call-open")?.dataset.prefetch).toBe("false");
     expect(calls()).toEqual(["GET /api/guess/daily/live-calls/tonight"]);
   });
 
@@ -219,6 +230,9 @@ describe("a call already made", () => {
     expect(shown()).toBe("offer");
     expect(find("live-call-game-1")).toBeNull();
     expect(text("live-call-now")).toBe("Your call now: Cedar Foxes 1, 39%.Keep it");
+    // With large text the button goes under the words, and doesn't squeeze them to a letter a line.
+    expect(find("live-call-now")!.className).toContain("flex-wrap");
+    expect(find("live-call-now")!.querySelector("p")!.className).toContain("basis-36");
     expect(find("live-call-keep")?.className).toContain("min-h-[44px]");
     await tap("live-call-keep");
     expect(shown()).toBe("called");
@@ -249,11 +263,18 @@ describe("a call already made", () => {
     await show(offer);
     await tap("live-call-1-away");
     jest.setSystemTime(Date.parse(`${DAY}T22:31:00Z`));
+    state = { event_id: 1, status: "live", winner: null, starts_at: null, home: null, away: null };
+    await reopen(offer);
+    expect(text("live-call-detail")).toBe("Cedar Foxes 1 vs Harbor Gulls 1. The game is on.");
+    expect(readLiveCalls()[0]).not.toHaveProperty("told");
+    asked = asked.slice(0, 1);
     state = { event_id: 1, status: "settled", winner: "away", starts_at: null, home: null, away: null };
     await reopen(offer);
     expect(find("live-call-change")).toBeNull();
     expect(text("live-call-detail")).toBe("Cedar Foxes 1 vs Harbor Gulls 1. Cedar Foxes 1 won.");
     expect(calls().slice(1)).toEqual(["GET /api/guess/daily/live-calls/1"]);
+    // They have read it here, so tomorrow it is no news.
+    expect(readLiveCalls()[0].told).toBe(DAY);
     for (const [more, words] of [
       [{ status: "settled", winner: "home" }, "Harbor Gulls 1 won."],
       [{ status: "settled", winner: "draw" }, "It ended in a draw."],
@@ -269,6 +290,81 @@ describe("a call already made", () => {
     state = null;
     await reopen(offer);
     expect(text("live-call-detail")?.trim()).toBe("Cedar Foxes 1 vs Harbor Gulls 1.");
+  });
+});
+
+it("is not told by a result that they never scrolled to", async () => {
+  await show(offer);
+  await tap("live-call-1-away");
+  jest.setSystemTime(Date.parse(`${DAY}T22:31:00Z`));
+  state = { event_id: 1, status: "settled", winner: "away", starts_at: null, home: null, away: null };
+  const watched: Element[] = [];
+  Object.assign(globalThis, { IntersectionObserver: class { observe(el: Element) { watched.push(el); } disconnect() {} } });
+  try {
+    await reopen(offer);
+    expect(watched).toEqual([find("live-call-detail")]);
+    expect(readLiveCalls()[0]).not.toHaveProperty("told");
+  } finally {
+    delete (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver;
+  }
+});
+
+describe("for somebody who can't see or can't tap", () => {
+  const panel = () => find("live-call-tonight");
+
+  it("keeps the place: the panel after a pick, the called team after Change, the panel after Keep it", async () => {
+    await show(offer);
+    expect(document.activeElement).toBe(document.body);
+    await tap("live-call-1-away");
+    expect(document.activeElement).toBe(panel());
+    expect(panel()?.tabIndex).toBe(-1);
+    expect(panel()?.getAttribute("aria-label")).toBe("Your live call");
+    await tap("live-call-change");
+    expect(document.activeElement).toBe(find("live-call-1-away"));
+    await tap("live-call-keep");
+    expect(document.activeElement).toBe(panel());
+    await tap("live-call-change");
+    await tap("live-call-2-home");
+    expect(document.activeElement).toBe(panel());
+  });
+
+  it("goes to the panel when the called team is not among the games to change to", async () => {
+    await show(offer);
+    await tap("live-call-1-away");
+    games = [game(2)];
+    await tap("live-call-change");
+    expect(find("live-call-1-away")).toBeNull();
+    expect(document.activeElement).toBe(panel());
+  });
+
+  it("takes no focus when the page opens, or from what they went on to while the games load", async () => {
+    await show(offer);
+    await tap("live-call-1-away");
+    await reopen(<>{offer}<button data-testid="elsewhere">Elsewhere</button></>);
+    expect(shown()).toBe("called");
+    expect(document.activeElement).toBe(document.body);
+    let answerGames = () => {};
+    held = new Promise((done) => (answerGames = done));
+    await tap("live-call-change");
+    expect(document.activeElement).toBe(find("live-call-change"));
+    find("elsewhere")!.focus();
+    await act(async () => answerGames());
+    await settle();
+    expect(shown()).toBe("offer");
+    expect(document.activeElement).toBe(find("elsewhere"));
+  });
+
+  it("says the call in a part of the page that was there before it", async () => {
+    await show(offer);
+    const status = host.querySelector('[role="status"]');
+    expect(status?.textContent).toBe("");
+    await tap("live-call-1-away");
+    expect(status?.textContent).toContain("Your call: Cedar Foxes 1, 39%.");
+    await tap("live-call-change");
+    expect(status?.textContent).toBe("");
+    await tap("live-call-keep");
+    expect(status?.textContent).toContain("Your call: Cedar Foxes 1, 39%.");
+    expect(Array.from(host.querySelectorAll('[role="status"]'))).toEqual([status]);
   });
 });
 
@@ -307,9 +403,15 @@ describe("the screen after card 15", () => {
   it("dares a friend with the card that was missed, or else with the best one", async () => {
     saved({ here: [player("You", [12])] });
     await show(<ChanceGame pack={PACK} isToday />);
-    expect(text("share-highlight-panel")).toContain("Your hardest card. Would a friend get it?They see only this card and your pick, never your score.");
+    expect(text("share-highlight-panel")).toContain("Your hardest card. Would a friend get it?This link has only this card and your pick, never your score.");
     expect(text("share-highlight-panel")).toContain("Synthetic card 13");
     expect(text("ask-a-friend-send")).toBe("Stump a friend on this one");
+    // The message doesn't say what was picked: on a missed card that gives the answer away.
+    const send = jest.fn(async (_data: ShareData) => undefined);
+    Object.defineProperty(navigator, "share", { value: send, configurable: true });
+    await tap("ask-a-friend-send");
+    delete (navigator as { share?: unknown }).share;
+    expect(send.mock.calls[0][0].text).toBe("Synthetic card 13. I made my call. What's yours?");
     saved();
     await reopen(<ChanceGame pack={PACK} isToday />);
     expect(text("share-highlight-panel")).toContain("Your best call. Would a friend get it?");

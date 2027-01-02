@@ -11,13 +11,20 @@ let mockAuth: Record<string, unknown> | null = null;
 jest.mock("@/components/AuthProvider", () => ({ useOptionalAuthContext: () => mockAuth }));
 jest.mock("@/hooks", () => ({ usePageTracking: jest.fn(), useScrollDepth: jest.fn(), useEngagementTime: jest.fn() }));
 jest.mock("@/lib/analytics/core", () => ({ trackEvent: jest.fn() }));
+// A link's own `prefetch` leaves no mark on the page, so it is written on it here.
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ prefetch, ...props }: React.ComponentProps<"a"> & { prefetch?: boolean }) => <a {...props} data-prefetch={String(prefetch)} />,
+}));
 
 import ChanceGame from "@/app/guess/ChanceGame";
 import SinceYouPlayed from "@/app/guess/SinceYouPlayed";
 import StartPageClient from "@/app/guess/start/StartPageClient";
-import { LIVE_CALL_STORE, resetLiveCallsForTests, type LiveCall } from "@/lib/guess/liveCall";
+import { emptyEntry } from "@/lib/guess/engine";
+import { LIVE_CALL_STORE, readLiveCalls, resetLiveCallsForTests, type LiveCall } from "@/lib/guess/liveCall";
 import { fetchDayFollowUps, sinceYouPlayed, type LivePulseCard } from "@/lib/guess/livePulse";
 import { GUESS_PACK } from "@/lib/guess/pack";
+import { loadGame, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 import { lastDayAnswered } from "@/lib/guess/yesterday";
 
@@ -48,9 +55,9 @@ const settled = (number: number) =>
   card(number, { status: "settled", now_percent: 100, now_display: "100%", delta_pp: 60 });
 
 /** A saved game with the first `count` cards answered, as the game itself writes it. */
-function answered(day: string, count: number, more: Record<string, unknown> = {}) {
+function answered(day: string, count: number, more: Record<string, unknown> = {}, asOf?: string) {
   const guesses = Array.from({ length: 15 }, (_, i) => (i < count ? 1 : null));
-  const game = { packId: day, phase: "play", index: count, here: [{ name: "You", guesses }], link: [], ...more };
+  const game = { packId: day, phase: "play", index: count, here: [{ name: "You", guesses, asOf }], link: [], ...more };
   window.localStorage.setItem(`bainluck_guess_v1:${day}`, JSON.stringify(game));
 }
 
@@ -70,17 +77,19 @@ const keepCalls = (...calls: LiveCall[]) =>
 
 interface Served {
   cards?: unknown;
+  /** Which set of that day's cards they are. */
+  asOf?: unknown;
   /** How every called game stands, or a game's own answer by its number. */
   call?: Record<string, unknown> | null;
   calls?: Record<string, Record<string, unknown>>;
 }
 const asked: string[] = [];
-function serve({ cards, call: everyCall, calls }: Served) {
+function serve({ cards, asOf, call: everyCall, calls }: Served) {
   asked.length = 0;
   globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     asked.push(url.replace(/^.*\/api/, "/api"));
-    if (url.includes("/live-pulse")) return reply({ day: YESTERDAY, items: [], ...(cards === undefined ? {} : { cards }) });
+    if (url.includes("/live-pulse")) return reply({ day: YESTERDAY, as_of: asOf, items: [], ...(cards === undefined ? {} : { cards }) });
     const id = /live-calls\/(\d+)$/.exec(url)?.[1];
     const call = (id && calls?.[id]) || everyCall;
     if (id) return call ? reply({ event_id: Number(id), starts_at: null, home: null, away: null, winner: null, ...call }) : reply({}, 503);
@@ -119,6 +128,14 @@ async function show(node: React.ReactNode) {
 }
 const find = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 const text = (id: string) => find(id)?.textContent ?? null;
+/** A fresh page on the same browser, at noon in the Pacific on `day`. */
+async function visit(day: string, node: React.ReactNode = <SinceYouPlayed />) {
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  jest.setSystemTime(new Date(`${day}T19:00:00Z`));
+  asked.length = 0;
+  await show(node);
+}
 const told = () => Array.from(host.querySelectorAll('[data-testid="since-you-played-call"] > span:first-child'), (one) => one.textContent);
 
 describe("every card that changed, from the same address as the three", () => {
@@ -137,6 +154,18 @@ describe("every card that changed, from the same address as the three", () => {
     expect(await fetchDayFollowUps("yesterday")).toBeNull();
     globalThis.fetch = jest.fn(async () => reply({ cards: [card(1)] }, 503)) as unknown as typeof fetch;
     expect(await fetchDayFollowUps(YESTERDAY)).toBeNull();
+  });
+
+  it("is null for another set of that day's cards than the one answered here", async () => {
+    const ask = async (served: unknown, asOf?: string | null) => {
+      serve({ cards: [card(1)], asOf: served });
+      return (await fetchDayFollowUps(YESTERDAY, { asOf }))?.length ?? null;
+    };
+    expect(await ask("Sun Jul 14, 9:10 AM PT", "Sun Jul 14, 12:05 AM PT")).toBeNull();
+    expect(await ask("Sun Jul 14, 12:05 AM PT", "Sun Jul 14, 12:05 AM PT")).toBe(1);
+    // Where either is not known, nothing says that they differ.
+    expect(await ask("Sun Jul 14, 9:10 AM PT", null)).toBe(1);
+    expect(await ask(undefined, "Sun Jul 14, 12:05 AM PT")).toBe(1);
   });
 });
 
@@ -163,10 +192,10 @@ describe("the last earlier day answered here", () => {
     answered(TODAY, 15);
     expect(lastDayAnswered(TODAY)).toBeNull();
     answered("2024-07-01", 2);
-    expect(lastDayAnswered(TODAY)).toEqual({ day: "2024-07-01", cardNumbers: [1, 2] });
-    expect(lastDayAnswered("2024-07-16")).toEqual({ day: TODAY, cardNumbers: expect.any(Array) });
-    answered(YESTERDAY, 5);
-    expect(lastDayAnswered(TODAY)).toEqual({ day: YESTERDAY, cardNumbers: [1, 2, 3, 4, 5] });
+    expect(lastDayAnswered(TODAY)).toEqual({ day: "2024-07-01", cardNumbers: [1, 2], asOf: null });
+    expect(lastDayAnswered("2024-07-16")).toEqual({ day: TODAY, cardNumbers: expect.any(Array), asOf: null });
+    answered(YESTERDAY, 5, {}, "Sun Jul 14, 12:05 AM PT");
+    expect(lastDayAnswered(TODAY)).toEqual({ day: YESTERDAY, cardNumbers: [1, 2, 3, 4, 5], asOf: "Sun Jul 14, 12:05 AM PT" });
     window.localStorage.clear();
     answered("2024-06-30", 5);
     expect(lastDayAnswered(TODAY)).toBeNull();
@@ -274,6 +303,9 @@ describe("on the page", () => {
     serve({ call: { status: "settled", winner: "home" }, calls: { 81: { status: "unknown" } } });
     await show(<SinceYouPlayed />);
     expect(told()).toEqual(["You called Team 0. They won.", "You called Team 2. They won.", "You called Team 3. They won."]);
+    // The fourth result was read and left out, so nobody has been told it yet.
+    await visit("2024-07-16");
+    expect(told()).toEqual(["You called Team 4. They won."]);
   });
 
   it("says nothing of a call that nobody can grade", async () => {
@@ -334,18 +366,147 @@ describe("on the page", () => {
   });
 });
 
+describe("a call is told until its result has really been told", () => {
+  const WON = { status: "settled", winner: "home" };
+
+  it("is not told by a result that is further down the page than they scrolled", async () => {
+    const watched = new Map<Element, () => void>();
+    class Watcher {
+      constructor(private onChange: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(el: Element) {
+        this.onChange([{ isIntersecting: false }]);
+        watched.set(el, () => this.onChange([{ isIntersecting: true }]));
+      }
+      disconnect() {}
+    }
+    Object.assign(globalThis, { IntersectionObserver: Watcher });
+    try {
+      keepCalls(called());
+      serve({ cards: [], call: WON });
+      await visit(TODAY);
+      expect(told()).toEqual(["You called Harbor Gulls. They won."]);
+      expect(readLiveCalls()[0]).not.toHaveProperty("told");
+      await visit("2024-07-16");
+      expect(told()).toEqual(["You called Harbor Gulls. They won."]);
+      watched.get(find("since-you-played-call")!.firstElementChild!)!();
+      expect(readLiveCalls()[0].told).toBe("2024-07-16");
+      await visit("2024-07-17");
+      expect(told()).toEqual([]);
+    } finally {
+      delete (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver;
+    }
+  });
+
+  it("waits for a player who came in by another door and played the day after", async () => {
+    keepCalls(called({ day: "2024-07-13", starts_at: "2024-07-14T02:00:00.000Z", called_at: "2024-07-13T19:00:00.000Z" }));
+    // The day after the game was played to the end, and the call was on no screen on the way.
+    answered(YESTERDAY, 15, { phase: "results" });
+    serve({ cards: [], call: WON });
+    for (const hour of ["first visit", "later that day"]) {
+      await visit(TODAY, <StartPageClient key={hour} />);
+      expect(told()).toEqual(["You called Harbor Gulls. They won."]);
+    }
+    expect(readLiveCalls()[0].told).toBe(TODAY);
+    await visit("2024-07-16", <StartPageClient />);
+    expect(told()).toEqual([]);
+    expect(asked.filter((url) => url.includes("live-calls"))).toEqual([]);
+  });
+
+  it.each([
+    ["could not be read", null, null],
+    ["could not be graded", { status: "unknown" }, null],
+    ["was still on", { status: "live", home: { name: "Harbor Gulls", percent: 64, display: "64%" } }, "You called Harbor Gulls. Now 64%."],
+    ["had been put off", { status: "scheduled", starts_at: "2024-07-16T23:30:00Z" }, "You called Harbor Gulls. Starts tomorrow 11:30\u00a0PM\u00a0UTC."],
+  ])("still tells the result of a game that %s at the first look", async (_why, first, words) => {
+    keepCalls(called());
+    serve({ cards: [], call: first });
+    await visit(TODAY);
+    expect(told()).toEqual(words ? [words] : []);
+    expect(readLiveCalls()[0]).not.toHaveProperty("told");
+    answered(TODAY, 15, { phase: "results" });
+    for (const day of ["2024-07-16", "2024-07-17"]) {
+      serve({ cards: [], call: first });
+      await visit(day);
+      answered(day, 15, { phase: "results" });
+    }
+    serve({ cards: [], call: WON });
+    await visit("2024-07-18");
+    expect(told()).toEqual(["You called Harbor Gulls. They won."]);
+    await visit("2024-07-19");
+    expect(told()).toEqual([]);
+  });
+});
+
+it("asks for no page it links to before a tap", async () => {
+  answered(YESTERDAY, 5);
+  keepCalls(called());
+  serve({ cards: [settled(1), card(2, { href: "/events/78" })], call: { status: "settled", winner: "home" } });
+  await show(<SinceYouPlayed />);
+  const links = Array.from(find("since-you-played")!.querySelectorAll("a"), (link) => [link.getAttribute("href"), link.dataset.prefetch]);
+  expect(links).toEqual([["/events/77", "false"], ["/futures/9001", "false"], ["/events/78", "false"]]);
+});
+
+it("lets the counts in the heading break when the text is large", async () => {
+  answered(YESTERDAY, 5);
+  serve({ cards: [settled(1)] });
+  await show(<SinceYouPlayed />);
+  expect(find("since-you-played")!.querySelector("h2 span")!.className).toBe("inline-block");
+});
+
+describe("a day whose cards were replaced after they were answered", () => {
+  const old: GamePack = { ...GUESS_PACK, id: YESTERDAY, code: "fx1", asOf: "Sun Jul 14, 12:05 AM PT" };
+  const ENTRY = { ...emptyEntry(old, "You", "here"), guesses: old.cards.map((_, i) => (i < 5 ? 0 : null)) };
+
+  it("is kept with the game that is played, and stays when that game is opened on the new cards", async () => {
+    jest.setSystemTime(new Date(`${YESTERDAY}T19:00:00Z`));
+    serve({});
+    await show(<ChanceGame pack={old} isToday />);
+    await act(async () => find("start-button")!.click());
+    expect(loadGame(old)?.here[0].asOf).toBe(old.asOf);
+    expect(loadGame({ ...old, asOf: "Sun Jul 14, 9:10 AM PT" })?.here[0].asOf).toBe(old.asOf);
+  });
+
+  it("says nothing of the new cards, which this player never saw", async () => {
+    saveGame({ packId: YESTERDAY, phase: "round", index: 4, turn: 0, here: [ENTRY], link: [] });
+    serve({ cards: [settled(1)], asOf: "Sun Jul 14, 9:10 AM PT" });
+    await visit(TODAY);
+    expect(asked).toEqual([`/api/guess/daily/${YESTERDAY}/live-pulse`]);
+    expect(host.innerHTML).toBe("");
+    serve({ cards: [settled(1)], asOf: old.asOf });
+    await visit(TODAY);
+    expect(find("since-you-played")?.querySelector("h2")?.textContent).toBe("Since you played: 1 settled");
+  });
+});
+
 describe("where a returning player finds it", () => {
   const follows = (first: string, then: string) =>
     Boolean(find(first)!.compareDocumentPosition(find(then)!) & Node.DOCUMENT_POSITION_FOLLOWING);
+  /** What is on the page before the answer comes, and where the new section is once it has. */
+  async function slowly(node: React.ReactNode) {
+    const answer = globalThis.fetch;
+    let release = () => {};
+    const gate = new Promise<void>((done) => (release = done));
+    globalThis.fetch = jest.fn(async (...args: Parameters<typeof fetch>) => {
+      if (/live-pulse|live-calls/.test(String(args[0]))) await gate;
+      return answer(...args);
+    }) as unknown as typeof fetch;
+    await show(node);
+    expect(find("since-you-played")).toBeNull();
+    const before = Array.from(host.querySelectorAll<HTMLElement>("[data-testid]"), (one) => one.dataset.testid!);
+    await act(async () => release());
+    for (let i = 0; i < 10; i += 1) await act(async () => Promise.resolve());
+    expect(find("since-you-played")).not.toBeNull();
+    return before;
+  }
 
-  it("is under Play and both doors on the start page, which stay as they were", async () => {
-    answered(YESTERDAY, 5);
+  it("is under everything that the start page already shows, so nothing moves", async () => {
+    answered(YESTERDAY, 15, { phase: "results" });
+    answered(TODAY, 15, { phase: "results" });
     serve({ cards: [settled(1)] });
-    await show(<StartPageClient />);
-    expect(follows("start-today", "start-more-ways")).toBe(true);
-    expect(follows("start-more-ways", "since-you-played")).toBe(true);
-    expect(follows("since-you-played", "start-free-note")).toBe(true);
-    expect(find("start-more-ways")!.nextElementSibling).toBe(find("since-you-played"));
+    mockAuth = { isLoading: false, isAuthenticated: false, isAuthAvailable: true };
+    const before = await slowly(<StartPageClient />);
+    expect(before).toEqual(expect.arrayContaining(["start-today", "start-more-ways", "start-free-note", "start-existing-account", "start-way-together"]));
+    expect(before.filter((id) => !follows(id, "since-you-played"))).toEqual([]);
   });
 
   it("waits to know who is signed in, and then shows them one list and not two", async () => {
@@ -360,12 +521,14 @@ describe("where a returning player finds it", () => {
     expect(find("since-you-played")).toBeNull();
   });
 
-  it("is after the Start panel on the game's own first screen, and not with an old set", async () => {
+  it("is under the game's own first buttons and the day's board, and not with an old set", async () => {
     const pack: GamePack = { ...GUESS_PACK, id: TODAY, code: "fx1", cards: GUESS_PACK.cards.map((one, i) => ({ ...one, prompt: `Synthetic card ${i + 1}` })) };
     answered(YESTERDAY, 5);
+    answered(TODAY, 2);
     serve({ cards: [settled(1)] });
-    await show(<ChanceGame pack={pack} isToday />);
-    expect(follows("start-panel", "since-you-played")).toBe(true);
+    const before = await slowly(<ChanceGame pack={pack} isToday />);
+    expect(before).toEqual(expect.arrayContaining(["carry-on", "start-over", "home-send-game", "start-board-toggle"]));
+    for (const button of host.querySelectorAll<HTMLElement>("button")) expect(follows(button.dataset.testid!, "since-you-played")).toBe(true);
     await act(async () => root.unmount());
     root = createRoot(host);
     await show(<ChanceGame pack={{ ...pack, id: "legacy-set" }} isToday={false} isLegacyPack />);

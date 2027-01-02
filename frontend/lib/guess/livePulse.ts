@@ -151,14 +151,17 @@ export async function fetchDailyLivePulse(
 
 /**
  * Every card of that day that settled, moved or closes soon, not only the first three.
- * `null` when it can't be read, or when the server is an older one that sends no `cards`.
+ * `null` when it can't be read, or when the server is an older one that sends no `cards`. Also when
+ * they are of another set than `asOf`, the one answered here: card 3 of that day is then another card.
  */
 export async function fetchDayFollowUps(
   dayPt: string,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; asOf?: string | null },
 ): Promise<LivePulseCard[] | null> {
   const data = await readPulse(dayPt, options?.signal);
-  return data && Array.isArray(data.cards) ? data.cards.filter(isValidLivePulseCard) : null;
+  if (!data || !Array.isArray(data.cards)) return null;
+  if (options?.asOf && typeof data.as_of === "string" && data.as_of !== options.asOf) return null;
+  return data.cards.filter(isValidLivePulseCard);
 }
 
 export interface SinceYouPlayed {

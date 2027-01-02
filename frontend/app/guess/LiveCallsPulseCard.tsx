@@ -64,8 +64,10 @@ export function LivePulseRow({ item }: { item: LivePulseItem }) {
       data-status={item.status}
       className="py-2.5 first:pt-0.5 last:pb-0.5"
     >
+      {/* No prefetch: which cards are listed can depend on what was answered in this browser. */}
       <Link
         href={href}
+        prefetch={false}
         className="flex min-h-[44px] flex-col justify-center gap-1 rounded-xl px-1 py-1 transition-opacity hover:opacity-90 active:opacity-75 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-brand/40 motion-reduce:transition-none"
       >
         <div className="flex items-start justify-between gap-2">

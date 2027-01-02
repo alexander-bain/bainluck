@@ -48,6 +48,8 @@ export interface LiveCall {
   /** The Pacific day of the edition it was called on. One call a day. */
   day: string;
   called_at: string;
+  /** The Pacific day its result was first on a screen in this browser. Missing until then. */
+  told?: string;
 }
 
 export const LIVE_CALL_STORE = "bainluck_guess_live_call_v1";
@@ -156,8 +158,11 @@ function liveCall(value: unknown, now: number): LiveCall | null {
   }
   const age = now - Date.parse(call.called_at);
   if (age > KEPT_MS || age < -DAY_MS) return null;
-  const { event_id, side, name, other, percent_display, starts_at, day, called_at } = call;
-  return { event_id, side, name, other, percent_display, starts_at, day, called_at };
+  const { event_id, side, name, other, percent_display, starts_at, day, called_at, told } = call;
+  return {
+    event_id, side, name, other, percent_display, starts_at, day, called_at,
+    ...(typeof told === "string" && ISO_DAY.test(told) ? { told } : {}),
+  };
 }
 
 /** The calls made in this browser in the last seven days, newest first. */
@@ -185,6 +190,15 @@ export function liveCallOn(day: string, now: number = Date.now()): LiveCall | nu
   return readLiveCalls(now).find((call) => call.day === day) ?? null;
 }
 
+function keepLiveCalls(calls: LiveCall[]): void {
+  try {
+    window.localStorage.setItem(LIVE_CALL_STORE, JSON.stringify({ v: VERSION, calls }));
+    inMemory = null;
+  } catch {
+    inMemory = calls;
+  }
+}
+
 /** A call can be changed until its game starts. */
 export function changeable(call: Pick<LiveCall, "starts_at">, now: number = Date.now()): boolean {
   return Date.parse(call.starts_at) > now;
@@ -207,26 +221,30 @@ export function makeLiveCall(game: TonightGame, side: CallSide, day: string, now
     day,
     called_at: new Date(now).toISOString(),
   };
-  const calls = [call, ...readLiveCalls(now).filter((one) => one.day !== day)].slice(0, MOST_KEPT);
-  try {
-    window.localStorage.setItem(LIVE_CALL_STORE, JSON.stringify({ v: VERSION, calls }));
-    inMemory = null;
-  } catch {
-    inMemory = calls;
-  }
+  keepLiveCalls([call, ...readLiveCalls(now).filter((one) => one.day !== day)].slice(0, MOST_KEPT));
   return call;
 }
 
 /**
- * The calls to tell a returning player about, newest first. Today's own is one once its game has
- * started, and only its result is news. Every earlier one is told until they have played on a day
- * after its game began: by then they have seen how it went. A game called on two days is told once,
- * by the later call.
+ * Notes that the result of a game they called has been on the screen. Only a result counts: a game
+ * that is on, put off or unread has still to be told. A game called on two days has one result.
  */
-export function callsToTell(today: string, lastPlayed: string | null, now: number = Date.now()): LiveCall[] {
-  const seen = (call: LiveCall) => lastPlayed !== null && pacificTodayPackId(new Date(call.starts_at)) < lastPlayed;
+export function markCallTold(eventId: number, now: number = Date.now()): void {
+  const calls = readLiveCalls(now);
+  if (!calls.some((call) => call.event_id === eventId && !call.told)) return;
+  const told = pacificTodayPackId(new Date(now));
+  keepLiveCalls(calls.map((call) => (call.event_id === eventId && !call.told ? { ...call, told } : call)));
+}
+
+/**
+ * The calls to tell a returning player about, newest first. Today's own is one once its game has
+ * started, and only its result is news. Every call is told until its result has been on a screen,
+ * and then for the rest of that day. A game called on two days is told once, by the later call.
+ */
+export function callsToTell(today: string, now: number = Date.now()): LiveCall[] {
   return readLiveCalls(now)
-    .filter((call) => (call.day === today ? !changeable(call, now) : call.day < today && !seen(call)))
+    .filter((call) => (call.day === today ? !changeable(call, now) : call.day < today))
+    .filter((call) => !call.told || call.told === today)
     .filter((call, i, calls) => calls.findIndex((one) => one.event_id === call.event_id) === i);
 }
 

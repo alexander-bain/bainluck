@@ -232,6 +232,8 @@ async def _build(
         "day": day_pt.isoformat(),
         "frozen_at": frozen_at.isoformat(),
         "checked_at": now.isoformat(),
+        # As the cards print it. A day's set that was replaced has another one.
+        "as_of": (edition.pack_json or {}).get("asOf"),
         "items": found[:MAX_ITEMS],
         "cards": with_card_numbers(found, edition.pack_json),
     }

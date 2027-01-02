@@ -232,8 +232,6 @@ export function dailyHome(daily: Daily) {
               </div>
               </>
             )}
-
-            {!isLegacyPack && <SinceYouPlayed />}
           </div>
 
           <div className="space-y-4 lg:col-span-5">
@@ -312,6 +310,9 @@ export function dailyHome(daily: Daily) {
                 )}
               </div>
             )}
+
+            {/* Below the buttons, because it comes up after them and must not move them. */}
+            {!isLegacyPack && <SinceYouPlayed />}
           </div>
         </div>
 

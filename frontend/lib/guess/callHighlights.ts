@@ -14,7 +14,7 @@ import {
   missFor,
   pointsFor,
 } from "./engine";
-import { pickInWords, questionInWords } from "./oneQuestion";
+import { questionInWords } from "./oneQuestion";
 import { tapGap } from "./surprise";
 import type { GamePack, PackCard } from "./types";
 
@@ -94,9 +94,12 @@ function toHighlight(
   };
 }
 
-/** Spoiler-free single-card message carrying only the player's own call. */
-export function highlightShareText(card: PackCard, pick: number): string {
-  return `${questionInWords(card)} I said ${pickInWords(card, pick)} What do you think?`;
+/**
+ * The message with one card. It does not say what the player picked: the card offered first is one
+ * they missed, so on a card with two answers their pick would give the right one away.
+ */
+export function highlightShareText(card: PackCard): string {
+  return `${questionInWords(card)} I made my call. What's yours?`;
 }
 
 interface Candidate {

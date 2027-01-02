@@ -13,6 +13,7 @@ import {
   LIVE_CALL_STORE,
   liveCallOn,
   makeLiveCall,
+  markCallTold,
   matchup,
   offerWords,
   pickForPlayer,
@@ -225,7 +226,7 @@ describe("the calls kept in this browser", () => {
       window.localStorage.setItem(LIVE_CALL_STORE, text);
       expect(readLiveCalls(NOW)).toEqual([]);
     }
-    window.localStorage.setItem(LIVE_CALL_STORE, JSON.stringify({ v: 1, calls: [{ ...good, extra: "x" }, null, good] }));
+    window.localStorage.setItem(LIVE_CALL_STORE, JSON.stringify({ v: 1, calls: [{ ...good, extra: "x", told: "soon" }, null, good] }));
     expect(readLiveCalls(NOW)).toEqual([good]);
   });
 
@@ -239,6 +240,8 @@ describe("the calls kept in this browser", () => {
     expect(readLiveCalls(NOW)).toEqual([]);
     expect(makeLiveCall(game(1), "home", DAY, NOW)?.name).toBe("Ash 1");
     expect(liveCallOn(DAY, NOW)?.name).toBe("Ash 1");
+    markCallTold(1, NOW);
+    expect(liveCallOn(DAY, NOW)?.told).toBe(DAY);
   });
 });
 
@@ -254,34 +257,53 @@ describe("which calls a returning player is told about", () => {
     called_at: `${day}T18:00:00.000Z`,
   });
   const keep = (...calls: LiveCall[]) => window.localStorage.setItem(LIVE_CALL_STORE, JSON.stringify({ v: 1, calls }));
-  const told = (today: string, lastPlayed: string | null, now = NOW) => callsToTell(today, lastPlayed, now).map((call) => call.event_id);
+  const told = (today: string, now = NOW) => callsToTell(today, now).map((call) => call.event_id);
 
-  it("tells an earlier call until they have played on a day after its game", () => {
-    // Called on the 12th, for a game on the evening of the 13th in the Pacific.
+  it("tells an earlier call until its result has been on a screen, and then for the rest of that day", () => {
     keep(called("2024-07-12", "2024-07-14T02:00:00.000Z", 5));
-    expect(told("2024-07-13", "2024-07-12", Date.parse("2024-07-13T18:00:00Z"))).toEqual([5]);
-    expect(told("2024-07-14", "2024-07-13")).toEqual([5]);
-    expect(told("2024-07-15", "2024-07-12")).toEqual([5]);
-    expect(told("2024-07-15", null)).toEqual([5]);
-    expect(told("2024-07-15", "2024-07-14")).toEqual([]);
+    expect(told("2024-07-13", Date.parse("2024-07-13T18:00:00Z"))).toEqual([5]);
+    expect(told(DAY)).toEqual([5]);
+    // Noted again later that day, and the next: the first day is the one that stays.
+    for (const hours of [0, 5, 24]) markCallTold(5, NOW + hours * HOUR);
+    expect(readLiveCalls(NOW)[0].told).toBe(DAY);
+    expect(told(DAY, NOW + 5 * HOUR)).toEqual([5]);
+    expect(told("2024-07-16", NOW + 24 * HOUR)).toEqual([]);
+  });
+
+  it("notes the Pacific day, for that game and no other", () => {
+    keep(called("2024-07-14", at(-20), 5), called("2024-07-13", at(-40), 4));
+    // Ten in the evening on the 15th there, and already the 16th in UTC.
+    markCallTold(5, Date.parse("2024-07-16T05:00:00Z"));
+    markCallTold(99, NOW);
+    expect(readLiveCalls(NOW).map((call) => [call.event_id, call.told])).toEqual([[5, DAY], [4, undefined]]);
+  });
+
+  it("drops a call after seven days, told or not", () => {
+    keep(called("2024-07-08", at(-160), 5));
+    expect(told(DAY)).toEqual([5]);
+    expect(told(DAY, NOW + 1)).toEqual([]);
   });
 
   it("tells every earlier call they have not been told about, newest first", () => {
     // Called on the 13th for the evening of the 14th, then another on the 14th for that evening.
     keep(called("2024-07-14", "2024-07-15T02:30:00.000Z", 8), called("2024-07-13", "2024-07-15T02:00:00.000Z", 7), called("2024-07-12", "2024-07-13T02:00:00.000Z", 6));
-    expect(told(DAY, "2024-07-14")).toEqual([8, 7]);
-    expect(told(DAY, null)).toEqual([8, 7, 6]);
+    expect(told(DAY)).toEqual([8, 7, 6]);
+    markCallTold(7, NOW - 24 * HOUR);
+    expect(told(DAY)).toEqual([8, 6]);
   });
 
   it("tells a game called on two days once, by the later call", () => {
     keep(called("2024-07-14", "2024-07-15T02:00:00.000Z", 7), called("2024-07-13", "2024-07-15T02:00:00.000Z", 7));
-    expect(callsToTell(DAY, "2024-07-14", NOW).map((call) => call.day)).toEqual(["2024-07-14"]);
+    expect(callsToTell(DAY, NOW).map((call) => call.day)).toEqual(["2024-07-14"]);
+    // One result, so the earlier call is not news the day after.
+    markCallTold(7, NOW);
+    expect(told("2024-07-16", NOW + 24 * HOUR)).toEqual([]);
   });
 
   it("tells today's own call first, and only once its game has started", () => {
     keep(called(DAY, at(1), 6), called("2024-07-14", at(-20), 5));
-    expect(told(DAY, "2024-07-14")).toEqual([5]);
-    expect(told(DAY, "2024-07-14", NOW + HOUR)).toEqual([6, 5]);
+    expect(told(DAY)).toEqual([5]);
+    expect(told(DAY, NOW + HOUR)).toEqual([6, 5]);
   });
 });
 
