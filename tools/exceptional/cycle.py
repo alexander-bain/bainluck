@@ -11,8 +11,9 @@ from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import os
 import re
+import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 from zoneinfo import ZoneInfo
 
 import format_trial as formats
@@ -27,6 +28,13 @@ from app.utils.fun_label_batch import FUN_SINGLES, FUN_ROUND_TWO, FUN_SECOND_LOO
 from scripts.exceptional_inbox_852 import inventory
 from scripts.stage_fun_comparisons_852 import validate
 
+# The standalone command runs with just backend on PYTHONPATH.
+_ROOT = str(Path(__file__).resolve().parents[2])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from tools.research_loop.contract_keys import shown_keys  # noqa: E402
+
 PT = ZoneInfo("America/Los_Angeles")
 
 
@@ -37,7 +45,7 @@ def fingerprint(obj: Any) -> str:
 def _presentation_tokens(key: str, title: str, subject: str, event: str) -> set[str]:
     """Compare displayed identities even for nominations with no model features."""
     tokens = {
-        "key:" + key,
+        *("key:" + alias for alias in shown_keys(key)),
         "title:" + r.normalized(title),
         "visible:" + r.normalized(r._visible_text(title)),
         "subject:" + r._subject_key(subject),
@@ -199,7 +207,11 @@ def catalog(doc: dict, now: datetime, prior: dict) -> tuple[dict, dict]:
     packet = doc["snapshot"]
     observed = n.instant(packet["as_of"])
     n.require(observed <= now and opens - observed <= timedelta(days=2), "Stale input")
-    previous = set(packet["previous"]) | set(prior)
+    # Match aliases only for exclusion. Keep the original ID for every split,
+    # grade, committed offer and handoff. A Kalshi event alone is not a leg.
+    history = {row["key"] for row in packet["history"]}
+    previous = set(packet["previous"]) | set(prior) | history
+    excluded = {alias for key in previous for alias in shown_keys(key)}
     verified = {}
     used_ids = set()
     for row in packet["markets"]:
@@ -210,7 +222,7 @@ def catalog(doc: dict, now: datetime, prior: dict) -> tuple[dict, dict]:
             "Invalid nomination",
         )
         current = active.get(k)
-        if not current or k in previous or current["status"] != "open":
+        if not current or current["status"] != "open" or shown_keys(k) & excluded:
             continue
         if (
             type(current["market_id"]) is not int
@@ -242,6 +254,14 @@ def catalog(doc: dict, now: datetime, prior: dict) -> tuple[dict, dict]:
         )
         verified[k] = row
         used_ids.add(row["market_id"])
+    # If two current IDs name one contract, neither ID is authoritative.
+    # Drop both before any finder, including the random queue, can choose one.
+    counts = Counter(alias for k in verified for alias in shown_keys(k))
+    verified = {
+        k: row
+        for k, row in verified.items()
+        if all(counts[alias] == 1 for alias in shown_keys(k))
+    }
     if exposures:
         for k, row in list(verified.items()):
             # A thematic finder family is not a verified underlying event.
@@ -289,8 +309,18 @@ def comparison_supply(doc: dict, training: dict, pairs: dict, allowed: set) -> d
     return dict(cards=len(deck), reversals=swaps)
 
 
+def random_shortfall(counts: Counter[str]) -> int:
+    """How many more practice slots are needed for a tenth to be exploratory?"""
+    target = (sum(counts.values()) + 9) // 10
+    return max(0, target - counts["random"] - counts["exploration"])
+
+
 def include_leaders(
-    draw: list[tuple[str, str]], leaders: set[str], day: str
+    draw: list[tuple[str, str]],
+    leaders: set[str],
+    day: str,
+    *,
+    random_queue: Sequence[str] = (),
 ) -> list[tuple[str, str]]:
     """Cover both rankings without asking for additional grades.
 
@@ -299,10 +329,23 @@ def include_leaders(
     Select from all eligible slots, including leaders. If a selected slot
     was a leader it must come back, but without credit to its finder.
     """
-    missing = leaders - dict(draw).keys()
+    left = Counter(source for key, source in draw if practice_key(key))
+    # The full draw has a random floor. Reserved picks can leave the smaller
+    # practice portion short. Use only previously unselected practice markets
+    # in the original random order, before choosing any slot to replace.
+    assigned = dict(draw).keys()
+    short = random_shortfall(left)
+    extra = set()
+    for key in random_queue:
+        if len(extra) >= short:
+            break
+        if key not in assigned and key not in leaders and practice_key(key):
+            extra.add(key)
+    if len(extra) < short:
+        extra.clear()
+    missing = (leaders - assigned) | extra
     if not missing:
         return draw
-    left = Counter(source for key, source in draw if practice_key(key))
     remove = set()
     for key, source in sorted(draw, key=lambda pair: digest(day, "replace", pair[0])):
         if source != "random" and left[source] > 1 and practice_key(key):
@@ -312,9 +355,15 @@ def include_leaders(
                 missing.add(key)
             if len(remove) == len(missing):
                 break
+    if len(remove) != len(missing) and extra:
+        # The extra practice slots are optional. Never sacrifice either
+        # ranking or a finder's last practice example to make room.
+        return include_leaders(draw, leaders, day)
     n.require(len(remove) == len(missing), "Cannot cover both top 20 lists")
     result = [(k, s) for k, s in draw if k not in remove]
-    result.extend((k, "evaluation") for k in sorted(missing))
+    result.extend(
+        (k, "exploration" if k in extra else "evaluation") for k in sorted(missing)
+    )
     return sorted(result, key=lambda pair: digest(day, "blind", pair[0]))
 
 
@@ -416,7 +465,12 @@ def prepare(
     # the evaluation to exactly the practice items the owner will see.
     proposed = trial["new"]
     n.require(trial["old"] == incumbent_order)
-    draw = include_leaders(draw, set(proposed[:20] + incumbent_order[:20]), day)
+    draw = include_leaders(
+        draw,
+        set(proposed[:20] + incumbent_order[:20]),
+        day,
+        random_queue=queues["random"],
+    )
     active = {k: src for k, src in draw if k in candidates}
     n.require(
         len(active) >= r.MIN_EVALUATION, "Insufficient eligible practice coverage"
@@ -440,6 +494,7 @@ def prepare(
         comparison_supply=comparison_supply(doc, training, pairs, allowed),
         inventory=fingerprint(ids),
         all_sources=dict(Counter(s for _, s in draw)),
+        practice_random_shortfall=random_shortfall(Counter(active.values())),
         old_catalog=incumbent_order,
         new_catalog=proposed,
         inputs=fingerprint(doc),
@@ -505,8 +560,9 @@ def score(
     trial = frozen["trial"]
     result, selected = decision(frozen, rows, fingerprint(trial))
     totals = {s: dict(judgments=0, great=0, great_or_keep=0) for s in SOURCES}
-    if "evaluation" in frozen["all_sources"]:
-        totals["evaluation"] = dict(judgments=0, great=0, great_or_keep=0)
+    for source in ("evaluation", "exploration"):
+        if source in frozen["all_sources"]:
+            totals[source] = dict(judgments=0, great=0, great_or_keep=0)
     feedback = []
     for row in rows:
         key, answer = row["item_key"], row["answer"]
@@ -612,7 +668,7 @@ def previous_cycles(root: Path, doc: dict, reference: Path | None) -> tuple[dict
             "Invalid earlier source",
         )
         doc["snapshot"]["history"].extend(
-            x for x in feedback if x["source"] != "evaluation"
+            x for x in feedback if x["source"] not in ("evaluation", "exploration")
         )
         doc["training"].extend(old["training_next"])
         doc["answers"].extend(

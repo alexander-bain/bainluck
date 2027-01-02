@@ -44,6 +44,15 @@ Missing or different wording stops both scoring and reuse on later nights.
 Keep the digest in private history only. Never fill gaps from the current
 catalog or use an older export without this evidence.
 
+### Contract identity across offers
+
+For exclusion, the planner treats Kalshi `EVENT:MARKET` and `MARKET` as the
+same contract. It checks previous picks, practice history, training records
+and locked presentation members, including members without a vote. If two
+eligible nominations name one contract, both stay out of all nine queues.
+Different tickers in one event stay distinct. Other venues keep their full
+identifiers. Splits, grades and handoffs continue to use the original keys.
+
 ### Prior groups with ungraded members
 
 The comparisons export records votes. It cannot prove who appeared in
@@ -92,6 +101,12 @@ A victory on the subset chosen by yesterday's model can reverse when the two com
 
 An added pick is attributed privately to `evaluation`. Its grade counts in the model test and the next training set. It earns no finder credit. Only the nine finder rows feed next night's allocation. At scoring and on each replay, both lists must match their frozen rankings through position twenty. Every grade must fall on the intended Pacific day, from midnight inclusive to the following midnight exclusive.
 
+
+### Keeping room for discovery
+
+The full draw reserves at least a tenth of its places for random markets. Some of those places fall in the reserved quarter. If fewer than a tenth of practice places are random, preparation takes the next eligible unused practice markets from the same random order. It fits them and both top twenties in the same replacement pass so a leader gets no extra finder credit. The number of grades stays the same.
+
+These additional picks are tagged `exploration` in the private files. They train the model and count in the ranking test. Their selection depends on which markets were already included, so they stay separate from the original random sample and from all nine finder rates. If supply or space cannot cover the shortfall, preparation keeps the original draw with both top twenties. Check `practice_random_shortfall` in `cycle.json` for the number of unfilled exploration places.
 
 ## Blind nightly ranking
 
