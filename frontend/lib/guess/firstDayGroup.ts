@@ -40,7 +40,7 @@ interface FirstDayGroup {
   returned?: boolean;
   /** That return opened on a paid ad's link: a new tap on an ad, or the ad's page reopened. */
   returnedByAd?: boolean;
-  /** Which five-card score it had: with the line about the next cards (b) or without (a). Sent only with a return. */
+  /** Which stop after card 10 it had: with the line about the next game (b) or without (a). Sent only with a return. */
   tomorrow?: "a" | "b";
   /** A message went out and no answer has come. */
   asking?: boolean;
@@ -214,8 +214,8 @@ export function isFirstDay(now: Date = new Date()): boolean {
 }
 
 /**
- * Keeps which five-card score this browser had on its first day, so that a return can say so. Null when
- * the server refused to count that score: a return may only be set against a score that was counted.
+ * Keeps which stop after card 10 this browser had on its first day, so that a return can say so. Null when
+ * the server refused to count that card 10: a return may only be set against one that was counted.
  */
 export function noteFirstDayTomorrow(day: string, version: string | null): void {
   if (typeof window === "undefined") return;

@@ -31,7 +31,7 @@ const bot = (key: string, name: string) => ({
   reasons: PACK.cards.map(() => ""),
 });
 const LINE =
-  "Pure Luck and AI bots Fable and Astra play the next 15 cards overnight. Come back tomorrow and see if you can beat them.";
+  "Pure Luck and AI bots Fable and Astra play the next game's 15 cards overnight. Come back tomorrow and see if you can beat them.";
 
 describe("#15273: the AI bots as a reason to come back", () => {
   const realFetch = globalThis.fetch;
@@ -39,6 +39,7 @@ describe("#15273: the AI bots as a reason to come back", () => {
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot> | null = null;
   let bots: unknown[];
+  let crowd: unknown;
   /** The server stores no version's steps. */
   let refused: boolean;
   const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
@@ -48,7 +49,8 @@ describe("#15273: the AI bots as a reason to come back", () => {
       VERSIONS_STORE,
       JSON.stringify({ [AFTER_FIVE_TEST]: { round: DAY, version, owed: [], told: [] } }),
     );
-  const line = () => find("five-card-next-bots")?.textContent ?? null;
+  const text = (testId: string) => find(testId)?.textContent ?? null;
+  const line = () => find("next-game-bots")?.textContent ?? null;
 
   async function settle(done: () => boolean): Promise<void> {
     for (let i = 0; i < 35 && !done(); i++) {
@@ -86,6 +88,13 @@ describe("#15273: the AI bots as a reason to come back", () => {
     }
   }
 
+  /** To the stop after card 10. The bar above card 6 has no stop of its own. */
+  async function playTen(): Promise<void> {
+    await playFive();
+    if (find("round-button")) await click("round-button");
+    await playFive();
+  }
+
   const posted = (part: string) =>
     jest
       .mocked(globalThis.fetch)
@@ -111,12 +120,13 @@ describe("#15273: the AI bots as a reason to come back", () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     resetVersionsForTests();
-    scoreShows("a");
+    scoreShows("b");
     resetFirstDayGroupForTests();
     resetDailyFunnelAttributionForTests();
     saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
     bots = [bot("fable", "Fable"), bot("astra", "Astra")];
+    crowd = { day: DAY, cards: 10, source: "none", players: 0, right: 0 };
     refused = false;
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -127,7 +137,9 @@ describe("#15273: the AI bots as a reason to come back", () => {
         ? { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack: PACK }
         : url.includes("/api/guess/bots")
           ? { bots }
-          : { entries: [] };
+          : url.includes("/api/guess/crowd")
+            ? crowd
+            : { entries: [] };
       return { ok: true, status: 200, json: async () => body } as unknown as Response;
     }) as typeof fetch;
     host = document.body.appendChild(document.createElement("div"));
@@ -151,10 +163,11 @@ describe("#15273: the AI bots as a reason to come back", () => {
   ])("a roll of %s shows version %s, and its return says so", async (roll, version, words, told) => {
     jest.spyOn(Math, "random").mockReturnValue(roll);
     await open(AD);
-    await playFive();
-    expect(find("five-card-score")).not.toBeNull();
+    await playTen();
+    expect(find("step-end-screen")).not.toBeNull();
+    expect(text("round-button")).not.toBeNull();
     expect(line()).toBe(words);
-    expect(counted()).toEqual([[version, "five_card_result"]]);
+    expect(counted()).toEqual([[version, "card_10"]]);
     expect(window.localStorage.getItem(BOTS_NEXT_STORE)).toBe(told);
     // Only today's games are ever asked for.
     expect(new Set(botDays())).toEqual(new Set([DAY]));
@@ -166,45 +179,64 @@ describe("#15273: the AI bots as a reason to come back", () => {
     expect(firstDay().at(-1)).toMatchObject({ returned: true, tomorrow: version });
   });
 
-  test("a return says which score it had only if that score was counted", async () => {
-    refused = true;
+  test.each(["a", "b"] as const)("nothing is said about the next game before card 10, with the score shown as %s", async (shows) => {
+    scoreShows(shows);
     jest.spyOn(Math, "random").mockReturnValue(0.9);
     await open(AD);
     await playFive();
+    await settle(() => botDays().length > 0);
+    if (shows === "b") await click("five-card-bar-open");
+    expect(find("five-card-score")).not.toBeNull();
+    expect(line()).toBeNull();
+    expect(host.textContent).not.toContain("overnight");
+    expect(counted()).toEqual([]);
+    expect(window.localStorage.getItem(BOTS_NEXT_STORE)).toBeNull();
+
+    await click("round-button");
+    await playFive();
+    expect(line()).toBe(LINE);
+  });
+
+  test("the line is on the stop that compares with the crowd too, under its button", async () => {
+    crowd = { day: DAY, cards: 10, source: "week", players: 90, right: 45 };
+    jest.spyOn(Math, "random").mockReturnValue(0.9);
+    await open(AD);
+    await playTen();
+    await settle(() => find("crowd-result") !== null);
+    expect(find("crowd-result")).not.toBeNull();
+    expect(line()).toBe(LINE);
+    const button = find("round-button");
+    expect(button && find("next-game-bots")?.compareDocumentPosition(button)).toBe(Node.DOCUMENT_POSITION_PRECEDING);
+  });
+
+  test("a return says which stop it had only if its card 10 was counted", async () => {
+    refused = true;
+    jest.spyOn(Math, "random").mockReturnValue(0.9);
+    await open(AD);
+    await playTen();
     expect(line()).toBe(LINE);
     const kept = () => JSON.parse(window.localStorage.getItem(FIRST_DAY_GROUP_STORE) ?? "{}");
     await settle(() => !("tomorrow" in kept()));
     expect(kept()).toMatchObject({ day: DAY, reached: "card_5" });
     expect(kept()).not.toHaveProperty("tomorrow");
 
-    // The refused step goes out again with the next card, and then the score counts.
+    // The refused step goes out again with the next one, and then the stop counts.
     refused = false;
     await click("round-button");
-    await click("tap-0");
-    if (find("lock-button")) await click("lock-button");
+    for (let i = 0; i < 5; i++) {
+      await click("lock-button");
+      await click("next-button");
+    }
     await settle(() => "tomorrow" in kept());
     expect(kept().tomorrow).toBe("b");
-  });
+  }, 15_000);
 
   test("on a day no bot played, nothing is said and nobody is counted", async () => {
     bots = [];
     jest.spyOn(Math, "random").mockReturnValue(0.9);
     await open(AD);
-    await playFive();
-    expect(find("five-card-score")).not.toBeNull();
-    expect(line()).toBeNull();
-    expect(counted()).toEqual([]);
-    expect(window.localStorage.getItem(BOTS_NEXT_STORE)).toBeNull();
-  });
-
-  test("someone with the score in the bar above card 6 is in neither half, also once they open it", async () => {
-    scoreShows("b");
-    jest.spyOn(Math, "random").mockReturnValue(0.9);
-    await open(AD);
-    await playFive();
-    expect(find("five-card-bar")).not.toBeNull();
-    await click("five-card-bar-open");
-    expect(find("five-card-score")).not.toBeNull();
+    await playTen();
+    expect(find("step-end-screen")).not.toBeNull();
     expect(line()).toBeNull();
     expect(counted()).toEqual([]);
     expect(window.localStorage.getItem(BOTS_NEXT_STORE)).toBeNull();
@@ -245,20 +277,20 @@ describe("#15273: the AI bots as a reason to come back", () => {
   test("anyone else on an ordinary visit never asks for the bots", async () => {
     window.localStorage.setItem(BOTS_NEXT_STORE, JSON.stringify(["2025-11-17"]));
     await open("/guess?from=start");
-    await playFive();
+    await playTen();
     expect(botDays()).toEqual([]);
     expect(line()).toBeNull();
   });
 
-  test("a browser that first played earlier is in neither half, so each half's score screens match its returns", async () => {
+  test("a browser that first played earlier is in neither half, so each half's card 10s match its returns", async () => {
     window.localStorage.setItem(
       FIRST_DAY_GROUP_STORE,
       JSON.stringify({ day: "2025-11-17", tags: {}, reached: "card_5", told: "card_5", returned: true }),
     );
     jest.spyOn(Math, "random").mockReturnValue(0.9);
     await open(AD);
-    await playFive();
-    expect(find("five-card-score")).not.toBeNull();
+    await playTen();
+    expect(find("step-end-screen")).not.toBeNull();
     expect(line()).toBeNull();
     expect(counted()).toEqual([]);
   });
@@ -277,7 +309,7 @@ describe("#15273: the AI bots as a reason to come back", () => {
   test("the line names who plays next, and stops when the next game is out", () => {
     const noon = new Date(`${DAY}T19:00:00Z`);
     expect(nextBotsLine(DAY, ["Fable"], 15, noon)).toBe(
-      "Pure Luck and AI bot Fable play the next 15 cards overnight. Come back tomorrow and see if you can beat them.",
+      "Pure Luck and AI bot Fable play the next game's 15 cards overnight. Come back tomorrow and see if you can beat them.",
     );
     expect(nextBotsLine(DAY, ["Fable", "Astra", "Gemini"], 15, noon)).toContain("AI bots Fable, Astra and Gemini play");
     expect(nextBotsLine(DAY, [], 15, noon)).toBeNull();
