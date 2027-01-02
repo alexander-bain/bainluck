@@ -59,6 +59,7 @@ from app.utils.container_game_winner import (
     is_the_games_own_winner_market,
 )
 from app.utils.nfl_week_identity import (
+    STAGE_POSTSEASON,
     STAGE_REGULAR as STAGE_REGULAR,
     NflWeek as NflWeek,
     parse_round_identity as parse_round_identity,
@@ -134,6 +135,31 @@ def is_placeholder_contest(fixture) -> bool:
     return home in _PLACEHOLDER_TEAM_NAMES and away in _PLACEHOLDER_TEAM_NAMES
 
 
+def playoff_games_once(fixtures: Iterable) -> list:
+    """The schedule with every playoff game under its own round only (#12609).
+
+    StatPal lists each earlier playoff round again under every later one: its
+    Divisional Round holds the Wild Card games too, its Super Bowl holds them all
+    (measured on the banked capture). The first round that lists a game is the
+    round it is played in. Every other stage passes through untouched, so a game
+    filed under two regular-season weeks still has no single week.
+    """
+    fixtures = list(fixtures)
+    rounds = [parse_round_identity(f.round_info) for f in fixtures]
+    own: dict[str, int] = {}
+    for fixture, identity in zip(fixtures, rounds):
+        contest_id = (fixture.fixture_id or "").strip()
+        if contest_id and identity is not None and identity[0] == STAGE_POSTSEASON:
+            own[contest_id] = min(own.get(contest_id, identity[1]), identity[1])
+    return [
+        fixture
+        for fixture, identity in zip(fixtures, rounds)
+        if identity is None
+        or identity[0] != STAGE_POSTSEASON
+        or own.get((fixture.fixture_id or "").strip(), identity[1]) == identity[1]
+    ]
+
+
 def schedule_season(fixtures: Iterable) -> Optional[int]:
     """Which season this schedule read is, from its own regular-season kickoffs.
 
@@ -206,9 +232,12 @@ def select_week_contests(fixtures: Iterable, target: NflWeek) -> WeekSelection:
     """The contests the authority files under ``target``, deduped by contest id.
 
     A contest id StatPal lists under two different weeks has no single week and
-    is excluded rather than placed in whichever came first.
+    is excluded rather than placed in whichever came first. The playoffs (#12609):
+    a round it repeats is read once (`playoff_games_once`), and because StatPal
+    gives all of a playoff day's open slots one id, an id that names two games is
+    excluded too, and an open slot stays refused beside a named game with its id.
     """
-    fixtures = list(fixtures)
+    fixtures = playoff_games_once(fixtures)
     selection = WeekSelection(target=target, season=schedule_season(fixtures))
     if selection.season is None:
         selection.unavailable = UNAVAILABLE_SEASON_UNKNOWN
@@ -218,21 +247,29 @@ def select_week_contests(fixtures: Iterable, target: NflWeek) -> WeekSelection:
         return selection
 
     identities: dict[str, set] = {}
+    playoff_games: dict[str, set] = {}
     first: dict[str, object] = {}
+    slots: dict[str, object] = {}
     for fixture in fixtures:
         contest_id = (fixture.fixture_id or "").strip()
         if not contest_id:
             selection.exclude(EXCLUDED_NO_CONTEST_ID, _fixture_receipt(fixture))
             continue
-        identities.setdefault(contest_id, set()).add(parse_round_identity(fixture.round_info))
+        if is_placeholder_contest(fixture):
+            slots.setdefault(contest_id, fixture)
+            continue
+        identity = parse_round_identity(fixture.round_info)
+        identities.setdefault(contest_id, set()).add(identity)
+        if identity is not None and identity[0] == STAGE_POSTSEASON:
+            playoff_games.setdefault(contest_id, set()).add((fixture.away_team, fixture.home_team))
         first.setdefault(contest_id, fixture)
 
+    for fixture in slots.values():
+        selection.exclude(EXCLUDED_PLACEHOLDER, _fixture_receipt(fixture))
+
     for contest_id, fixture in first.items():
-        if is_placeholder_contest(fixture):
-            selection.exclude(EXCLUDED_PLACEHOLDER, _fixture_receipt(fixture))
-            continue
         seen = identities[contest_id]
-        if len(seen) > 1:
+        if len(seen) > 1 or len(playoff_games.get(contest_id, ())) > 1:
             if (target.stage, target.week) in seen:
                 selection.withheld.append(contest_id)
             selection.exclude(

@@ -93,7 +93,7 @@ def test_an_incomplete_or_wrong_season_read_places_nothing():
 def test_every_contest_without_one_week_is_refused_by_name():
     fixtures = _season() + [
         _f("s703", _at(10, 27), W7),  # also filed under Week 7
-        _f("s704", _at(10, 27), "Post Season / Wild Card"),
+        _f("s704", _at(10, 27), "Pre Season / Hall of Fame Weekend"),
         _f("s705", _at(8, 20, year=2025), "Pre Season / Week 2"),  # last year
         _f("s706", _at(10, 27), W7, home_id="x", away_id="x"),
         _f("s707", _at(10, 27), W7),

@@ -267,6 +267,57 @@ async def test_an_unseen_week_publishes_itself_under_its_stable_slug(world):
 
 
 @pytest.mark.asyncio
+async def test_the_playoff_rounds_publish_themselves_one_after_the_other(world):
+    """#12609: from the schedule alone, and each round holds only its own games
+    although StatPal lists the earlier rounds again under the later ones."""
+
+    def jan(d, h):
+        return datetime(2027, 1, d, h, tzinfo=timezone.utc)
+
+    def bracket(divisional_home):
+        wild_card = [("p1", "Bills", "Colts", jan(16, 21)), ("p2", "Lions", "Rams", jan(17, 18))]
+        divisional = [("p3", divisional_home, "Bills", jan(23, 21))]
+        rows = []
+        for games, first_round in ((wild_card, 0), (divisional, 1)):
+            for label in ("Wild Card", "Divisional Round", "Conference Championships", "Super Bowl")[first_round:]:
+                rows += [_fixture(cid, home, away, at, f"Post Season / {label}") for cid, home, away, at in games]
+        if divisional_home == "TBD":
+            for row in rows:
+                if row.fixture_id == "p3":
+                    row.home_team = row.away_team = "TBD"
+                    row.home_team_id = row.away_team_id = "6687"
+        return _week_7() + rows
+
+    Session, sport_id = world
+    wild, divisional = "nfl-2026-postseason-week-1", "nfl-2026-postseason-week-2"
+    events = await _seed(
+        Session, sport_id, [("p1", "Bills", "Colts", jan(16, 21)), ("p2", "Lions", "Rams", jan(17, 18))]
+    )
+
+    runs = await _pass(Session, bracket("TBD"), jan(12, 12))
+    assert list(runs) == [wild]
+    assert runs[wild]["publication"]["decision"] == "published"
+    hub_id, _, _ = await _hub(Session, wild)
+    assert await _event_edges(Session, hub_id) == set(events.values())
+    async with Session() as session:
+        name, start, end = (
+            await session.execute(
+                text("SELECT name, window_start, window_end FROM containers WHERE slug = :s"), {"s": wild}
+            )
+        ).fetchone()
+    assert (name, start, end) == ("NFL 2026 · Wild Card", jan(16, 21), jan(17, 18))
+
+    # A week later the next pairing is known: its round publishes, the first stays as it was.
+    events |= await _seed(Session, sport_id, [("p3", "Chiefs", "Bills", jan(23, 21))])
+    runs = await _pass(Session, bracket("Chiefs"), jan(18, 12))
+    assert list(runs) == [wild, divisional]
+    assert runs[divisional]["publication"]["decision"] == "published"
+    hub_id, state, _ = await _hub(Session, divisional)
+    assert state == "published"
+    assert await _event_edges(Session, hub_id) == {events["p3"]}
+
+
+@pytest.mark.asyncio
 async def test_default_hourly_dispatch_assembles_and_publishes_nfl_without_enabling_mlb(
     world, monkeypatch
 ):
